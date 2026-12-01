@@ -66,9 +66,12 @@ with links to the Developer Console for each region:
    `/settings/developer-console`.
 2. Click **Create** and choose **Manage Vanta** as the application type. Not
    **Build Integrations**: see below.
-3. Name it something recognisable, such as "sbomify Trust Center".
-4. Click **Generate client secret**. Vanta shows the secret once.
-5. In sbomify, open Settings, then Integrations, and paste the client ID
+3. Under **Access level**, choose **Read**. sbomify only reads, so it does
+   not need **Read and write**, and a read-only application cannot change the
+   Vanta account even if its secret leaks.
+4. Name it something recognisable, such as "sbomify Trust Center".
+5. Click **Generate client secret**. Vanta shows the secret once.
+6. In sbomify, open Settings, then Integrations, and paste the client ID
    (`vci_...`) and secret (`vcs_...`) into the Vanta section.
 
 sbomify mints a token straight away, so a mistyped secret or an application of
