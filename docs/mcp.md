@@ -58,6 +58,13 @@ writes and creating or editing a contact profile need `workspace:manage`. The CR
 `cra_assessment:read` to read an assessment, and `cra_assessment:manage` as well to write one,
 starting an assessment included.
 
+A detailed `list_vulnerabilities` row carries the arguments `get_fix_prompt` takes, under the same
+names: `component_id`, `advisory`, `package`, `version`, `ecosystem`, `purl` and `sbom_id`. `id`
+still holds the advisory as well. A row has a `purl` only when the scanner reported one. OSV reports
+a package by ecosystem, name and version, so for its findings the agent leaves `purl` out. If the
+advisory is in the scan but not in the package named, `get_fix_prompt` answers 404 and says the
+package is what does not match.
+
 ### Signing in instead of using a token
 
 A client that speaks MCP OAuth, such as Claude Code, can connect with no token to copy. In Claude
