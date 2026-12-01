@@ -85,15 +85,18 @@ PUBLIC_MONITORING_MAX_AGE = SYNC_INTERVAL + SYNC_SLACK
 
 def _public_frameworks(team: Workspace, product: Product | None = None) -> ServiceResult[list[dict[str, Any]]]:
     now = timezone.now()
+    # Per provider: the catalogs its latest successful sync fully refreshed,
+    # and when that sync finished, which is the date the page says they were
+    # last verified.
     monitored_catalogs = {
-        provider: set(summary.get("refreshed_catalog_ids", []))
-        for provider, summary in Integration.objects.filter(
+        provider: (set(summary.get("refreshed_catalog_ids", [])), finished)
+        for provider, summary, finished in Integration.objects.filter(
             team=team,
             status=Integration.Status.CONNECTED,
             last_sync_status=Integration.SyncStatus.OK,
             last_sync_at__gte=now - PUBLIC_MONITORING_MAX_AGE,
             last_sync_at__lte=now,
-        ).values_list("provider", "last_sync_summary")
+        ).values_list("provider", "last_sync_summary", "last_sync_at")
     }
     catalogs = _published_catalogs(team)
     frameworks: list[dict[str, Any]] = []
@@ -112,6 +115,9 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
             categories.append({"name": name.capitalize() if name.isupper() else name, "controls": controls})
         if not categories:
             continue
+        refreshed, finished = monitored_catalogs.get(catalog.source, (set(), None))
+        is_monitored = catalog.id in refreshed
+        verified_at = finished if is_monitored else None
         # Never carry internal totals, scores, notes or non-passing statuses into
         # a public context. Counts here describe only the visible passing controls.
         data: dict[str, Any] = {
@@ -121,7 +127,8 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
                 "source": catalog.source,
                 "source_label": catalog.get_source_display(),
                 "is_synced": catalog.is_integration_owned,
-                "is_monitored": catalog.id in monitored_catalogs.get(catalog.source, set()),
+                "is_monitored": is_monitored,
+                "verified_at": verified_at,
             },
             "categories": categories,
             "passing_count": sum(len(category["controls"]) for category in categories),

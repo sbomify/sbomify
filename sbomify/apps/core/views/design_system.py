@@ -348,7 +348,13 @@ class DesignSystemView(LoginRequiredMixin, View):
         )
         context = {
             "demo_control_framework": {
-                "catalog": {"name": "SOC 2", "is_synced": True, "is_monitored": True, "source_label": "Vanta"},
+                "catalog": {
+                    "name": "SOC 2",
+                    "is_synced": True,
+                    "is_monitored": True,
+                    "source_label": "Vanta",
+                    "verified_at": date(2026, 12, 1),
+                },
                 "passing_count": 2,
                 "categories": [
                     {

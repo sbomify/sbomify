@@ -76,12 +76,12 @@
         {% endcomment %}
         {% if controls_summary_list %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="frameworks">
-                <c-branded.section-header title="Compliance frameworks" subtitle="Passing controls across our published frameworks. Expand a framework to see its controls." />
-                <div class="flex flex-col gap-4">
-                    {% for catalog_summary in controls_summary_list %}
-                        {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
-                    {% endfor %}
-                </div>
+                <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls in the frameworks we publish. Open a framework, then a category, to see its controls." />
+                <c-branded.surface flush>
+                {% for catalog_summary in controls_summary_list %}
+                    {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
+                {% endfor %}
+                </c-branded.surface>
             </section>
         {% endif %}
         {# ---- Security advisories -------------------------------------------- #}
