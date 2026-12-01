@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
@@ -142,6 +143,11 @@ class TestPanel:
         assert b"vrt_live" not in response.content
 
 
+# The status pill beside "Connected", matched on its own text so "Syncing..." on
+# the button does not count.
+_SYNCING_BADGE = re.compile(r">\s*Syncing\s*<")
+
+
 def _catalog(integration, name: str, controls: int = 0) -> ControlCatalog:
     catalog = ControlCatalog.objects.create(
         team=integration.team,
@@ -169,7 +175,7 @@ class TestASyncInProgress:
 
         html = self._panel(admin_client_for_team, connected_vanta)
 
-        assert "Syncing now" in html
+        assert _SYNCING_BADGE.search(html)
         assert "Syncing..." in html
         assert "Sync now<" not in html
 
@@ -212,7 +218,8 @@ class TestASyncInProgress:
         html = self._panel(admin_client_for_team, connected_vanta)
 
         assert "0 controls" in html
-        assert "Syncing now" not in html
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
 
     def test_a_run_from_a_worker_that_died_stops_showing_as_syncing(
         self, admin_client_for_team, connected_vanta
@@ -224,7 +231,8 @@ class TestASyncInProgress:
 
         html = self._panel(admin_client_for_team, connected_vanta)
 
-        assert "Syncing now" not in html
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
         assert "No frameworks yet" in html
 
 

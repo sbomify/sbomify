@@ -21,8 +21,11 @@ with each other after an action.
                     <c-badges.warning size="sm">Needs reconnecting</c-badges.warning>
                 </div>
             {% elif card.is_connected %}
-                <div class="mt-2">
+                <div class="mt-2 flex flex-wrap items-center gap-2">
                     <c-badges.success size="sm">Connected</c-badges.success>
+                    {% if card.integration.is_syncing %}
+                        <c-badges.info size="sm">Syncing</c-badges.info>
+                    {% endif %}
                 </div>
             {% endif %}
             <c-slot name="actions">
@@ -56,8 +59,8 @@ with each other after an action.
                             <input type="hidden" name="action" value="sync">
                             <input type="hidden" name="provider" value="{{ card.provider.key }}">
                             {% if card.integration.is_syncing %}
-                                <c-buttons.secondary size="sm" type="submit" disabled="1">
-                                <i class="fas fa-arrows-rotate fa-spin mr-2" aria-hidden="true"></i>Syncing...
+                                <c-buttons.secondary size="sm" type="submit" loading="1">
+                                Syncing...
                                 </c-buttons.secondary>
                             {% else %}
                                 <c-buttons.secondary size="sm" type="submit">
@@ -149,9 +152,7 @@ with each other after an action.
                     <i class="fas fa-clock text-text-muted" aria-hidden="true"></i>
                     <c-chips.metric.label>Last sync</c-chips.metric.label>
                     <c-chips.metric.value>
-                    {% if card.integration.is_syncing %}
-                        <c-feedback.spinner message="Syncing">Syncing now</c-feedback.spinner>
-                    {% elif card.integration.last_sync_at %}
+                    {% if card.integration.last_sync_at %}
                         {% include 'core/components/relative_time.html.j2' with timestamp=card.integration.last_sync_at %}
                     {% else %}
                         Not yet
