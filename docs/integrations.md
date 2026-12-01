@@ -206,6 +206,14 @@ scheduled run waits and then finds the token already fresh. The new token is
 saved before it is used, so a process that dies mid-sync leaves the workspace
 connected.
 
+`run_sync` reads a 401 or 403 partway through a Vanta sync as a replaced token.
+The workspace's application minted it, so something else has since minted
+another from the same application, which is why that application should serve
+sbomify only. `run_sync` records the run as failed and forgets the token's
+expiry, and the next sync mints a fresh one. If the application is gone, Vanta
+refuses that mint at the token endpoint and the connection moves to **Needs
+reconnecting**.
+
 ### Nothing empty is treated as an instruction
 
 The client is deliberately tolerant of a response it cannot parse, which means

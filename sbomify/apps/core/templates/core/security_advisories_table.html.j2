@@ -181,25 +181,39 @@
             <span>(filtered from <strong x-text="$number(allAdvisories.length)"></strong> total)</span>
         </template>
         </c-tables.info>
-        {# Paging is client state here, so the buttons bind it rather than link to it. #}
-        <nav class="flex items-center gap-1"
+        {% comment %}
+            Paging is client state here, so the buttons bind it rather than link to it.
+            Seven pages and two arrows are wider than a phone, so a phone gets the
+            compact pager the other client-paged tables use.
+        {% endcomment %}
+        <nav class="flex items-center gap-1 max-sm:hidden"
              aria-label="Pagination"
              x-show="totalPages > 1">
             <c-navigation.page-button nav label="Previous page" ::disabled="currentPage === 1" @click="goToPage(currentPage - 1)">
             <i class="fas fa-chevron-left" aria-hidden="true"></i>
             </c-navigation.page-button>
-            <template x-for="page in visiblePages" :key="page">
-                <template x-if="page === '...'">
-                    <c-navigation.page-ellipsis />
-                </template>
-                <template x-if="page !== '...'">
-                    <c-navigation.page-button ::data-active="currentPage === page" @click="goToPage(page)" x-text="$number(page)" />
-                </template>
+            {% comment %}
+                x-for keeps only the first element of its template, so the two
+                branches share one box-less root. The window can skip pages on
+                both sides, and each gap needs its own key or Alpine moves the
+                one ellipsis between them.
+            {% endcomment %}
+            <template x-for="(page, index) in visiblePages"
+                      :key="page === '...' ? 'gap-' + index : page">
+                <div class="contents">
+                    <template x-if="page === '...'">
+                        <c-navigation.page-ellipsis />
+                    </template>
+                    <template x-if="page !== '...'">
+                        <c-navigation.page-button ::data-active="currentPage === page" @click="goToPage(page)" x-text="$number(page)" />
+                    </template>
+                </div>
             </template>
             <c-navigation.page-button nav label="Next page" ::disabled="currentPage === totalPages" @click="goToPage(currentPage + 1)">
             <i class="fas fa-chevron-right" aria-hidden="true"></i>
             </c-navigation.page-button>
         </nav>
+        <c-tables.pager class="sm:hidden" x-show="totalPages > 1" />
         </c-tables.footer>
         {% if has_crud_permissions %}
             <c-tables.bulk-delete action="{% url 'core:security_advisories_bulk_delete' %}" noun="advisory" plural="advisories" htmx warning="This deletes each advisory and its whole timeline. Published advisories disappear from your Trust Center." />

@@ -1854,7 +1854,7 @@ MALFORMED_UUID = "not-a-valid-uuid"
 
 @pytest.mark.django_db
 class TestTEAMalformedUUID:
-    """Tests that malformed (non-UUID) path params return 404, not 500."""
+    """A malformed (non-UUID) path param is a bad request, as the OpenAPI declares: 400, not 404 or 500."""
 
     @pytest.mark.parametrize(
         "path_template",
@@ -1872,10 +1872,12 @@ class TestTEAMalformedUUID:
             "/componentRelease/{uuid}/collections",
             "/componentRelease/{uuid}/collection/1",
             "/artifact/{uuid}/latest",
+            "/artifact/{uuid}/latest/download",
+            "/product/{uuid}/cle",
+            "/componentRelease/{uuid}/cle",
         ],
     )
-    def test_malformed_uuid_returns_404(self, tea_enabled_product, path_template):
-        """Malformed UUID string in path returns 404, not 500."""
+    def test_malformed_uuid_is_a_bad_request(self, tea_enabled_product, path_template):
         client = Client()
         ws = tea_enabled_product.team.key
         path = path_template.format(uuid=MALFORMED_UUID)
@@ -1883,7 +1885,8 @@ class TestTEAMalformedUUID:
 
         response = client.get(url)
 
-        assert response.status_code == 404
+        assert response.status_code == 400
+        assert response.json()["error"] == "INVALID_REQUEST"
 
 
 @pytest.mark.django_db

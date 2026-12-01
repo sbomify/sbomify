@@ -61,6 +61,7 @@ services:
       - keycloak
     volumes:
       - ./bin/keycloak-bootstrap.sh:/keycloak-bootstrap.sh
+      - ./bin/keycloak-mcp-realm.sh:/keycloak-mcp-realm.sh
     entrypoint: /bin/sh /keycloak-bootstrap.sh
     environment:
       <<: [*keycloak-env, *keycloak-admin-env, *app-env]

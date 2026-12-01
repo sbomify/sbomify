@@ -15,6 +15,12 @@ if(fs.existsSync(envFilePath)) {
 // https://vitejs.dev/config/
 export default defineConfig({
   base: '/dist/',  // Keep leading slash for Vite, Django will prepend STATIC_URL automatically
+  experimental: {
+    // Django serves the build under STATIC_URL, which `base` does not know. A chunk's
+    // preload list would otherwise ask for /dist/assets/... (a 404) before import()
+    // loads the same file relative to its importer. Relative URLs work wherever Django serves it.
+    renderBuiltUrl: (_filename, { hostType }) => (hostType === 'js' ? { relative: true } : undefined),
+  },
   css: {
     devSourcemap: true,
   },

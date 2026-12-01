@@ -18,7 +18,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 
 from sbomify.apps.core.authz import READ_INTERNAL
-from sbomify.apps.core.posthog_service import capture_for_request
+from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.teams.broadcasts import broadcast_invitation_updated, broadcast_member_updated
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.queries import invitation_email
@@ -117,11 +117,8 @@ def _accept_pending_invitations(user: User, request: HttpRequest | None = None) 
 
         if request is not None:
             transaction.on_commit(
-                lambda: capture_for_request(
-                    request,
-                    "team:member_invitation_accepted",
-                    {"role": captured_role},
-                    workspace_key=captured_team_key,
+                lambda: capture_for_workspace(
+                    captured_team_key, "team:member_invitation_accepted", {"role": captured_role}
                 )
             )
 
