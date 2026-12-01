@@ -4524,10 +4524,16 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
 
     # Handle SBOM
     if payload.sbom_id:
-        try:
-            from sbomify.apps.sboms.models import SBOM
+        from sbomify.apps.sboms.models import SBOM
 
-            sbom = SBOM.objects.get(pk=payload.sbom_id)
+        # Outside the generic handler below: an unknown ID is the caller's error,
+        # not ours, so it is a 404 rather than a logged 500.
+        try:
+            sbom = SBOM.objects.select_related("component").get(pk=payload.sbom_id)
+        except SBOM.DoesNotExist:
+            return 404, {"detail": "SBOM not found", "error_code": ErrorCode.NOT_FOUND}
+
+        try:
             if str(sbom.component.team_id) != str(release.product.team_id):
                 return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
@@ -4574,10 +4580,14 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
 
     # Handle Document
     if payload.document_id:
-        try:
-            from sbomify.apps.documents.models import Document
+        from sbomify.apps.documents.models import Document
 
-            document = Document.objects.get(pk=payload.document_id)
+        try:
+            document = Document.objects.select_related("component").get(pk=payload.document_id)
+        except Document.DoesNotExist:
+            return 404, {"detail": "Document not found", "error_code": ErrorCode.NOT_FOUND}
+
+        try:
             if str(document.component.team_id) != str(release.product.team_id):
                 return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 

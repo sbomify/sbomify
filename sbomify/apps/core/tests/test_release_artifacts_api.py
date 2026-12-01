@@ -406,6 +406,27 @@ class TestAddArtifactsToReleaseAPI:
         # Generic error to avoid information disclosure
         assert data["detail"] == "Access denied"
 
+    @pytest.mark.parametrize("field", ["sbom_id", "document_id"])
+    def test_add_unknown_artifact_returns_404(self, authenticated_api_client: tuple[Client, Any], field: str) -> None:
+        """An ID that matches no SBOM or document is the caller's error: a 404, not a logged 500."""
+        client, access_token = authenticated_api_client
+        headers = get_api_headers(access_token)
+
+        with patch("sbomify.apps.core.apis.log.exception") as log_exception:
+            response = client.post(
+                f"/api/v1/releases/{self.release.id}/artifacts",
+                data=json.dumps({field: "doesNotExist"}),
+                content_type="application/json",
+                **headers,
+            )
+
+        assert response.status_code == 404, f"Expected 404, got {response.status_code}: {response.content}"
+        data = json.loads(response.content)
+        assert data["detail"] == ("SBOM not found" if field == "sbom_id" else "Document not found")
+        assert data["error_code"] == "NOT_FOUND"
+        log_exception.assert_not_called()
+        assert not ReleaseArtifact.objects.filter(release=self.release).exists()
+
     def test_add_duplicate_document_returns_409_conflict(self, authenticated_api_client: tuple[Client, Any]) -> None:
         """Test that adding a duplicate document returns 409 Conflict.
 
