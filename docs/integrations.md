@@ -66,9 +66,12 @@ with links to the Developer Console for each region:
    `/settings/developer-console`.
 2. Click **Create** and choose **Manage Vanta** as the application type. Not
    **Build Integrations**: see below.
-3. Name it something recognisable, such as "sbomify Trust Center".
-4. Click **Generate client secret**. Vanta shows the secret once.
-5. In sbomify, open Settings, then Integrations, and paste the client ID
+3. Under **Access level**, choose **Read**. sbomify only reads, so it does
+   not need **Read and write**, and a read-only application cannot change the
+   Vanta account even if its secret leaks.
+4. Name it something recognisable, such as "sbomify Trust Center".
+5. Click **Generate client secret**. Vanta shows the secret once.
+6. In sbomify, open Settings, then Integrations, and paste the client ID
    (`vci_...`) and secret (`vcs_...`) into the Vanta section.
 
 sbomify mints a token straight away, so a mistyped secret or an application of
@@ -193,14 +196,15 @@ scheduler forever, so one timeout would end syncing until a human noticed. A
 terminal (`ProviderAuthError`). **Everything else is transient**
 (`ProviderUnavailable`): 5xx, timeouts, DNS failures, an unreadable body.
 
-Vanta's grant has no refresh token. When the stored token runs out,
-`access_token` mints a new one from the workspace's client ID and secret. It
-takes a row lock first and re-reads under it, because Vanta keeps one live
-token per application: a "Sync now" landing on top of the scheduled run would
-otherwise mint a second token and knock out the one the first run is using.
-With the lock, the second caller waits and then finds the token already fresh.
-`access_token` saves the new token before handing it out, so a process that
-dies mid-sync leaves the workspace connected.
+Vanta's grant has no refresh token. When the hour-long access token runs out,
+`access_token` mints a new one from the stored client ID and secret. Minting
+twice at once is still worse than a wasted request: Vanta keeps one active
+token per application, so the second mint revokes the token the first caller
+is using, and its next read fails mid-sync. `access_token` takes a row lock
+before minting and re-reads under it, so a "Sync now" landing on top of the
+scheduled run waits and then finds the token already fresh. The new token is
+saved before it is used, so a process that dies mid-sync leaves the workspace
+connected.
 
 `run_sync` reads a 401 or 403 partway through a Vanta sync as a replaced token.
 The workspace's application minted it, so something else has since minted

@@ -3,7 +3,7 @@ How to create the Vanta application sbomify connects with, above the
 credentials form.
 
 Written for a workspace admin who has never opened Vanta's Developer Console.
-Three things decide whether a first attempt works, so each one is said where
+Four things decide whether a first attempt works, so each one is said where
 it is needed rather than in a paragraph nobody reads:
 
 - **Where to go.** The console lives on the account's regional app host, so
@@ -12,6 +12,9 @@ it is needed rather than in a paragraph nobody reads:
 - **Which type to pick.** Developer Console offers Build Integrations first,
   its client ID and secret look exactly like a Manage Vanta one, and Vanta
   accepts them. Only the read is refused, so the warning sits on that step.
+- **Which access level to pick.** Read is all sbomify needs. Read and write
+  would also work, which is exactly why it is worth saying: a credential that
+  can change the account is one nobody should be storing for a read-only sync.
 - **That the secret is shown once.** Losing it means generating another.
 {% endcomment %}
 <div class="flex flex-col gap-4">
@@ -45,6 +48,9 @@ it is needed rather than in a paragraph nobody reads:
             <c-feedback.alert variant="warning" class="mt-2" title="Choose Manage Vanta, not Build Integrations">
             A Build Integrations application gives you a client ID and secret that look the same, but it cannot read your frameworks or controls, so connecting fails.
             </c-feedback.alert>
+        </li>
+        <li>
+            Under <strong>Access level</strong>, choose <strong>Read</strong>. sbomify does not need <strong>Read and write</strong>.
         </li>
         <li>
             Give it a name you will recognise, such as <strong>sbomify Trust Center</strong>. Any description works.
