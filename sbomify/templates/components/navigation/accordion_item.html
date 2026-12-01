@@ -13,12 +13,12 @@ label can be a prop or named slot; label_class lays out richer trigger content.
     {% if native %}<summary class="{{ trigger_class }} cursor-pointer [[data-accordion-sm]_&]:text-[0.875rem]">{% else %}<button type="button" class="{{ trigger_class }} [[data-accordion-sm]_&]:text-sm"{% if state %} :aria-expanded="{{ state }}"{% endif %} {{ attrs }}>{% endif %}
     {# djlint:on #}
     <span {% if label_class %}class="{{ label_class }}"{% endif %}>{{ label }}</span>
-    <i class="fas fa-chevron-down text-text-muted transition-transform duration-300 {% if native %}group-open:rotate-180{% else %}group-aria-expanded:rotate-180{% endif %}"
+    <i class="fas fa-chevron-down text-text-muted transition-transform duration-300 {% if native %}[[open]>summary_&]:rotate-180{% else %}group-aria-expanded:rotate-180{% endif %}"
        aria-hidden="true"></i>
     {# djlint:off #}
     {% if native %}</summary>{% else %}</button>{% endif %}
     {# djlint:on #}
-    <div class="px-6 pb-5 text-sm leading-[1.6] text-text-muted [[data-accordion-sm]_&]:px-4 [[data-accordion-sm]_&]:pb-3"
+    <div class="px-6 pb-[1.25rem] text-sm leading-[1.6] text-text-muted [[data-accordion-sm]_&]:px-4 [[data-accordion-sm]_&]:pb-3"
          {% if state and not native %}x-show="{{ state }}" x-collapse{% endif %}>{{ slot }}</div>
     {# djlint:off #}
     {% if native %}</details>{% else %}</div>{% endif %}

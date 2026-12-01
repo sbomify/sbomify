@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sbomify.apps.controls.models import ControlCatalog
+from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.controls.services.status_service import get_controls_detail, get_controls_summary
 from sbomify.apps.core.services.results import ServiceResult
 
@@ -12,41 +11,31 @@ if TYPE_CHECKING:
     from sbomify.apps.teams.models import Workspace
 
 
-def _published_catalogs(team: Workspace) -> list[ControlCatalog]:
-    """The catalogs a trust-center visitor may see.
-
-    Both flags, because they answer different questions. is_active is whether
-    the workspace tracks the framework at all; is_published is whether it has
-    asked for the score to appear on a page its customers read. Tracking SOC 2
-    internally is not consent to publish it, and a catalogue the workspace has
-    stopped tracking should not stay on the page because it was published once.
-    See the field notes on ControlCatalog.
-
-    An integration-owned catalog also needs a sync to have finished since it
-    was created. A sync writes one framework at a time, catalog first and its
-    controls after, so a framework published while its first sync is still
-    running would reach the page with some or none of its controls, and the
-    frameworks would appear one by one. Until a run that wrote it completes,
-    it stays off the page. ``last_sync_at`` is only set when a run succeeds.
-    """
-    from sbomify.apps.integrations.models import Integration
-
-    catalogs = list(ControlCatalog.objects.filter(team=team, is_active=True, is_published=True))
-    if not any(catalog.is_integration_owned for catalog in catalogs):
-        return catalogs
-    completed: dict[str, datetime] = {
-        provider: finished
-        for provider, finished in Integration.objects.filter(team=team, last_sync_at__isnull=False).values_list(
-            "provider", "last_sync_at"
-        )
-        if finished is not None
-    }
-
-    def finished_since_created(catalog: ControlCatalog) -> bool:
-        finished = completed.get(catalog.source)
-        return finished is not None and finished >= catalog.created_at
-
-    return [catalog for catalog in catalogs if not catalog.is_integration_owned or finished_since_created(catalog)]
+def get_public_frameworks(team: Workspace) -> list[dict[str, Any]]:
+    """Build trust-center cards containing only passing controls, without scores."""
+    result = get_public_controls_list(team)
+    frameworks: list[dict[str, Any]] = []
+    for summary in result.value or []:
+        categories = []
+        for category in summary["categories"]:
+            controls = [
+                {"control_id": control["control_id"], "title": control["title"]}
+                for control in category.get("controls", [])
+                if control["status"] == ControlStatus.Status.COMPLIANT
+            ]
+            if not controls:
+                continue
+            name = category["name"].replace("_", " ")
+            categories.append({"name": name.capitalize() if name.isupper() else name, "controls": controls})
+        if categories:
+            frameworks.append(
+                {
+                    "catalog": summary["catalog"],
+                    "categories": categories,
+                    "passing_count": sum(len(category["controls"]) for category in categories),
+                }
+            )
+    return frameworks
 
 
 def get_public_controls(team: Workspace) -> ServiceResult[dict[str, Any]]:
@@ -66,7 +55,13 @@ def get_public_controls_list(team: Workspace) -> ServiceResult[list[dict[str, An
 
     Returns a list of catalog data dicts, each with catalog info, summary, and categories.
     """
-    active_catalogs = _published_catalogs(team)
+    # Both flags, because they answer different questions. is_active is whether
+    # the workspace tracks the framework at all; is_published is whether it has
+    # asked for the score to appear on a page its customers read. Tracking SOC 2
+    # internally is not consent to publish it, and a catalogue the workspace has
+    # stopped tracking should not stay on the page because it was published once.
+    # See the field notes on ControlCatalog.
+    active_catalogs = list(ControlCatalog.objects.filter(team=team, is_active=True, is_published=True))
     if not active_catalogs:
         return ServiceResult.failure("No active catalog", status_code=404)
 
@@ -121,7 +116,7 @@ def get_public_product_controls_list(product: Product) -> ServiceResult[list[dic
     otherwise falls back to the global (product=None) ControlStatus.
     """
     team = product.team
-    active_catalogs = _published_catalogs(team)
+    active_catalogs = list(ControlCatalog.objects.filter(team=team, is_active=True, is_published=True))
     if not active_catalogs:
         return ServiceResult.failure("No active catalog", status_code=404)
 

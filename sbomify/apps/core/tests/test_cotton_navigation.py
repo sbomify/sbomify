@@ -415,7 +415,7 @@ def test_label_class_lands_on_the_label_and_nowhere_else(rendered: str) -> None:
 
 def test_panel_collapses_on_the_same_expression(rendered: str) -> None:
     panel = _chunk(rendered, "div", "Policies, roles and supplier relationships.")
-    assert "px-6 pb-5 text-sm leading-[1.6] text-text-muted" in panel
+    assert "px-6 pb-[1.25rem] text-sm leading-[1.6] text-text-muted" in panel
     assert 'x-show="open === &#x27;org&#x27;" x-collapse' in panel
 
 
@@ -451,7 +451,7 @@ def test_disclosure_summary_carries_the_trigger_recipe_and_the_density_hook(rend
 
 def test_disclosure_chevron_turns_on_the_native_open_state(rendered: str) -> None:
     section = _chunk(rendered, "details", "Configure the workflow")
-    chevron = "fas fa-chevron-down text-text-muted transition-transform duration-300 group-open:rotate-180"
+    chevron = "fas fa-chevron-down text-text-muted transition-transform duration-300 [[open]>summary_&]:rotate-180"
     assert chevron in section
     assert "x-show" not in section
     assert ":aria-expanded" not in section
