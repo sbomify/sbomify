@@ -323,6 +323,9 @@ def offload_assessment_results(
             if deadline is not None and time.monotonic() >= deadline:
                 logger.info(f"[OFFLOAD] time budget spent after {moved} assessment results")
                 return moved
+            # A row with no dict payload is skipped without contacting storage,
+            # so it says nothing about whether storage is back.
+            stores = isinstance(run.result, dict)
             try:
                 changed = offload_run(run)
             except (BotoCoreError, ClientError) as exc:
@@ -331,7 +334,8 @@ def offload_assessment_results(
                     raise
                 logger.warning(f"[OFFLOAD] could not store run {run.id}, leaving it for the next pass: {exc}")
                 continue
-            failures = 0
+            if stores:
+                failures = 0
             if changed:
                 moved += 1
                 progress.moved = moved

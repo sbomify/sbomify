@@ -525,13 +525,17 @@ class TestAFailedStoreDoesNotEndTheSweep:
 
     def test_the_rest_of_the_pass_still_moves(self, sbom, bucket, monkeypatch):
         _run(sbom, days_ago=400)
-        failing = _run(sbom, days_ago=900)
+        # The sweep reads a page newest first, so the failing row is the first
+        # one stored and every other row comes after the failure.
+        failing = _run(sbom, days_ago=450)
         for day in (500, 600, 700):
             _run(sbom, days_ago=day)
 
         real_upload = bucket.upload_data_as_file
+        attempted: list[str] = []
 
         def upload(bucket_name: str, key: str, data: bytes) -> None:
+            attempted.append(key)
             if key.startswith(f"{RESULT_PREFIX}{failing.id}/"):
                 raise self._throttled()
             real_upload(bucket_name, key, data)
@@ -539,6 +543,9 @@ class TestAFailedStoreDoesNotEndTheSweep:
         monkeypatch.setattr(bucket, "upload_data_as_file", upload)
 
         assert offload_assessment_results() == 3
+        # Findings objects are content-addressed, so only run-keyed puts show the order.
+        run_puts = [key for key in attempted if not key.startswith(f"{RESULT_PREFIX}findings/")]
+        assert run_puts[0].startswith(f"{RESULT_PREFIX}{failing.id}/")
         failing.refresh_from_db()
         assert failing.result_object_key == ""
         assert failing.result is not None
@@ -558,6 +565,28 @@ class TestAFailedStoreDoesNotEndTheSweep:
         assert offload_assessment_results() == 1
         failing.refresh_from_db()
         assert failing.result_object_key
+
+    def test_a_skipped_non_dict_payload_does_not_reset_the_failure_streak(self, sbom, bucket, monkeypatch):
+        """A row whose payload is not a dict is passed over without a store, so
+        it must not count as storage having recovered."""
+        _run(sbom, days_ago=400)
+        days = iter(range(500, 500 + 50 * (2 * MAX_CONSECUTIVE_STORE_FAILURES + 2), 50))
+        for _ in range(MAX_CONSECUTIVE_STORE_FAILURES + 1):
+            _run(sbom, days_ago=next(days))
+            _run(sbom, days_ago=next(days), result=["legacy"])  # type: ignore[arg-type]
+
+        calls = 0
+
+        def upload(bucket_name: str, key: str, data: bytes) -> None:
+            nonlocal calls
+            calls += 1
+            raise self._throttled()
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", upload)
+
+        with pytest.raises(ClientError):
+            offload_assessment_results()
+        assert calls == MAX_CONSECUTIVE_STORE_FAILURES
 
     def test_an_outage_is_raised_rather_than_swallowed(self, sbom, bucket, monkeypatch):
         _run(sbom, days_ago=400)
