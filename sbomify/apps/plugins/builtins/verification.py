@@ -176,7 +176,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             return Finding(
                 id="verification:digest-integrity",
                 title="No Stored Hash Available",
-                description="Cannot verify digest integrity — no stored hash in context.",
+                description="Cannot verify digest integrity. There is no stored hash to compare against.",
                 status="warning",
                 severity="medium",
                 metadata={"computed_hash": computed, "stored_hash": None},
@@ -581,7 +581,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if not expected_hash:
             return Finding(
                 id="verification:provenance-digest",
-                title="Cannot Compare — No Stored Hash",
+                title="Cannot Compare: No Stored Hash",
                 description="Provenance subjects found but no stored SHA-256 hash to compare against.",
                 status="warning",
                 severity="medium",
@@ -726,9 +726,9 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if vcs_info.get("source") != "document":
             # Only a package names a repository. That project's attestations are for
             # its own builds, never for this SBOM, so asking it only bought hours of
-            # retries ending on "No attestation found".
+            # retries ending on "No attestation found". Nothing is wrong with the SBOM, so it is a note.
             return self._gha_finding(
-                "warning",
+                "info",
                 "No GitHub Repository for This SBOM",
                 (
                     f"The SBOM names a GitHub repository only for one of its packages "
@@ -847,7 +847,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             title=title,
             description=description,
             status=status,
-            severity="info" if status == "pass" else ("medium" if status == "warning" else "high"),
+            severity="info" if status in ("pass", "info") else ("medium" if status == "warning" else "high"),
             metadata=metadata,
         )
 
@@ -983,7 +983,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if not cosign_path:
             return {
                 "verified": False,
-                "message": "cosign binary not found — install cosign to verify GitHub attestations.",
+                "message": "cosign binary not found. Install cosign to verify GitHub attestations.",
             }
 
         cmd = [

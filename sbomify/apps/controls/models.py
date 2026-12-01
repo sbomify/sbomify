@@ -141,6 +141,10 @@ class ControlStatus(models.Model):
 
 
 class ControlMapping(models.Model):
+    class Source(models.TextChoices):
+        MANUAL = "manual", "Manual"
+        VANTA = "vanta", "Vanta"
+
     class RelationType(models.TextChoices):
         EQUIVALENT = "equivalent", "Equivalent"
         PARTIAL = "partial", "Partial Overlap"
@@ -155,6 +159,7 @@ class ControlMapping(models.Model):
     target_control = models.ForeignKey(Control, on_delete=models.CASCADE, related_name="mappings_as_target")
     relation_type = models.CharField(max_length=20, choices=RelationType.choices)
     notes = models.TextField(blank=True, default="")
+    source = models.CharField(max_length=20, choices=Source.choices, default=Source.MANUAL, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:

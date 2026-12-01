@@ -293,18 +293,18 @@ class BSICompliancePlugin(AssessmentPlugin):
             "Indicates whether the component is structured (structured/unstructured) (BSI TR-03183-2 §5.2.2 Table 3)"
         ),
         "sbom_uri": (
-            "Uniform Resource Identifier of this SBOM — MUST be provided if it exists and "
+            "Uniform Resource Identifier of this SBOM. MUST be provided if it exists and "
             "fulfills the requirements of the SBOM format specification (BSI TR-03183-2 §5.2.3 Table 4)"
         ),
         "source_code_uri": (
-            "URI of the source code of the component — MUST be provided if it exists (BSI TR-03183-2 §5.2.4 Table 5)"
+            "URI of the source code of the component. MUST be provided if it exists (BSI TR-03183-2 §5.2.4 Table 5)"
         ),
         "uri_deployable_form": (
-            "URI pointing directly to the deployable (e.g. downloadable) form of the component — "
+            "URI pointing directly to the deployable (e.g. downloadable) form of the component. "
             "MUST be provided if it exists (BSI TR-03183-2 §5.2.4 Table 5)"
         ),
         "unique_identifiers": (
-            "Other identifiers for vulnerability lookup (CPE, purl) - MUST be provided if they exist "
+            "Other identifiers for vulnerability lookup (CPE, purl). MUST be provided if they exist "
             "(BSI TR-03183-2 §5.2.4 Table 5)"
         ),
         "original_licences": (

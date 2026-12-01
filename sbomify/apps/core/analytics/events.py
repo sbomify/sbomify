@@ -725,12 +725,12 @@ BILLING_ENTERPRISE_CONTACT_SUBMITTED = _register(
 VULNERABILITY_SCAN_INITIATED = _register(
     EventSpec(
         name="vulnerability_scan:initiated",
-        description="A vulnerability scan was dispatched to a worker for an SBOM.",
+        description="An assessment was dispatched to a worker for an SBOM. Scheduled refreshes are not sent.",
         distinct_id_kind="workspace",
         properties={
             "sbom_id": "Target SBOM's ID.",
             "plugin": "Plugin selected for the scan.",
-            "reason": "Why the scan was triggered (upload / manual / scheduled / etc.).",
+            "reason": "Why the scan was triggered (upload / manual / dependency or config change).",
         },
     )
 )
@@ -738,7 +738,7 @@ VULNERABILITY_SCAN_INITIATED = _register(
 VULNERABILITY_SCAN_COMPLETED = _register(
     EventSpec(
         name="vulnerability_scan:completed",
-        description="A vulnerability scan completed (success or failure) for an SBOM.",
+        description="An assessment finished (success or failure) for an SBOM. Scheduled refreshes are not sent.",
         distinct_id_kind="workspace",
         properties={
             "sbom_id": "Scanned SBOM's ID.",

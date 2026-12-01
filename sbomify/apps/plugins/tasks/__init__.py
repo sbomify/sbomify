@@ -584,12 +584,15 @@ def run_assessment_task(
 
             from sbomify.apps.core.posthog_service import capture
 
-            capture(
-                workspace_key or "system",
-                "vulnerability_scan:completed",
-                {"sbom_id": sbom_id, "plugin": plugin_name, "status": assessment_run.status},
-                groups={"workspace": workspace_key} if workspace_key else None,
-            )
+            # The scheduler's refreshes are background upkeep, and where one runs they were
+            # nearly all of these events. Count only the runs people cause.
+            if run_reason != RunReason.SCHEDULED_REFRESH:
+                capture(
+                    workspace_key or "system",
+                    "vulnerability_scan:completed",
+                    {"sbom_id": sbom_id, "plugin": plugin_name, "status": assessment_run.status},
+                    groups={"workspace": workspace_key} if workspace_key else None,
+                )
 
             if not workspace_key:
                 logger.debug("[TASK_run_assessment] Skipping broadcast/notification — no workspace key")
@@ -904,7 +907,9 @@ def enqueue_assessment(
             groups=groups,
         )
 
-    transaction.on_commit(_capture_scan_initiated)
+    # Like vulnerability_scan:completed, a scheduled refresh is not counted.
+    if run_reason != RunReason.SCHEDULED_REFRESH:
+        transaction.on_commit(_capture_scan_initiated)
     return True
 
 

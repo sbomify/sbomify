@@ -66,9 +66,12 @@ with links to the Developer Console for each region:
    `/settings/developer-console`.
 2. Click **Create** and choose **Manage Vanta** as the application type. Not
    **Build Integrations**: see below.
-3. Name it something recognisable, such as "sbomify Trust Center".
-4. Click **Generate client secret**. Vanta shows the secret once.
-5. In sbomify, open Settings, then Integrations, and paste the client ID
+3. Under **Access level**, choose **Read**. sbomify only reads, so it does
+   not need **Read and write**, and a read-only application cannot change the
+   Vanta account even if its secret leaks.
+4. Name it something recognisable, such as "sbomify Trust Center".
+5. Click **Generate client secret**. Vanta shows the secret once.
+6. In sbomify, open Settings, then Integrations, and paste the client ID
    (`vci_...`) and secret (`vcs_...`) into the Vanta section.
 
 sbomify mints a token straight away, so a mistyped secret or an application of
@@ -136,6 +139,44 @@ the control out of the framework, so a control that reaches the mapper applies
 by definition, and inventing an N/A would quietly remove it from the
 denominator of a published score.
 
+### Linking to the workspace's own framework
+
+A synced framework is a separate catalogue from the built-in one, so a
+workspace that tracks SOC 2 by hand and connects Vanta has two SOC 2
+frameworks. The sync links them.
+
+Vanta maps its controls onto a framework's requirements, and
+`GET /v1/frameworks/{id}?includeRequirements=true&requirementsScope=MY_PROGRAM`
+returns that mapping: each requirement's code (`CC6.1`, `A.5.15`, `AC-2`) with
+the ids of the Vanta controls that cover it. Those codes are the `control_id`
+of the built-in catalogues. If `shorthand` is empty, the requirement `id` is
+used instead. Whitespace in codes is ignored, so `CC 1.1` matches `CC1.1`.
+Each run, for each synced framework:
+
+1. **Find the target.** The target is the workspace catalogue, built-in or
+   imported, whose control codes match the most requirement codes. It needs
+   at least three matches and at least half of the requirements; short codes
+   like `1.1` collide between unrelated frameworks, but a majority does not.
+   Framework names are not compared. ISO 27001 Annex A codes match with or
+   without the `A.` prefix. An exact code match takes precedence over a
+   prefix variant when the catalogue contains both forms.
+2. **Write the links.** There is one `controls.ControlMapping` per pair of a
+   Vanta control and the built-in control it covers, with relation `related`
+   and the note "Mapped in Vanta". Sync-owned links are replaced on every
+   run. Ownership is stored separately from the note, so mappings made by
+   hand through the API are never touched, regardless of their note.
+3. **Keep the last good links** when the framework detail cannot be read, or
+   its requirements carry no codes. That is a shape problem, not an
+   instruction to unlink.
+
+Linking records the relationship only. **No status is written into the
+built-in catalogue**, so a hand-kept SOC 2 does not silently change because
+Vanta says otherwise. The Integrations tab shows which framework each synced
+one is linked to, and how many of its controls. Mappings are also returned by
+`GET /api/v1/controls/controls/{control_id}/mappings/`.
+
+It costs one extra request per framework per sync.
+
 ## When something goes wrong
 
 The Integrations tab shows the last sync and its error. Two states are
@@ -155,13 +196,23 @@ scheduler forever, so one timeout would end syncing until a human noticed. A
 terminal (`ProviderAuthError`). **Everything else is transient**
 (`ProviderUnavailable`): 5xx, timeouts, DNS failures, an unreadable body.
 
-Vanta rotates the refresh token on every use, which makes a concurrent refresh
-worse than a wasted request: two callers read the same token, both spend it,
-and the loser's 401 looks exactly like a dead credential. `access_token` takes
-a row lock before refreshing and re-reads under it, so a "Sync now" landing on
-top of the scheduled run waits and then finds the token already fresh. The new
-refresh token is saved before the access token is used, so a process that dies
-mid-sync leaves the workspace connected.
+Vanta's grant has no refresh token. When the hour-long access token runs out,
+`access_token` mints a new one from the stored client ID and secret. Minting
+twice at once is still worse than a wasted request: Vanta keeps one active
+token per application, so the second mint revokes the token the first caller
+is using, and its next read fails mid-sync. `access_token` takes a row lock
+before minting and re-reads under it, so a "Sync now" landing on top of the
+scheduled run waits and then finds the token already fresh. The new token is
+saved before it is used, so a process that dies mid-sync leaves the workspace
+connected.
+
+`run_sync` reads a 401 or 403 partway through a Vanta sync as a replaced token.
+The workspace's application minted it, so something else has since minted
+another from the same application, which is why that application should serve
+sbomify only. `run_sync` records the run as failed and forgets the token's
+expiry, and the next sync mints a fresh one. If the application is gone, Vanta
+refuses that mint at the token endpoint and the connection moves to **Needs
+reconnecting**.
 
 ### Nothing empty is treated as an instruction
 

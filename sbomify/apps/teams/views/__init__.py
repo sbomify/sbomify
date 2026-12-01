@@ -26,7 +26,7 @@ from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL, ROLE_DESCRIPTIONS, ROLE_GUEST, ROLE_OWNER, can
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
-from sbomify.apps.core.posthog_service import capture_for_request
+from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.teams.decorators import validate_role_in_url_team
 from sbomify.apps.teams.forms import InviteUserForm
@@ -550,12 +550,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     captured_role = joined_role
     captured_team_key = joined_team.key
     transaction.on_commit(
-        lambda: capture_for_request(
-            request,
-            "team:member_invitation_accepted",
-            {"role": captured_role},
-            workspace_key=captured_team_key,
-        )
+        lambda: capture_for_workspace(captured_team_key, "team:member_invitation_accepted", {"role": captured_role})
     )
 
     # Trust-center invitations auto-approve a document AccessRequest as part of the
@@ -563,13 +558,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     # path, so emit it here whenever this branch actually drove a pending→approved
     # transition (or freshly created an approved request).
     if access_request_approved_here:
-        transaction.on_commit(
-            lambda: capture_for_request(
-                request,
-                "document:access_approved",
-                workspace_key=captured_team_key,
-            )
-        )
+        transaction.on_commit(lambda: capture_for_workspace(captured_team_key, "document:access_approved"))
 
     return redirect("core:dashboard")
 

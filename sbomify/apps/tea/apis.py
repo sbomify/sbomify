@@ -12,6 +12,7 @@ from datetime import datetime
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import urlencode
+from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
@@ -473,9 +474,6 @@ def _build_component_release_collection_response(
     # TODO: Documents are not filtered by PURL qualifiers — all ComponentReleases for
     # the same component+version share the same documents. This is acceptable because
     # Documents don't have qualifier metadata, but should be revisited if that changes.
-    # TODO: Document add/remove does not bump collection_version because documents
-    # are not yet in the junction table. Once a DocumentArtifact junction model is
-    # added, document changes should also bump collection_version.
     sibling_docs = (
         Document.objects.filter(
             component=component_release.component,
@@ -557,6 +555,13 @@ def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[.
 
         @wraps(func)
         def wrapper(request: HttpRequest, **kwargs: Any) -> Any:
+            # Every {uuid} route passes through here. A malformed one is a bad request, as the
+            # OpenAPI declares, not an unknown object.
+            if "uuid" in kwargs:
+                try:
+                    UUID(str(kwargs["uuid"]))
+                except ValueError:
+                    return _invalid("uuid must be a UUID.")
             response = cached(request, **kwargs)
             if isinstance(response, tuple) and isinstance(response[1], TEABadRequestResponse):
                 return _invalid(response[1].error)
