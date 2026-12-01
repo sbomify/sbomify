@@ -155,11 +155,13 @@ Each run, for each synced framework:
    at least three matches and at least half of the requirements; short codes
    like `1.1` collide between unrelated frameworks, but a majority does not.
    Framework names are not compared. ISO 27001 Annex A codes match with or
-   without the `A.` prefix.
+   without the `A.` prefix. An exact code match takes precedence over a
+   prefix variant when the catalogue contains both forms.
 2. **Write the links.** There is one `controls.ControlMapping` per pair of a
    Vanta control and the built-in control it covers, with relation `related`
-   and the note "Mapped in Vanta". Links are replaced on every run. Mappings
-   made by hand through the API carry a different note and are never touched.
+   and the note "Mapped in Vanta". Sync-owned links are replaced on every
+   run. Ownership is stored separately from the note, so mappings made by
+   hand through the API are never touched, regardless of their note.
 3. **Keep the last good links** when the framework detail cannot be read, or
    its requirements carry no codes. That is a shape problem, not an
    instruction to unlink.

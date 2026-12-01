@@ -52,8 +52,7 @@ RATE_LIMIT_ATTEMPTS = 3
 _sleep = time.sleep
 _monotonic = time.monotonic
 
-# Marks the control mappings a sync owns, so the next run can replace them
-# without touching mappings somebody made by hand through the API.
+# Reader-facing note; mapping ownership is recorded separately in its source.
 LINK_NOTE = "Mapped in Vanta"
 
 # Vanta caps a page at 100 items. Asking for the cap is what keeps a 300

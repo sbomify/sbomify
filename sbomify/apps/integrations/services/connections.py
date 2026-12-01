@@ -382,9 +382,8 @@ def _linked_to(catalog: Any) -> dict[str, Any] | None:
     link names it.
     """
     from sbomify.apps.controls.models import Control, ControlMapping
-    from sbomify.apps.integrations.providers.vanta import LINK_NOTE
 
-    links = ControlMapping.objects.filter(source_control__catalog=catalog, notes=LINK_NOTE)
+    links = ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
     first = links.select_related("target_control__catalog").first()
     if first is None:
         return None

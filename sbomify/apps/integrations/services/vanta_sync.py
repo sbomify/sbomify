@@ -245,7 +245,7 @@ def link_framework(catalog: ControlCatalog, requirements: list[dict[str, Any]] |
                     desired.add((source_id, target_control_id))
 
     with transaction.atomic():
-        existing = ControlMapping.objects.filter(source_control__catalog=catalog, notes=LINK_NOTE)
+        existing = ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
         current = set(existing.values_list("source_control_id", "target_control_id"))
         stale = current - desired
         if stale:
@@ -258,6 +258,7 @@ def link_framework(catalog: ControlCatalog, requirements: list[dict[str, Any]] |
                     target_control_id=target_id,
                     relation_type=ControlMapping.RelationType.RELATED,
                     notes=LINK_NOTE,
+                    source=ControlMapping.Source.VANTA,
                 )
                 for source_id, target_id in sorted(desired - current)
             ],
@@ -269,7 +270,7 @@ def link_framework(catalog: ControlCatalog, requirements: list[dict[str, Any]] |
 
 def _existing_link_count(catalog: ControlCatalog) -> int:
     return (
-        ControlMapping.objects.filter(source_control__catalog=catalog, notes=LINK_NOTE)
+        ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
         .values("target_control_id")
         .distinct()
         .count()
@@ -286,8 +287,10 @@ def _best_target(
     best: tuple[ControlCatalog | None, dict[str, str]] = (None, {})
     candidates = ControlCatalog.objects.filter(team=catalog.team).exclude(source__in=INTEGRATION_SOURCES)
     for candidate in candidates:
-        by_code: dict[str, str] = {}
-        for control_id, code in Control.objects.filter(catalog=candidate).values_list("id", "control_id"):
+        controls = list(Control.objects.filter(catalog=candidate).values_list("id", "control_id"))
+        # Populate exact codes first: an alias of 5.1 must not shadow A.5.1.
+        by_code = {_normalise_code(code): control_id for control_id, code in controls}
+        for control_id, code in controls:
             for variant in _code_variants(code):
                 by_code.setdefault(variant, control_id)
         matches = {code: by_code[code] for code in covered_by if code in by_code}
