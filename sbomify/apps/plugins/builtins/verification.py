@@ -726,9 +726,9 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if vcs_info.get("source") != "document":
             # Only a package names a repository. That project's attestations are for
             # its own builds, never for this SBOM, so asking it only bought hours of
-            # retries ending on "No attestation found".
+            # retries ending on "No attestation found". Nothing is wrong with the SBOM, so it is a note.
             return self._gha_finding(
-                "warning",
+                "info",
                 "No GitHub Repository for This SBOM",
                 (
                     f"The SBOM names a GitHub repository only for one of its packages "
@@ -847,7 +847,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             title=title,
             description=description,
             status=status,
-            severity="info" if status == "pass" else ("medium" if status == "warning" else "high"),
+            severity="info" if status in ("pass", "info") else ("medium" if status == "warning" else "high"),
             metadata=metadata,
         )
 

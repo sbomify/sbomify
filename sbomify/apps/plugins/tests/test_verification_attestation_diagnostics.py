@@ -251,7 +251,8 @@ class TestItSaysWhereTheRepositoryCameFrom:
         finding = next(f for f in result.findings if f.id == "verification:github-attestation")
 
         assert session.get.call_count == 0
-        assert finding.status == "warning"
+        # Nothing is wrong with the SBOM, so this is a note, not something to review.
+        assert (finding.status, finding.severity) == ("info", "info")
         assert finding.metadata["reason"] == "vcs_from_package"
         assert "psf/requests" in finding.description
 
