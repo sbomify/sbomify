@@ -55,9 +55,15 @@ with each other after an action.
                             {% csrf_token %}
                             <input type="hidden" name="action" value="sync">
                             <input type="hidden" name="provider" value="{{ card.provider.key }}">
-                            <c-buttons.secondary size="sm" type="submit">
-                            <i class="fas fa-arrows-rotate mr-2" aria-hidden="true"></i>Sync now
-                            </c-buttons.secondary>
+                            {% if card.integration.is_syncing %}
+                                <c-buttons.secondary size="sm" type="submit" disabled="1">
+                                <i class="fas fa-arrows-rotate fa-spin mr-2" aria-hidden="true"></i>Syncing...
+                                </c-buttons.secondary>
+                            {% else %}
+                                <c-buttons.secondary size="sm" type="submit">
+                                <i class="fas fa-arrows-rotate mr-2" aria-hidden="true"></i>Sync now
+                                </c-buttons.secondary>
+                            {% endif %}
                         </form>
                     {% endif %}
                     <form method="post"
@@ -143,7 +149,9 @@ with each other after an action.
                     <i class="fas fa-clock text-text-muted" aria-hidden="true"></i>
                     <c-chips.metric.label>Last sync</c-chips.metric.label>
                     <c-chips.metric.value>
-                    {% if card.integration.last_sync_at %}
+                    {% if card.integration.is_syncing %}
+                        <c-feedback.spinner message="Syncing">Syncing now</c-feedback.spinner>
+                    {% elif card.integration.last_sync_at %}
                         {% include 'core/components/relative_time.html.j2' with timestamp=card.integration.last_sync_at %}
                     {% else %}
                         Not yet
@@ -162,14 +170,28 @@ with each other after an action.
                 <p class="text-sm text-text-muted mt-1 m-0">
                     Everything {{ card.provider.name }} tracks is synced. Only what you switch on here is public.
                 </p>
-                {% if card.catalogs %}
+                {% comment %}
+                A first sync writes each framework before its controls, so a
+                list read mid-run shows frameworks with "0 controls" that are
+                not finished. Until the first sync is done the list is a
+                placeholder. A later sync keeps the last good list on screen,
+                and only says a framework with no controls yet is still syncing.
+                The integration_synced broadcast refreshes the panel at the end.
+                {% endcomment %}
+                {% if card.integration.is_syncing and not card.integration.last_sync_at %}
+                    <c-feedback.loading-list message="Reading your frameworks from {{ card.provider.name }}..." rows="{{ card.catalogs|length|default:2 }}" class="mt-4" />
+                {% elif card.catalogs %}
                     <div class="mt-4 space-y-2">
                         {% for catalog in card.catalogs %}
                             <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-background/30 rounded-lg">
                                 <div>
                                     <div class="text-sm font-medium text-text">{{ catalog.name }}</div>
                                     <div class="text-xs text-text-muted mt-0.5">
-                                        {{ catalog.control_count }} control{{ catalog.control_count|pluralize }}
+                                        {% if card.integration.is_syncing and not catalog.control_count %}
+                                            Controls still syncing
+                                        {% else %}
+                                            {{ catalog.control_count }} control{{ catalog.control_count|pluralize }}
+                                        {% endif %}
                                         {% if catalog.linked_to %}
                                             · Linked to your {{ catalog.linked_to.name }} framework: {{ catalog.linked_to.linked }} of {{ catalog.linked_to.total }} controls
                                         {% endif %}

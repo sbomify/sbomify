@@ -10,9 +10,9 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from sbomify.apps.controls.models import ControlCatalog
+from sbomify.apps.controls.models import Control, ControlCatalog
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
-from sbomify.apps.integrations import oauth
+from sbomify.apps.integrations import oauth, tasks
 from sbomify.apps.integrations.exceptions import ProviderAuthError
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
@@ -37,10 +37,8 @@ def _token_set() -> oauth.TokenSet:
 @pytest.fixture
 def no_queue(monkeypatch):
     """Swallow the queued sync so a view test never needs a broker."""
-    from sbomify.apps.integrations import views
-
     queued: list[str] = []
-    monkeypatch.setattr(views.sync_integration, "send", lambda integration_id: queued.append(integration_id))
+    monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))
     return queued
 
 
@@ -144,6 +142,92 @@ class TestPanel:
         assert b"vrt_live" not in response.content
 
 
+def _catalog(integration, name: str, controls: int = 0) -> ControlCatalog:
+    catalog = ControlCatalog.objects.create(
+        team=integration.team,
+        name=name,
+        version="",
+        source=ControlCatalog.Source.VANTA,
+        external_id=f"fw_{name}",
+    )
+    for number in range(controls):
+        Control.objects.create(catalog=catalog, group="", control_id=f"C{number}", title=f"Control {number}")
+    return catalog
+
+
+@pytest.mark.usefixtures("vanta_credentials")
+class TestASyncInProgress:
+    """Frameworks must not pop in, and a half-read one must not look finished."""
+
+    def _panel(self, client, integration) -> str:
+        return client.get(_panel_url(integration.team), HTTP_HX_REQUEST="true").content.decode()
+
+    def test_a_queued_sync_shows_as_syncing_before_a_worker_takes_it(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "Syncing now" in html
+        assert "Syncing..." in html
+        assert "Sync now<" not in html
+
+    def test_the_first_sync_shows_a_placeholder_instead_of_half_read_frameworks(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(last_sync_status=Integration.SyncStatus.RUNNING)
+        _catalog(connected_vanta, "HIPAA", controls=2)
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "Reading your frameworks from Vanta" in html
+        assert "HIPAA" not in html
+        assert "0 controls" not in html
+        assert "No frameworks yet" not in html
+
+    def test_a_later_sync_keeps_the_list_and_does_not_call_an_empty_framework_final(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, last_sync_at=timezone.now() - timedelta(hours=6)
+        )
+        _catalog(connected_vanta, "HIPAA", controls=2)
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "HIPAA" in html
+        assert "2 controls" in html
+        assert "Controls still syncing" in html
+        assert "0 controls" not in html
+
+    def test_a_finished_sync_shows_the_real_counts(self, admin_client_for_team, connected_vanta) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.OK, last_sync_at=timezone.now()
+        )
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "0 controls" in html
+        assert "Syncing now" not in html
+
+    def test_a_run_from_a_worker_that_died_stops_showing_as_syncing(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        stale = timezone.now() - tasks.SYNC_LEASE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=stale, sync_queued_at=stale
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "Syncing now" not in html
+        assert "No frameworks yet" in html
+
+
 class TestPanelActions:
     @pytest.mark.usefixtures("vanta_credentials")
     def test_sync_queues_a_run(self, admin_client_for_team, connected_vanta, no_queue) -> None:
@@ -153,6 +237,8 @@ class TestPanelActions:
 
         assert response.status_code == 200
         assert no_queue == [connected_vanta.id]
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is not None
 
     def test_sync_on_nothing_connected_is_refused(
         self, admin_client_for_team, sample_team_with_owner_member  # noqa: F811

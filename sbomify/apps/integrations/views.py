@@ -25,7 +25,7 @@ from sbomify.apps.integrations import oauth
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.integrations.providers import ProviderSpec, get_provider
 from sbomify.apps.integrations.services import connections, notifications
-from sbomify.apps.integrations.tasks import sync_integration
+from sbomify.apps.integrations.tasks import queue_sync
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
 from sbomify.apps.teams.utils import redirect_to_team_settings
@@ -129,7 +129,7 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
             return render(request, "integrations/integrations_panel.html.j2", {"team": team, "cards": cards})
 
         if spec.syncs:
-            sync_integration.send(result.value.id)
+            queue_sync(result.value.id)
         return htmx_success_response(
             f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",
             triggers={"refreshIntegrations": True},
@@ -155,9 +155,9 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
 
         # Queued, not run: a sync is one request per control against someone
         # else's API, which is not something a page load can wait for.
-        sync_integration.send(integration.id)
+        queue_sync(integration.id)
         return htmx_success_response(
-            f"Syncing {provider.name}. Reload this page in a minute to see the result.",
+            f"Syncing {provider.name}. Your frameworks update here when it finishes.",
             triggers={"refreshIntegrations": True},
         )
 
@@ -239,7 +239,7 @@ class IntegrationConnectView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return redirect_to_team_settings(workspace_key, SETTINGS_TAB)
 
         if spec.syncs:
-            sync_integration.send(result.value.id)
+            queue_sync(result.value.id)
         messages.success(
             request,
             f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",
@@ -300,7 +300,7 @@ class IntegrationCallbackView(LoginRequiredMixin, View):
 
         integration = connections.save_connection(team, spec, token_set, user)
         if spec.syncs:
-            sync_integration.send(integration.id)
+            queue_sync(integration.id)
             messages.success(
                 request,
                 f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",

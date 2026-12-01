@@ -400,3 +400,42 @@ class TestASupersededRunDoesNotReportItsResult:
         assert stored.last_sync_status == Integration.SyncStatus.OK
         assert stored.last_sync_summary == {"frameworks": 2}
         assert stored.last_sync_at is not None
+
+
+class TestTheQueuedMark:
+    """What lets the settings page say "Syncing" before a worker takes the run."""
+
+    def test_claiming_the_run_clears_it(self, connected_vanta, monkeypatch) -> None:
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks, "run_sync", _records_into([]))
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is None
+
+    def test_a_declined_run_clears_it(self, connected_vanta, monkeypatch) -> None:
+        """Otherwise a duplicate message keeps the page saying "Syncing" for the whole lease."""
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks, "run_sync", lambda integration: pytest.fail("should not have run"))
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, sync_queued_at=timezone.now()
+        )
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is None
+
+    def test_the_scheduler_sets_it(self, connected_vanta, monkeypatch) -> None:
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: None)
+
+        tasks.sync_due_integrations()
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is not None

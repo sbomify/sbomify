@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.integrations.providers import PROVIDERS
-from sbomify.apps.integrations.services.sync import run_sync
+from sbomify.apps.integrations.services.sync import SYNC_LEASE, run_sync
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
 from sbomify.logging import getLogger
 from sbomify.task_utils import record_task_breadcrumb
@@ -26,11 +26,6 @@ logger = getLogger(__name__)
 # state moves in days, so six hours is well inside what a trust center needs
 # and well outside anything a provider would call chatty.
 SYNC_INTERVAL = timedelta(hours=6)
-
-# How long a claim on a connection stays good. This is the actor's own time
-# limit: past it dramatiq has killed the run, so a claim still standing belongs
-# to a worker that is no longer there and the next run may take it.
-SYNC_LEASE = timedelta(minutes=30)
 
 
 def _claim(integration_id: str) -> Integration | None:
@@ -60,7 +55,7 @@ def _claim(integration_id: str) -> Integration | None:
     if integration is None:
         return None
     claimed = claimable.filter(connected_at=integration.connected_at).update(
-        last_sync_status=Integration.SyncStatus.RUNNING, updated_at=timezone.now()
+        last_sync_status=Integration.SyncStatus.RUNNING, updated_at=timezone.now(), sync_queued_at=None
     )
     if not claimed:
         return None
@@ -78,6 +73,9 @@ def sync_integration(integration_id: str) -> None:
     """
     integration = _claim(integration_id)
     if integration is None:
+        # Whatever declined it, this message is not going to sync, so the
+        # settings page should stop saying it is waiting to.
+        Integration.objects.filter(id=integration_id).update(sync_queued_at=None)
         logger.info("Integration %s is gone, disconnected or already syncing, skipping", integration_id)
         return
 
@@ -104,6 +102,17 @@ def sync_integration(integration_id: str) -> None:
     )
 
 
+def queue_sync(integration_id: str) -> None:
+    """Queue a sync, and mark the connection as waiting for one.
+
+    The mark is what lets the settings page say "Syncing" straight away,
+    instead of showing the last finished run until a worker claims this one.
+    It does not touch ``updated_at``, which is the claim's lease clock.
+    """
+    Integration.objects.filter(id=integration_id).update(sync_queued_at=timezone.now())
+    sync_integration.send(integration_id)
+
+
 @dramatiq.actor(queue_name="integrations", max_retries=0, time_limit=300_000)
 def sync_due_integrations() -> None:
     """Queue a sync for every connection that has gone stale.
@@ -120,7 +129,7 @@ def sync_due_integrations() -> None:
 
     queued = 0
     for integration_id in due.values_list("id", flat=True):
-        sync_integration.send(integration_id)
+        queue_sync(integration_id)
         queued += 1
 
     record_task_breadcrumb("sync_due_integrations", "queued", data={"count": queued})
