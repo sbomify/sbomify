@@ -16,6 +16,7 @@ from sbomify.apps.teams.models import Workspace
 
 pytestmark = pytest.mark.django_db
 BASE = f"/tea/v{TEA_API_VERSION}"
+REMOTE_UUID = "6f0d1a3e-2b9c-4e7a-9d15-8c4b2f7a1e30"
 
 
 def _snapshot(uuid: str, version: int, url: str | None = "https://cdn.example.com/lib.json") -> dict[str, Any]:
@@ -43,10 +44,10 @@ def remote(tea_conformance_data, make_subscription):
     def revision(version: int, **snapshot: Any) -> TeaRemoteArtifact:
         return TeaRemoteArtifact.objects.create(
             release=remote_release,
-            uuid="remote-artifact",
+            uuid=REMOTE_UUID,
             version=version,
             name="lib.cdx.json",
-            snapshot=_snapshot("remote-artifact", version, **snapshot),
+            snapshot=_snapshot(REMOTE_UUID, version, **snapshot),
             snapshot_fingerprint=f"fp{version}",
         )
 
@@ -113,7 +114,7 @@ class TestTeaExport:
 
         body = get(f"{BASE}/productRelease/{release.uuid}/collection/latest", team).json()
 
-        (artifact,) = [a for a in body["artifacts"] if a["uuid"] == "remote-artifact"]
+        (artifact,) = [a for a in body["artifacts"] if a["uuid"] == REMOTE_UUID]
         assert artifact["version"] == 3
         assert artifact["formats"][0]["url"] == "https://cdn.example.com/lib.json"
 
@@ -123,14 +124,14 @@ class TestTeaExport:
 
         body = get(f"{BASE}/productRelease/{release.uuid}/collection/latest", team).json()
 
-        assert all(a["uuid"] != "remote-artifact" for a in body["artifacts"])
+        assert all(a["uuid"] != REMOTE_UUID for a in body["artifacts"])
 
     def test_the_artifact_routes_serve_the_pinned_revision(self, pinned):
         team = pinned[0]
 
-        latest = get(f"{BASE}/artifact/remote-artifact/latest", team)
-        exact = get(f"{BASE}/artifact/remote-artifact/3", team)
-        unpinned = get(f"{BASE}/artifact/remote-artifact/1", team)
+        latest = get(f"{BASE}/artifact/{REMOTE_UUID}/latest", team)
+        exact = get(f"{BASE}/artifact/{REMOTE_UUID}/3", team)
+        unpinned = get(f"{BASE}/artifact/{REMOTE_UUID}/1", team)
 
         assert latest.json() == exact.json()
         assert latest.json()["version"] == 3
@@ -139,14 +140,14 @@ class TestTeaExport:
     def test_a_download_redirects_to_the_remote_server(self, pinned):
         team = pinned[0]
 
-        found = get(f"{BASE}/artifact/remote-artifact/3/download", team)
-        wrong = get(f"{BASE}/artifact/remote-artifact/3/download", team, mediaType="text/plain")
-        signature = get(f"{BASE}/artifact/remote-artifact/latest/signature/download", team)
+        found = get(f"{BASE}/artifact/{REMOTE_UUID}/3/download", team)
+        wrong = get(f"{BASE}/artifact/{REMOTE_UUID}/3/download", team, mediaType="text/plain")
+        signature = get(f"{BASE}/artifact/{REMOTE_UUID}/latest/signature/download", team)
 
         assert (found.status_code, found["Location"]) == (302, "https://cdn.example.com/lib.json")
         assert wrong.status_code == 406
         assert signature.status_code == 302
-        assert signature["Location"] == "https://tea.example.com/tea/v1.0.0/artifact/remote-artifact/3/signature/download?mediaType=application%2Fvnd.cyclonedx%2Bjson"
+        assert signature["Location"] == f"https://tea.example.com/tea/v1.0.0/artifact/{REMOTE_UUID}/3/signature/download?mediaType=application%2Fvnd.cyclonedx%2Bjson"
 
     def test_the_subscription_component_is_not_published_as_ours(self, pinned):
         team, release, subscription = pinned
