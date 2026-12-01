@@ -181,6 +181,24 @@ class TestScheduling:
         tasks.sync_due_integrations()
         assert queued == [connected_vanta.id]
 
+    def test_a_run_that_finished_just_after_the_last_tick_is_due_at_the_next(
+        self, connected_vanta, monkeypatch
+    ) -> None:
+        """last_sync_at is written when a run ends, so at the next tick it is a little under six hours old.
+
+        Skipping it there would put successful syncs twelve hours apart.
+        """
+        from sbomify.apps.integrations import tasks
+
+        queued: list[str] = []
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))
+
+        connected_vanta.last_sync_at = timezone.now() - tasks.SYNC_INTERVAL + timedelta(minutes=25)
+        connected_vanta.save()
+        tasks.sync_due_integrations()
+
+        assert queued == [connected_vanta.id]
+
     def test_a_never_synced_connection_is_due(self, connected_vanta, monkeypatch) -> None:
         from sbomify.apps.integrations import tasks
 
@@ -400,3 +418,70 @@ class TestASupersededRunDoesNotReportItsResult:
         assert stored.last_sync_status == Integration.SyncStatus.OK
         assert stored.last_sync_summary == {"frameworks": 2}
         assert stored.last_sync_at is not None
+
+
+class TestTheQueuedMark:
+    """What lets the settings page say "Syncing" before a worker takes the run."""
+
+    def test_claiming_the_run_clears_it(self, connected_vanta, monkeypatch) -> None:
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks, "run_sync", _records_into([]))
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is None
+
+    def test_a_declined_run_clears_it(self, connected_vanta, monkeypatch) -> None:
+        """Otherwise a duplicate message keeps the page saying "Syncing" for the whole lease."""
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks, "run_sync", lambda integration: pytest.fail("should not have run"))
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, sync_queued_at=timezone.now()
+        )
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is None
+
+    def test_the_scheduler_sets_it(self, connected_vanta, monkeypatch) -> None:
+        from sbomify.apps.integrations import tasks
+
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: None)
+
+        tasks.sync_due_integrations()
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is not None
+
+    def test_a_declined_run_leaves_a_replacement_runs_mark_alone(self, connected_vanta, monkeypatch) -> None:
+        """A reconnect between this message's read and its claim queues a replacement with its own mark.
+
+        Clearing by id alone would wipe that mark, and the card would say nothing
+        is happening while the replacement is still waiting for a worker.
+        """
+        from sbomify.apps.integrations import tasks
+
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            sync_queued_at=timezone.now() - timedelta(minutes=5)
+        )
+        replacement_mark = timezone.now()
+
+        def reconnect_then_decline(integration_id):
+            Integration.objects.filter(pk=integration_id).update(
+                connected_at=timezone.now(), sync_queued_at=replacement_mark
+            )
+            return None
+
+        monkeypatch.setattr(tasks, "_claim", reconnect_then_decline)
+        monkeypatch.setattr(tasks, "run_sync", lambda integration: pytest.fail("should not have run"))
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at == replacement_mark
+

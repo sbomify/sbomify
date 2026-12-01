@@ -10,7 +10,7 @@ from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
-from sbomify.apps.integrations import oauth
+from sbomify.apps.integrations import oauth, tasks
 from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderUnavailable
 from sbomify.apps.integrations.models import Integration, NotificationRoute
 from sbomify.apps.integrations.providers.slack import SLACK, SlackChannelError
@@ -334,9 +334,7 @@ class TestTheSettingsTab:
         assert len(fake_slack.posts) == 1
 
     def test_slack_cannot_be_synced(self, admin_client_for_team, connected_slack, monkeypatch) -> None:
-        from sbomify.apps.integrations import views
-
-        monkeypatch.setattr(views.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
 
         response = admin_client_for_team.post(
             reverse("integrations:panel", kwargs={"workspace_key": connected_slack.team.key}),
@@ -537,7 +535,7 @@ class TestCallback:
                 account={"id": "T0001", "name": "Example Slack"},
             ),
         )
-        monkeypatch.setattr(views.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
 
         response = admin_client_for_team.get(
             reverse("integrations:callback", kwargs={"provider": "slack"}), {"code": "c", "state": nonce}
@@ -551,7 +549,6 @@ class TestCallback:
 
 class TestTheScheduler:
     def test_never_queues_a_sync_for_slack(self, connected_slack, connected_vanta, monkeypatch) -> None:
-        from sbomify.apps.integrations import tasks
 
         queued: list[str] = []
         monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))

@@ -8,6 +8,7 @@ state the settings page can explain.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from django.utils import timezone
@@ -21,6 +22,11 @@ from sbomify.apps.integrations.providers import get_provider
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
+
+# How long a claim on a connection stays good. This is the sync actor's own time
+# limit: past it dramatiq has killed the run, so a claim still standing belongs
+# to a worker that is no longer there and the next run may take it.
+SYNC_LEASE = timedelta(minutes=30)
 
 
 def run_sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
