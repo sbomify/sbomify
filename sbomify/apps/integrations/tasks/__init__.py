@@ -114,6 +114,7 @@ def sync_integration(integration_id: str) -> None:
             "integration_id": str(integration.id),
             "provider": integration.provider,
             "status": "ok" if result.ok else "failed",
+            "scope": "integrations",
         },
     )
 
@@ -127,6 +128,17 @@ def queue_sync(integration_id: str) -> None:
     """
     Integration.objects.filter(id=integration_id).update(sync_queued_at=timezone.now())
     sync_integration.send(integration_id)
+    # An Integrations tab already open and idle does not poll, and would only
+    # hear about this sync when it finished. Telling it now lets it switch to
+    # syncing, and start the poll that covers a run that never reports back,
+    # whoever queued it: the scheduler, another admin, or a connect.
+    row = Integration.objects.filter(id=integration_id).values("team__key", "provider").first()
+    if row is not None:
+        broadcast_on_commit(
+            row["team__key"],
+            "integration_sync_queued",
+            {"integration_id": str(integration_id), "provider": row["provider"], "scope": "integrations"},
+        )
 
 
 @dramatiq.actor(queue_name="integrations", max_retries=0, time_limit=300_000)
