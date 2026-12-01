@@ -8,9 +8,11 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import strip_tags
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus
 from sbomify.apps.integrations.models import Integration
+from sbomify.apps.integrations.tasks import SYNC_INTERVAL, SYNC_SLACK
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
 
 pytestmark = pytest.mark.django_db
@@ -37,9 +39,7 @@ def _framework(team, *, source: str, is_published: bool = True, synced: bool = T
     met = Control.objects.create(
         catalog=catalog, group="Security", control_id="CC1.1", title="Control environment", sort_order=0
     )
-    Control.objects.create(
-        catalog=catalog, group="Security", control_id="CC1.2", title="Board oversight", sort_order=1
-    )
+    Control.objects.create(catalog=catalog, group="Security", control_id="CC1.2", title="Board oversight", sort_order=1)
     ControlStatus.objects.create(control=met, product=None, status=ControlStatus.Status.COMPLIANT)
     if source == ControlCatalog.Source.VANTA and synced:
         _completed_sync(team)
@@ -51,6 +51,11 @@ def _completed_sync(team, at=None) -> Integration:
     integration, _ = Integration.objects.get_or_create(team=team, provider=Integration.Provider.VANTA)
     integration.last_sync_status = Integration.SyncStatus.OK
     integration.last_sync_at = at or timezone.now()
+    integration.last_sync_summary = {
+        "refreshed_catalog_ids": list(
+            ControlCatalog.objects.filter(team=team, source=ControlCatalog.Source.VANTA).values_list("id", flat=True)
+        )
+    }
     integration.save()
     return integration
 
@@ -58,7 +63,7 @@ def _completed_sync(team, at=None) -> Integration:
 def _page(team) -> bytes:
     response = Client().get(reverse("core:workspace_public", kwargs={"workspace_key": team.key}))
     assert response.status_code == 200
-    return response.content
+    return b" ".join(response.content.split())
 
 
 class TestFrameworksSection:
@@ -66,20 +71,28 @@ class TestFrameworksSection:
         """An empty section at the top of a trust center announces an absence."""
         assert b"Compliance frameworks" not in _page(public_team)
 
-    def test_a_published_framework_shows_its_score(self, public_team) -> None:
-        _framework(public_team, source=ControlCatalog.Source.VANTA)
+    @pytest.mark.parametrize(
+        "source", [ControlCatalog.Source.VANTA, ControlCatalog.Source.BUILTIN, ControlCatalog.Source.CUSTOM]
+    )
+    def test_a_published_framework_shows_only_passing_controls(self, public_team, source) -> None:
+        _framework(public_team, source=source)
 
         content = _page(public_team)
 
         assert b"Compliance frameworks" in content
         assert b"SOC 2 Type II" in content
-        # One of two controls met.
-        assert b"50%" in content
+        assert b"1 passing control" in content
+        assert b"Control environment" in content
+        assert b"Board oversight" not in content
+        section = content.split(b'id="frameworks"', 1)[1].split(b"</section>", 1)[0]
+        assert "%" not in strip_tags(section.decode())
+        assert b"Addressed" not in section
+        assert b"of 2" not in section
 
     def test_a_synced_framework_says_where_it_comes_from(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
-        assert b"Synced from Vanta" in _page(public_team)
+        assert b"Continuously monitored via Vanta" in _page(public_team)
 
     def test_a_hand_maintained_framework_claims_no_source(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
@@ -87,7 +100,7 @@ class TestFrameworksSection:
         content = _page(public_team)
 
         assert b"SOC 2 Type II" in content
-        assert b"Synced from" not in content
+        assert b"monitored via" not in content
 
     def test_an_unpublished_framework_stays_off_the_page(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA, is_published=False)
@@ -99,7 +112,7 @@ class TestFrameworksSection:
 
         assert b"Security" in _page(public_team)
 
-    def test_a_fully_addressed_domain_is_marked(self, public_team) -> None:
+    def test_a_passing_control_is_listed_without_claiming_certification(self, public_team) -> None:
         catalog = ControlCatalog.objects.create(
             team=public_team,
             name="ISO 27001",
@@ -115,7 +128,50 @@ class TestFrameworksSection:
         ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
         _completed_sync(public_team)
 
-        assert b"Fully addressed" in _page(public_team)
+        content = _page(public_team)
+        assert b"Screening" in content
+        assert b"1 passing control" in content
+        assert b"Fully addressed" not in content
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            ControlStatus.Status.PARTIAL,
+            ControlStatus.Status.NOT_IMPLEMENTED,
+            ControlStatus.Status.NOT_APPLICABLE,
+        ],
+    )
+    def test_non_passing_controls_and_their_empty_categories_are_omitted(self, public_team, status) -> None:
+        catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+        control = Control.objects.create(
+            catalog=catalog, group="Private category", control_id="PRIVATE", title="Private control", sort_order=2
+        )
+        ControlStatus.objects.create(control=control, product=None, status=status)
+
+        content = _page(public_team)
+
+        assert b"Control environment" in content
+        assert b"Private category" not in content
+        assert b"Private control" not in content
+        assert b"PRIVATE" not in content
+
+    def test_frameworks_with_no_passing_controls_are_omitted(self, public_team) -> None:
+        catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+        ControlStatus.objects.filter(control__catalog=catalog).delete()
+
+        content = _page(public_team)
+
+        assert b"Compliance frameworks" not in content
+        assert b"SOC 2 Type II" not in content
+
+    def test_category_names_are_readable(self, public_team) -> None:
+        catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+        catalog.controls.update(group="IDENTIFICATION_&_AUTHENTICATION")
+
+        content = _page(public_team)
+
+        assert b"Identification &amp; authentication" in content
+        assert b"IDENTIFICATION_" not in content
 
 
 class TestTrackingIsNotPublishing:
@@ -140,6 +196,77 @@ class TestTrackingIsNotPublishing:
         catalog.save(update_fields=["is_published"])
 
         assert b"Compliance frameworks" in _page(public_team)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("product_view", [False, True])
+def test_public_json_uses_the_same_passing_only_projection(public_team, version, product_view) -> None:
+    from sbomify.apps.core.models import Product
+
+    catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+    hidden = Control.objects.create(catalog=catalog, group="Hidden group", control_id="HIDDEN", title="Hidden partial")
+    ControlStatus.objects.create(
+        control=hidden, product=None, status=ControlStatus.Status.PARTIAL, notes="Private note"
+    )
+    suffix = ""
+    if product_view:
+        product = Product.objects.create(team=public_team, name="Public product", is_public=True)
+        suffix = f"{product.id}/"
+    response = Client().get(f"/api/{version}/controls/public/{public_team.key}/{suffix}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["passing_count"] == 1
+    assert data["source_label"] == "Vanta"
+    assert data["is_synced"] is True
+    assert data["is_monitored"] is True
+    assert data["categories"] == [
+        {"name": "Security", "controls": [{"control_id": "CC1.1", "title": "Control environment"}]}
+    ]
+    assert set(data) == {
+        "catalog_name",
+        "catalog_version",
+        "source_label",
+        "is_synced",
+        "is_monitored",
+        "passing_count",
+        "categories",
+    }
+    assert "Private note" not in response.content.decode()
+    assert response["Cache-Control"] == "public, max-age=60"
+
+
+@pytest.mark.parametrize(
+    "status,sync_status,age,expected",
+    [
+        ("connected", "ok", timedelta(hours=1), True),
+        ("connected", "ok", SYNC_INTERVAL + SYNC_SLACK - timedelta(minutes=1), True),
+        ("connected", "ok", SYNC_INTERVAL + SYNC_SLACK + timedelta(seconds=1), False),
+        ("connected", "failed", timedelta(hours=1), False),
+        ("connected", "running", timedelta(hours=1), False),
+        ("revoked", "ok", timedelta(hours=1), False),
+        ("connected", "never", None, False),
+        ("connected", "ok", timedelta(hours=-1), False),
+    ],
+)
+def test_monitoring_claim_requires_a_live_recent_success(public_team, status, sync_status, age, expected) -> None:
+    catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+    ControlCatalog.objects.filter(pk=catalog.pk).update(created_at=timezone.now() - timedelta(days=2))
+    Integration.objects.filter(team=public_team, provider="vanta").update(
+        status=status,
+        last_sync_status=sync_status,
+        last_sync_at=timezone.now() - age if age is not None else None,
+    )
+    content = _page(public_team)
+    if age is None:
+        assert b"SOC 2 Type II" not in content
+        assert Client().get(f"/api/v2/controls/public/{public_team.key}/").status_code == 404
+        return
+    assert (b"Continuously monitored via Vanta" in content) is expected
+    assert b"SOC 2 Type II" in content
+    if not expected:
+        assert b"Synced from Vanta" in content
+    response = Client().get(f"/api/v2/controls/public/{public_team.key}/")
+    assert response.json()["is_monitored"] is expected
 
 
 class TestOnlyACompletedSyncIsPublic:
@@ -169,3 +296,13 @@ class TestOnlyACompletedSyncIsPublic:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
 
         assert b"SOC 2 Type II" in _page(public_team)
+
+    def test_a_legacy_success_without_refresh_evidence_makes_no_monitoring_claim(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+        Integration.objects.filter(team=public_team).update(last_sync_summary={})
+
+        content = _page(public_team)
+
+        assert b"Control environment" in content
+        assert b"Synced from Vanta" in content
+        assert b"Continuously monitored" not in content

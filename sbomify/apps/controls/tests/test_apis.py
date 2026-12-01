@@ -368,15 +368,21 @@ class TestPublicSummary:
         result.value.is_published = True
         result.value.save(update_fields=["is_published"])
 
+        from sbomify.apps.controls.models import ControlStatus
+
+        control = result.value.controls.first()
+        ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
+
         client = Client()
         response = client.get(f"/api/v1/controls/public/{team.key}/")
 
         assert response.status_code == 200
         data = response.json()
         assert data["catalog_name"] == "SOC 2 Type II"
-        assert data["total"] > 0
-        assert "by_status" in data
-        assert "categories" in data
+        assert data["passing_count"] == 1
+        assert len(data["categories"]) == 1
+        assert not {"total", "addressed", "percentage", "by_status"} & data.keys()
+        assert data["categories"][0]["controls"] == [{"control_id": control.control_id, "title": control.title}]
         # A minute rather than an hour: taking a framework down promises the
         # score goes with it, and the cache window is how long that can be a lie.
         assert response["Cache-Control"] == "public, max-age=60"
