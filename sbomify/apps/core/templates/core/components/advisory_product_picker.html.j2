@@ -49,8 +49,8 @@
         <c-forms.search-input icon="fas fa-magnifying-glass" placeholder="Filter products and versions…" class="mb-2" aria-label="Filter products and versions" ::value="filter" @input="setFilter($event.target.value)" />
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {# Products #}
-            <div class="rounded-lg border border-border overflow-hidden">
-                <p class="text-xs font-semibold uppercase tracking-[0.06em] text-text-muted px-3 py-2 m-0 border-b border-border bg-muted/30">
+            <div class="rounded-lg border border-border overflow-hidden bg-surface">
+                <p class="text-xs font-semibold uppercase tracking-[0.06em] text-text-muted px-3 py-2 m-0 border-b border-border bg-background">
                     Products
                 </p>
                 <div class="max-h-80 overflow-y-auto divide-y divide-border/60 select-none">
@@ -99,8 +99,8 @@
                 </div>
             </div>
             {# Versions of the open product #}
-            <div class="rounded-lg border border-border overflow-hidden">
-                <div class="flex items-center justify-between gap-3 px-3 py-2 border-b border-border bg-muted/30">
+            <div class="rounded-lg border border-border overflow-hidden bg-surface">
+                <div class="flex items-center justify-between gap-3 px-3 py-2 border-b border-border bg-background">
                     <p class="text-xs font-semibold uppercase tracking-[0.06em] text-text-muted m-0 min-w-0 truncate">
                         <span x-show="!activeProduct" x-cloak>Versions</span>
                         <span x-show="activeProduct" x-cloak x-text="activeProduct?.name"></span>
