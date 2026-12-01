@@ -176,7 +176,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             return Finding(
                 id="verification:digest-integrity",
                 title="No Stored Hash Available",
-                description="Cannot verify digest integrity — no stored hash in context.",
+                description="Cannot verify digest integrity. There is no stored hash to compare against.",
                 status="warning",
                 severity="medium",
                 metadata={"computed_hash": computed, "stored_hash": None},
@@ -581,7 +581,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if not expected_hash:
             return Finding(
                 id="verification:provenance-digest",
-                title="Cannot Compare — No Stored Hash",
+                title="Cannot Compare: No Stored Hash",
                 description="Provenance subjects found but no stored SHA-256 hash to compare against.",
                 status="warning",
                 severity="medium",
@@ -983,7 +983,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         if not cosign_path:
             return {
                 "verified": False,
-                "message": "cosign binary not found — install cosign to verify GitHub attestations.",
+                "message": "cosign binary not found. Install cosign to verify GitHub attestations.",
             }
 
         cmd = [
