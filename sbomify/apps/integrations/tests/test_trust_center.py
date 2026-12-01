@@ -81,7 +81,6 @@ class TestFrameworksSection:
 
         assert b"Compliance frameworks" in content
         assert b"SOC 2 Type II" in content
-        assert b"1 passing control" in content
         assert b"Control environment" in content
         assert b"Board oversight" not in content
         section = content.split(b'id="frameworks"', 1)[1].split(b"</section>", 1)[0]
@@ -92,7 +91,7 @@ class TestFrameworksSection:
     def test_a_synced_framework_says_where_it_comes_from(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
-        assert b"Continuously monitored via Vanta" in _page(public_team)
+        assert b"Monitored via Vanta" in _page(public_team)
 
     def test_a_hand_maintained_framework_claims_no_source(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
@@ -100,7 +99,7 @@ class TestFrameworksSection:
         content = _page(public_team)
 
         assert b"SOC 2 Type II" in content
-        assert b"monitored via" not in content
+        assert b"Monitored via" not in content
 
     def test_an_unpublished_framework_stays_off_the_page(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA, is_published=False)
@@ -130,7 +129,6 @@ class TestFrameworksSection:
 
         content = _page(public_team)
         assert b"Screening" in content
-        assert b"1 passing control" in content
         assert b"Fully addressed" not in content
 
     @pytest.mark.parametrize(
@@ -261,7 +259,7 @@ def test_monitoring_claim_requires_a_live_recent_success(public_team, status, sy
         assert b"SOC 2 Type II" not in content
         assert Client().get(f"/api/v2/controls/public/{public_team.key}/").status_code == 404
         return
-    assert (b"Continuously monitored via Vanta" in content) is expected
+    assert (b"Monitored via Vanta" in content) is expected
     assert b"SOC 2 Type II" in content
     if not expected:
         assert b"Synced from Vanta" in content
@@ -305,4 +303,47 @@ class TestOnlyACompletedSyncIsPublic:
 
         assert b"Control environment" in content
         assert b"Synced from Vanta" in content
-        assert b"Continuously monitored" not in content
+        assert b"Monitored via" not in content
+
+
+class TestTheFrameworksListStaysCompact:
+    """A real account is three frameworks and a few hundred controls; the section must still scan."""
+
+    def _section(self, team) -> str:
+        content = _page(team).decode()
+        return content.split('id="frameworks"', 1)[1].split("</section>", 1)[0]
+
+    def test_everything_starts_closed_and_opens_one_level_at_a_time(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        section = self._section(public_team)
+
+        assert "<details" in section
+        assert " open" not in section.split("<details", 1)[1].split(">", 1)[0]
+        # Frameworks share one group and a framework's categories share another,
+        # so the browser keeps one of each open.
+        assert 'name="trust-center-frameworks"' in section
+        assert 'name="trust-center-frameworks-soc-2-type-ii"' in section
+
+    def test_a_monitored_framework_says_when_it_was_last_verified(self, public_team) -> None:
+        catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+        Integration.objects.filter(team=public_team).update(
+            status=Integration.Status.CONNECTED,
+            last_sync_summary={"refreshed_catalog_ids": [catalog.id]},
+            last_sync_at=timezone.now(),
+        )
+
+        section = self._section(public_team)
+
+        assert "Monitored via Vanta" in section
+        assert f"Verified {timezone.now():%-d %b %Y}" in section
+
+    def test_it_states_no_counts(self, public_team) -> None:
+        """Completed controls only, and no number that invites a question about the rest."""
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        text = strip_tags(self._section(public_team))
+
+        assert "passing" not in text
+        assert "(1)" not in text
+
