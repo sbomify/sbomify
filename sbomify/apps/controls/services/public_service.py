@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+
+from django.utils import timezone
 
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.controls.services.status_service import get_controls_detail
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.integrations.models import Integration
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import Product
@@ -37,8 +41,22 @@ def _first_framework(result: ServiceResult[list[dict[str, Any]]]) -> ServiceResu
     return ServiceResult.success(result.value[0])
 
 
+# The six-hour sync cadence plus one worker lease.
+PUBLIC_MONITORING_MAX_AGE = timedelta(hours=6, minutes=30)
+
+
 def _public_frameworks(team: Workspace, product: Product | None = None) -> ServiceResult[list[dict[str, Any]]]:
     # Tracking a framework is not consent to publish it. Both flags are required.
+    now = timezone.now()
+    monitored_providers = set(
+        Integration.objects.filter(
+            team=team,
+            status=Integration.Status.CONNECTED,
+            last_sync_status=Integration.SyncStatus.OK,
+            last_sync_at__gte=now - PUBLIC_MONITORING_MAX_AGE,
+            last_sync_at__lte=now,
+        ).values_list("provider", flat=True)
+    )
     catalogs = ControlCatalog.objects.filter(team=team, is_active=True, is_published=True)
     frameworks: list[dict[str, Any]] = []
     for catalog in catalogs:
@@ -65,6 +83,7 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
                 "source": catalog.source,
                 "source_label": catalog.get_source_display(),
                 "is_synced": catalog.is_integration_owned,
+                "is_monitored": catalog.source in monitored_providers,
             },
             "categories": categories,
             "passing_count": sum(len(category["controls"]) for category in categories),

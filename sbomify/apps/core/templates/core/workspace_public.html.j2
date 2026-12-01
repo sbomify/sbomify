@@ -76,8 +76,8 @@
         {% endcomment %}
         {% if controls_summary_list %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="frameworks">
-                <c-branded.section-header title="Compliance frameworks" subtitle="Passing controls across our published frameworks. Expand a category to see the controls." />
-                <div class="grid items-start gap-4 md:grid-cols-2">
+                <c-branded.section-header title="Compliance frameworks" subtitle="Passing controls across our published frameworks. Expand a framework to see its controls." />
+                <div class="flex flex-col gap-4">
                     {% for catalog_summary in controls_summary_list %}
                         {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
                     {% endfor %}

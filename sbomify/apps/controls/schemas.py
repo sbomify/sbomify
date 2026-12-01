@@ -110,6 +110,7 @@ class PublicControlsSummarySchema(BaseModel):
     catalog_version: str = ""
     source_label: str
     is_synced: bool
+    is_monitored: bool
     passing_count: int
     categories: list[CategorySummarySchema]
 

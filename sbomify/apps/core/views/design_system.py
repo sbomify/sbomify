@@ -347,6 +347,19 @@ class DesignSystemView(LoginRequiredMixin, View):
             parse_finding_query(request.GET, prefix="demo_"),
         )
         context = {
+            "demo_control_framework": {
+                "catalog": {"name": "SOC 2", "is_synced": True, "is_monitored": True, "source_label": "Vanta"},
+                "passing_count": 2,
+                "categories": [
+                    {
+                        "name": "Access control",
+                        "controls": [
+                            {"control_id": "CC6.1", "title": "Access is reviewed regularly"},
+                            {"control_id": "CC6.2", "title": "System credentials are managed"},
+                        ],
+                    }
+                ],
+            },
             "vulnerability_demo": vulnerability_demo,
             "workspace_vulnerability_demo": _workspace_vulnerability_demo(),
             "fix_prompt_demo": _fix_prompt_demo(),

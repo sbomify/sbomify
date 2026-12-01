@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from django.test import Client
 from django.urls import reverse
 from django.utils.html import strip_tags
+from django.utils import timezone
+
+from sbomify.apps.integrations.models import Integration
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
@@ -42,7 +47,7 @@ def _framework(team, *, source: str, is_published: bool = True) -> ControlCatalo
 def _page(team) -> bytes:
     response = Client().get(reverse("core:workspace_public", kwargs={"workspace_key": team.key}))
     assert response.status_code == 200
-    return response.content
+    return b" ".join(response.content.split())
 
 
 class TestFrameworksSection:
@@ -71,7 +76,7 @@ class TestFrameworksSection:
     def test_a_synced_framework_says_where_it_comes_from(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
-        assert b"Continuously monitored via Vanta" in _page(public_team)
+        assert b"Synced from Vanta" in _page(public_team)
 
     def test_a_hand_maintained_framework_claims_no_source(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
@@ -196,9 +201,48 @@ def test_public_json_uses_the_same_passing_only_projection(public_team, version,
     assert data["passing_count"] == 1
     assert data["source_label"] == "Vanta"
     assert data["is_synced"] is True
+    assert data["is_monitored"] is False
     assert data["categories"] == [
         {"name": "Security", "controls": [{"control_id": "CC1.1", "title": "Control environment"}]}
     ]
-    assert set(data) == {"catalog_name", "catalog_version", "source_label", "is_synced", "passing_count", "categories"}
+    assert set(data) == {
+        "catalog_name",
+        "catalog_version",
+        "source_label",
+        "is_synced",
+        "is_monitored",
+        "passing_count",
+        "categories",
+    }
     assert "Private note" not in response.content.decode()
     assert response["Cache-Control"] == "public, max-age=60"
+
+
+@pytest.mark.parametrize(
+    "status,sync_status,age,expected",
+    [
+        ("connected", "ok", timedelta(hours=1), True),
+        ("connected", "ok", timedelta(hours=7), False),
+        ("connected", "failed", timedelta(hours=1), False),
+        ("connected", "running", timedelta(hours=1), False),
+        ("revoked", "ok", timedelta(hours=1), False),
+        ("connected", "never", None, False),
+        ("connected", "ok", timedelta(hours=-1), False),
+    ],
+)
+def test_monitoring_claim_requires_a_live_recent_success(public_team, status, sync_status, age, expected) -> None:
+    _framework(public_team, source=ControlCatalog.Source.VANTA)
+    Integration.objects.create(
+        team=public_team,
+        provider="vanta",
+        status=status,
+        last_sync_status=sync_status,
+        last_sync_at=timezone.now() - age if age is not None else None,
+    )
+    content = _page(public_team)
+    assert (b"Continuously monitored via Vanta" in content) is expected
+    assert b"SOC 2 Type II" in content
+    if not expected:
+        assert b"Synced from Vanta" in content
+    response = Client().get(f"/api/v2/controls/public/{public_team.key}/")
+    assert response.json()["is_monitored"] is expected

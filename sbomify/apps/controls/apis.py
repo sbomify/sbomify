@@ -893,6 +893,7 @@ def public_controls_summary(request: HttpRequest, workspace_key: str) -> HttpRes
         catalog_version=data["catalog"].get("version", ""),
         source_label=data["catalog"]["source_label"],
         is_synced=data["catalog"]["is_synced"],
+        is_monitored=data["catalog"]["is_monitored"],
         passing_count=data["passing_count"],
         categories=data["categories"],
     )
@@ -952,6 +953,7 @@ def public_product_controls_summary(
         catalog_version=data["catalog"].get("version", ""),
         source_label=data["catalog"]["source_label"],
         is_synced=data["catalog"]["is_synced"],
+        is_monitored=data["catalog"]["is_monitored"],
         passing_count=data["passing_count"],
         categories=data["categories"],
     )

@@ -1,0 +1,48 @@
+{% comment %}
+A published framework with one native disclosure for its passing controls.
+The framework name leads; categories group regular-weight control text without
+another disclosure or nested row padding. The service supplies only public data
+and decides whether the source can currently claim continuous monitoring.
+{% endcomment %}
+<c-vars framework />
+<c-branded.surface flush>
+<details class="group/framework">
+    <summary class="flex cursor-pointer items-center justify-between gap-4 px-5 py-4 text-text focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+        <span class="min-w-0 flex flex-col gap-2">
+            <span class="text-base font-semibold [overflow-wrap:anywhere]">{{ framework.catalog.name }}</span>
+            <span class="flex items-center gap-2 [flex-wrap:wrap] text-xs font-normal text-text-muted">
+                <span>{{ framework.passing_count }} passing control{{ framework.passing_count|pluralize }}</span>
+                {% if framework.catalog.version %}<c-branded.badge>{{ framework.catalog.version }}</c-branded.badge>{% endif %}
+                {% if framework.catalog.is_synced %}
+                    <c-branded.badge>
+                    {% if framework.catalog.is_monitored %}
+                        Continuously monitored via
+                    {% else %}
+                        Synced from
+                    {% endif %}
+                    {{ framework.catalog.source_label }}</c-branded.badge>
+                {% endif %}
+            </span>
+        </span>
+        <i class="fas fa-chevron-down shrink-0 text-xs text-text-muted transition-transform duration-150 group-open/framework:rotate-180"
+           aria-hidden="true"></i>
+    </summary>
+    <div class="flex flex-col gap-5 border-t border-solid border-border px-5 py-4">
+        {% for category in framework.categories %}
+            <div class="flex flex-col gap-2">
+                <h3 class="text-sm font-medium! text-text my-0!">
+                    {{ category.name }} <span class="font-normal text-text-muted">({{ category.controls|length }})</span>
+                </h3>
+                <ul class="flex list-none flex-col gap-2 px-0 my-0">
+                    {% for control in category.controls %}
+                        <li class="flex flex-col gap-0.5 text-sm font-normal text-text-secondary [overflow-wrap:anywhere]">
+                            <span class="font-mono text-xs text-text-muted">{{ control.control_id }}</span>
+                            <span>{{ control.title }}</span>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% endfor %}
+    </div>
+</details>
+</c-branded.surface>
