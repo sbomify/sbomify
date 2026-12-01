@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
@@ -535,6 +536,13 @@ def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[.
 
         @wraps(func)
         def wrapper(request: HttpRequest, **kwargs: Any) -> Any:
+            # Every {uuid} route passes through here. A malformed one is a bad request, as the
+            # OpenAPI declares, not an unknown object.
+            if "uuid" in kwargs:
+                try:
+                    UUID(str(kwargs["uuid"]))
+                except ValueError:
+                    return _invalid("uuid must be a UUID.")
             response = cached(request, **kwargs)
             if isinstance(response, tuple) and isinstance(response[1], TEABadRequestResponse):
                 return _invalid(response[1].error)
