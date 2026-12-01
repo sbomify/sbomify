@@ -452,9 +452,6 @@ def _build_component_release_collection_response(
     # TODO: Documents are not filtered by PURL qualifiers — all ComponentReleases for
     # the same component+version share the same documents. This is acceptable because
     # Documents don't have qualifier metadata, but should be revisited if that changes.
-    # TODO: Document add/remove does not bump collection_version because documents
-    # are not yet in the junction table. Once a DocumentArtifact junction model is
-    # added, document changes should also bump collection_version.
     sibling_docs = (
         Document.objects.filter(
             component=component_release.component,
