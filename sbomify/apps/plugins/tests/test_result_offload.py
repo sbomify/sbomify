@@ -1603,7 +1603,27 @@ class TestOffloadProgress:
         assert "4 candidates to scan in batches of 2" in output
         assert "batch 1: scanned 2/4 (50.0%), 2 moved, 0 kept" in output
         assert "batch 2: scanned 4/4 (100.0%), 3 moved, 1 kept" in output
-        assert "done: 3 results offloaded (1 current kept, 0 changed underneath)" in output
+        assert "done: 3 results offloaded (1 current kept, 0 changed underneath, 0 failed to store" in output
+
+    def test_the_command_reports_a_failed_store_apart_from_concurrent_changes(
+        self, sbom: SBOM, bucket: FakeBucket, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        _run(sbom, days_ago=400)
+        _run(sbom, days_ago=500)
+
+        def upload(bucket_name: str, key: str, data: bytes) -> None:
+            raise TestAFailedStoreDoesNotEndTheSweep._throttled()
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", upload)
+        out = StringIO()
+
+        call_command("offload_assessment_results", progress_interval=0, stdout=out)
+
+        assert "done: 0 results offloaded (1 current kept, 0 changed underneath, 1 failed to store" in out.getvalue()
 
     def test_the_command_throttles_but_always_prints_the_last_batch(self, sbom: SBOM, bucket: FakeBucket) -> None:
         from io import StringIO

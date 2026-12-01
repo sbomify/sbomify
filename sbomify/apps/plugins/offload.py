@@ -71,13 +71,15 @@ class OffloadProgress:
     ``scanned`` counts every candidate looked at, including the current runs
     that are kept; ``demotable`` is the subset that was not current. A
     demotable row that ``offload_run`` left alone (a concurrent rewrite, a
-    prune) is in ``demotable`` but not ``moved``.
+    prune) is in ``demotable`` but not ``moved``. A demotable row whose store
+    failed is left inline for the next pass and counted in ``failed`` instead.
     """
 
     pages: int = 0
     scanned: int = 0
     demotable: int = 0
     moved: int = 0
+    failed: int = 0
 
 
 def _no_payload_filter() -> dict[str, Any]:
@@ -330,6 +332,7 @@ def offload_assessment_results(
                 changed = offload_run(run)
             except (BotoCoreError, ClientError) as exc:
                 failures += 1
+                progress.failed += 1
                 if failures >= MAX_CONSECUTIVE_STORE_FAILURES:
                     raise
                 logger.warning(f"[OFFLOAD] could not store run {run.id}, leaving it for the next pass: {exc}")
