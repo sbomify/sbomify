@@ -16,6 +16,7 @@ from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_s
 from sbomify.apps.integrations import oauth, tasks
 from sbomify.apps.integrations.exceptions import ProviderAuthError
 from sbomify.apps.integrations.models import Integration
+from sbomify.apps.integrations.services.sync import SYNC_QUEUE_GRACE, SYNC_STALE
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
 from sbomify.apps.teams.models import Member
 
@@ -224,6 +225,63 @@ class TestASyncInProgress:
         )
 
         assert "data-sync-poll" not in self._panel(admin_client_for_team, connected_vanta)
+
+    def test_a_queued_sync_no_worker_picks_up_does_not_leave_the_card_stuck(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        """What stage showed: queued, never claimed, and "Syncing" for the full lease."""
+        never_claimed = timezone.now() - SYNC_QUEUE_GRACE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=never_claimed)
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
+        assert "data-sync-poll" not in html
+        assert "Sync has not started" in html
+        assert "Sync now" in html
+
+    def test_a_run_that_stopped_heartbeating_is_reported_as_stopped(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        """A deploy restarting the worker mid-run is told within minutes, not half an hour."""
+        quiet = timezone.now() - SYNC_STALE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=quiet
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert not _SYNCING_BADGE.search(html)
+        assert "Last sync stopped" in html
+
+    def test_a_run_with_a_recent_heartbeat_is_still_syncing(self, admin_client_for_team, connected_vanta) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=timezone.now() - timedelta(minutes=2)
+        )
+
+        assert _SYNCING_BADGE.search(self._panel(admin_client_for_team, connected_vanta))
+
+    def test_asking_again_after_a_stopped_run_shows_syncing(self, admin_client_for_team, connected_vanta) -> None:
+        quiet = timezone.now() - SYNC_STALE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=quiet, sync_queued_at=timezone.now()
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert _SYNCING_BADGE.search(html)
+        assert "Last sync stopped" not in html
+
+    def test_the_syncing_button_carries_no_loader(self, admin_client_for_team, connected_vanta) -> None:
+        """At button size the brand loader read as two dashes; the badge already says it is syncing."""
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+        button = html[html.index("Syncing...") - 600 : html.index("Syncing...")]
+
+        assert "tw-brand-loader" not in button
+        assert "disabled" in button
 
     def test_a_finished_sync_shows_the_real_counts(self, admin_client_for_team, connected_vanta) -> None:
         Integration.objects.filter(pk=connected_vanta.pk).update(

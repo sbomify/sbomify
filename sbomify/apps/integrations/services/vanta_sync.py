@@ -47,6 +47,7 @@ from sbomify.apps.controls.models import (
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.integrations.providers.vanta import LINK_NOTE, VANTA, VantaClient
 from sbomify.apps.integrations.services.connections import access_token
+from sbomify.apps.integrations.services.sync import heartbeat
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -138,6 +139,7 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         if not framework_id:
             continue
 
+        heartbeat(integration)
         catalog = _upsert_catalog(integration, framework, framework_id)
         seen_catalog_ids.append(catalog.id)
         summary.frameworks += 1
@@ -355,6 +357,7 @@ def _sync_framework_controls(
     complete = True
 
     for sort_order, payload in enumerate(controls):
+        heartbeat(integration)
         external_id = _text(payload.get("id"))
         if not external_id:
             complete = False

@@ -466,6 +466,8 @@ class TestNoCredentialReachesATemplate:
         assert not isinstance(card["integration"], Integration)
         assert set(card["integration"]) == {
             "is_syncing",
+            "sync_not_started",
+            "sync_stopped",
             "last_sync_at",
             "last_sync_status",
             "last_sync_error",

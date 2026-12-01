@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.integrations.providers import PROVIDERS
-from sbomify.apps.integrations.services.sync import SYNC_LEASE, run_sync
+from sbomify.apps.integrations.services.sync import SYNC_LEASE, SYNC_STALE, run_sync
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
 from sbomify.logging import getLogger
 from sbomify.task_utils import record_task_breadcrumb
@@ -56,7 +56,11 @@ def _claim(integration_id: str) -> Integration | None:
     the claim matches nothing and the run the reconnect queued takes the
     connection, rather than both runs syncing the new credential.
     """
-    expired = timezone.now() - SYNC_LEASE
+    # A live run writes a heartbeat at least every minute, so a claim that
+    # has been quiet for SYNC_STALE belongs to a worker that is gone. Waiting
+    # out the full lease instead would decline every Sync now for half an hour
+    # after a deploy killed a run.
+    expired = timezone.now() - SYNC_STALE
     claimable = Integration.objects.filter(id=integration_id, status=Integration.Status.CONNECTED).filter(
         ~Q(last_sync_status=Integration.SyncStatus.RUNNING) | Q(updated_at__lt=expired)
     )
