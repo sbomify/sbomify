@@ -193,13 +193,22 @@ scheduler forever, so one timeout would end syncing until a human noticed. A
 terminal (`ProviderAuthError`). **Everything else is transient**
 (`ProviderUnavailable`): 5xx, timeouts, DNS failures, an unreadable body.
 
-Vanta rotates the refresh token on every use, which makes a concurrent refresh
-worse than a wasted request: two callers read the same token, both spend it,
-and the loser's 401 looks exactly like a dead credential. `access_token` takes
-a row lock before refreshing and re-reads under it, so a "Sync now" landing on
-top of the scheduled run waits and then finds the token already fresh. The new
-refresh token is saved before the access token is used, so a process that dies
-mid-sync leaves the workspace connected.
+Vanta's grant has no refresh token. When the stored token runs out,
+`access_token` mints a new one from the workspace's client ID and secret. It
+takes a row lock first and re-reads under it, because Vanta keeps one live
+token per application: a "Sync now" landing on top of the scheduled run would
+otherwise mint a second token and knock out the one the first run is using.
+With the lock, the second caller waits and then finds the token already fresh.
+`access_token` saves the new token before handing it out, so a process that
+dies mid-sync leaves the workspace connected.
+
+`run_sync` reads a 401 or 403 partway through a Vanta sync as a replaced token.
+The workspace's application minted it, so something else has since minted
+another from the same application, which is why that application should serve
+sbomify only. `run_sync` records the run as failed and forgets the token's
+expiry, and the next sync mints a fresh one. If the application is gone, Vanta
+refuses that mint at the token endpoint and the connection moves to **Needs
+reconnecting**.
 
 ### Nothing empty is treated as an instruction
 
