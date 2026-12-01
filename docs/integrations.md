@@ -196,13 +196,15 @@ scheduler forever, so one timeout would end syncing until a human noticed. A
 terminal (`ProviderAuthError`). **Everything else is transient**
 (`ProviderUnavailable`): 5xx, timeouts, DNS failures, an unreadable body.
 
-Vanta rotates the refresh token on every use, which makes a concurrent refresh
-worse than a wasted request: two callers read the same token, both spend it,
-and the loser's 401 looks exactly like a dead credential. `access_token` takes
-a row lock before refreshing and re-reads under it, so a "Sync now" landing on
-top of the scheduled run waits and then finds the token already fresh. The new
-refresh token is saved before the access token is used, so a process that dies
-mid-sync leaves the workspace connected.
+Vanta's grant has no refresh token. When the hour-long access token runs out,
+`access_token` mints a new one from the stored client ID and secret. Minting
+twice at once is still worse than a wasted request: Vanta keeps one active
+token per application, so the second mint revokes the token the first caller
+is using, and its next read fails mid-sync. `access_token` takes a row lock
+before minting and re-reads under it, so a "Sync now" landing on top of the
+scheduled run waits and then finds the token already fresh. The new token is
+saved before it is used, so a process that dies mid-sync leaves the workspace
+connected.
 
 ### Nothing empty is treated as an instruction
 
