@@ -190,6 +190,8 @@ class TestASyncInProgress:
         html = self._panel(admin_client_for_team, connected_vanta)
 
         assert "Reading your frameworks from Vanta" in html
+        # A first sync is several minutes of paced requests; say so, or it reads as stuck.
+        assert "takes a few minutes" in html
         assert "HIPAA" not in html
         assert "0 controls" not in html
         assert "No frameworks yet" not in html

@@ -202,7 +202,10 @@ with each other after an action.
                 The integration_synced broadcast refreshes the panel at the end.
                 {% endcomment %}
                 {% if card.integration.is_syncing and not card.integration.last_sync_at %}
-                    <c-feedback.loading-list message="Reading your frameworks from {{ card.provider.name }}..." rows="{{ card.catalogs|length|default:2 }}" class="mt-4" />
+                    <p class="text-sm text-text-muted mt-4 m-0">
+                        The first sync reads every control one at a time, so it takes a few minutes. This list fills in when it finishes.
+                    </p>
+                    <c-feedback.loading-list message="Reading your frameworks from {{ card.provider.name }}..." rows="{{ card.catalogs|length|default:2 }}" class="mt-2" />
                 {% elif card.catalogs %}
                     <div class="mt-4 space-y-2">
                         {% for catalog in card.catalogs %}
