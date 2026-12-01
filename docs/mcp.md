@@ -62,7 +62,7 @@ A detailed `list_vulnerabilities` row carries the arguments `get_fix_prompt` tak
 names: `component_id`, `advisory`, `package`, `version`, `ecosystem`, `purl` and `sbom_id`. `id`
 still holds the advisory as well. A row has a `purl` only when the scanner reported one. OSV reports
 a package by ecosystem, name and version, so for its findings the agent leaves `purl` out. If the
-advisory is in the scan but not in the package named, `get_fix_prompt` answers 404 and says the
+advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
 
 ### Signing in instead of using a token
