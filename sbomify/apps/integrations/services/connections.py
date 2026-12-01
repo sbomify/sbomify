@@ -19,7 +19,7 @@ from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderScop
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.integrations.providers import PROVIDERS, ProviderSpec, get_provider
 from sbomify.apps.integrations.services import notifications
-from sbomify.apps.integrations.services.sync import SYNC_LEASE
+from sbomify.apps.integrations.services.sync import SYNC_QUEUE_GRACE, SYNC_STALE
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -469,28 +469,47 @@ def _provider_card(provider: ProviderSpec) -> dict[str, Any]:
 
 
 def is_syncing(integration: Integration) -> bool:
-    """Whether a sync is queued or running for this connection right now.
+    """Whether a sync is queued or running for this connection right now."""
+    return sync_activity(integration) == "syncing"
 
-    Both halves are bounded by the claim's lease. A worker killed mid-run
-    leaves RUNNING behind, and a message the broker lost leaves the queued
-    mark, and neither should keep the settings page saying "Syncing" forever.
+
+def sync_activity(integration: Integration) -> str:
+    """What the connection's sync is doing: ``syncing``, ``not_started``, ``stopped`` or ``idle``.
+
+    A running sync writes a heartbeat (``updated_at``) at least every minute,
+    so one that has gone quiet for SYNC_STALE has died, usually because a
+    deploy restarted the worker under it. A queued sync that no worker has
+    claimed in SYNC_QUEUE_GRACE is not going to start: nothing is consuming
+    the queue. Both used to count as syncing for the claim's full 30-minute
+    lease, which on a page someone is watching reads as stuck. They are now
+    said plainly instead, and the next scheduled sync tries again.
+
     A connection that needs reconnecting is never syncing: the worker claims
     none of them.
     """
     if integration.status != Integration.Status.CONNECTED:
-        return False
-    fresh = timezone.now() - SYNC_LEASE
-    if integration.last_sync_status == Integration.SyncStatus.RUNNING and integration.updated_at >= fresh:
-        return True
-    return integration.sync_queued_at is not None and integration.sync_queued_at >= fresh
+        return "idle"
+    now = timezone.now()
+    if integration.last_sync_status == Integration.SyncStatus.RUNNING:
+        if integration.updated_at >= now - SYNC_STALE:
+            return "syncing"
+        # A run that died. A newer queued mark means someone has asked again.
+        if integration.sync_queued_at is None or integration.sync_queued_at < integration.updated_at:
+            return "stopped"
+    if integration.sync_queued_at is not None:
+        return "syncing" if integration.sync_queued_at >= now - SYNC_QUEUE_GRACE else "not_started"
+    return "idle"
 
 
 def _sync_state(integration: Integration | None) -> dict[str, Any] | None:
     """What the Integrations tab says about a connection, and nothing else."""
     if integration is None:
         return None
+    activity = sync_activity(integration)
     return {
-        "is_syncing": is_syncing(integration),
+        "is_syncing": activity == "syncing",
+        "sync_not_started": activity == "not_started",
+        "sync_stopped": activity == "stopped",
         "last_sync_at": integration.last_sync_at,
         "last_sync_status": integration.last_sync_status,
         "last_sync_error": integration.last_sync_error,

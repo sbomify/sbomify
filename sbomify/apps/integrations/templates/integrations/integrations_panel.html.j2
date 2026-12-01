@@ -73,7 +73,7 @@ with each other after an action.
                             <input type="hidden" name="action" value="sync">
                             <input type="hidden" name="provider" value="{{ card.provider.key }}">
                             {% if card.integration.is_syncing %}
-                                <c-buttons.secondary size="sm" type="submit" loading="1">
+                                <c-buttons.secondary size="sm" type="submit" disabled="1">
                                 Syncing...
                                 </c-buttons.secondary>
                             {% else %}
@@ -156,6 +156,14 @@ with each other after an action.
                     {% if card.provider.asks_for_credentials and card.provider.is_configured %}
                         {% include "integrations/credentials_form.html.j2" %}
                     {% endif %}
+                {% elif card.integration.sync_not_started %}
+                    <c-feedback.alert variant="warning" title="Sync has not started">
+                    A sync was requested more than 10 minutes ago and no worker has picked it up. Try Sync now. If it happens again, check that the background worker is running.
+                    </c-feedback.alert>
+                {% elif card.integration.sync_stopped %}
+                    <c-feedback.alert variant="warning" title="Last sync stopped">
+                    The last sync stopped before it finished. Try Sync now, or wait for the next scheduled sync.
+                    </c-feedback.alert>
                 {% elif card.integration.last_sync_status == 'failed' %}
                     <c-feedback.alert variant="warning" title="Last sync failed">
                     {{ card.integration.last_sync_error|default:"Something went wrong. The next scheduled sync tries again." }}
@@ -194,7 +202,12 @@ with each other after an action.
                 The integration_synced broadcast refreshes the panel at the end.
                 {% endcomment %}
                 {% if card.integration.is_syncing and not card.integration.last_sync_at %}
-                    <c-feedback.loading-list message="Reading your frameworks from {{ card.provider.name }}..." rows="{{ card.catalogs|length|default:2 }}" class="mt-4" />
+                    <div class="mt-4 flex flex-col gap-2">
+                        <c-typography.description>
+                        The first sync reads every control one at a time, so it takes a few minutes. This list fills in when it finishes.
+                        </c-typography.description>
+                        <c-feedback.loading-list message="Reading your frameworks from {{ card.provider.name }}..." rows="{{ card.catalogs|length|default:2 }}" />
+                    </div>
                 {% elif card.catalogs %}
                     <div class="mt-4 space-y-2">
                         {% for catalog in card.catalogs %}

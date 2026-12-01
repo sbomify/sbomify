@@ -485,3 +485,144 @@ class TestTheQueuedMark:
         connected_vanta.refresh_from_db()
         assert connected_vanta.sync_queued_at == replacement_mark
 
+
+class TestHeartbeat:
+    """A live run says so, so a dead one can be told apart within minutes."""
+
+    def test_it_moves_updated_at_on_a_running_claim(self, connected_vanta) -> None:
+        from sbomify.apps.integrations.services.sync import heartbeat
+
+        old = timezone.now() - timedelta(minutes=5)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=old
+        )
+
+        heartbeat(connected_vanta)
+
+        assert Integration.objects.get(pk=connected_vanta.pk).updated_at > old
+
+    def test_it_writes_at_most_once_a_minute(self, connected_vanta, django_assert_num_queries) -> None:
+        from sbomify.apps.integrations.services.sync import heartbeat
+
+        Integration.objects.filter(pk=connected_vanta.pk).update(last_sync_status=Integration.SyncStatus.RUNNING)
+        heartbeat(connected_vanta)
+
+        with django_assert_num_queries(0):
+            heartbeat(connected_vanta)
+
+    def test_a_superseded_run_cannot_keep_the_replacement_looking_busy(self, connected_vanta) -> None:
+        from sbomify.apps.integrations.services.sync import heartbeat
+
+        old = timezone.now() - timedelta(minutes=5)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=old, connected_at=timezone.now()
+        )
+
+        heartbeat(connected_vanta)
+
+        assert Integration.objects.get(pk=connected_vanta.pk).updated_at == old
+
+    def test_a_claim_that_went_quiet_can_be_taken_over_without_waiting_out_the_lease(
+        self, connected_vanta, monkeypatch
+    ) -> None:
+        """Otherwise Sync now is declined for half an hour after a deploy kills a run."""
+        from sbomify.apps.integrations import tasks
+        from sbomify.apps.integrations.services.sync import SYNC_STALE
+
+        runs: list[str] = []
+        monkeypatch.setattr(tasks, "run_sync", _records_into(runs))
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING,
+            updated_at=timezone.now() - SYNC_STALE - timedelta(minutes=1),
+        )
+
+        tasks.sync_integration(connected_vanta.id)
+
+        assert runs == [connected_vanta.id]
+
+    def test_a_vanta_sync_beats_while_it_works(self, connected_vanta, monkeypatch, vanta_credentials) -> None:
+        from sbomify.apps.integrations.services import vanta_sync
+
+        class _Client:
+            dropped_items = 0
+
+            def frameworks(self):
+                return iter([{"id": "fw", "displayName": "SOC 2 Type II", "shorthandName": "SOC 2"}])
+
+            def framework_controls(self, framework_id):
+                return iter([{"id": "c1", "externalId": "CC1.1", "name": "One", "domains": ["Security"]}])
+
+            def control(self, control_id):
+                return {"status": "COMPLETED"}
+
+            def framework_requirements(self, framework_id):
+                return None
+
+        beats: list[str] = []
+        monkeypatch.setattr(vanta_sync, "VantaClient", lambda token, base_url: _Client())
+        monkeypatch.setattr(vanta_sync, "access_token", lambda integration, provider: "vat_token")
+        monkeypatch.setattr(vanta_sync, "heartbeat", lambda integration: beats.append(integration.id))
+
+        assert vanta_sync.sync(connected_vanta).ok
+        assert len(beats) >= 2
+
+    def test_paging_through_a_long_controls_list_keeps_beating(
+        self, connected_vanta, monkeypatch, vanta_credentials, vanta_sleeps
+    ) -> None:
+        """One framework's controls can be many pages and rate-limit waits inside a single list() call.
+
+        Each request attempt beats, including a page with nothing usable on it
+        and a retry after a 429, so a slow but healthy run never looks stopped.
+        """
+        from sbomify.apps.integrations.providers import vanta as vanta_module
+        from sbomify.apps.integrations.services import vanta_sync
+
+        class _Raw:
+            def __init__(self, status: int, payload: object) -> None:
+                self.status_code = status
+                self._payload = payload
+
+            def json(self) -> object:
+                return self._payload
+
+        def page(items: list[object], cursor: str | None) -> dict:
+            info = {"hasNextPage": True, "endCursor": cursor} if cursor else {"hasNextPage": False}
+            return {"results": {"data": items, "pageInfo": info}}
+
+        control_pages = {
+            None: page([{"id": "c1", "externalId": "CC1.1", "name": "One", "domains": ["Security"]}], "p2"),
+            "p2": page([], "p3"),
+            "p3": page([{"id": "c2", "externalId": "CC1.2", "name": "Two", "domains": ["Security"]}], None),
+        }
+        throttled = {"p3": True}
+        beats: list[str] = []
+        requests_seen: list[str] = []
+
+        def fake_request(method, url, params=None, **kwargs):
+            path = url.split("api.vanta.example", 1)[1]
+            requests_seen.append(path)
+            if path == "/v1/frameworks":
+                return _Raw(200, page([{"id": "fw", "displayName": "SOC 2 Type II", "shorthandName": "SOC 2"}], None))
+            if path == "/v1/frameworks/fw/controls":
+                cursor = (params or {}).get("pageCursor")
+                if throttled.pop(cursor, False):
+                    return _Raw(429, {})
+                return _Raw(200, control_pages[cursor])
+            if path.startswith("/v1/controls/"):
+                return _Raw(200, {"status": "COMPLETED"})
+            return _Raw(200, {})
+
+        monkeypatch.setattr(vanta_module, "request_with_retry", fake_request)
+        monkeypatch.setattr(vanta_sync, "access_token", lambda integration, provider: "vat_token")
+        monkeypatch.setattr(vanta_sync, "heartbeat", lambda integration: beats.append(integration.id))
+
+        assert vanta_sync.sync(connected_vanta).ok
+
+        controls_requests = [p for p in requests_seen if p == "/v1/frameworks/fw/controls"]
+        # Three pages plus the 429 retry, each preceded by a beat.
+        assert len(controls_requests) == 4
+        assert len(beats) >= len(requests_seen)
+        from sbomify.apps.controls.models import Control
+
+        assert Control.objects.filter(catalog__team=connected_vanta.team).count() == 2
+
