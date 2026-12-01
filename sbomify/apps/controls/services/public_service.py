@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from django.utils import timezone
@@ -9,10 +9,48 @@ from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.controls.services.status_service import get_controls_detail
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.integrations.models import Integration
+from sbomify.apps.integrations.tasks import SYNC_INTERVAL, SYNC_SLACK
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import Product
     from sbomify.apps.teams.models import Workspace
+
+
+def _published_catalogs(team: Workspace) -> list[ControlCatalog]:
+    """The catalogs a trust-center visitor may see.
+
+    Both flags, because they answer different questions. is_active is whether
+    the workspace tracks the framework at all; is_published is whether it has
+    asked for the score to appear on a page its customers read. Tracking SOC 2
+    internally is not consent to publish it, and a catalogue the workspace has
+    stopped tracking should not stay on the page because it was published once.
+    See the field notes on ControlCatalog.
+
+    An integration-owned catalog also needs a sync to have finished since it
+    was created. A sync writes one framework at a time, catalog first and its
+    controls after, so a framework published while its first sync is still
+    running would reach the page with some or none of its controls, and the
+    frameworks would appear one by one. Until a run that wrote it completes,
+    it stays off the page. ``last_sync_at`` is only set when a run succeeds.
+    """
+    from sbomify.apps.integrations.models import Integration
+
+    catalogs = list(ControlCatalog.objects.filter(team=team, is_active=True, is_published=True))
+    if not any(catalog.is_integration_owned for catalog in catalogs):
+        return catalogs
+    completed: dict[str, datetime] = {
+        provider: finished
+        for provider, finished in Integration.objects.filter(team=team, last_sync_at__isnull=False).values_list(
+            "provider", "last_sync_at"
+        )
+        if finished is not None
+    }
+
+    def finished_since_created(catalog: ControlCatalog) -> bool:
+        finished = completed.get(catalog.source)
+        return finished is not None and finished >= catalog.created_at
+
+    return [catalog for catalog in catalogs if not catalog.is_integration_owned or finished_since_created(catalog)]
 
 
 def get_public_controls(team: Workspace) -> ServiceResult[dict[str, Any]]:
@@ -41,12 +79,11 @@ def _first_framework(result: ServiceResult[list[dict[str, Any]]]) -> ServiceResu
     return ServiceResult.success(result.value[0])
 
 
-# The six-hour sync cadence plus one worker lease.
-PUBLIC_MONITORING_MAX_AGE = timedelta(hours=6, minutes=30)
+# Match the scheduler cadence plus its allowance for a worker lease and queue wait.
+PUBLIC_MONITORING_MAX_AGE = SYNC_INTERVAL + SYNC_SLACK
 
 
 def _public_frameworks(team: Workspace, product: Product | None = None) -> ServiceResult[list[dict[str, Any]]]:
-    # Tracking a framework is not consent to publish it. Both flags are required.
     now = timezone.now()
     monitored_providers = set(
         Integration.objects.filter(
@@ -57,7 +94,7 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
             last_sync_at__lte=now,
         ).values_list("provider", flat=True)
     )
-    catalogs = ControlCatalog.objects.filter(team=team, is_active=True, is_published=True)
+    catalogs = _published_catalogs(team)
     frameworks: list[dict[str, Any]] = []
     for catalog in catalogs:
         detail = get_controls_detail(catalog, product=product)

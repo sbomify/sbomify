@@ -7,12 +7,12 @@ from datetime import timedelta
 import pytest
 from django.test import Client
 from django.urls import reverse
-from django.utils.html import strip_tags
 from django.utils import timezone
-
-from sbomify.apps.integrations.models import Integration
+from django.utils.html import strip_tags
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus
+from sbomify.apps.integrations.models import Integration
+from sbomify.apps.integrations.tasks import SYNC_INTERVAL, SYNC_SLACK
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
 
 pytestmark = pytest.mark.django_db
@@ -26,7 +26,7 @@ def public_team(sample_team_with_owner_member):  # noqa: F811
     return team
 
 
-def _framework(team, *, source: str, is_published: bool = True) -> ControlCatalog:
+def _framework(team, *, source: str, is_published: bool = True, synced: bool = True) -> ControlCatalog:
     catalog = ControlCatalog.objects.create(
         team=team,
         name="SOC 2 Type II",
@@ -41,7 +41,18 @@ def _framework(team, *, source: str, is_published: bool = True) -> ControlCatalo
     )
     Control.objects.create(catalog=catalog, group="Security", control_id="CC1.2", title="Board oversight", sort_order=1)
     ControlStatus.objects.create(control=met, product=None, status=ControlStatus.Status.COMPLIANT)
+    if source == ControlCatalog.Source.VANTA and synced:
+        _completed_sync(team)
     return catalog
+
+
+def _completed_sync(team, at=None) -> Integration:
+    """A Vanta connection whose last run finished after the catalogs above were written."""
+    integration, _ = Integration.objects.get_or_create(team=team, provider=Integration.Provider.VANTA)
+    integration.last_sync_status = Integration.SyncStatus.OK
+    integration.last_sync_at = at or timezone.now()
+    integration.save()
+    return integration
 
 
 def _page(team) -> bytes:
@@ -76,7 +87,7 @@ class TestFrameworksSection:
     def test_a_synced_framework_says_where_it_comes_from(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
-        assert b"Synced from Vanta" in _page(public_team)
+        assert b"Continuously monitored via Vanta" in _page(public_team)
 
     def test_a_hand_maintained_framework_claims_no_source(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
@@ -110,6 +121,7 @@ class TestFrameworksSection:
             catalog=catalog, group="People Controls", control_id="A.6.1", title="Screening", sort_order=0
         )
         ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
+        _completed_sync(public_team)
 
         content = _page(public_team)
         assert b"Screening" in content
@@ -201,7 +213,7 @@ def test_public_json_uses_the_same_passing_only_projection(public_team, version,
     assert data["passing_count"] == 1
     assert data["source_label"] == "Vanta"
     assert data["is_synced"] is True
-    assert data["is_monitored"] is False
+    assert data["is_monitored"] is True
     assert data["categories"] == [
         {"name": "Security", "controls": [{"control_id": "CC1.1", "title": "Control environment"}]}
     ]
@@ -222,7 +234,8 @@ def test_public_json_uses_the_same_passing_only_projection(public_team, version,
     "status,sync_status,age,expected",
     [
         ("connected", "ok", timedelta(hours=1), True),
-        ("connected", "ok", timedelta(hours=7), False),
+        ("connected", "ok", SYNC_INTERVAL + SYNC_SLACK - timedelta(minutes=1), True),
+        ("connected", "ok", SYNC_INTERVAL + SYNC_SLACK + timedelta(seconds=1), False),
         ("connected", "failed", timedelta(hours=1), False),
         ("connected", "running", timedelta(hours=1), False),
         ("revoked", "ok", timedelta(hours=1), False),
@@ -231,18 +244,50 @@ def test_public_json_uses_the_same_passing_only_projection(public_team, version,
     ],
 )
 def test_monitoring_claim_requires_a_live_recent_success(public_team, status, sync_status, age, expected) -> None:
-    _framework(public_team, source=ControlCatalog.Source.VANTA)
-    Integration.objects.create(
-        team=public_team,
-        provider="vanta",
+    catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+    ControlCatalog.objects.filter(pk=catalog.pk).update(created_at=timezone.now() - timedelta(days=2))
+    Integration.objects.filter(team=public_team, provider="vanta").update(
         status=status,
         last_sync_status=sync_status,
         last_sync_at=timezone.now() - age if age is not None else None,
     )
     content = _page(public_team)
+    if age is None:
+        assert b"SOC 2 Type II" not in content
+        assert Client().get(f"/api/v2/controls/public/{public_team.key}/").status_code == 404
+        return
     assert (b"Continuously monitored via Vanta" in content) is expected
     assert b"SOC 2 Type II" in content
     if not expected:
         assert b"Synced from Vanta" in content
     response = Client().get(f"/api/v2/controls/public/{public_team.key}/")
     assert response.json()["is_monitored"] is expected
+
+
+class TestOnlyACompletedSyncIsPublic:
+    """A sync writes one framework at a time, so the page waits for the run to finish."""
+
+    def test_a_framework_still_in_its_first_sync_stays_off_the_page(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA, synced=False)
+        Integration.objects.create(
+            team=public_team, provider=Integration.Provider.VANTA, last_sync_status=Integration.SyncStatus.RUNNING
+        )
+
+        assert b"SOC 2 Type II" not in _page(public_team)
+
+    def test_it_appears_once_the_run_that_wrote_it_finishes(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        assert b"SOC 2 Type II" in _page(public_team)
+
+    def test_a_framework_added_during_a_later_sync_waits_for_that_sync(self, public_team) -> None:
+        """The frameworks a completed run wrote stay up; one it had not reached yet does not jump in."""
+        _completed_sync(public_team, at=timezone.now() - timedelta(hours=6))
+        _framework(public_team, source=ControlCatalog.Source.VANTA, synced=False)
+
+        assert b"SOC 2 Type II" not in _page(public_team)
+
+    def test_a_hand_maintained_framework_needs_no_sync(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.BUILTIN)
+
+        assert b"SOC 2 Type II" in _page(public_team)
