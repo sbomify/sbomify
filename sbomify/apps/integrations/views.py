@@ -9,7 +9,7 @@ is checked against that workspace before a single token is stored.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -40,6 +40,16 @@ def _team_or_none(workspace_key: str) -> Workspace | None:
     return Workspace.objects.filter(key=workspace_key).first()
 
 
+def _panel_context(team: Workspace) -> dict[str, Any]:
+    """The panel's context, including whether any card should keep polling."""
+    cards = connections.provider_cards(team)
+    return {
+        "team": team,
+        "cards": cards,
+        "any_syncing": any(card["integration"] and card["integration"]["is_syncing"] for card in cards),
+    }
+
+
 class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMixin, View):
     """The tab body, loaded over HTMX, plus its two POST actions."""
 
@@ -50,14 +60,7 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
         if team is None:
             return htmx_error_response("Workspace not found")
 
-        return render(
-            request,
-            "integrations/integrations_panel.html.j2",
-            {
-                "team": team,
-                "cards": connections.provider_cards(team),
-            },
-        )
+        return render(request, "integrations/integrations_panel.html.j2", _panel_context(team))
 
     def post(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
         team = _team_or_none(workspace_key)
@@ -121,12 +124,12 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
             team, spec, client_id, request.POST.get("client_secret", ""), cast(User, request.user)
         )
         if not result.ok or result.value is None:
-            cards = connections.provider_cards(team)
-            for card in cards:
+            context = _panel_context(team)
+            for card in context["cards"]:
                 if card["provider"]["key"] == spec.key:
                     card["credentials_error"] = result.error or f"Could not connect {spec.name}."
                     card["credentials_client_id"] = client_id.strip()
-            return render(request, "integrations/integrations_panel.html.j2", {"team": team, "cards": cards})
+            return render(request, "integrations/integrations_panel.html.j2", context)
 
         if spec.syncs:
             queue_sync(result.value.id)

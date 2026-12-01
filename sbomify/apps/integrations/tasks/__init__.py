@@ -71,11 +71,18 @@ def sync_integration(integration_id: str) -> None:
     being unreachable or a credential being gone, and the next scheduled run
     is a better answer to both than three immediate attempts.
     """
+    # Read before the claim, so a decline clears only the mark this message
+    # could have set. A reconnect landing between the read and the claim
+    # moves connected_at and queues a replacement run with a fresh mark, and
+    # clearing that one would make the card say nothing is happening while
+    # the replacement is still waiting for a worker.
+    seen = Integration.objects.filter(id=integration_id).values("connected_at", "sync_queued_at").first()
     integration = _claim(integration_id)
     if integration is None:
-        # Whatever declined it, this message is not going to sync, so the
-        # settings page should stop saying it is waiting to.
-        Integration.objects.filter(id=integration_id).update(sync_queued_at=None)
+        if seen is not None:
+            Integration.objects.filter(
+                id=integration_id, connected_at=seen["connected_at"], sync_queued_at=seen["sync_queued_at"]
+            ).update(sync_queued_at=None)
         logger.info("Integration %s is gone, disconnected or already syncing, skipping", integration_id)
         return
 

@@ -11,6 +11,22 @@ connected state, the last sync line and the framework list can never disagree
 with each other after an action.
 {% endcomment %}
 <div class="flex flex-col gap-5">
+    {% comment %}
+    While a sync is queued or running, ask liveRegion for a refresh every
+    20 seconds as well as waiting for integration_synced. The broadcast is the
+    normal way the panel learns a sync ended, but a worker that dies or a lost
+    message never sends one. Each refresh asks the server, whose is_syncing()
+    stops at the claim's lease, so once the lease runs out the panel renders
+    without this element and the polling stops by itself. The request goes
+    through liveRegion as a resync, which keeps its rule that a refresh waits
+    while a field has focus.
+    {% endcomment %}
+    {% if any_syncing %}
+        <div hidden
+             data-sync-poll
+             x-data="{ timer: null, init() { this.timer = setInterval(() => this.$dispatch('live-region:resync'), 20000) }, destroy() { clearInterval(this.timer) } }">
+        </div>
+    {% endif %}
     <c-layout.section-header level="2" title="Integrations" subtitle="Connect the tools your team already uses. Show your compliance on your Trust Center, and send vulnerability news to Slack." />
     {% for card in cards %}
         <c-cards.card>
@@ -23,9 +39,7 @@ with each other after an action.
             {% elif card.is_connected %}
                 <div class="mt-2 flex flex-wrap items-center gap-2">
                     <c-badges.success size="sm">Connected</c-badges.success>
-                    {% if card.integration.is_syncing %}
-                        <c-badges.info size="sm">Syncing</c-badges.info>
-                    {% endif %}
+                    {% if card.integration.is_syncing %}<c-badges.info size="sm">Syncing</c-badges.info>{% endif %}
                 </div>
             {% endif %}
             <c-slot name="actions">

@@ -439,3 +439,31 @@ class TestTheQueuedMark:
 
         connected_vanta.refresh_from_db()
         assert connected_vanta.sync_queued_at is not None
+
+    def test_a_declined_run_leaves_a_replacement_runs_mark_alone(self, connected_vanta, monkeypatch) -> None:
+        """A reconnect between this message's read and its claim queues a replacement with its own mark.
+
+        Clearing by id alone would wipe that mark, and the card would say nothing
+        is happening while the replacement is still waiting for a worker.
+        """
+        from sbomify.apps.integrations import tasks
+
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            sync_queued_at=timezone.now() - timedelta(minutes=5)
+        )
+        replacement_mark = timezone.now()
+
+        def reconnect_then_decline(integration_id):
+            Integration.objects.filter(pk=integration_id).update(
+                connected_at=timezone.now(), sync_queued_at=replacement_mark
+            )
+            return None
+
+        monkeypatch.setattr(tasks, "_claim", reconnect_then_decline)
+        monkeypatch.setattr(tasks, "run_sync", lambda integration: pytest.fail("should not have run"))
+
+        tasks.sync_integration(connected_vanta.id)
+
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at == replacement_mark
+

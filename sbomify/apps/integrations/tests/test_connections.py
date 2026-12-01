@@ -335,6 +335,8 @@ class TestPublishing:
 
         synced_catalog.is_published = True
         synced_catalog.save()
+        connected_vanta.last_sync_at = timezone.now()
+        connected_vanta.save()
         deactivate_catalog(synced_catalog.id, connected_vanta.team)
 
         card = connections.provider_cards(connected_vanta.team)[0]

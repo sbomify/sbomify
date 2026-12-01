@@ -209,6 +209,22 @@ class TestASyncInProgress:
         assert "Controls still syncing" in html
         assert "0 controls" not in html
 
+    def test_a_syncing_panel_polls_so_a_lost_completion_cannot_strand_it(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(last_sync_status=Integration.SyncStatus.RUNNING)
+
+        assert "data-sync-poll" in self._panel(admin_client_for_team, connected_vanta)
+
+    def test_an_idle_panel_does_not_poll(self, admin_client_for_team, connected_vanta) -> None:
+        """Including once the lease runs out, which is how a stranded panel stops polling."""
+        stale = timezone.now() - tasks.SYNC_LEASE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=stale, sync_queued_at=stale
+        )
+
+        assert "data-sync-poll" not in self._panel(admin_client_for_team, connected_vanta)
+
     def test_a_finished_sync_shows_the_real_counts(self, admin_client_for_team, connected_vanta) -> None:
         Integration.objects.filter(pk=connected_vanta.pk).update(
             last_sync_status=Integration.SyncStatus.OK, last_sync_at=timezone.now()
