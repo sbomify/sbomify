@@ -27,6 +27,15 @@ logger = getLogger(__name__)
 # and well outside anything a provider would call chatty.
 SYNC_INTERVAL = timedelta(hours=6)
 
+# How much younger than SYNC_INTERVAL a connection may be and still count as
+# due. The scheduler ticks every SYNC_INTERVAL, but last_sync_at is written
+# when a run finishes, minutes after the tick that started it. Without slack
+# the next tick finds it a few minutes short of six hours, skips it, and
+# syncs land twelve hours apart. One lease covers the longest run plus a
+# queue wait, and is still far short of the interval, so no connection is
+# synced twice per tick.
+SYNC_SLACK = SYNC_LEASE + timedelta(minutes=30)
+
 
 def _claim(integration_id: str) -> Integration | None:
     """Take this connection for this run, or decline it.
@@ -128,7 +137,7 @@ def sync_due_integrations() -> None:
     try, so queueing them would only refill the failure log every six hours.
     So are providers with nothing to sync: sbomify only writes to Slack.
     """
-    cutoff = timezone.now() - SYNC_INTERVAL
+    cutoff = timezone.now() - SYNC_INTERVAL + SYNC_SLACK
     syncing = [provider.key for provider in PROVIDERS if provider.syncs]
     due = Integration.objects.filter(status=Integration.Status.CONNECTED, provider__in=syncing).exclude(
         last_sync_at__gt=cutoff

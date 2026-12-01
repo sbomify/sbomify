@@ -181,6 +181,24 @@ class TestScheduling:
         tasks.sync_due_integrations()
         assert queued == [connected_vanta.id]
 
+    def test_a_run_that_finished_just_after_the_last_tick_is_due_at_the_next(
+        self, connected_vanta, monkeypatch
+    ) -> None:
+        """last_sync_at is written when a run ends, so at the next tick it is a little under six hours old.
+
+        Skipping it there would put successful syncs twelve hours apart.
+        """
+        from sbomify.apps.integrations import tasks
+
+        queued: list[str] = []
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))
+
+        connected_vanta.last_sync_at = timezone.now() - tasks.SYNC_INTERVAL + timedelta(minutes=25)
+        connected_vanta.save()
+        tasks.sync_due_integrations()
+
+        assert queued == [connected_vanta.id]
+
     def test_a_never_synced_connection_is_due(self, connected_vanta, monkeypatch) -> None:
         from sbomify.apps.integrations import tasks
 
