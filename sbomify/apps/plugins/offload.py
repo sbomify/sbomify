@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.utils import timezone
 
 from sbomify.logging import getLogger
@@ -53,6 +54,14 @@ logger = getLogger(__name__)
 # that year. The drill-down now reads offloaded findings too, once per distinct
 # findings array, so the floor no longer has to cover what anybody reads.
 DEFAULT_OFFLOAD_AFTER_DAYS = 1
+
+# How many rows in a row may fail to store before the sweep gives up.
+#
+# One failed store is usually the object store throttling or dropping a single
+# request, which its own retries did not ride out. That row is left inline for
+# the next pass and the sweep carries on, rather than ending a night's budget on
+# it. A run of failures is an outage, and that is raised so it is seen.
+MAX_CONSECUTIVE_STORE_FAILURES = 5
 
 
 @dataclass
@@ -307,13 +316,23 @@ def offload_assessment_results(
     from sbomify.apps.plugins.models import AssessmentRun
 
     moved = 0
+    failures = 0
     for scanned, batch in pages:
         # Deferring nothing on purpose: the payload is what is being read.
         for run in AssessmentRun.objects.filter(id__in=batch, result_object_key="").iterator():
             if deadline is not None and time.monotonic() >= deadline:
                 logger.info(f"[OFFLOAD] time budget spent after {moved} assessment results")
                 return moved
-            if offload_run(run):
+            try:
+                changed = offload_run(run)
+            except (BotoCoreError, ClientError) as exc:
+                failures += 1
+                if failures >= MAX_CONSECUTIVE_STORE_FAILURES:
+                    raise
+                logger.warning(f"[OFFLOAD] could not store run {run.id}, leaving it for the next pass: {exc}")
+                continue
+            failures = 0
+            if changed:
                 moved += 1
                 progress.moved = moved
         page_done(scanned, len(batch))

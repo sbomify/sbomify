@@ -21,6 +21,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from django.utils import timezone
 from pytest_mock import MockerFixture
 
@@ -28,6 +29,7 @@ from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.offload import (
     DEFAULT_OFFLOAD_AFTER_DAYS,
+    MAX_CONSECUTIVE_STORE_FAILURES,
     demotable_run_ids,
     offload_assessment_results,
     offload_run,
@@ -509,6 +511,72 @@ class TestTheMove:
         for plan in plans[1:]:
             index_cond = next(line for line in plan.splitlines() if "Index Cond" in line)
             assert "created_at >=" in index_cond, plan
+
+
+@pytest.mark.django_db
+class TestAFailedStoreDoesNotEndTheSweep:
+    """One throttled or dropped request must cost its row, not the night's pass."""
+
+    @staticmethod
+    def _throttled() -> ClientError:
+        return ClientError(
+            {"Error": {"Code": "ServiceUnavailable", "Message": "Reduce your concurrent request rate"}}, "PutObject"
+        )
+
+    def test_the_rest_of_the_pass_still_moves(self, sbom, bucket, monkeypatch):
+        _run(sbom, days_ago=400)
+        failing = _run(sbom, days_ago=900)
+        for day in (500, 600, 700):
+            _run(sbom, days_ago=day)
+
+        real_upload = bucket.upload_data_as_file
+
+        def upload(bucket_name: str, key: str, data: bytes) -> None:
+            if key.startswith(f"{RESULT_PREFIX}{failing.id}/"):
+                raise self._throttled()
+            real_upload(bucket_name, key, data)
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", upload)
+
+        assert offload_assessment_results() == 3
+        failing.refresh_from_db()
+        assert failing.result_object_key == ""
+        assert failing.result is not None
+
+    def test_the_skipped_row_moves_on_the_next_pass(self, sbom, bucket, monkeypatch):
+        _run(sbom, days_ago=400)
+        failing = _run(sbom, days_ago=900)
+        real_upload = bucket.upload_data_as_file
+
+        def upload(bucket_name: str, key: str, data: bytes) -> None:
+            raise self._throttled()
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", upload)
+        assert offload_assessment_results() == 0
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", real_upload)
+        assert offload_assessment_results() == 1
+        failing.refresh_from_db()
+        assert failing.result_object_key
+
+    def test_an_outage_is_raised_rather_than_swallowed(self, sbom, bucket, monkeypatch):
+        _run(sbom, days_ago=400)
+        for day in range(500, 500 + 50 * (MAX_CONSECUTIVE_STORE_FAILURES + 2), 50):
+            _run(sbom, days_ago=day)
+
+        calls = 0
+
+        def upload(bucket_name: str, key: str, data: bytes) -> None:
+            nonlocal calls
+            calls += 1
+            raise self._throttled()
+
+        monkeypatch.setattr(bucket, "upload_data_as_file", upload)
+
+        with pytest.raises(ClientError):
+            offload_assessment_results()
+        assert calls == MAX_CONSECUTIVE_STORE_FAILURES
+        assert AssessmentRun.objects.exclude(result_object_key="").count() == 0
 
 
 @pytest.mark.django_db
