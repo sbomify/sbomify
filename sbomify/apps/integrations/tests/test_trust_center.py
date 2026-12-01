@@ -51,6 +51,11 @@ def _completed_sync(team, at=None) -> Integration:
     integration, _ = Integration.objects.get_or_create(team=team, provider=Integration.Provider.VANTA)
     integration.last_sync_status = Integration.SyncStatus.OK
     integration.last_sync_at = at or timezone.now()
+    integration.last_sync_summary = {
+        "refreshed_catalog_ids": list(
+            ControlCatalog.objects.filter(team=team, source=ControlCatalog.Source.VANTA).values_list("id", flat=True)
+        )
+    }
     integration.save()
     return integration
 
@@ -291,3 +296,13 @@ class TestOnlyACompletedSyncIsPublic:
         _framework(public_team, source=ControlCatalog.Source.BUILTIN)
 
         assert b"SOC 2 Type II" in _page(public_team)
+
+    def test_a_legacy_success_without_refresh_evidence_makes_no_monitoring_claim(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+        Integration.objects.filter(team=public_team).update(last_sync_summary={})
+
+        content = _page(public_team)
+
+        assert b"Control environment" in content
+        assert b"Synced from Vanta" in content
+        assert b"Continuously monitored" not in content

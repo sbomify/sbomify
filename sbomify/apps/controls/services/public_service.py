@@ -85,15 +85,16 @@ PUBLIC_MONITORING_MAX_AGE = SYNC_INTERVAL + SYNC_SLACK
 
 def _public_frameworks(team: Workspace, product: Product | None = None) -> ServiceResult[list[dict[str, Any]]]:
     now = timezone.now()
-    monitored_providers = set(
-        Integration.objects.filter(
+    monitored_catalogs = {
+        provider: set(summary.get("refreshed_catalog_ids", []))
+        for provider, summary in Integration.objects.filter(
             team=team,
             status=Integration.Status.CONNECTED,
             last_sync_status=Integration.SyncStatus.OK,
             last_sync_at__gte=now - PUBLIC_MONITORING_MAX_AGE,
             last_sync_at__lte=now,
-        ).values_list("provider", flat=True)
-    )
+        ).values_list("provider", "last_sync_summary")
+    }
     catalogs = _published_catalogs(team)
     frameworks: list[dict[str, Any]] = []
     for catalog in catalogs:
@@ -120,7 +121,7 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
                 "source": catalog.source,
                 "source_label": catalog.get_source_display(),
                 "is_synced": catalog.is_integration_owned,
-                "is_monitored": catalog.source in monitored_providers,
+                "is_monitored": catalog.id in monitored_catalogs.get(catalog.source, set()),
             },
             "categories": categories,
             "passing_count": sum(len(category["controls"]) for category in categories),
