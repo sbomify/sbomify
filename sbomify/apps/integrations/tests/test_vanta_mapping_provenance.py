@@ -76,6 +76,32 @@ def test_a_manual_mapping_with_the_sync_note_survives_and_is_not_counted(mapping
     assert provider_cards(catalog.team)[0]["catalogs"][0]["linked_to"] == {"name": target.name, "linked": 3, "total": 4}
 
 
+def test_a_pair_already_mapped_by_hand_is_not_counted_as_linked(mapping_catalogs) -> None:
+    catalog, source, target = mapping_catalogs
+    manual = create_mapping(source, target.controls.get(control_id="A.5.3"), "partial", "")
+    assert manual.ok
+
+    assert link_framework(catalog, _requirements("A.5.1", "A.5.2", "A.5.3")) == 2
+    # An unreadable answer keeps the links and reports the same count.
+    assert link_framework(catalog, None) == 2
+
+
+def test_clauses_and_annex_controls_in_one_framework_are_not_aliased(mapping_catalogs) -> None:
+    catalog, source, _target = mapping_catalogs
+    clause_source = Control.objects.create(
+        catalog=catalog, control_id="v2", external_id="v2", title="Clause control", group="Security"
+    )
+    clauses = [{"shorthand": code, "id": code, "controlIds": ["v2"]} for code in ("5.1", "5.2", "5.3")]
+
+    assert link_framework(catalog, clauses + _requirements("A.5.1", "A.5.2", "A.5.3")) == 3
+
+    annex_links = set(
+        ControlMapping.objects.filter(source_control=source).values_list("target_control__control_id", flat=True)
+    )
+    assert annex_links == {"A.5.1", "A.5.2", "A.5.3"}
+    assert not ControlMapping.objects.filter(source_control=clause_source).exists()
+
+
 def test_sync_ownership_does_not_depend_on_the_display_note(mapping_catalogs) -> None:
     catalog, source, _target = mapping_catalogs
     link_framework(catalog, _requirements("A.5.1", "A.5.2", "A.5.3"))

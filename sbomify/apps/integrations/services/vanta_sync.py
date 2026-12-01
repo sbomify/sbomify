@@ -265,7 +265,9 @@ def link_framework(catalog: ControlCatalog, requirements: list[dict[str, Any]] |
             ignore_conflicts=True,
         )
 
-    return len({target_id for _source_id, target_id in desired})
+    # Counted from what was written: a pair a member already mapped by hand
+    # stays theirs, so the sync's insert for it is skipped and it is not linked.
+    return _existing_link_count(catalog)
 
 
 def _existing_link_count(catalog: ControlCatalog) -> int:
@@ -287,13 +289,19 @@ def _best_target(
     best: tuple[ControlCatalog | None, dict[str, str]] = (None, {})
     candidates = ControlCatalog.objects.filter(team=catalog.team).exclude(source__in=INTEGRATION_SOURCES)
     for candidate in candidates:
-        controls = list(Control.objects.filter(catalog=candidate).values_list("id", "control_id"))
-        # Populate exact codes first: an alias of 5.1 must not shadow A.5.1.
-        by_code = {_normalise_code(code): control_id for control_id, code in controls}
-        for control_id, code in controls:
-            for variant in _code_variants(code):
-                by_code.setdefault(variant, control_id)
-        matches = {code: by_code[code] for code in covered_by if code in by_code}
+        controls = Control.objects.filter(catalog=candidate).values_list("id", "control_id")
+        exact = {_normalise_code(code): control_id for control_id, code in controls}
+        matches = {}
+        for code in covered_by:
+            if code in exact:
+                matches[code] = exact[code]
+                continue
+            # Exact codes win, and an alias is only tried when the framework
+            # does not list the other form itself: requirements carrying both
+            # 5.1 and A.5.1 name two different things.
+            for variant in _code_variants(code) - {code}:
+                if variant not in covered_by and variant in exact:
+                    matches[code] = exact[variant]
         if len(matches) > len(best[1]):
             best = (candidate, matches)
 
