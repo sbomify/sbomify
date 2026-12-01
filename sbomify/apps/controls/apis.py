@@ -891,10 +891,9 @@ def public_controls_summary(request: HttpRequest, workspace_key: str) -> HttpRes
     response_schema = PublicControlsSummarySchema(
         catalog_name=data["catalog"]["name"],
         catalog_version=data["catalog"].get("version", ""),
-        total=data["total"],
-        addressed=data["addressed"],
-        percentage=data["percentage"],
-        by_status=data["by_status"],
+        source_label=data["catalog"]["source_label"],
+        is_synced=data["catalog"]["is_synced"],
+        passing_count=data["passing_count"],
         categories=data["categories"],
     )
 
@@ -951,10 +950,9 @@ def public_product_controls_summary(
     response_schema = PublicControlsSummarySchema(
         catalog_name=data["catalog"]["name"],
         catalog_version=data["catalog"].get("version", ""),
-        total=data["total"],
-        addressed=data["addressed"],
-        percentage=data["percentage"],
-        by_status=data["by_status"],
+        source_label=data["catalog"]["source_label"],
+        is_synced=data["catalog"]["is_synced"],
+        passing_count=data["passing_count"],
         categories=data["categories"],
     )
 

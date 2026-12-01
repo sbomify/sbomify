@@ -50,8 +50,11 @@ class TestFrameworksSection:
         """An empty section at the top of a trust center announces an absence."""
         assert b"Compliance frameworks" not in _page(public_team)
 
-    def test_a_published_framework_shows_only_passing_controls(self, public_team) -> None:
-        _framework(public_team, source=ControlCatalog.Source.VANTA)
+    @pytest.mark.parametrize(
+        "source", [ControlCatalog.Source.VANTA, ControlCatalog.Source.BUILTIN, ControlCatalog.Source.CUSTOM]
+    )
+    def test_a_published_framework_shows_only_passing_controls(self, public_team, source) -> None:
+        _framework(public_team, source=source)
 
         content = _page(public_team)
 
@@ -171,3 +174,31 @@ class TestTrackingIsNotPublishing:
         catalog.save(update_fields=["is_published"])
 
         assert b"Compliance frameworks" in _page(public_team)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("product_view", [False, True])
+def test_public_json_uses_the_same_passing_only_projection(public_team, version, product_view) -> None:
+    from sbomify.apps.core.models import Product
+
+    catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+    hidden = Control.objects.create(catalog=catalog, group="Hidden group", control_id="HIDDEN", title="Hidden partial")
+    ControlStatus.objects.create(
+        control=hidden, product=None, status=ControlStatus.Status.PARTIAL, notes="Private note"
+    )
+    suffix = ""
+    if product_view:
+        product = Product.objects.create(team=public_team, name="Public product", is_public=True)
+        suffix = f"{product.id}/"
+    response = Client().get(f"/api/{version}/controls/public/{public_team.key}/{suffix}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["passing_count"] == 1
+    assert data["source_label"] == "Vanta"
+    assert data["is_synced"] is True
+    assert data["categories"] == [
+        {"name": "Security", "controls": [{"control_id": "CC1.1", "title": "Control environment"}]}
+    ]
+    assert set(data) == {"catalog_name", "catalog_version", "source_label", "is_synced", "passing_count", "categories"}
+    assert "Private note" not in response.content.decode()
+    assert response["Cache-Control"] == "public, max-age=60"

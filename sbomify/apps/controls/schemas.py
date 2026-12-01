@@ -94,17 +94,12 @@ class PublicControlItemSchema(BaseModel):
 
     control_id: str
     title: str
-    status: str
 
 
 class CategorySummarySchema(BaseModel):
     """Schema for category-level compliance summary."""
 
     name: str
-    total: int
-    addressed: float
-    percentage: float
-    icon: str
     controls: list[PublicControlItemSchema] = Field(default_factory=list)
 
 
@@ -113,10 +108,9 @@ class PublicControlsSummarySchema(BaseModel):
 
     catalog_name: str
     catalog_version: str = ""
-    total: int
-    addressed: float
-    percentage: float
-    by_status: dict[str, int]
+    source_label: str
+    is_synced: bool
+    passing_count: int
     categories: list[CategorySummarySchema]
 
 
