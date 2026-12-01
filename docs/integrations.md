@@ -181,6 +181,16 @@ kept, so reconnecting is not a re-import, but nothing stays public: a trust
 center must not go on claiming a control is met from a source nobody is reading
 any more.
 
+A provider whose credential never expires is also asked to revoke it, through
+`ProviderSpec.revoke_path`. Slack's bot token is one: deleting our copy would
+leave it working in Slack. The revoke runs after the row is deleted, and only
+for the credential that transaction deleted, because a reinstall can hand back
+the same token. It is skipped while another connection still holds that token:
+two sbomify workspaces that install the app into one Slack workspace share it.
+The disconnect stands whatever Slack answers. If Slack cannot
+be reached, the failure is logged and the toast tells the user to remove the
+app in Slack.
+
 ## Slack
 
 Slack is the first provider sbomify writes to rather than reads from. A
@@ -223,6 +233,10 @@ posted.
 
 `chat:write.public` lets the bot post to any public channel without being
 invited. A private channel is only listed once the app has been invited to it.
+
+Reconnecting to the same Slack workspace keeps every channel choice.
+Reconnecting to a different one clears them, because a channel id only names a
+channel in the Slack workspace that issued it.
 
 Leave token rotation off in the app's OAuth settings. sbomify keeps the bot
 token Slack issues and never refreshes it, so a rotating token stops working
