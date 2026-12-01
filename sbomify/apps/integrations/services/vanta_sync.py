@@ -143,8 +143,14 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         summary.frameworks += 1
         summary.framework_names.append(catalog.name)
 
+        dropped_before = getattr(client, "dropped_items", 0)
         controls = list(client.framework_controls(framework_id))
+        # The client drops list entries it cannot read. Whatever the controls
+        # it did return say, a framework whose list had any is not a complete
+        # refresh, and must not renew the "monitored" claim.
+        whole_list = getattr(client, "dropped_items", 0) == dropped_before
         refreshed = _sync_framework_controls(client, catalog, controls, detail_cache, summary, integration, generation)
+        refreshed = refreshed and whole_list
 
         if _superseded(integration, generation):
             return _superseded_result(integration)

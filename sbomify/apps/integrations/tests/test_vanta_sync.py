@@ -108,6 +108,58 @@ class TestPublicMonitoringRefresh:
         assert by_name["ISO 27001"]["catalog"]["is_monitored"] is (outcome != "no_frameworks")
 
 
+class _RawResponse:
+    def __init__(self, payload: object) -> None:
+        self.status_code = 200
+        self._payload = payload
+
+    def json(self) -> object:
+        return self._payload
+
+
+class TestAMalformedControlsListThroughTheRealClient:
+    """The client drops list entries that are not objects; the sync must still notice them."""
+
+    def test_a_null_entry_does_not_renew_the_monitored_claim(
+        self, connected_vanta, monkeypatch, vanta_credentials, vanta_sleeps
+    ) -> None:
+        from sbomify.apps.controls.services.public_service import get_public_controls_list
+        from sbomify.apps.integrations.providers import vanta as vanta_module
+        from sbomify.apps.integrations.services.sync import run_sync
+
+        def page(items: list[object]) -> dict:
+            return {"results": {"data": items, "pageInfo": {"hasNextPage": False}}}
+
+        soc2_controls: list[object] = [_control("c1", "CC1.1", "Control environment", "Security")]
+
+        def fake_request(method, url, **kwargs):
+            path = url.split("api.vanta.example", 1)[1]
+            if path == "/v1/frameworks":
+                return _RawResponse(page([SOC2]))
+            if path == "/v1/frameworks/fw_soc2/controls":
+                return _RawResponse(page(soc2_controls))
+            if path == "/v1/controls/c1":
+                return _RawResponse({"id": "c1", "status": "COMPLETED"})
+            return _RawResponse({})
+
+        monkeypatch.setattr(vanta_module, "request_with_retry", fake_request)
+        monkeypatch.setattr(vanta_sync, "access_token", lambda integration, provider: "vat_token")
+
+        assert run_sync(connected_vanta).ok
+        ControlCatalog.objects.filter(team=connected_vanta.team).update(is_published=True)
+        assert get_public_controls_list(connected_vanta.team).value[0]["catalog"]["is_monitored"] is True
+
+        # Exactly the shape from review: one readable control and a null. The
+        # client keeps c1, whose status reads fine, so only the dropped entry
+        # says the list was not whole.
+        soc2_controls[:] = [{"id": "c1"}, None]
+
+        assert run_sync(connected_vanta).ok
+        framework = get_public_controls_list(connected_vanta.team).value[0]
+        assert framework["catalog"]["is_monitored"] is False
+        assert framework["passing_count"] == 1
+
+
 class TestFirstSync:
     def test_creates_a_catalogue_per_framework(self, connected_vanta, install_client) -> None:
         install_client(
