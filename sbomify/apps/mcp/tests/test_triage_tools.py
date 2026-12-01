@@ -116,6 +116,25 @@ async def test_get_fix_prompt_returns_both_prompts(make_token, mcp_owner):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_a_purl_the_finding_does_not_have_names_the_mismatch(make_token, mcp_owner):
+    _, bound, _ = mcp_owner
+    component = await sync_to_async(_seed)(bound)
+    token = await sync_to_async(make_token)(AGENT)
+
+    refused = _refused(
+        await _call(
+            token,
+            "get_fix_prompt",
+            {"component_id": component.id, "advisory": "CVE-2026-1", "purl": "pkg:npm/underscore@4.17.15"},
+        )
+    )
+
+    assert "in the latest scan, but not in that package" in refused
+    assert "Refresh the page" not in refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_a_submission_waits_for_a_person_and_reads_as_the_agents(make_token, mcp_owner):
     from sbomify.apps.vulnerability_scanning.models import VexSubmission
 
