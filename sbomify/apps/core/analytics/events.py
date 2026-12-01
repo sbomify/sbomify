@@ -738,12 +738,16 @@ VULNERABILITY_SCAN_INITIATED = _register(
 VULNERABILITY_SCAN_COMPLETED = _register(
     EventSpec(
         name="vulnerability_scan:completed",
-        description="A vulnerability scan completed (success or failure) for an SBOM.",
+        description="An assessment run ended for an SBOM, however it ended.",
         distinct_id_kind="workspace",
         properties={
             "sbom_id": "Scanned SBOM's ID.",
             "plugin": "Plugin that ran the scan.",
-            "status": "Final assessment status (completed / failed / etc.).",
+            "status": (
+                "How the run ended: completed, failed, skipped (the plugin does not apply to the "
+                "artifact, or the artifact was deleted) or retry_exhausted (a transient condition "
+                "outlasted every retry)."
+            ),
         },
     )
 )
