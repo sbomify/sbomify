@@ -19,6 +19,7 @@ write back.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any, Iterator
 
 import requests
@@ -143,6 +144,11 @@ class VantaClient:
         # across every list this client has read. A caller compares it before
         # and after reading one list to learn whether that list was whole.
         self.dropped_items = 0
+        # Called before every request attempt, retries and further pages
+        # included. A sync uses it as a heartbeat: one framework's controls
+        # can be many pages and rate-limit waits, all inside a single list()
+        # call, and the run must not look dead while it is reading them.
+        self.on_request: Callable[[], None] | None = None
 
     def _pace(self) -> None:
         """Wait until the next request fits under Vanta's per-minute limit."""
@@ -154,6 +160,8 @@ class VantaClient:
 
     def _send(self, url: str, params: dict[str, Any]) -> requests.Response:
         for attempt in range(RATE_LIMIT_ATTEMPTS):
+            if self.on_request is not None:
+                self.on_request()
             self._pace()
             try:
                 response = request_with_retry(

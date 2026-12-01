@@ -566,3 +566,63 @@ class TestHeartbeat:
         assert vanta_sync.sync(connected_vanta).ok
         assert len(beats) >= 2
 
+    def test_paging_through_a_long_controls_list_keeps_beating(
+        self, connected_vanta, monkeypatch, vanta_credentials, vanta_sleeps
+    ) -> None:
+        """One framework's controls can be many pages and rate-limit waits inside a single list() call.
+
+        Each request attempt beats, including a page with nothing usable on it
+        and a retry after a 429, so a slow but healthy run never looks stopped.
+        """
+        from sbomify.apps.integrations.providers import vanta as vanta_module
+        from sbomify.apps.integrations.services import vanta_sync
+
+        class _Raw:
+            def __init__(self, status: int, payload: object) -> None:
+                self.status_code = status
+                self._payload = payload
+
+            def json(self) -> object:
+                return self._payload
+
+        def page(items: list[object], cursor: str | None) -> dict:
+            info = {"hasNextPage": True, "endCursor": cursor} if cursor else {"hasNextPage": False}
+            return {"results": {"data": items, "pageInfo": info}}
+
+        control_pages = {
+            None: page([{"id": "c1", "externalId": "CC1.1", "name": "One", "domains": ["Security"]}], "p2"),
+            "p2": page([], "p3"),
+            "p3": page([{"id": "c2", "externalId": "CC1.2", "name": "Two", "domains": ["Security"]}], None),
+        }
+        throttled = {"p3": True}
+        beats: list[str] = []
+        requests_seen: list[str] = []
+
+        def fake_request(method, url, params=None, **kwargs):
+            path = url.split("api.vanta.example", 1)[1]
+            requests_seen.append(path)
+            if path == "/v1/frameworks":
+                return _Raw(200, page([{"id": "fw", "displayName": "SOC 2 Type II", "shorthandName": "SOC 2"}], None))
+            if path == "/v1/frameworks/fw/controls":
+                cursor = (params or {}).get("pageCursor")
+                if throttled.pop(cursor, False):
+                    return _Raw(429, {})
+                return _Raw(200, control_pages[cursor])
+            if path.startswith("/v1/controls/"):
+                return _Raw(200, {"status": "COMPLETED"})
+            return _Raw(200, {})
+
+        monkeypatch.setattr(vanta_module, "request_with_retry", fake_request)
+        monkeypatch.setattr(vanta_sync, "access_token", lambda integration, provider: "vat_token")
+        monkeypatch.setattr(vanta_sync, "heartbeat", lambda integration: beats.append(integration.id))
+
+        assert vanta_sync.sync(connected_vanta).ok
+
+        controls_requests = [p for p in requests_seen if p == "/v1/frameworks/fw/controls"]
+        # Three pages plus the 429 retry, each preceded by a beat.
+        assert len(controls_requests) == 4
+        assert len(beats) >= len(requests_seen)
+        from sbomify.apps.controls.models import Control
+
+        assert Control.objects.filter(catalog__team=connected_vanta.team).count() == 2
+

@@ -114,6 +114,7 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
 
     token = access_token(integration, VANTA)
     client = VantaClient(token, settings.VANTA_API_BASE_URL)
+    client.on_request = lambda: heartbeat(integration)
 
     # The credential this run belongs to. A sync is one request per control, so
     # it stays open for minutes, and a reconnect or a disconnect inside that
