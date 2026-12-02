@@ -68,12 +68,12 @@ package is what does not match.
 ### Claude, VS Code and Cursor
 
 - **Claude**, on claude.ai or Claude Desktop: Settings, Connectors, Add custom connector, with the
-  `/mcp` URL. Leave the credentials empty to sign in instead of using a token. To use a token, add
-  the request header `Authorization` with the value `Bearer YOUR_TOKEN`. Claude offers request
-  headers to some organisations only.
+  `/mcp` URL. Add the request header `Authorization` with the value `Bearer YOUR_TOKEN`. Claude
+  offers request headers to some organisations only. Without one, Claude signs in instead, which
+  needs the realm set up as described below, with `claude.ai` among the trusted hosts.
 - **VS Code**: [install the hosted sbomify server](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522sbomify%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fapp.sbomify.com%252Fmcp%2522%257D).
-  It signs in on first use. To use a token, give the server in `mcp.json` the same `headers` as the
-  snippet above.
+  To use a token, give the server in `mcp.json` the same `headers` as the snippet above. Without
+  them, VS Code signs in, which needs the realm set up as described below.
 - **Cursor** reads the snippet above from `~/.cursor/mcp.json`.
 
 ### Signing in instead of using a token
@@ -107,7 +107,8 @@ docker exec -i -e KEYCLOAK_REALM=sbomify -e APP_BASE_URL=https://app.example.com
 
 `APP_BASE_URL` must be the backend's own value. `MCP_TRUSTED_HOSTS` (default `localhost,127.0.0.1`)
 lists the redirect hosts allowed to register; a hosted client with an `https` callback needs its
-host added. Without the script, `/.well-known/openid-configuration` lists no `mcp` in
+host added. Claude's callback is `https://claude.ai/api/mcp/auth_callback`, so Claude needs
+`claude.ai`. Without the script, `/.well-known/openid-configuration` lists no `mcp` in
 `scopes_supported`, and registration fails with "Policy 'Trusted Hosts' rejected request". With it,
 a client asking for the `mcp` scope that `/mcp` advertises registers and signs in.
 
@@ -204,5 +205,7 @@ such as `query` where `search_licenses` takes `search`. Each tool's input schema
 [MCP Registry](https://registry.modelcontextprotocol.io), which other directories import.
 `.github/workflows/mcp-registry.yml` validates it on any pull request that changes it. A release tag
 publishes it once the repository variable `MCP_REGISTRY_PUBLISH` is `true`; until then the workflow
-skips the publish job. The registry version is the tag without its `v`. The registry refuses changes
+skips the publish job. Set it only once the realm behind the listed endpoint passes the setup in
+"Signing in instead of using a token" with `claude.ai` trusted: the listing tells people with no
+token to sign in. The registry version is the tag without its `v`. The registry refuses changes
 to a published version, so a fix to the listing goes out with the next release.

@@ -219,10 +219,13 @@ def _icons(base_url: str) -> list[Icon] | None:
     A client fetches it, so it needs an absolute URL. With no ``APP_BASE_URL``
     there is none to build, and the server goes without.
     """
+    from sbomify.apps.core.url_utils import normalize_base_url
+
+    base_url = normalize_base_url(base_url)
     if not base_url:
         return None
 
-    src = urljoin(f"{base_url.rstrip('/')}/", f"{settings.STATIC_URL}img/logo-circle.svg")
+    src = urljoin(f"{base_url}/", f"{settings.STATIC_URL}img/logo-circle.svg")
     return [Icon(src=src, mimeType="image/svg+xml", sizes=["any"])]
 
 

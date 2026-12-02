@@ -287,6 +287,14 @@ def test_no_icon_without_an_app_base_url():
     assert server._icons("") is None
 
 
+def test_icon_url_is_absolute_for_a_bare_host():
+    """APP_BASE_URL may be a bare host, which sbomify reads as https."""
+    icons = server._icons("app.example.com")
+
+    assert icons is not None
+    assert icons[0].src == "https://app.example.com/static/img/logo-circle.svg"
+
+
 def test_transport_body_cap_clears_the_upload_limit():
     """The SDK's default transport cap is 4 MiB — smaller than the artifact
     limit, which would reject a container SBOM before enforce_upload_size ever
