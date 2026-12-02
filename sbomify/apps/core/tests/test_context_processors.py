@@ -236,6 +236,13 @@ class TestPosthogContext:
         result = posthog_context(request)
         assert result["posthog_host"] == "https://eu.i.posthog.com"
 
+    @override_settings(POSTHOG_API_KEY="phc_test", POSTHOG_UI_HOST="https://eu.posthog.com/")
+    def test_returns_ui_host(self) -> None:
+        request = MagicMock()
+        request.user.is_authenticated = False
+        result = posthog_context(request)
+        assert result["posthog_ui_host"] == "https://eu.posthog.com"
+
     @override_settings(POSTHOG_API_KEY="phc_test", POSTHOG_HOST="https://us.i.posthog.com")
     def test_includes_identify_for_authenticated_user(self) -> None:
         request = MagicMock()

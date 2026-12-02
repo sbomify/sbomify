@@ -353,7 +353,7 @@ def posthog_context(request: Any) -> dict[str, Any]:
 
     api_key: str = getattr(settings, "POSTHOG_API_KEY", "")
     if not api_key:
-        return {"posthog_api_key": "", "posthog_host": "", "posthog_identify": None}
+        return {"posthog_api_key": "", "posthog_host": "", "posthog_ui_host": "", "posthog_identify": None}
 
     from urllib.parse import urlparse
 
@@ -400,6 +400,7 @@ def posthog_context(request: Any) -> dict[str, Any]:
         "posthog_api_key": api_key,
         "posthog_installation_id": get_installation_id(),
         "posthog_host": host,
+        "posthog_ui_host": getattr(settings, "POSTHOG_UI_HOST", "https://us.posthog.com").strip().rstrip("/"),
         "posthog_dns_host": dns_host,
         "posthog_assets_host": assets_host,
         "posthog_identify": identify,

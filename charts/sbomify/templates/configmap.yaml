@@ -52,6 +52,7 @@ KEYCLOAK_CLIENT_ID: {{ .Values.auth.oidc.clientId | default .Values.auth.keycloa
 POSTHOG_API_KEY: {{ . | quote }}
 {{- end }}
 POSTHOG_HOST: {{ .Values.app.posthog.host | quote }}
+POSTHOG_UI_HOST: {{ .Values.app.posthog.uiHost | quote }}
 {{- end }}
 ---
 apiVersion: v1
