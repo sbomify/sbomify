@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("sboms", "0070_custom_metadata"),
+        ("sboms", "0071_component_type_xbom_label"),
     ]
 
     operations = [
@@ -13,9 +13,9 @@ class Migration(migrations.Migration):
             model_name="component",
             name="component_type",
             field=models.CharField(
-                choices=[("bom", "BOM"), ("document", "Document"), ("tea_subscription", "TEA subscription")],
+                choices=[("bom", "xBOM"), ("document", "Document"), ("tea_subscription", "TEA subscription")],
                 default="bom",
-                help_text="Type of component (BOM, Document, TEA subscription)",
+                help_text="Type of component (xBOM, Document, TEA subscription)",
                 max_length=20,
             ),
         ),

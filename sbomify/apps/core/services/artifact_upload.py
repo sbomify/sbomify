@@ -39,7 +39,7 @@ UPLOAD_KINDS: dict[str, UploadKind] = {
         fragment="upload-sbom",
         label="SBOM",
         subtitle="Choose the component this SBOM is for.",
-        empty_title="No BOM components yet",
+        empty_title="No xBOM components yet",
         empty_message="An SBOM belongs to a component. Create one, then upload it.",
     ),
     "cbom": UploadKind(
@@ -47,7 +47,7 @@ UPLOAD_KINDS: dict[str, UploadKind] = {
         fragment="upload-cbom",
         label="CBOM",
         subtitle="Choose the component this CBOM is for.",
-        empty_title="No BOM components yet",
+        empty_title="No xBOM components yet",
         empty_message="A CBOM belongs to a component. Create one, then upload it.",
     ),
     "vex": UploadKind(
@@ -55,7 +55,7 @@ UPLOAD_KINDS: dict[str, UploadKind] = {
         fragment="upload-vex",
         label="VEX",
         subtitle="Choose the component this VEX is for.",
-        empty_title="No BOM components yet",
+        empty_title="No xBOM components yet",
         empty_message="A VEX belongs to a component. Create one, then upload it.",
         needs_sbom=True,
     ),

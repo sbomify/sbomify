@@ -47,6 +47,7 @@ from sbomify.apps.controls.models import (
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.integrations.providers.vanta import LINK_NOTE, VANTA, VantaClient
 from sbomify.apps.integrations.services.connections import access_token
+from sbomify.apps.integrations.services.sync import heartbeat
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -94,6 +95,9 @@ class SyncSummary:
     controls_removed: int = 0
     controls_linked: int = 0
     framework_names: list[str] = field(default_factory=list)
+    # Only frameworks whose complete, nonempty control response was refreshed.
+    # Stored with the successful run, so no-data runs cannot renew public claims.
+    refreshed_catalog_ids: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -110,6 +114,7 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
 
     token = access_token(integration, VANTA)
     client = VantaClient(token, settings.VANTA_API_BASE_URL)
+    client.on_request = lambda: heartbeat(integration)
 
     # The credential this run belongs to. A sync is one request per control, so
     # it stays open for minutes, and a reconnect or a disconnect inside that
@@ -135,13 +140,20 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         if not framework_id:
             continue
 
+        heartbeat(integration)
         catalog = _upsert_catalog(integration, framework, framework_id)
         seen_catalog_ids.append(catalog.id)
         summary.frameworks += 1
         summary.framework_names.append(catalog.name)
 
+        dropped_before = getattr(client, "dropped_items", 0)
         controls = list(client.framework_controls(framework_id))
-        _sync_framework_controls(client, catalog, controls, detail_cache, summary, integration, generation)
+        # The client drops list entries it cannot read. Whatever the controls
+        # it did return say, a framework whose list had any is not a complete
+        # refresh, and must not renew the "monitored" claim.
+        whole_list = getattr(client, "dropped_items", 0) == dropped_before
+        refreshed = _sync_framework_controls(client, catalog, controls, detail_cache, summary, integration, generation)
+        refreshed = refreshed and whole_list
 
         if _superseded(integration, generation):
             return _superseded_result(integration)
@@ -154,6 +166,8 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
             ):
                 return _superseded_result(integration)
             summary.controls_linked += link_framework(catalog, requirements)
+        if refreshed:
+            summary.refreshed_catalog_ids.append(catalog.id)
 
     if _superseded(integration, generation):
         return _superseded_result(integration)
@@ -338,19 +352,25 @@ def _sync_framework_controls(
     summary: SyncSummary,
     integration: Integration,
     generation: Any,
-) -> None:
-    """Write one framework's controls and statuses, and drop what Vanta dropped."""
+) -> bool:
+    """Write controls; report whether every returned control had a readable status."""
     seen_control_ids: list[str] = []
+    complete = True
 
     for sort_order, payload in enumerate(controls):
+        heartbeat(integration)
         external_id = _text(payload.get("id"))
         if not external_id:
+            complete = False
             continue
 
         detail = detail_cache.get(external_id)
         if detail is None:
             detail = client.control(external_id)
             detail_cache[external_id] = detail
+
+        if _text(detail.get("status")).upper() not in VANTA_STATUS_MAP:
+            complete = False
 
         control = _upsert_control(catalog, payload, external_id, sort_order)
         seen_control_ids.append(control.id)
@@ -369,13 +389,13 @@ def _sync_framework_controls(
     # empty list, and pruning against it would delete the whole framework and
     # record the run as a success.
     if not seen_control_ids:
-        return
+        return False
 
     # Deleting is the destructive half, and the loop above has just spent a
     # request per control getting here, so the connection is re-checked before
     # it runs rather than trusted from whenever this framework started.
     if _superseded(integration, generation):
-        return
+        return False
 
     missing = Control.objects.filter(catalog=catalog).exclude(id__in=seen_control_ids)
 
@@ -402,6 +422,7 @@ def _sync_framework_controls(
     # the total would report a handful of controls as dozens.
     _total, by_model = missing.exclude(id__in=overridden).delete()
     summary.controls_removed += by_model.get("controls.Control", 0)
+    return complete
 
 
 def _upsert_catalog(integration: Integration, framework: dict[str, Any], framework_id: str) -> ControlCatalog:

@@ -503,7 +503,7 @@ class Component(models.Model):
              artifacts of its own; sbomify keeps that server's metadata and checks it.
         """
 
-        BOM = "bom", "BOM"
+        BOM = "bom", "xBOM"
         DOCUMENT = "document", "Document"
         TEA_SUBSCRIPTION = "tea_subscription", "TEA subscription"
 
@@ -547,7 +547,7 @@ class Component(models.Model):
         max_length=20,
         choices=ComponentType.choices,
         default=ComponentType.BOM,
-        help_text="Type of component (BOM, Document, TEA subscription)",
+        help_text="Type of component (xBOM, Document, TEA subscription)",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     visibility = models.CharField(

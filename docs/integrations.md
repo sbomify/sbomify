@@ -189,6 +189,16 @@ different on purpose:
   was deleted, or its secret was rotated). No retry can fix that, so the
   scheduler skips the connection entirely and someone has to connect again.
 
+Two more states come from the worker rather than the provider:
+
+- **Sync has not started** means a sync was queued more than 10 minutes ago
+  and no worker claimed it. Nothing is consuming the `integrations` queue:
+  check that the worker is running and on the same release as the web pods.
+- **Last sync stopped** means a running sync wrote no heartbeat for 10
+  minutes. A run writes one at least every minute, so the worker died under
+  it, usually because a deploy restarted it. Sync now can start a new run
+  straight away; it does not wait out the 30-minute lease.
+
 Which one you get is decided by what the provider actually said, and the line
 matters: a connection wrongly marked as needing a reconnect is skipped by the
 scheduler forever, so one timeout would end syncing until a human noticed. A

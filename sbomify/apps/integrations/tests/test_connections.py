@@ -18,6 +18,7 @@ from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F
 
 pytestmark = pytest.mark.django_db
 
+
 @pytest.fixture(autouse=True)
 def _rotating(rotating_credentials):
     return rotating_credentials
@@ -335,6 +336,8 @@ class TestPublishing:
 
         synced_catalog.is_published = True
         synced_catalog.save()
+        connected_vanta.last_sync_at = timezone.now()
+        connected_vanta.save()
         deactivate_catalog(synced_catalog.id, connected_vanta.team)
 
         card = connections.provider_cards(connected_vanta.team)[0]
@@ -342,6 +345,10 @@ class TestPublishing:
 
         assert connections.set_catalog_published(connected_vanta.team, synced_catalog.id, True).ok
 
+        from sbomify.apps.controls.models import Control, ControlStatus
+
+        control = Control.objects.create(catalog=synced_catalog, control_id="CC1.1", title="Completed control")
+        ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
         listed = get_public_controls_list(connected_vanta.team).value or []
         assert [entry["catalog"]["name"] for entry in listed] == ["SOC 2 Type II"]
 
@@ -458,6 +465,9 @@ class TestNoCredentialReachesATemplate:
 
         assert not isinstance(card["integration"], Integration)
         assert set(card["integration"]) == {
+            "is_syncing",
+            "sync_not_started",
+            "sync_stopped",
             "last_sync_at",
             "last_sync_status",
             "last_sync_error",
@@ -590,7 +600,9 @@ class TestNoProviderCredentialReachesATemplate:
         assert "vcs_workspace" not in str(card)
         assert "vci_workspace" not in str(card)
 
-    def test_the_tile_still_knows_whether_it_can_connect(self, vanta_credentials, sample_team_with_owner_member) -> None:  # noqa: F811
+    def test_the_tile_still_knows_whether_it_can_connect(
+        self, vanta_credentials, sample_team_with_owner_member
+    ) -> None:  # noqa: F811
         """is_configured is derived from the credentials, so it has to survive."""
         card = connections.provider_cards(sample_team_with_owner_member.team)[0]
 

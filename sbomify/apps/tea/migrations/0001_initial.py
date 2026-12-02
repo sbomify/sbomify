@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
     initial = True
 
     dependencies = [
-        ("sboms", "0071_component_type_tea_subscription"),
+        ("sboms", "0072_component_type_tea_subscription"),
     ]
 
     operations = [

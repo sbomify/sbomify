@@ -27,7 +27,7 @@
             <c-forms.field label="Name" for="name" required error="{{ form.name.errors|join:' ' }}">
             <c-forms.input name="name" required maxlength="255" value="{{ form.name.value|default:'' }}" state="{{ form.name.errors|yesno:'error,' }}" aria-invalid="{{ form.name.errors|yesno:'true,false' }}" placeholder="e.g. acme-router-firmware" />
             </c-forms.field>
-            <c-layout.choice-group name="component_type" label="Type" :options="type_options" selected="{{ form.component_type.value|default:'bom' }}" required hint="A BOM holds SBOMs. A document holds files such as certifications and attestations." @change="componentType = $event.target.value" />
+            <c-layout.choice-group name="component_type" label="Type" :options="type_options" selected="{{ form.component_type.value|default:'bom' }}" required hint="An xBOM holds any bill of materials, such as an SBOM or CBOM. A document holds files such as certifications and attestations." @change="componentType = $event.target.value" />
             {% if form.component_type.errors %}<c-forms.error>{{ form.component_type.errors|join:' ' }}</c-forms.error>{% endif %}
         </div>
         </c-layout.form-section>

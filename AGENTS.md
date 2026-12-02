@@ -707,6 +707,7 @@ the table does settle is which word new code and new copy use.
 | Person in a workspace | member | |
 | Roles | owner, admin, member, operator, guest, bot | see the authz section |
 | Mixed BOM or document unit | **artifact** in UI; in code an SBOM row (typed by `bom_type`) or a Document row | the `/api/v1/sboms` prefix is frozen |
+| Any kind of bill of materials, and the component type that holds them | **xBOM** in UI | the value stays `bom` in code |
 | One specific BOM kind | SBOM, CBOM, HBOM, AI BOM, VEX | only when the type is the point |
 | The advisory itself, and security counts | **vulnerability** | the user-facing word |
 | One plugin-run result row | **finding** | the SDK and storage word, not user copy |

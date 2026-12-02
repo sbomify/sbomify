@@ -4,7 +4,7 @@
 {% block title %}{{ item.name }} - {{ component.component_type_display }}{% endblock %}
 {% block meta_description %}
     {% if component.component_type == 'bom' %}
-        {{ item.name }} - BOM (Bill of Materials) artifact. Download and view this {{ item.bom_type|default:"BOM"|upper }}.
+        {{ item.name }} - xBOM (Bill of Materials) artifact. Download and view this {{ item.bom_type|default:"BOM"|upper }}.
     {% elif component.component_type == 'document' %}
         {{ item.name }} - Document file. Download and view this document.
     {% endif %}

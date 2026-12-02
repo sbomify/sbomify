@@ -217,7 +217,7 @@ class WorkspacePublicView(View):
             list_result = get_public_controls_list(team)
             if list_result.ok and list_result.value:
                 controls_summary_list = list_result.value
-                controls_summary = controls_summary_list[0] if controls_summary_list else None
+                controls_summary = controls_summary_list[0]
         except ModuleNotFoundError:
             import logging
 

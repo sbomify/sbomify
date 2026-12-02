@@ -8,7 +8,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ("core", "0037_installation"),
         ("documents", "0017_accessrequestdecision"),
-        ("sboms", "0071_component_type_tea_subscription"),
+        ("sboms", "0072_component_type_tea_subscription"),
         ("tea", "0001_initial"),
     ]
 
