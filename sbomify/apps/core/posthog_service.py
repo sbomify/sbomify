@@ -44,7 +44,7 @@ def _get_client() -> Any:
         try:
             from posthog import Posthog
 
-            default_host = "https://us.i.posthog.com"
+            default_host = "https://t.sbomify.com"
             host: str = getattr(settings, "POSTHOG_HOST", default_host).strip().rstrip("/")
             if host and not host.startswith(("https://", "http://")):
                 host = f"https://{host}"

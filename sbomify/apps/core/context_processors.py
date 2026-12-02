@@ -357,7 +357,7 @@ def posthog_context(request: Any) -> dict[str, Any]:
 
     from urllib.parse import urlparse
 
-    default_host = "https://us.i.posthog.com"
+    default_host = "https://t.sbomify.com"
     raw_host: str = getattr(settings, "POSTHOG_HOST", default_host).strip().rstrip("/")
 
     # Normalize: ensure scheme is present, parse to validate, preserve path for reverse-proxy setups
@@ -375,7 +375,8 @@ def posthog_context(request: Any) -> dict[str, Any]:
     # Derive origin (scheme + netloc, no path) for preconnect/dns-prefetch
     origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else default_host
     dns_host = f"//{parsed.netloc}" if parsed.netloc else ""
-    # Derive the assets origin (PostHog loads its SDK from *-assets.i.posthog.com)
+    # Derive the assets origin. PostHog Cloud serves its SDK from *-assets.i.posthog.com;
+    # a reverse proxy such as t.sbomify.com serves it from its own origin.
     assets_host = origin.replace(".i.posthog.com", "-assets.i.posthog.com")
 
     # Build identify payload for logged-in users (PII-minimized: hashed email, no name)
