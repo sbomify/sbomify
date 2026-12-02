@@ -83,3 +83,21 @@ def test_bulk_response_stays_on_changed_catalog(
     assert b"Other control" not in response.content
     assert ControlStatus.objects.get(control=control).status == "partial"
     assert not ControlStatus.objects.filter(control__catalog=other).exists()
+
+
+def test_settings_name_vanta_categories_for_people(
+    client: Client, sample_user: User, team_with_business_plan: Workspace
+) -> None:
+    workspace = team_with_business_plan
+    setup_authenticated_client_session(client, workspace, sample_user)
+    catalog = ControlCatalog.objects.create(team=workspace, name="SOC 2", source="vanta", version="1")
+    Control.objects.create(
+        catalog=catalog, control_id="V-1", title="Review access", group="IDENTIFICATION_&_AUTHENTICATION"
+    )
+    response = client.get(reverse("workspaces:team_settings_tab", args=[workspace.key, "controls"]))
+    content = response.content.decode()
+    assert "Identification &amp; authentication (1)" in content
+    assert "IDENTIFICATION_&amp;_AUTHENTICATION (1)" not in content
+    # The bulk form still posts the stored name, which is what the category is keyed on.
+    assert 'name="category" value="IDENTIFICATION_&amp;_AUTHENTICATION"' in content
+    assert f'aria-controls="controls-body-{catalog.pk}"' in content

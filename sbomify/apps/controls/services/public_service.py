@@ -111,8 +111,7 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
             ]
             if not controls:
                 continue
-            name = category["name"].replace("_", " ")
-            categories.append({"name": name.capitalize() if name.isupper() else name, "controls": controls})
+            categories.append({"name": category["label"], "controls": controls})
         if not categories:
             continue
         refreshed, finished = monitored_catalogs.get(catalog.source, (set(), None))
