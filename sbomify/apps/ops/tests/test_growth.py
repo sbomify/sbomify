@@ -114,7 +114,7 @@ class TestActivationFunnel:
             "Signed up",
             "Finished the wizard",
             "Created a component",
-            "Uploaded a BOM",
+            "Uploaded an xBOM",
         ]
 
     def test_an_empty_install_does_not_divide_by_zero(self):
