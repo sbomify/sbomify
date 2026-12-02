@@ -17,8 +17,11 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.contrib.staticfiles import finders
 
 from sbomify.apps.core.authz import SCOPE_PRESETS
+from sbomify.apps.mcp import server
 from sbomify.apps.mcp.server import build_app, mcp
 
 # localhost is in the SDK's DNS-rebinding allow-list, so tests exercise the same
@@ -248,6 +251,40 @@ async def test_throttled_tools_list_is_an_error_not_an_empty_catalogue(make_toke
     payload = parse(response)
     assert "error" in payload, payload
     assert "tools" not in json.dumps(payload.get("result", {}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_initialize_names_the_website_and_an_svg_icon(make_token):
+    """Clients and directories draw the server from these, so the icon must be a
+    file this app serves."""
+    token = await sync_to_async(make_token)(None)
+
+    async with mcp_http() as client:
+        response = await call(
+            client,
+            "initialize",
+            token=token.encoded_token,
+            protocolVersion="2025-06-18",
+            capabilities={},
+            clientInfo={"name": "test", "version": "0"},
+        )
+
+    info = parse(response)["result"]["serverInfo"]
+    assert info.get("websiteUrl") == "https://sbomify.com"
+    assert info.get("icons") == [
+        {
+            "src": f"{settings.APP_BASE_URL}/static/img/logo-circle.svg",
+            "mimeType": "image/svg+xml",
+            "sizes": ["any"],
+        }
+    ]
+    assert finders.find("img/logo-circle.svg")
+
+
+def test_no_icon_without_an_app_base_url():
+    """A relative icon URL is not a URI a client can fetch."""
+    assert server._icons("") is None
 
 
 def test_transport_body_cap_clears_the_upload_limit():
