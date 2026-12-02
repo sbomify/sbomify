@@ -251,6 +251,8 @@ class TestPosthogContext:
             ("https://eu.i.posthog.com", "https://eu.posthog.com"),
             ("https://posthog.example.com", ""),
             ("", "https://us.posthog.com"),
+            ("https://T.sbomify.com:443", "https://us.posthog.com"),
+            ("https://EU.i.posthog.com:443", "https://eu.posthog.com"),
         ],
     )
     def test_derives_ui_host_from_api_host(self, api_host: str, ui_host: str) -> None:
