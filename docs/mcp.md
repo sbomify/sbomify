@@ -65,6 +65,17 @@ a package by ecosystem, name and version, so for its findings the agent leaves `
 advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
 
+### Claude, VS Code and Cursor
+
+- **Claude**, on claude.ai or Claude Desktop: Settings, Connectors, Add custom connector, with the
+  `/mcp` URL. Leave the credentials empty to sign in instead of using a token. To use a token, add
+  the request header `Authorization` with the value `Bearer YOUR_TOKEN`. Claude offers request
+  headers to some organisations only.
+- **VS Code**: [install the hosted sbomify server](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522sbomify%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fapp.sbomify.com%252Fmcp%2522%257D).
+  It signs in on first use. To use a token, give the server in `mcp.json` the same `headers` as the
+  snippet above.
+- **Cursor** reads the snippet above from `~/.cursor/mcp.json`.
+
 ### Signing in instead of using a token
 
 A client that speaks MCP OAuth, such as Claude Code, can connect with no token to copy. In Claude
@@ -184,3 +195,14 @@ such as `query` where `search_licenses` takes `search`. Each tool's input schema
 - **No Caddy configuration is needed.** The catch-all `reverse_proxy` already forwards `/mcp`.
 - MCP is served only on the canonical application hostname, not on custom tenant domains.
 - The `mcp` dependency is pinned `<2`; the v2 line renames the server class.
+- The server names `https://sbomify.com` and its logo when a client connects. It builds the logo's
+  URL from `APP_BASE_URL` and leaves the logo out when that is unset.
+
+## Registry listing
+
+`server.json` at the repository root lists the hosted endpoint in the
+[MCP Registry](https://registry.modelcontextprotocol.io), which other directories import.
+`.github/workflows/mcp-registry.yml` validates it on any pull request that changes it. A release tag
+publishes it once the repository variable `MCP_REGISTRY_PUBLISH` is `true`; until then the workflow
+skips the publish job. The registry version is the tag without its `v`. The registry refuses changes
+to a published version, so a fix to the listing goes out with the next release.
