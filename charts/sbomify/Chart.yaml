@@ -6,7 +6,7 @@ type: application
 # CalVer like the app (YY.MM.MICRO, org ADR 0002). Moves with appVersion.
 version: 26.12.0
 # The application version this chart packages. Released images are tagged with
-# a "v" prefix (ghcr.io/sbomify/sbomify:v26.12.0), which is why the default image
+# a "v" prefix (ghcr.io/sbomify/sbomify:v<appVersion>), which is why the default image
 # tag prepends it.
 appVersion: "26.12.0"
 # Floor set by the newest APIs used here:

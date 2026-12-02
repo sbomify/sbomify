@@ -19,9 +19,11 @@ The shared skill's `repos.md` has the full profile. The essentials:
 
 - **Version:** CalVer `YY.MM.MICRO`, mandatory
   ([ADR-0002](https://github.com/sbomify/adr/blob/master/0002-adopt-calver-versioning.md)).
-- **Release PR** bumps only `pyproject.toml`, `package.json` and the sbomify
-  entry in `uv.lock` (`bun.lock` too if `bun install` moves it). Branch
-  `chore/release-<version>`, title `chore(release): <version>`.
+- **Release PR** bumps only `pyproject.toml`, `package.json`, the sbomify
+  entry in `uv.lock` (`bun.lock` too if `bun install` moves it), and
+  `version` and `appVersion` in `charts/sbomify/Chart.yaml`, all to the same
+  version. Branch `chore/release-<version>`, title
+  `chore(release): <version>`.
 - **Tag `v<version>`** on the merge commit, after `master` CI is green. The
   tag push builds and pushes versioned images and publishes production SBOMs
   (`.github/workflows/ci-cd.yml`). The image tag comes from the git tag and
@@ -29,5 +31,7 @@ The shared skill's `repos.md` has the full profile. The essentials:
 - **Migrations** run on deploy via `bin/release.py`, which only logs the
   plan. Call out irreversible or slow migrations in the release PR and under
   Action required in the notes.
-- `charts/sbomify/Chart.yaml` is still on legacy semver and its `appVersion`
-  lags. Mention it in the release PR; migrate it in its own PR.
+- **The chart is part of the release.** A default Helm install pulls
+  `v<appVersion>`, so an `appVersion` left behind ships the previous image.
+  Before tagging, check that the chart's `appVersion` and `version` match the
+  manifests.
