@@ -157,7 +157,7 @@
                     var installationId = JSON.parse(document.getElementById('posthog-installation-id').textContent);
                     posthog.init(apiKey, {
                         api_host: apiHost,
-                        ui_host: uiHost,
+                        ui_host: uiHost || undefined,
                         /* Tag every event with the installation, as the server does */
                         before_send: function(event) {
                             if (event && installationId) {

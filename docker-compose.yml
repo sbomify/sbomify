@@ -57,7 +57,7 @@ x-common-env: &common-env
   TRUST_CENTER_DOMAIN: ${TRUST_CENTER_DOMAIN:-}
   POSTHOG_API_KEY: ${POSTHOG_API_KEY:-}
   POSTHOG_HOST: ${POSTHOG_HOST:-https://t.sbomify.com}
-  POSTHOG_UI_HOST: ${POSTHOG_UI_HOST:-https://us.posthog.com}
+  POSTHOG_UI_HOST: ${POSTHOG_UI_HOST:-}
   TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-}
   GITHUB_API_TOKEN: ${GITHUB_API_TOKEN:-}
   # Slack app credentials (docs/integrations.md). Empty leaves Slack unavailable.

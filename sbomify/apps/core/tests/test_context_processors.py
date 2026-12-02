@@ -243,6 +243,22 @@ class TestPosthogContext:
         result = posthog_context(request)
         assert result["posthog_ui_host"] == "https://eu.posthog.com"
 
+    @pytest.mark.parametrize(
+        ("api_host", "ui_host"),
+        [
+            ("https://t.sbomify.com", "https://us.posthog.com"),
+            ("https://us.i.posthog.com", "https://us.posthog.com"),
+            ("https://eu.i.posthog.com", "https://eu.posthog.com"),
+            ("https://posthog.example.com", ""),
+        ],
+    )
+    def test_derives_ui_host_from_api_host(self, api_host: str, ui_host: str) -> None:
+        request = MagicMock()
+        request.user.is_authenticated = False
+        with override_settings(POSTHOG_API_KEY="phc_test", POSTHOG_HOST=api_host, POSTHOG_UI_HOST=""):
+            result = posthog_context(request)
+        assert result["posthog_ui_host"] == ui_host
+
     @override_settings(POSTHOG_API_KEY="phc_test", POSTHOG_HOST="https://us.i.posthog.com")
     def test_includes_identify_for_authenticated_user(self) -> None:
         request = MagicMock()

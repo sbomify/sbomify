@@ -342,6 +342,18 @@ def sentry_context(request: Any) -> Any:
     }
 
 
+def _posthog_ui_host(configured: str, api_netloc: str) -> str:
+    """The PostHog app host for links and the toolbar; empty lets posthog-js use api_host."""
+    configured = configured.strip().rstrip("/")
+    if configured:
+        return configured
+    if api_netloc == "t.sbomify.com":
+        return "https://us.posthog.com"
+    if api_netloc.endswith(".i.posthog.com"):
+        return "https://" + api_netloc.removesuffix(".i.posthog.com") + ".posthog.com"
+    return ""
+
+
 @once_per_request
 def posthog_context(request: Any) -> dict[str, Any]:
     """Add PostHog analytics configuration for frontend.
@@ -400,7 +412,7 @@ def posthog_context(request: Any) -> dict[str, Any]:
         "posthog_api_key": api_key,
         "posthog_installation_id": get_installation_id(),
         "posthog_host": host,
-        "posthog_ui_host": getattr(settings, "POSTHOG_UI_HOST", "https://us.posthog.com").strip().rstrip("/"),
+        "posthog_ui_host": _posthog_ui_host(getattr(settings, "POSTHOG_UI_HOST", ""), parsed.netloc),
         "posthog_dns_host": dns_host,
         "posthog_assets_host": assets_host,
         "posthog_identify": identify,

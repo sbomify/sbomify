@@ -1532,8 +1532,10 @@ ENTERPRISE_SALES_EMAIL = os.environ.get("ENTERPRISE_SALES_EMAIL", "hello@sbomify
 # PostHog analytics
 POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
 POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
-# Where PostHog's own links and toolbar open. Needed because POSTHOG_HOST is a reverse proxy.
-POSTHOG_UI_HOST = os.environ.get("POSTHOG_UI_HOST", "https://us.posthog.com")
+# Where PostHog's own links and toolbar open. Empty derives it from POSTHOG_HOST: the US app
+# for t.sbomify.com, the matching app for a PostHog Cloud host, and nothing for any other
+# host, where posthog-js falls back to api_host.
+POSTHOG_UI_HOST = os.environ.get("POSTHOG_UI_HOST", "")
 
 # Installation telemetry: the installation usage report goes to its own PostHog
 # project, never the user analytics one above. The key is a write-only project
