@@ -382,11 +382,16 @@ def posthog_context(request: Any) -> dict[str, Any]:
 
     parsed = urlparse(raw_host)
     path = parsed.path.rstrip("/")
-    host = f"{parsed.scheme}://{parsed.netloc}{path}" if parsed.netloc else default_host
+    if not parsed.netloc:
+        # An empty or unparsable POSTHOG_HOST falls back to the default; derive
+        # everything below from that effective host, not from the raw setting.
+        parsed = urlparse(default_host)
+        path = ""
+    host = f"{parsed.scheme}://{parsed.netloc}{path}"
 
     # Derive origin (scheme + netloc, no path) for preconnect/dns-prefetch
-    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else default_host
-    dns_host = f"//{parsed.netloc}" if parsed.netloc else ""
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    dns_host = f"//{parsed.netloc}"
     # Derive the assets origin. PostHog Cloud serves its SDK from *-assets.i.posthog.com;
     # a reverse proxy such as t.sbomify.com serves it from its own origin.
     assets_host = origin.replace(".i.posthog.com", "-assets.i.posthog.com")
