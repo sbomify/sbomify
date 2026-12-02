@@ -342,6 +342,18 @@ def sentry_context(request: Any) -> Any:
     }
 
 
+def _posthog_ui_host(configured: str, api_hostname: str) -> str:
+    """The PostHog app host for links and the toolbar; empty lets posthog-js use api_host."""
+    configured = configured.strip().rstrip("/")
+    if configured:
+        return configured
+    if api_hostname == "t.sbomify.com":
+        return "https://us.posthog.com"
+    if api_hostname.endswith(".i.posthog.com"):
+        return "https://" + api_hostname.removesuffix(".i.posthog.com") + ".posthog.com"
+    return ""
+
+
 @once_per_request
 def posthog_context(request: Any) -> dict[str, Any]:
     """Add PostHog analytics configuration for frontend.
@@ -353,11 +365,11 @@ def posthog_context(request: Any) -> dict[str, Any]:
 
     api_key: str = getattr(settings, "POSTHOG_API_KEY", "")
     if not api_key:
-        return {"posthog_api_key": "", "posthog_host": "", "posthog_identify": None}
+        return {"posthog_api_key": "", "posthog_host": "", "posthog_ui_host": "", "posthog_identify": None}
 
     from urllib.parse import urlparse
 
-    default_host = "https://us.i.posthog.com"
+    default_host = "https://t.sbomify.com"
     raw_host: str = getattr(settings, "POSTHOG_HOST", default_host).strip().rstrip("/")
 
     # Normalize: ensure scheme is present, parse to validate, preserve path for reverse-proxy setups
@@ -370,12 +382,18 @@ def posthog_context(request: Any) -> dict[str, Any]:
 
     parsed = urlparse(raw_host)
     path = parsed.path.rstrip("/")
-    host = f"{parsed.scheme}://{parsed.netloc}{path}" if parsed.netloc else default_host
+    if not parsed.netloc:
+        # An empty or unparsable POSTHOG_HOST falls back to the default; derive
+        # everything below from that effective host, not from the raw setting.
+        parsed = urlparse(default_host)
+        path = ""
+    host = f"{parsed.scheme}://{parsed.netloc}{path}"
 
     # Derive origin (scheme + netloc, no path) for preconnect/dns-prefetch
-    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else default_host
-    dns_host = f"//{parsed.netloc}" if parsed.netloc else ""
-    # Derive the assets origin (PostHog loads its SDK from *-assets.i.posthog.com)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    dns_host = f"//{parsed.netloc}"
+    # Derive the assets origin. PostHog Cloud serves its SDK from *-assets.i.posthog.com;
+    # a reverse proxy such as t.sbomify.com serves it from its own origin.
     assets_host = origin.replace(".i.posthog.com", "-assets.i.posthog.com")
 
     # Build identify payload for logged-in users (PII-minimized: hashed email, no name)
@@ -399,6 +417,7 @@ def posthog_context(request: Any) -> dict[str, Any]:
         "posthog_api_key": api_key,
         "posthog_installation_id": get_installation_id(),
         "posthog_host": host,
+        "posthog_ui_host": _posthog_ui_host(getattr(settings, "POSTHOG_UI_HOST", ""), parsed.hostname or ""),
         "posthog_dns_host": dns_host,
         "posthog_assets_host": assets_host,
         "posthog_identify": identify,
