@@ -240,6 +240,30 @@ class TestFailures:
         assert (checked.status, checked.consecutive_failures) == (TeaSubscription.Status.ERROR, 1)
         assert checked.lease_until is None
 
+    def test_a_write_the_servers_data_breaks_is_a_failed_check(self, subscription, server):
+        """A uuid no column holds fails the write. The check backs off and says so; it does not stop for good."""
+        server.publish("r" * 100, "1.0", days_ago=1, artifacts=[artifact("a")])
+
+        checked = run(subscription, server)
+
+        assert (checked.status, checked.consecutive_failures) == (TeaSubscription.Status.ERROR, 1)
+        assert checked.last_error == "The check failed unexpectedly."
+        assert checked.lease_until is None
+        assert checked.next_check_at > timezone.now()
+        assert events(subscription) == [Event.CHECK_FAILED]
+
+    def test_long_names_and_versions_are_cut_to_fit(self, subscription, server):
+        server.name = "n" * 300
+        long_named = {**artifact("a"), "name": "a" * 300}
+        server.publish("r1", "v" * 300, days_ago=1, artifacts=[long_named])
+
+        checked = run(subscription, server)
+
+        assert checked.status == TeaSubscription.Status.OK
+        assert len(checked.remote_name) == 255
+        assert len(TeaRemoteRelease.objects.get(subscription=subscription).version) == 255
+        assert len(TeaRemoteArtifact.objects.get(release__subscription=subscription).name) == 255
+
     def test_backoff_doubles_to_a_day(self):
         assert [sync.backoff(n).total_seconds() / 3600 for n in (1, 2, 3, 4, 5, 9)] == [2, 4, 8, 16, 24, 24]
 
@@ -267,7 +291,18 @@ class TestScheduling:
 
         (call,) = later.call_args_list
         assert call.kwargs["args"] == (subscription.pk,)
-        assert 45 * 60_000 < call.kwargs["delay"] <= 50 * 60_000
+        assert 55 * 60_000 < call.kwargs["delay"] <= 60 * 60_000
+
+    def test_a_check_that_raises_still_queues_the_next_one(self, subscription, mocker):
+        from sbomify.apps.tea import tasks
+
+        mocker.patch.object(tasks, "check", side_effect=RuntimeError("database gone"))
+        later = mocker.patch.object(tasks.check_tea_subscription, "send_with_options")
+
+        with pytest.raises(RuntimeError):
+            tasks.check_tea_subscription.fn(subscription.pk)
+
+        later.assert_called_once_with(args=(subscription.pk,), delay=60 * 60_000)
 
     def test_a_check_that_did_not_run_queues_nothing(self, subscription, mocker):
         from sbomify.apps.tea import tasks

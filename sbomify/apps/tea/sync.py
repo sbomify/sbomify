@@ -25,10 +25,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import CharField, Exists, Model, OuterRef, Q
 from django.utils import timezone
 from libtea import TeaClient
 from libtea.exceptions import TeaConnectionError, TeaError, TeaNotFoundError, TeaServerError
@@ -54,6 +54,14 @@ COLD_PIN_INTERVAL = timedelta(hours=24)
 ERROR_LENGTH = 1000
 
 _T = TypeVar("_T")
+
+
+def fit(model: type[Model], field_name: str, value: str | None) -> str:
+    """A server's name or version cut to the column it is stored in. A long name is no reason to fail a check."""
+    column = cast("CharField[Any, Any]", model._meta.get_field(field_name))
+    return (value or "")[: column.max_length]
+
+
 Event = TeaSubscriptionEvent.Kind
 State = TeaRemoteArtifact.State
 Lifecycle = TeaRemoteRelease.Lifecycle
@@ -151,13 +159,13 @@ def check(
     try:
         with build(subscription) as client:
             fetched = fetch(subscription, client, now)
+        # A write the server's data breaks is a failed check too: it backs off and is shown, not lost.
+        apply(subscription_id, lease, fetched, now)
     except CheckFailed as failed:
         _record_failure(subscription_id, lease, failed.status, str(failed), now)
     except Exception:
         log.exception("TEA subscription %s check failed unexpectedly", subscription_id)
         _record_failure(subscription_id, lease, TeaSubscription.Status.ERROR, "The check failed unexpectedly.", now)
-    else:
-        apply(subscription_id, lease, fetched, now)
     return TeaSubscription.objects.select_related("latest_release").filter(pk=subscription_id).first()
 
 
@@ -245,7 +253,7 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
             return
         recorder = _Recorder(subscription, quiet=subscription.status == TeaSubscription.Status.PENDING)
 
-        subscription.remote_name = fetched.component.name
+        subscription.remote_name = fit(TeaSubscription, "remote_name", fetched.component.name)
         subscription.remote_identifiers = identifiers(fetched.component.identifiers)
         releases = _apply_releases(subscription, fetched, recorder, now)
         head = releases.get(fetched.head_uuid) if fetched.head_uuid else None
@@ -314,7 +322,7 @@ def _apply_releases(
     for remote in fetched.releases:
         listed.add(remote.uuid)
         values = {
-            "version": remote.version,
+            "version": fit(TeaRemoteRelease, "version", remote.version),
             "created_date": remote.created_date,
             "release_date": remote.release_date,
             "pre_release": bool(remote.pre_release),
@@ -376,7 +384,7 @@ def _apply_collection(
             release=row,
             uuid=remote.uuid,
             version=key[1],
-            name=remote.name or "",
+            name=fit(TeaRemoteArtifact, "name", remote.name),
             artifact_type=str(remote.type),
             snapshot=_snapshot(remote),
             snapshot_fingerprint=fp,
