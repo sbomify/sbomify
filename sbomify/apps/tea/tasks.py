@@ -17,7 +17,7 @@ from django.utils import timezone
 from dramatiq_crontab import cron
 
 from sbomify.apps.tea.models import TeaSubscription
-from sbomify.apps.tea.sync import check
+from sbomify.apps.tea.sync import CRON_SLACK, HEALTHY_INTERVAL, check
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,13 @@ def queue_due_tea_checks() -> None:
 
 @dramatiq.actor(queue_name="tea_monitoring", max_retries=0, time_limit=CHECK_TIME_LIMIT_MS)
 def check_tea_subscription(subscription_id: str, force: bool = False) -> None:
-    subscription = check(subscription_id, force=force)
+    try:
+        subscription = check(subscription_id, force=force)
+    except Exception:
+        # Without a scheduler this message is all that keeps the subscription checked, so even a check
+        # that could not record its own failure queues the next one.
+        _queue(subscription_id, HEALTHY_INTERVAL)
+        raise
     if subscription is None:
         return
     schedule_next(subscription)
@@ -49,6 +55,13 @@ def check_tea_subscription(subscription_id: str, force: bool = False) -> None:
 
 
 def schedule_next(subscription: TeaSubscription) -> None:
-    """Queue the subscription's next check for when it is due, so checks go on without a scheduler."""
-    delay = max(subscription.next_check_at - timezone.now(), timedelta(minutes=1))
-    check_tea_subscription.send_with_options(args=(subscription.pk,), delay=int(delay.total_seconds() * 1000))
+    """Queue the subscription's next check, so checks go on without a scheduler.
+
+    next_check_at sits CRON_SLACK early so the :41 cron finds it due; the message waits the whole interval.
+    """
+    _queue(subscription.pk, subscription.next_check_at + CRON_SLACK - timezone.now())
+
+
+def _queue(subscription_id: str, delay: timedelta) -> None:
+    delay = max(delay, timedelta(minutes=1))
+    check_tea_subscription.send_with_options(args=(subscription_id,), delay=int(delay.total_seconds() * 1000))

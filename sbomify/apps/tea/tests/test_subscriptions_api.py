@@ -90,30 +90,33 @@ class TestSubscribing:
         assert send.call_args.kwargs["args"] == (subscription.pk,)
         assert send.call_args.kwargs["delay"] > 30 * 60 * 1000
 
-    def test_a_start_release_the_server_does_not_list_pins_the_newest(self, owner, server):
-        client, team = owner
-        product = Product.objects.create(team=team, name="product")
-        cut = Release.objects.create(product=product, name="1.0")
-
-        response = subscribe(client, release_uuids=["unlisted"], pin_release_ids=[cut.id])
-
-        assert response.status_code == 201, response.content
-        assert list(cut.artifacts.values_list("remote_artifact__uuid", flat=True)) == ["b"]
-
-    def test_a_long_remote_name_is_cut_to_fit(self, owner, server):
+    def test_a_remote_name_longer_than_its_column_is_cut_to_fit(self, owner, server):
         client, _ = owner
-        server.component_name = "n" * 300
+        server.name = "n" * 300
 
         response = subscribe(client)
 
         assert response.status_code == 201, response.content
-        assert len(TeaSubscription.objects.get().remote_name) == 255
+        subscription = TeaSubscription.objects.select_related("component").get()
+        assert (len(subscription.remote_name), len(subscription.component.name)) == (255, 255)
 
-    @pytest.mark.parametrize("release_uuids", [["r" * 65], [f"r{n}" for n in range(21)]], ids=["long", "many"])
+    def test_a_start_release_the_server_does_not_list_falls_back_to_the_newest(self, owner, server):
+        client, team = owner
+        product = Product.objects.create(team=team, name="product")
+        cut = Release.objects.create(product=product, name="1.0")
+
+        response = subscribe(client, release_uuids=["not-listed"], pin_release_ids=[cut.id])
+
+        assert response.status_code == 201, response.content
+        assert list(cut.artifacts.values_list("remote_artifact__uuid", flat=True)) == ["b"]
+
+    @pytest.mark.parametrize("release_uuids", [["x" * 65], [f"r{n}" for n in range(26)]])
     def test_release_uuids_are_bounded(self, owner, server, release_uuids):
         client, team = owner
 
-        assert subscribe(client, release_uuids=release_uuids).status_code == 422
+        response = subscribe(client, release_uuids=release_uuids)
+
+        assert response.status_code == 422
         assert not Component.objects.filter(team=team).exists()
 
     def test_the_same_component_twice_is_refused(self, owner, server):

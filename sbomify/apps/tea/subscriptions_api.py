@@ -65,7 +65,7 @@ class SubscribeIn(BaseModel):
     server: str = Field(..., max_length=500)
     component_uuid: str = Field(..., max_length=64)
     release_uuids: list[Annotated[str, Field(max_length=64)]] = Field(
-        default_factory=list, max_length=20, description="Remote releases to always watch"
+        default_factory=list, max_length=25, description="Remote releases to always watch"
     )
     tei: str = Field("", max_length=2048)
     name: str = Field("", max_length=255, description="Defaults to the remote component's name")

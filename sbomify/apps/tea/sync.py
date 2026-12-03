@@ -25,10 +25,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import CharField, Exists, Model, OuterRef, Q
 from django.utils import timezone
 from dramatiq.middleware import Interrupt
 from libtea import TeaClient
@@ -53,8 +53,7 @@ MAX_INTERVAL = timedelta(hours=24)
 CRON_SLACK = timedelta(minutes=10)
 COLD_PIN_INTERVAL = timedelta(hours=24)
 ERROR_LENGTH = 1000
-# The columns a server's values go into. Names and versions are cut to fit; ids and counters that don't fit are refused.
-NAME_LENGTH = 255
+# A server's ids and counters must fit their columns. Cut, a uuid would name a different object, so they are refused.
 UUID_LENGTH = 64
 MAX_COUNTER = 2**31 - 1
 # The most a check records, so one server can't fill the database.
@@ -62,6 +61,14 @@ MAX_RELEASES = 5000
 MAX_ARTIFACTS = 1000
 
 _T = TypeVar("_T")
+
+
+def fit(model: type[Model], field_name: str, value: str | None) -> str:
+    """A server's name or version cut to the column it is stored in. A long name is no reason to fail a check."""
+    column = cast("CharField[Any, Any]", model._meta.get_field(field_name))
+    return (value or "")[: column.max_length]
+
+
 Event = TeaSubscriptionEvent.Kind
 State = TeaRemoteArtifact.State
 Lifecycle = TeaRemoteRelease.Lifecycle
@@ -159,10 +166,11 @@ def check(
     try:
         with build(subscription) as client:
             fetched = fetch(subscription, client, now)
+        # A write the server's data breaks is a failed check too: it backs off and is shown, not lost.
         apply(subscription_id, lease, fetched, now)
     except CheckFailed as failed:
         _record_failure(subscription_id, lease, failed.status, str(failed), now)
-    # A failed write or the worker's time limit too: the lease is released and the next check stays due.
+    # The worker's time limit raises outside Exception. It too releases the lease and backs off.
     except (Exception, Interrupt):
         log.exception("TEA subscription %s check failed unexpectedly", subscription_id)
         _record_failure(subscription_id, lease, TeaSubscription.Status.ERROR, "The check failed unexpectedly.", now)
@@ -274,7 +282,7 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
             return
         recorder = _Recorder(subscription, quiet=subscription.status == TeaSubscription.Status.PENDING)
 
-        subscription.remote_name = fetched.component.name[:NAME_LENGTH]
+        subscription.remote_name = fit(TeaSubscription, "remote_name", fetched.component.name)
         subscription.remote_identifiers = identifiers(fetched.component.identifiers)
         releases = _apply_releases(subscription, fetched, recorder, now)
         head = releases.get(fetched.head_uuid) if fetched.head_uuid else None
@@ -342,7 +350,7 @@ def _apply_releases(
     listed = set()
     for remote in fetched.releases:
         listed.add(remote.uuid)
-        version = remote.version[:NAME_LENGTH]
+        version = fit(TeaRemoteRelease, "version", remote.version)
         values = {
             "version": version,
             "created_date": remote.created_date,
@@ -406,7 +414,7 @@ def _apply_collection(
             release=row,
             uuid=remote.uuid,
             version=key[1],
-            name=(remote.name or "")[:NAME_LENGTH],
+            name=fit(TeaRemoteArtifact, "name", remote.name),
             artifact_type=str(remote.type),
             snapshot=_snapshot(remote),
             snapshot_fingerprint=fp,

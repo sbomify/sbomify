@@ -251,6 +251,7 @@ class TestFailures:
         assert checked.lease_until is None
         assert checked.next_check_at > timezone.now()
         assert not checked.releases.exists()
+        assert events(subscription) == [Event.CHECK_FAILED]
 
     def test_a_check_stopped_by_the_worker_time_limit_is_a_failed_check(self, subscription, server):
         from dramatiq.middleware import TimeLimitExceeded
@@ -260,6 +261,18 @@ class TestFailures:
         checked = run(subscription, server)
 
         assert (checked.status, checked.lease_until) == (TeaSubscription.Status.ERROR, None)
+
+    def test_long_names_and_versions_are_cut_to_fit(self, subscription, server):
+        server.name = "n" * 300
+        long_named = {**artifact("a"), "name": "a" * 300}
+        server.publish("r1", "v" * 300, days_ago=1, artifacts=[long_named])
+
+        checked = run(subscription, server)
+
+        assert checked.status == TeaSubscription.Status.OK
+        assert len(checked.remote_name) == 255
+        assert len(TeaRemoteRelease.objects.get(subscription=subscription).version) == 255
+        assert len(TeaRemoteArtifact.objects.get(release__subscription=subscription).name) == 255
 
     def test_backoff_doubles_to_a_day(self):
         assert [sync.backoff(n).total_seconds() / 3600 for n in (1, 2, 3, 4, 5, 9)] == [2, 4, 8, 16, 24, 24]
@@ -288,7 +301,7 @@ class TestScheduling:
 
         (call,) = later.call_args_list
         assert call.kwargs["args"] == (subscription.pk,)
-        assert 45 * 60_000 < call.kwargs["delay"] <= 50 * 60_000
+        assert 55 * 60_000 < call.kwargs["delay"] <= 60 * 60_000
 
     def test_a_check_that_failed_to_write_still_queues_its_next_run(self, subscription, server, mocker):
         from sbomify.apps.tea import tasks
@@ -300,7 +313,18 @@ class TestScheduling:
         tasks.check_tea_subscription.fn(subscription.pk, force=True)
 
         (call,) = later.call_args_list
-        assert 100 * 60_000 < call.kwargs["delay"] <= 110 * 60_000
+        assert 115 * 60_000 < call.kwargs["delay"] <= 120 * 60_000
+
+    def test_a_check_that_raises_still_queues_the_next_one(self, subscription, mocker):
+        from sbomify.apps.tea import tasks
+
+        mocker.patch.object(tasks, "check", side_effect=RuntimeError("database gone"))
+        later = mocker.patch.object(tasks.check_tea_subscription, "send_with_options")
+
+        with pytest.raises(RuntimeError):
+            tasks.check_tea_subscription.fn(subscription.pk)
+
+        later.assert_called_once_with(args=(subscription.pk,), delay=60 * 60_000)
 
     def test_a_check_that_did_not_run_queues_nothing(self, subscription, mocker):
         from sbomify.apps.tea import tasks
@@ -315,16 +339,6 @@ class TestScheduling:
 
 class TestWhatTheServerSends:
     """A server decides every value a check stores, so each one has to fit its column."""
-
-    def test_long_names_and_versions_are_cut_to_fit(self, subscription, server):
-        server.component_name = "n" * 300
-        server.publish("r1", "v" * 300, days_ago=30, artifacts=[{**artifact("a"), "name": "a" * 300}])
-
-        checked = run(subscription, server)
-
-        assert checked.status == TeaSubscription.Status.OK
-        release = checked.releases.get()
-        assert [len(checked.remote_name), len(release.version), len(release.artifacts.get().name)] == [255, 255, 255]
 
     @pytest.mark.parametrize(
         "oversized",

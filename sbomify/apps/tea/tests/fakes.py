@@ -31,7 +31,7 @@ class FakeServer:
 
     def __init__(self, component_uuid: str) -> None:
         self.component_uuid = component_uuid
-        self.component_name = "remote lib"
+        self.name = "remote lib"
         self.releases: dict[str, dict[str, Any]] = {}
         self.collections: dict[str, list[dict[str, Any]]] = {}
         self.collection_versions: dict[str, int] = {}
@@ -66,7 +66,7 @@ class FakeServer:
         self._maybe_fail()
         if uuid != self.component_uuid:
             raise TeaNotFoundError("no such component")
-        return Component.model_validate({"uuid": uuid, "name": self.component_name, "identifiers": []})
+        return Component.model_validate({"uuid": uuid, "name": self.name, "identifiers": []})
 
     def get_component_releases(self, uuid: str) -> list[Release]:
         return [Release.model_validate(r) for r in self.releases.values()]

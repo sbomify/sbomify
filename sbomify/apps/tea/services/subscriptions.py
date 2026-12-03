@@ -88,7 +88,7 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
                 spec_version=request.server.spec_version,
                 source_tei=request.tei,
                 remote_component_uuid=request.component_uuid,
-                remote_name=remote.name[: sync.NAME_LENGTH],
+                remote_name=sync.fit(TeaSubscription, "remote_name", remote.name),
             )
             TeaRemoteRelease.objects.bulk_create(
                 TeaRemoteRelease(subscription=subscription, uuid=uuid, version="", tracked=True)
@@ -124,7 +124,10 @@ def _refuse_duplicate(team: Workspace, request: Subscribe) -> None:
 
 
 def _starting_artifacts(subscription: TeaSubscription, release_uuids: list[str]) -> list[TeaRemoteArtifact]:
-    """What a pick pins into existing releases: the release picked to start from, else the newest one."""
+    """What a pick pins into existing releases: the release picked to start from, else the newest one.
+
+    A picked release the server doesn't list was marked gone by the first check, so the newest one stands in.
+    """
     picked = subscription.releases.filter(uuid__in=release_uuids[:1], gone_at__isnull=True).first()
     start = picked or subscription.latest_release
     if start is None:
