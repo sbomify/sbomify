@@ -13,12 +13,13 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import Client
+from django.urls import reverse
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core import authz
 from sbomify.apps.core.models import Component, Product
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
 from sbomify.apps.security_advisories.models import (
     AdvisoryComponent,
     AdvisoryEvent,
@@ -432,3 +433,74 @@ class TestReadingLines:
         from sbomify.apps.compliance.services.report_service import applicable_vulnerabilities
 
         assert [v.cve_id for v in applicable_vulnerabilities(kernel_advisory, gateway)] == ["CVE-2026-0101"]
+
+
+class TestTheDialogs:
+    @pytest.fixture
+    def page(self, client, sample_team_with_owner_member):
+        setup_authenticated_client_session(
+            client, sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        )
+        return client
+
+    def test_the_add_dialog_adds_a_not_affected_line_to_a_resolved_published_advisory(
+        self, team, user, page, kernel_advisory, gateway
+    ):
+        _lines(team, user, kernel_advisory, gateway)
+        SecurityAdvisory.objects.filter(pk=kernel_advisory.pk).update(remediation_status="resolved")
+        publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        response = page.post(
+            reverse("core:security_advisory_detail", args=[kernel_advisory.id]),
+            {
+                "intent": "add_product",
+                "product": gateway.id,
+                "applies_to": "Core 18",
+                "status": "not_affected",
+                "justification": "code_not_present",
+                "introduced_version": "",
+                "fixed_version": "",
+                "action_statement": "",
+            },
+            follow=True,
+        )
+
+        shown = [str(m) for m in response.context["messages"]]
+        assert shown == ['Added "Acme Gateway (Core 18)".']
+        row = _rows(kernel_advisory)["Core 18"]
+        assert (row.status, row.justification) == ("not_affected", "code_not_present")
+
+    def test_the_add_dialog_adds_releases_to_a_listed_line(self, team, user, page, kernel_advisory, gateway):
+        from sbomify.apps.core.models import Release
+
+        release = Release.objects.create(product=gateway, name="2026.11", version="2026.11")
+
+        page.post(
+            reverse("core:security_advisory_detail", args=[kernel_advisory.id]),
+            {"intent": "add_product", "product": gateway.id, "applies_to": "", "affected_releases": [release.id]},
+            follow=True,
+        )
+
+        assert [str(r) for r in _rows(kernel_advisory)[""].version_ranges.all()] == ["[2026.11, 2026.11]"]
+
+    def test_the_edit_dialog_renames_a_line(self, page, kernel_advisory):
+        whole = _rows(kernel_advisory)[""]
+
+        page.post(
+            reverse("core:security_advisory_detail", args=[kernel_advisory.id]),
+            {"intent": "product_status", "status_id": whole.id, "applies_to": "Core 24", "status": "in_triage"},
+            follow=True,
+        )
+
+        whole.refresh_from_db()
+        assert whole.applies_to == "Core 24"
+
+    def test_the_page_knows_each_products_lines(self, team, user, page, kernel_advisory, gateway):
+        _lines(team, user, kernel_advisory, gateway)
+
+        response = page.get(reverse("core:security_advisory_detail", args=[kernel_advisory.id]))
+
+        assert response.context["advisory_product_lines"] == {gateway.id: ["core 24", "core 22", "core 20"]}
+        content = response.content.decode()
+        assert 'id="advisory-product-lines"' in content
+        assert "Acme Gateway (Core 22)" in content
