@@ -235,8 +235,8 @@ class AdvisoryUpdateSchema(Schema):
     )
     note: str = Field(
         "",
-        description="Markdown. Headings, lists, bold, italic, code spans and http(s) or mailto links are rendered; "
-        "raw HTML is shown as text.",
+        description="Markdown. Headings, lists, tables, bold, italic, code spans and http(s) or mailto links "
+        "are rendered; raw HTML is shown as text.",
     )
     context: str = Field(
         "",

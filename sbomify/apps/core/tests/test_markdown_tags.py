@@ -119,3 +119,61 @@ def test_flat_renders_headings_as_bold_paragraphs():
     assert "<p><strong>Summary <strong>now</strong></strong></p>" in html
     assert "<h1>" not in html and "<h2>" not in html
     assert "<p>Body</p>" in html
+
+
+_KERNEL_TABLE = """| Line | Kernel | Status |
+| --- | :---: | ---: |
+| Core 24 | 6.8.0 before 6.8.0-149.149 | **Affected** |
+| Core 22 | 5.15 | Not affected |"""
+
+
+def test_a_pipe_table_renders():
+    html = strict_markdown(_KERNEL_TABLE)
+    assert html.count("<th>") == 3
+    assert html.count("<td>") == 6
+    assert '<div class="markdown-table"><table><thead><tr><th>Line</th>' in html
+    assert "<td>Core 22</td><td>5.15</td><td>Not affected</td>" in html
+
+
+def test_cells_take_inline_markup():
+    assert "<td><strong>Affected</strong></td>" in strict_markdown(_KERNEL_TABLE)
+
+
+def test_cells_are_escaped():
+    html = strict_markdown("| a |\n| --- |\n| <script>alert(1)</script> |")
+    assert "<script>" not in html
+    assert "<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>" in html
+
+
+def test_a_ragged_row_is_padded_and_trimmed():
+    html = strict_markdown("| a | b |\n| --- | --- |\n| 1 |\n| 1 | 2 | 3 |")
+    assert "<tr><td>1</td><td></td></tr>" in html
+    assert "<tr><td>1</td><td>2</td></tr>" in html
+
+
+def test_an_escaped_pipe_is_a_pipe():
+    html = strict_markdown("| a |\n| --- |\n| x \\| y |")
+    assert "<td>x | y</td>" in html
+
+
+def test_outer_pipes_are_optional_after_the_header():
+    html = strict_markdown("| a | b |\n--- | ---\n1 | 2")
+    assert "<tr><td>1</td><td>2</td></tr>" in html
+
+
+def test_a_table_ends_a_paragraph_and_a_list():
+    html = strict_markdown("Versions:\n| a |\n| --- |\n| 1 |\n\n- item\n| b |\n| --- |\n| 2 |")
+    assert "<p>Versions:</p>" in html
+    assert "</ul>\n<div class=\"markdown-table\">" in html
+    assert html.count("<table>") == 2
+
+
+def test_a_table_ends_at_the_first_line_without_a_pipe():
+    html = strict_markdown("| a |\n| --- |\n| 1 |\nAfter the table.")
+    assert html.endswith("</table></div>\n<p>After the table.</p>")
+
+
+def test_pipes_without_a_delimiter_row_stay_a_paragraph():
+    html = strict_markdown("| a | b |\n| 1 | 2 |")
+    assert "<table>" not in html
+    assert "<p>| a | b | | 1 | 2 |</p>" in html

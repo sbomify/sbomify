@@ -68,14 +68,47 @@ def _safe_image_url(url: str) -> str | None:
 _LIST_ITEM_RE = re.compile(r"^( *)([-*+]|\d{1,9}[.)])\s+(.*)$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _LINK_REL = "nofollow ugc noopener noreferrer"
+# A cell boundary: a pipe not escaped as ``\|``.
+_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+_DELIMITER_CELL_RE = re.compile(r":?-{3,}:?")
+
+
+def _cells(line: str) -> list[str]:
+    """A pipe-table row's cells, the optional outer pipes dropped and an escaped pipe read as one."""
+    row = line.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return [cell.strip().replace("\\|", "|") for cell in _CELL_SPLIT_RE.split(row)]
+
+
+def _is_delimiter_row(line: str) -> bool:
+    return "|" in line and all(_DELIMITER_CELL_RE.fullmatch(cell) for cell in _cells(line))
+
+
+def _table_html(header: list[str], rows: list[list[str]]) -> str:
+    """A GitHub-style pipe table. Every row takes the header's width, padded or cut.
+
+    Column alignment is not carried: cells read left-aligned.
+    """
+    width = len(header)
+
+    def row_html(cells: list[str], tag: str) -> str:
+        cells = (cells + [""] * width)[:width]
+        return "<tr>" + "".join(f"<{tag}>{inline_markup(cell)}</{tag}>" for cell in cells) + "</tr>"
+
+    body = f"<tbody>{''.join(row_html(row, 'td') for row in rows)}</tbody>" if rows else ""
+    # The wrapper scrolls: a <table> cannot, and a wide one would push a phone's page sideways.
+    return f'<div class="markdown-table"><table><thead>{row_html(header, "th")}</thead>{body}</table></div>'
 
 
 def markdown_to_html(text: str) -> str:
     """Convert Markdown to HTML.
 
     Handles headings, paragraphs, bold, italic, links, bare URLs, inline
-    code, fenced code blocks, thematic breaks, and bulleted and numbered
-    lists, nested by indentation. Intentionally a subset: the wizard
+    code, fenced code blocks, thematic breaks, pipe tables, and bulleted
+    and numbered lists, nested by indentation. Intentionally a subset: the wizard
     preview uses ``marked.js`` for the full CommonMark surface, and the
     public pages only need what generated documents and advisory text
     actually use. Consecutive lines join into one paragraph, as in
@@ -109,7 +142,11 @@ def markdown_to_html(text: str) -> str:
         while lists:
             close_list()
 
-    for raw_line in escaped.split("\n"):
+    lines = escaped.split("\n")
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        index += 1
         line = raw_line.replace("\t", "    ").rstrip()
         stripped = line.strip()
 
@@ -150,6 +187,20 @@ def markdown_to_html(text: str) -> str:
             close_lists()
             level = len(m.group(1))
             result.append(f"<h{level}>{inline_markup(m.group(2))}</h{level}>")
+            previous_blank = False
+            continue
+
+        # A pipe table: a header row starting with a pipe, then a delimiter
+        # row. Body rows run until a line with no pipe in it.
+        if stripped.startswith("|") and index < len(lines) and _is_delimiter_row(lines[index]):
+            flush_paragraph()
+            close_lists()
+            rows: list[list[str]] = []
+            index += 1
+            while index < len(lines) and "|" in lines[index] and lines[index].strip():
+                rows.append(_cells(lines[index]))
+                index += 1
+            result.append(_table_html(_cells(stripped), rows))
             previous_blank = False
             continue
 
