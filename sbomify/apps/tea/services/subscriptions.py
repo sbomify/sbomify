@@ -56,6 +56,8 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
     The caller has checked that the user may create components here, and may
     pin into the releases named. A component whose first check fails is not kept.
     """
+    if any(len(uuid) > sync.UUID_LENGTH for uuid in [request.component_uuid, *request.release_uuids]):
+        raise ValidationError("Pick a component and release from the server's list.")
     _refuse_duplicate(team, request)
     with request.server.client() as client:
         remote = read(lambda: client.get_component(request.component_uuid))
@@ -86,7 +88,7 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
                 spec_version=request.server.spec_version,
                 source_tei=request.tei,
                 remote_component_uuid=request.component_uuid,
-                remote_name=remote.name,
+                remote_name=remote.name[: sync.NAME_LENGTH],
             )
             TeaRemoteRelease.objects.bulk_create(
                 TeaRemoteRelease(subscription=subscription, uuid=uuid, version="", tracked=True)
@@ -123,7 +125,8 @@ def _refuse_duplicate(team: Workspace, request: Subscribe) -> None:
 
 def _starting_artifacts(subscription: TeaSubscription, release_uuids: list[str]) -> list[TeaRemoteArtifact]:
     """What a pick pins into existing releases: the release picked to start from, else the newest one."""
-    start = subscription.releases.filter(uuid__in=release_uuids[:1]).first() or subscription.latest_release
+    picked = subscription.releases.filter(uuid__in=release_uuids[:1], gone_at__isnull=True).first()
+    start = picked or subscription.latest_release
     if start is None:
         return []
     return list(start.artifacts.filter(state=TeaRemoteArtifact.State.CURRENT).order_by("uuid", "version"))

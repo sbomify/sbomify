@@ -8,6 +8,7 @@ sends it back.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +39,8 @@ STEP_LIMIT, STEP_PERIOD = 30, 60
 # The longest value each field takes, as the API allows. A name_<n> field takes 255.
 FIELD_LIMITS = (("server", 500), ("custom_server", 500), ("tei", 2048), ("id_value", 2048), ("page_token", 2048))
 MAX_PICKS = remote.PREVIEW_LIMIT
+# The proxy gives up on a request after 30 seconds. No pick starts after this many, so the last one has time to finish.
+SUBSCRIBE_BUDGET = 15
 CUSTOM_SOURCE = "custom"
 ID_TYPES = [{"value": "PURL", "label": "PURL"}, {"value": "CPE", "label": "CPE"}, {"value": "TEI", "label": "TEI"}]
 
@@ -181,9 +184,14 @@ class TeaSubscribeView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         product_ids, pin_release_ids = request.POST.getlist("product_ids"), request.POST.getlist("pin_release_ids")
         authorize_targets(request, team, product_ids, pin_release_ids)
         created: list[TeaSubscription] = []
-        failed: list[tuple[str, DomainError]] = []
+        failed: list[tuple[str, str]] = []
+        deadline = time.monotonic() + SUBSCRIBE_BUDGET
         # Each pick is its own subscription, committed as it is made, so one that fails leaves the others standing.
         for index, pick in enumerate(picked):
+            label = pick["name"] or pick["uuid"]
+            if index and time.monotonic() > deadline:
+                failed.append((label, "The server was too slow to get to this one. Subscribe to it again."))
+                continue
             start = request.POST.get(f"release_{index}") or pick["release_uuid"]
             try:
                 created.append(
@@ -201,11 +209,11 @@ class TeaSubscribeView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
                     )
                 )
             except DomainError as error:
-                failed.append((pick["name"] or pick["uuid"], error))
+                failed.append((label, error.detail))
         if not created:
-            return htmx_error_response(failed[0][1].detail)
-        for name, refusal in failed:
-            messages.warning(request, f"Not subscribed to {name}: {refusal.detail}")
+            return htmx_error_response(failed[0][1])
+        for name, reason in failed:
+            messages.warning(request, f"Not subscribed to {name}: {reason}")
         target = (
             reverse("core:component_details", kwargs={"component_id": created[0].component_id})
             if len(created) == 1

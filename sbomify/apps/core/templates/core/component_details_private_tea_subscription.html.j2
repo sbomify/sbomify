@@ -15,7 +15,7 @@
          hx-select="#tea-subscription"
          hx-trigger="live-refresh"
          hx-swap="morph">
-        <c-cards.card title="Upstream" subtitle="sbomify keeps this component's metadata and checks it every hour. Nothing is downloaded.">
+        <c-cards.card title="Upstream" subtitle="sbomify keeps this component's metadata and checks it at least once an hour. Nothing is downloaded.">
         <div class="flex flex-col gap-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <c-badges.dynamic data-variant="{{ subscription.status_tone }}">{{ subscription.status_display }}</c-badges.dynamic>

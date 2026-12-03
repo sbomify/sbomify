@@ -7,7 +7,7 @@ to create components here, as subscribing does.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from django.http import HttpRequest
 from ninja import Query, Router
@@ -64,7 +64,9 @@ class PageOut(BaseModel):
 class SubscribeIn(BaseModel):
     server: str = Field(..., max_length=500)
     component_uuid: str = Field(..., max_length=64)
-    release_uuids: list[str] = Field(default_factory=list, description="Remote releases to always watch")
+    release_uuids: list[Annotated[str, Field(max_length=64)]] = Field(
+        default_factory=list, max_length=20, description="Remote releases to always watch"
+    )
     tei: str = Field("", max_length=2048)
     name: str = Field("", max_length=255, description="Defaults to the remote component's name")
     product_ids: list[str] = Field(default_factory=list)

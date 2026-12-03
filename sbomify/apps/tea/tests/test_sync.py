@@ -240,6 +240,27 @@ class TestFailures:
         assert (checked.status, checked.consecutive_failures) == (TeaSubscription.Status.ERROR, 1)
         assert checked.lease_until is None
 
+    def test_a_failed_write_is_a_failed_check_that_names_no_detail(self, subscription, server, mocker):
+        """A check that read the server but could not record it backs off like any other failure."""
+        mocker.patch.object(sync, "repoint_latest_pins", side_effect=RuntimeError("internal detail"))
+
+        checked = run(subscription, server)
+
+        assert (checked.status, checked.consecutive_failures) == (TeaSubscription.Status.ERROR, 1)
+        assert checked.last_error == "The check failed unexpectedly."
+        assert checked.lease_until is None
+        assert checked.next_check_at > timezone.now()
+        assert not checked.releases.exists()
+
+    def test_a_check_stopped_by_the_worker_time_limit_is_a_failed_check(self, subscription, server):
+        from dramatiq.middleware import TimeLimitExceeded
+
+        server.failure = TimeLimitExceeded()
+
+        checked = run(subscription, server)
+
+        assert (checked.status, checked.lease_until) == (TeaSubscription.Status.ERROR, None)
+
     def test_backoff_doubles_to_a_day(self):
         assert [sync.backoff(n).total_seconds() / 3600 for n in (1, 2, 3, 4, 5, 9)] == [2, 4, 8, 16, 24, 24]
 
@@ -269,6 +290,18 @@ class TestScheduling:
         assert call.kwargs["args"] == (subscription.pk,)
         assert 45 * 60_000 < call.kwargs["delay"] <= 50 * 60_000
 
+    def test_a_check_that_failed_to_write_still_queues_its_next_run(self, subscription, server, mocker):
+        from sbomify.apps.tea import tasks
+
+        mocker.patch.object(sync, "repoint_latest_pins", side_effect=RuntimeError("bug"))
+        mocker.patch.object(tasks, "check", lambda pk, force: run(subscription, server, force=force))
+        later = mocker.patch.object(tasks.check_tea_subscription, "send_with_options")
+
+        tasks.check_tea_subscription.fn(subscription.pk, force=True)
+
+        (call,) = later.call_args_list
+        assert 100 * 60_000 < call.kwargs["delay"] <= 110 * 60_000
+
     def test_a_check_that_did_not_run_queues_nothing(self, subscription, mocker):
         from sbomify.apps.tea import tasks
 
@@ -278,6 +311,57 @@ class TestScheduling:
         tasks.check_tea_subscription.fn(subscription.pk)
 
         later.assert_not_called()
+
+
+class TestWhatTheServerSends:
+    """A server decides every value a check stores, so each one has to fit its column."""
+
+    def test_long_names_and_versions_are_cut_to_fit(self, subscription, server):
+        server.component_name = "n" * 300
+        server.publish("r1", "v" * 300, days_ago=30, artifacts=[{**artifact("a"), "name": "a" * 300}])
+
+        checked = run(subscription, server)
+
+        assert checked.status == TeaSubscription.Status.OK
+        release = checked.releases.get()
+        assert [len(checked.remote_name), len(release.version), len(release.artifacts.get().name)] == [255, 255, 255]
+
+    @pytest.mark.parametrize(
+        "oversized",
+        [
+            lambda server: server.publish("r" * 65, "2.0", days_ago=1, artifacts=[]),
+            lambda server: server.publish("r1", "1.0", days_ago=30, artifacts=[artifact("a" * 65)]),
+            lambda server: server.publish("r1", "1.0", days_ago=30, artifacts=[artifact("a", version=2**31)]),
+            lambda server: server.collection_versions.update(r1=2**31),
+        ],
+        ids=["release uuid", "artifact uuid", "artifact version", "collection version"],
+    )
+    def test_ids_and_counters_too_big_to_store_are_refused(self, subscription, server, oversized):
+        oversized(server)
+
+        checked = run(subscription, server)
+
+        assert (checked.status, checked.last_error) == (
+            TeaSubscription.Status.ERROR,
+            "The server's answer is not valid TEA 1.0.",
+        )
+
+    @pytest.mark.parametrize(
+        ("limit", "more"),
+        [
+            ("MAX_RELEASES", lambda server: server.publish("r2", "2.0", days_ago=1, artifacts=[])),
+            ("MAX_ARTIFACTS", lambda server: server.publish("r1", "1.0", 30, [artifact("a"), artifact("b")])),
+        ],
+    )
+    def test_a_component_too_large_to_follow_is_refused(self, subscription, server, monkeypatch, limit, more):
+        monkeypatch.setattr(sync, limit, 1)
+        more(server)
+
+        checked = run(subscription, server)
+
+        assert checked.status == TeaSubscription.Status.ERROR
+        assert checked.last_error.startswith("The server lists more")
+        assert not checked.releases.exists()
 
 
 WHEN = {"effective": "2025-01-01T00:00:00Z", "published": "2025-01-01T00:00:00Z"}

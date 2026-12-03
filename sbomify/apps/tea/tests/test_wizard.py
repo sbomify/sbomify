@@ -143,6 +143,32 @@ def test_a_failed_pick_does_not_hide_the_ones_that_worked(owner, fake):
     assert messages == ["Not subscribed to acme-core-again: This workspace already subscribes to that component."]
 
 
+def test_a_pick_with_an_id_too_long_to_store_is_refused(owner, fake):
+    client, team = owner
+
+    done = step(client, "subscribe", server=SERVER.base_url, pick=["remote-component|" + "r" * 65 + "|acme-core"])
+
+    assert done.status_code == 200
+    assert "Pick a component and release" in done["HX-Trigger"]
+    assert not Component.objects.filter(team=team).exists()
+
+
+def test_picks_left_when_the_time_runs_out_are_named(owner, fake, mocker):
+    """The proxy gives a request 30 seconds, so picks stop starting before then and the page says which waited."""
+    mocker.patch("sbomify.apps.tea.views.SUBSCRIBE_BUDGET", 0)
+    client, team = owner
+    picks = ["remote-component|r1|acme-core", "other-component|r1|acme-other"]
+
+    done = step(client, "subscribe", server=SERVER.base_url, pick=picks)
+
+    assert done.status_code == 204
+    assert Component.objects.filter(team=team).count() == 1
+    messages = [str(m) for m in get_messages(done.wsgi_request)]
+    assert messages == [
+        "Not subscribed to acme-other: The server was too slow to get to this one. Subscribe to it again."
+    ]
+
+
 @pytest.mark.parametrize("name", ["confirm", "subscribe"])
 def test_confirm_and_subscribe_need_a_pick(owner, fake, name):
     client, _ = owner

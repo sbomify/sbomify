@@ -30,6 +30,7 @@ from typing import Any, TypeVar
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
+from dramatiq.middleware import Interrupt
 from libtea import TeaClient
 from libtea.exceptions import TeaConnectionError, TeaError, TeaNotFoundError, TeaServerError
 from libtea.models import CLE, Artifact, Collection, Component, Release
@@ -52,6 +53,13 @@ MAX_INTERVAL = timedelta(hours=24)
 CRON_SLACK = timedelta(minutes=10)
 COLD_PIN_INTERVAL = timedelta(hours=24)
 ERROR_LENGTH = 1000
+# The columns a server's values go into. Names and versions are cut to fit; ids and counters that don't fit are refused.
+NAME_LENGTH = 255
+UUID_LENGTH = 64
+MAX_COUNTER = 2**31 - 1
+# The most a check records, so one server can't fill the database.
+MAX_RELEASES = 5000
+MAX_ARTIFACTS = 1000
 
 _T = TypeVar("_T")
 Event = TeaSubscriptionEvent.Kind
@@ -151,13 +159,13 @@ def check(
     try:
         with build(subscription) as client:
             fetched = fetch(subscription, client, now)
+        apply(subscription_id, lease, fetched, now)
     except CheckFailed as failed:
         _record_failure(subscription_id, lease, failed.status, str(failed), now)
-    except Exception:
+    # A failed write or the worker's time limit too: the lease is released and the next check stays due.
+    except (Exception, Interrupt):
         log.exception("TEA subscription %s check failed unexpectedly", subscription_id)
         _record_failure(subscription_id, lease, TeaSubscription.Status.ERROR, "The check failed unexpectedly.", now)
-    else:
-        apply(subscription_id, lease, fetched, now)
     return TeaSubscription.objects.select_related("latest_release").filter(pk=subscription_id).first()
 
 
@@ -222,7 +230,28 @@ def fetch(subscription: TeaSubscription, client: TeaClient, now: datetime) -> Fe
     except TeaError as exc:
         log.info("TEA subscription %s: answer refused: %s", subscription.pk, exc)
         raise CheckFailed(TeaSubscription.Status.ERROR, "The server's answer is not valid TEA 1.0.") from exc
+    _refuse_oversized(fetched)
     return fetched
+
+
+def _refuse_oversized(fetched: Fetched) -> None:
+    """Refuse an answer too large to record, or with ids and counters too big for their columns."""
+    if len(fetched.releases) > MAX_RELEASES:
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"The server lists more than {MAX_RELEASES:,} releases. sbomify follows at most that many.",
+        )
+    collections = [collection for collection in fetched.collections.values() if collection is not None]
+    if any(len(collection.artifacts) > MAX_ARTIFACTS for collection in collections):
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"The server lists more than {MAX_ARTIFACTS:,} artifacts in a release. sbomify follows at most that many.",
+        )
+    artifacts = [artifact for collection in collections for artifact in collection.artifacts]
+    uuids = [release.uuid for release in fetched.releases] + [artifact.uuid for artifact in artifacts]
+    counters = [collection.version or 1 for collection in collections] + [a.version or 1 for a in artifacts]
+    if any(len(uuid) > UUID_LENGTH for uuid in uuids) or any(counter > MAX_COUNTER for counter in counters):
+        raise CheckFailed(TeaSubscription.Status.ERROR, "The server's answer is not valid TEA 1.0.")
 
 
 def _pinned_rows(subscription: TeaSubscription, now: datetime) -> list[dict[str, Any]]:
@@ -245,7 +274,7 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
             return
         recorder = _Recorder(subscription, quiet=subscription.status == TeaSubscription.Status.PENDING)
 
-        subscription.remote_name = fetched.component.name
+        subscription.remote_name = fetched.component.name[:NAME_LENGTH]
         subscription.remote_identifiers = identifiers(fetched.component.identifiers)
         releases = _apply_releases(subscription, fetched, recorder, now)
         head = releases.get(fetched.head_uuid) if fetched.head_uuid else None
@@ -313,8 +342,9 @@ def _apply_releases(
     listed = set()
     for remote in fetched.releases:
         listed.add(remote.uuid)
+        version = remote.version[:NAME_LENGTH]
         values = {
-            "version": remote.version,
+            "version": version,
             "created_date": remote.created_date,
             "release_date": remote.release_date,
             "pre_release": bool(remote.pre_release),
@@ -323,11 +353,11 @@ def _apply_releases(
         if row is None:
             row = TeaRemoteRelease.objects.create(subscription=subscription, uuid=remote.uuid, **values)
             known[remote.uuid] = row
-            recorder.log(Event.RELEASE_ADDED, row, version=remote.version)
+            recorder.log(Event.RELEASE_ADDED, row, version=version)
             continue
         returned = row.gone_at is not None
         if returned:
-            recorder.log(Event.RELEASE_ADDED, row, version=remote.version, returned=True)
+            recorder.log(Event.RELEASE_ADDED, row, version=version, returned=True)
         for name, value in values.items():
             setattr(row, name, value)
         row.gone_at = None
@@ -376,7 +406,7 @@ def _apply_collection(
             release=row,
             uuid=remote.uuid,
             version=key[1],
-            name=remote.name or "",
+            name=(remote.name or "")[:NAME_LENGTH],
             artifact_type=str(remote.type),
             snapshot=_snapshot(remote),
             snapshot_fingerprint=fp,
