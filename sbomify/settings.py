@@ -1540,14 +1540,18 @@ ENTERPRISE_SALES_EMAIL = os.environ.get("ENTERPRISE_SALES_EMAIL", "hello@sbomify
 
 # PostHog analytics
 POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
-POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
+POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# Where PostHog's own links and toolbar open. Empty derives it from POSTHOG_HOST: the US app
+# for t.sbomify.com, the matching app for a PostHog Cloud host, and nothing for any other
+# host, where posthog-js falls back to api_host.
+POSTHOG_UI_HOST = os.environ.get("POSTHOG_UI_HOST", "")
 
 # Installation telemetry: the installation usage report goes to its own PostHog
 # project, never the user analytics one above. The key is a write-only project
 # key, hardcoded so every installation reports to the same place without a
 # self-hoster configuring anything. TELEMETRY_ENABLED=False turns it off.
 TELEMETRY_POSTHOG_API_KEY = "phc_tt6dpYfx2yVK876BTJCBP5Xd6uZ95mrxmEyHvyE2UGq5"
-TELEMETRY_POSTHOG_HOST = "https://us.i.posthog.com"
+TELEMETRY_POSTHOG_HOST = "https://t.sbomify.com"
 
 
 def telemetry_enabled(environ: Mapping[str, str]) -> bool:
