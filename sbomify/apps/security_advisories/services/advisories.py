@@ -310,6 +310,7 @@ def _status_projection(status: AdvisoryProductStatus, *, many_vulnerabilities: b
         "product": subject,
         "product_id": product.id if product else None,
         "advisory_product_id": advisory_product.id if advisory_product else None,
+        "applies_to": status.applies_to,
         "is_component": status.advisory_component_id is not None,
         "vulnerability": vulnerability,
         "vulnerability_id": status.vulnerability_id,
@@ -965,11 +966,13 @@ PRODUCT_STATUS_FIELDS = frozenset(
         "introduced_version",
         "fixed_version",
         "fixed_release_id",
+        "applies_to",
     }
 )
 
 # How a product status field reads on the timeline.
 _STATUS_FIELD_LABELS = {
+    "applies_to": "Applies to",
     "status": "Status",
     "justification": "Justification",
     "response": "Response",
@@ -998,14 +1001,38 @@ def status_subject(status: AdvisoryProductStatus) -> str:
     Shared with the trust center and CSAF so no two readers can name a row
     differently.
     """
+    name = subject_name(status)
+    return f"{name} ({status.applies_to})" if status.applies_to else name
+
+
+def subject_name(status: AdvisoryProductStatus) -> str:
+    """The product, the component or "All products" a row speaks about, without its line."""
     if status.advisory_product is not None:
-        product = status.advisory_product.product
-        name = product.name if product else status.advisory_product.product_name
-        return f"{name} ({status.applies_to})" if status.applies_to else name
+        return _product_link_name(status.advisory_product)
     if status.advisory_component is not None:
         component = status.advisory_component.component
         return component.name if component else status.advisory_component.component_name
     return "All products"
+
+
+def _product_link_name(link: AdvisoryProduct) -> str:
+    return link.product.name if link.product else link.product_name
+
+
+def line_choice_problem(link: AdvisoryProduct, rows: list[AdvisoryProductStatus]) -> str:
+    """Why an edit to every row of a product must name a line, or "" when it need not.
+
+    A product carrying several lines says something different about each, so
+    one edit for all of them would overwrite exactly the distinction the lines
+    exist to draw.
+    """
+    lines: dict[str, str] = {}
+    for row in rows:
+        lines.setdefault(row.applies_to.lower(), row.applies_to)
+    if len(lines) < 2:
+        return ""
+    named = ", ".join(line or "the whole product" for line in lines.values())
+    return f"{_product_link_name(link)} has a status for more than one line: {named}. Say which with applies_to."
 
 
 def _vulnerability_label(vulnerability: AdvisoryVulnerability) -> str:
@@ -1062,6 +1089,7 @@ def _status_snapshot(status: AdvisoryProductStatus) -> dict[str, str]:
     """The row as the timeline quotes it: labels, not stored tokens."""
     own = _own_range(status)
     return {
+        "applies_to": status.applies_to,
         "status": status.get_status_display(),
         "justification": status.get_justification_display() if status.justification else "",
         "response": status.get_response_display() if status.response else "",
@@ -1093,6 +1121,20 @@ def _apply_status_changes(
     """Write ``changes`` to one row and its fixed range. Raises ``_Refused``."""
     choices = AdvisoryProductStatus
     original = None if status._state.adding else {column: getattr(status, column) for column in _STATUS_COLUMNS}
+    if "applies_to" in changes:
+        line = (changes["applies_to"] or "").strip()
+        taken = (
+            AdvisoryProductStatus.objects.filter(
+                vulnerability_id=status.vulnerability_id,
+                advisory_product_id=status.advisory_product_id,
+                applies_to__iexact=line,
+            )
+            .exclude(pk=status.pk)
+            .exists()
+        )
+        if status.advisory_product_id and taken:
+            raise _Refused(f"{subject_name(status)} already has a status for {line or 'the whole product'}.", 409)
+        status.applies_to = line
     if "status" in changes:
         value = (changes["status"] or "").strip()
         if value not in choices.Status.values:
@@ -1216,6 +1258,7 @@ def _pinned_version(typed: str, release: Release | None, *, role: str) -> str:
 # The row's own columns an edit can move. A save that moves none is skipped,
 # because a save alone advances the public CSAF revision.
 _STATUS_COLUMNS = (
+    "applies_to",
     "status",
     "justification",
     "response",
@@ -1378,6 +1421,7 @@ def update_product_statuses(
     *,
     changes: dict[str, Any],
     vulnerability_id: str | None = None,
+    applies_to: str | None = None,
     via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """The same edit, for every row of one product on the advisory.
@@ -1386,7 +1430,8 @@ def update_product_statuses(
     for a product the workspace does not track. An advisory usually carries
     one vulnerability, so this is the call that says "the Action is fixed in
     v2" without first looking up a row id; ``vulnerability_id`` narrows it to
-    one vulnerability's row.
+    one vulnerability's row, and ``applies_to`` to one line, blank being the
+    whole product. A product with several lines needs ``applies_to``.
     """
     advisory = _locked_advisory(team, advisory_id)
     try:
@@ -1398,9 +1443,16 @@ def update_product_statuses(
         rows = _status_rows().filter(advisory_product=link)
         if vulnerability_id:
             rows = rows.filter(vulnerability_id=vulnerability_id)
+        if applies_to is not None:
+            rows = rows.filter(applies_to__iexact=applies_to.strip())
         found = list(rows.order_by("created_at"))
         if not found:
+            if applies_to is not None:
+                line = applies_to.strip() or "the whole product"
+                raise _Refused(f"{_product_link_name(link)} has no status for {line} on this advisory.", 404)
             raise _Refused("That product has no status on this advisory.", 404)
+        if applies_to is None and (problem := line_choice_problem(link, found)):
+            raise _Refused(problem, 409)
         _update_statuses(team, user, advisory, found, changes, via)
     except _Refused as refused:
         transaction.set_rollback(True)
@@ -1419,18 +1471,20 @@ def add_advisory_product(
     changes: dict[str, Any] | None = None,
     via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
-    """Name another product on an existing advisory, or more of its affected releases.
+    """Name another product or line on an existing advisory, or more of its affected releases.
 
-    A product missed at creation used to mean a new advisory. A new product
-    gets a row per vulnerability, under investigation unless ``changes`` says
-    otherwise, which a resolved advisory requires. Each release becomes a
-    single-version range, as at creation. Naming a product already on the
-    advisory adds only the releases it does not list yet: its status is its
-    rows' to change, so ``changes`` for it are refused rather than dropped,
-    and so is a call that would add nothing.
+    A product missed at creation used to mean a new advisory. A new product,
+    or a new line of one (``changes["applies_to"]``), gets a row per
+    vulnerability, under investigation unless ``changes`` says otherwise,
+    which a resolved advisory requires. Each release becomes a single-version
+    range, as at creation. Naming a line already on the advisory adds only the
+    releases it does not list yet: its status is its rows' to change, so
+    ``changes`` for it are refused rather than dropped, and so is a call that
+    would add nothing.
     """
     advisory = _locked_advisory(team, advisory_id)
-    changes = changes or {}
+    changes = dict(changes or {})
+    line = (changes.pop("applies_to", "") or "").strip()
     try:
         _checked_changes(advisory, changes)
         assert advisory is not None
@@ -1448,25 +1502,35 @@ def add_advisory_product(
 
         problems = _publish_problems(advisory)
         link = advisory.products.filter(product=product).first()
-        added = link is None
-        if not added and changes:
-            raise _Refused(f"{product.name} is already on this advisory. Change its status from its row instead.")
+        stored = (
+            AdvisoryProductStatus.objects.filter(advisory_product=link, applies_to__iexact=line)
+            .values_list("applies_to", flat=True)
+            .first()
+            if link is not None
+            else None
+        )
+        listed = stored is not None
+        label = f"{product.name} ({stored or line})" if (stored or line) else product.name
+        if listed and changes:
+            raise _Refused(f"{label} is already on this advisory. Change its status from its row instead.")
 
         with one_csaf_revision():
             if link is None:
                 link = AdvisoryProduct.objects.create(advisory=advisory, product=product)
             rows = []
             for vulnerability in advisory.vulnerabilities.all():
-                row = AdvisoryProductStatus.objects.filter(vulnerability=vulnerability, advisory_product=link).first()
+                row = AdvisoryProductStatus.objects.filter(
+                    vulnerability=vulnerability, advisory_product=link, applies_to__iexact=line
+                ).first()
                 if row is None:
-                    row = AdvisoryProductStatus(vulnerability=vulnerability, advisory_product=link)
+                    row = AdvisoryProductStatus(vulnerability=vulnerability, advisory_product=link, applies_to=line)
                     _apply_status_changes(team, advisory, row, changes)
                     if (
                         advisory.remediation_status == SecurityAdvisory.RemediationStatus.RESOLVED
                         and row.status in OPEN_PRODUCT_STATES
                     ):
                         raise _Refused(
-                            f"This advisory is resolved. Give {product.name} a status that is not "
+                            f"This advisory is resolved. Give {label} a status that is not "
                             f"{row.get_status_display()}, or reopen the advisory first.",
                             409,
                         )
@@ -1488,27 +1552,26 @@ def add_advisory_product(
                     if version not in new_versions:
                         new_versions.append(version)
 
-            if added:
+            if not listed:
                 AdvisoryEvent.objects.create(
                     advisory=advisory,
                     event_type=AdvisoryEvent.EventType.PRODUCT_ADDED,
                     actor=user,
-                    body=f"{product.name} added"
-                    + (f", affected in {', '.join(new_versions)}." if new_versions else "."),
-                    payload=_stamped({"product_id": product.id, "affected": new_versions}, via),
+                    body=f"{label} added" + (f", affected in {', '.join(new_versions)}." if new_versions else "."),
+                    payload=_stamped({"product_id": product.id, "applies_to": line, "affected": new_versions}, via),
                 )
             elif new_versions:
                 AdvisoryEvent.objects.create(
                     advisory=advisory,
                     event_type=AdvisoryEvent.EventType.FIELD_CHANGE,
                     actor=user,
-                    body=f"{product.name}: affected in {', '.join(new_versions)} as well.",
+                    body=f"{label}: affected in {', '.join(new_versions)} as well.",
                     payload=_stamped(
                         {"field": "product.affected_releases", "old": "", "new": ", ".join(new_versions)}, via
                     ),
                 )
-            if not added and not new_versions:
-                raise _Refused(f"{product.name} is already on this advisory with those releases.", 409)
+            if listed and not new_versions:
+                raise _Refused(f"{label} is already on this advisory with those releases.", 409)
             _refuse_new_publish_problems(advisory, problems)
     except _Refused as refused:
         transaction.set_rollback(True)

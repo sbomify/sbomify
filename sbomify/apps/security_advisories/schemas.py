@@ -88,6 +88,7 @@ class AdvisoryStatusSchema(Schema):
     label: str = Field(description="The product, and the vulnerability when the advisory has several.")
     product: str
     product_id: str | None = Field(None, description="The sbomify product, when the row names one.")
+    applies_to: str = Field("", description="The line of the product the row covers. Blank for the whole product.")
     vulnerability: str
     vulnerability_id: str
     status: str = Field(description="exploitable, not_affected, false_positive, in_triage or resolved.")
@@ -195,6 +196,11 @@ class ProductStatusUpdateSchema(Schema):
     action_statement: str | None = Field(None, description="What users should do. Shown to readers.")
     recommended_version: str | None = None
     recommended_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
+    applies_to: str | None = Field(
+        None,
+        description="The line of the product this row covers, such as an OS line. Blank for the whole product. "
+        "Each line has its own status.",
+    )
     introduced_version: str | None = Field(
         None, description="The first affected version, so versions before it read as not affected."
     )
@@ -207,10 +213,12 @@ class ProductStatusUpdateSchema(Schema):
 
 
 class AddAdvisoryProductSchema(ProductStatusUpdateSchema):
-    """Name another product on an advisory, or more of its affected releases.
+    """Name another product or line on an advisory, or more of its affected releases.
 
-    The status fields apply to the new product's rows. Without them it starts
-    under investigation, which a resolved advisory refuses.
+    The status fields apply to the new rows. Without them they start under
+    investigation, which a resolved advisory refuses. ``applies_to`` names a
+    line of the product, so a product already on the advisory can gain a line
+    with a status of its own.
     """
 
     product_id: str

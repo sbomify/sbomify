@@ -12,10 +12,31 @@ from __future__ import annotations
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.test import Client
 
-from sbomify.apps.core.models import Component
-from sbomify.apps.security_advisories.models import AdvisoryComponent, AdvisoryProductStatus
-from sbomify.apps.security_advisories.services.advisories import status_subject
+from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.utils import create_personal_access_token
+from sbomify.apps.core import authz
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.security_advisories.models import (
+    AdvisoryComponent,
+    AdvisoryEvent,
+    AdvisoryProductStatus,
+    AdvisoryProposal,
+    SecurityAdvisory,
+    validate_publishable,
+)
+from sbomify.apps.security_advisories.services.advisories import (
+    add_advisory_product,
+    create_advisory,
+    status_subject,
+    update_product_status,
+    update_product_statuses,
+)
+from sbomify.apps.security_advisories.services.proposals import approve_proposal
+
+from .conftest import publish
 
 pytestmark = pytest.mark.django_db
 
@@ -67,3 +88,262 @@ class TestTheLineOnTheRow:
     def test_the_subject_names_the_line(self, vulnerability, advisory_product):
         assert status_subject(_line(vulnerability, advisory_product, "Core 22")) == "Acme Gateway (Core 22)"
         assert status_subject(_line(vulnerability, advisory_product, "")) == "Acme Gateway"
+
+
+@pytest.fixture
+def user(sample_team_with_owner_member):
+    return sample_team_with_owner_member.user
+
+
+@pytest.fixture
+def gateway(team) -> Product:
+    """A product the Trust Center lists: public, with a public component."""
+    product = Product.objects.create(name="Acme Gateway", team=team, is_public=True)
+    product.components.add(
+        Component.objects.create(name="Acme Gateway image", team=team, visibility=Component.Visibility.PUBLIC)
+    )
+    return product
+
+
+@pytest.fixture
+def kernel_advisory(team, user, gateway) -> SecurityAdvisory:
+    """What create_advisory leaves: one whole-product row, under investigation."""
+    result = create_advisory(team, user, title="Kernel use-after-free", identifier="CVE-2026-0101", products=[gateway])
+    assert result.ok, result.error
+    return SecurityAdvisory.objects.get(pk=result.value)
+
+
+def _rows(advisory: SecurityAdvisory) -> dict[str, AdvisoryProductStatus]:
+    return {r.applies_to: r for r in AdvisoryProductStatus.objects.filter(vulnerability__advisory=advisory)}
+
+
+NOT_AFFECTED = {"status": "not_affected", "justification": "code_not_present"}
+
+
+def _lines(team, user, advisory: SecurityAdvisory, gateway: Product) -> None:
+    """The issue's shape: the whole-product row named Core 24 and fixed, two lines not affected."""
+    assert update_product_statuses(
+        team,
+        user,
+        advisory.id,
+        gateway.id,
+        changes={
+            "applies_to": "Core 24",
+            "status": "resolved",
+            "introduced_version": "6.8.0",
+            "fixed_version": "6.8.0-149.149",
+            "action_statement": "Update to kernel 6.8.0-149.149.",
+        },
+    ).ok
+    for line in ("Core 22", "Core 20"):
+        result = add_advisory_product(
+            team, user, advisory.id, product=gateway, changes={"applies_to": line, **NOT_AFFECTED}
+        )
+        assert result.ok, result.error
+
+
+class TestWritingLines:
+    def test_adding_a_line_to_a_listed_product_creates_its_rows(self, team, user, kernel_advisory, gateway):
+        result = add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22", **NOT_AFFECTED}
+        )
+
+        assert result.ok, result.error
+        rows = _rows(kernel_advisory)
+        assert set(rows) == {"", "Core 22"}
+        assert (rows["Core 22"].status, rows["Core 22"].justification) == ("not_affected", "code_not_present")
+        added = AdvisoryEvent.objects.filter(advisory=kernel_advisory, event_type="product_added").last()
+        assert added.body == "Acme Gateway (Core 22) added."
+
+    def test_a_new_product_can_start_on_a_line(self, team, user, kernel_advisory):
+        router = Product.objects.create(name="Acme Router", team=team)
+
+        assert add_advisory_product(
+            team, user, kernel_advisory.id, product=router, changes={"applies_to": "Core 24"}
+        ).ok
+
+        row = AdvisoryProductStatus.objects.get(vulnerability__advisory=kernel_advisory, advisory_product__product=router)
+        assert (row.applies_to, row.status) == ("Core 24", "in_triage")
+
+    def test_adding_a_line_it_already_has_refuses_a_status(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        result = add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "core 22", **NOT_AFFECTED}
+        )
+
+        assert not result.ok
+        assert "Acme Gateway (Core 22) is already on this advisory" in (result.error or "")
+        assert _rows(kernel_advisory)["Core 22"].status == "in_triage"
+
+    def test_adding_a_line_it_already_has_with_nothing_new_is_a_409(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        result = add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        assert result.status_code == 409
+
+    def test_renaming_into_a_sibling_line_is_a_409(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+        whole = _rows(kernel_advisory)[""]
+
+        result = update_product_status(team, user, kernel_advisory.id, whole.id, changes={"applies_to": "core 22"})
+
+        assert result.status_code == 409
+        assert result.error == "Acme Gateway already has a status for core 22."
+        whole.refresh_from_db()
+        assert whole.applies_to == ""
+
+    def test_renaming_a_line_is_on_the_timeline(self, team, user, kernel_advisory, gateway):
+        whole = _rows(kernel_advisory)[""]
+
+        assert update_product_status(team, user, kernel_advisory.id, whole.id, changes={"applies_to": "Core 24"}).ok
+
+        body = AdvisoryEvent.objects.filter(advisory=kernel_advisory, event_type="field_change").get().body
+        assert body == "Acme Gateway (Core 24): Applies to set to “Core 24”."
+
+    def test_a_product_wide_edit_on_two_lines_needs_a_selector(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        result = update_product_statuses(team, user, kernel_advisory.id, gateway.id, changes={"status": "exploitable"})
+
+        assert result.status_code == 409
+        assert result.error == (
+            "Acme Gateway has a status for more than one line: the whole product, Core 22. "
+            "Say which with applies_to."
+        )
+        assert {r.status for r in _rows(kernel_advisory).values()} == {"in_triage"}
+
+    def test_the_selector_narrows_to_one_line(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        assert update_product_statuses(
+            team, user, kernel_advisory.id, gateway.id, changes=NOT_AFFECTED, applies_to="core 22"
+        ).ok
+
+        rows = _rows(kernel_advisory)
+        assert (rows["Core 22"].status, rows[""].status) == ("not_affected", "in_triage")
+
+    def test_a_blank_selector_picks_the_whole_product_row(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        assert update_product_statuses(
+            team, user, kernel_advisory.id, gateway.id, changes={"status": "exploitable"}, applies_to=""
+        ).ok
+
+        rows = _rows(kernel_advisory)
+        assert (rows[""].status, rows["Core 22"].status) == ("exploitable", "in_triage")
+
+    def test_a_selector_naming_no_line_is_a_404(self, team, user, kernel_advisory, gateway):
+        result = update_product_statuses(
+            team, user, kernel_advisory.id, gateway.id, changes={"status": "exploitable"}, applies_to="Core 18"
+        )
+
+        assert result.status_code == 404
+
+    def test_publishing_refuses_a_whole_product_row_beside_lines(self, team, user, kernel_advisory, gateway):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        assert (
+            "Acme Gateway has a status for the whole product and for Core 22. "
+            "Name the line the whole-product status covers."
+        ) in validate_publishable(kernel_advisory)
+
+    def test_the_issue_flow_publishes(self, team, user, kernel_advisory, gateway):
+        _lines(team, user, kernel_advisory, gateway)
+
+        assert validate_publishable(kernel_advisory) == []
+        rows = _rows(kernel_advisory)
+        assert set(rows) == {"Core 24", "Core 22", "Core 20"}
+        assert [str(r) for r in rows["Core 24"].version_ranges.all()] == ["[6.8.0, 6.8.0-149.149)"]
+
+
+def _agent(user) -> AccessToken:
+    return AccessToken.objects.create(
+        user=user,
+        encoded_token=create_personal_access_token(user),
+        description="Triage agent",
+        scopes=authz.SCOPE_PRESETS["agent"],
+    )
+
+
+def _v2(advisory_id: str, suffix: str = "") -> str:
+    return f"/api/v2/advisories/{advisory_id}{suffix}"
+
+
+class TestLinesOverTheApi:
+    def test_the_selector_is_a_query_parameter(self, user, kernel_advisory, gateway, team):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        response = Client().patch(
+            _v2(kernel_advisory.id, f"/products/{gateway.id}/status?applies_to=Core%2022"),
+            data=NOT_AFFECTED,
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 200, response.content
+        listed = {s["applies_to"]: s for s in response.json()["statuses"]}
+        assert (listed["Core 22"]["status"], listed[""]["status"]) == ("not_affected", "in_triage")
+
+    def test_without_a_selector_two_lines_are_a_409(self, user, kernel_advisory, gateway, team):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        response = Client().patch(
+            _v2(kernel_advisory.id, f"/products/{gateway.id}/status"),
+            data={"status": "exploitable"},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 409
+
+    def test_add_product_takes_a_line(self, user, kernel_advisory, gateway):
+        response = Client().post(
+            _v2(kernel_advisory.id, "/products"),
+            data={"product_id": gateway.id, "applies_to": "Core 22", **NOT_AFFECTED},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 200, response.content
+        assert set(_rows(kernel_advisory)) == {"", "Core 22"}
+
+
+class TestLineProposals:
+    """An agent's write to a published advisory waits for a person, line by line."""
+
+    @pytest.fixture
+    def published(self, team, user, kernel_advisory, gateway) -> SecurityAdvisory:
+        _lines(team, user, kernel_advisory, gateway)
+        return publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+    def test_two_lines_from_one_token_both_stay_pending(self, user, published, gateway):
+        headers = get_api_headers(_agent(user))
+        for line in ("Core 18", "Core 16"):
+            response = Client().post(
+                _v2(published.id, "/products"),
+                data={"product_id": gateway.id, "applies_to": line, **NOT_AFFECTED},
+                content_type="application/json",
+                **headers,
+            )
+            assert response.status_code == 202, response.content
+
+        pending = AdvisoryProposal.objects.filter(advisory=published, status="pending")
+        assert pending.count() == 2
+
+    def test_a_line_proposal_replays_with_its_selector(self, team, user, published, gateway):
+        response = Client().patch(
+            _v2(published.id, f"/products/{gateway.id}/status?applies_to=Core%2022"),
+            data={"impact_statement": "The vulnerable code was added in Linux 6.5."},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+        assert response.status_code == 202, response.content
+
+        approved = approve_proposal(team, user, published.id, response.json()["id"])
+
+        assert approved.ok, approved.error
+        rows = _rows(published)
+        assert rows["Core 22"].impact_statement == "The vulnerable code was added in Linux 6.5."
+        assert rows["Core 20"].impact_statement == ""

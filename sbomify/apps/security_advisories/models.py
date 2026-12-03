@@ -1304,7 +1304,10 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
                     problems.append(f"{vulnerability} has no status for {product.product_name}.")
 
         for status in statuses:
-            label = f"{vulnerability} / {status.advisory_product or status.advisory_component or 'all products'}"
+            subject = f"{status.advisory_product or status.advisory_component or 'all products'}"
+            if status.applies_to:
+                subject = f"{subject} ({status.applies_to})"
+            label = f"{vulnerability} / {subject}"
             if status.status == AdvisoryProductStatus.Status.RESOLVED and not status.names_fix:
                 problems.append(f"{label} is fixed but names no fixed version.")
             if status.status == AdvisoryProductStatus.Status.NOT_AFFECTED:
@@ -1313,5 +1316,22 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
             if status.status == AdvisoryProductStatus.Status.EXPLOITABLE:
                 if not status.action_statement.strip() and not vulnerability.recommendation.strip():
                     problems.append(f"{label} is affected but tells users nothing to do.")
+
+    # A row for the whole product beside rows for its lines says two things
+    # about the same versions, and a reader cannot tell which one holds.
+    lines_by_product: dict[str, dict[str, str]] = {}
+    for vulnerability in vulnerabilities:
+        for status in vulnerability.product_statuses.all():
+            if status.advisory_product_id:
+                lines = lines_by_product.setdefault(status.advisory_product_id, {})
+                lines.setdefault(status.applies_to.lower(), status.applies_to)
+    for product in products:
+        lines = lines_by_product.get(product.id, {})
+        if "" in lines and len(lines) > 1:
+            named = ", ".join(line for line in lines.values() if line)
+            problems.append(
+                f"{product.product_name} has a status for the whole product and for {named}. "
+                "Name the line the whole-product status covers."
+            )
 
     return problems
