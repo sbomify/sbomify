@@ -1,5 +1,6 @@
 import Alpine from 'alpinejs';
 import { artifactLink, type ArtifactRoutes } from './artifact-links';
+import { mediaTypeLabel } from './media-types';
 import $axios, { formatDate as sharedFormatDate, parseJsonScript } from '../utils';
 import { showError, showSuccess } from '../alerts';
 
@@ -508,7 +509,7 @@ export function registerReleaseArtifacts() {
                     return artifact.document_type.charAt(0).toUpperCase() + artifact.document_type.slice(1);
                 }
                 if (artifact.artifact_type === 'remote') {
-                    return (artifact.media_types || []).filter(Boolean).join(', ') || 'Unknown';
+                    return (artifact.media_types || []).filter(Boolean).map(mediaTypeLabel).join(', ') || 'Unknown';
                 }
                 return 'Unknown';
             },
@@ -627,7 +628,9 @@ export function registerReleaseArtifacts() {
                 if (artifact.artifact_type === 'document' && artifact.document_type) {
                     return artifact.document_type.charAt(0).toUpperCase() + artifact.document_type.slice(1);
                 }
-                if (artifact.artifact_type === 'remote') return artifact.format || 'Unknown';
+                if (artifact.artifact_type === 'remote') {
+                    return (artifact.format || '').split(', ').filter(Boolean).map(mediaTypeLabel).join(', ') || 'Unknown';
+                }
                 return 'Unknown';
             },
 
