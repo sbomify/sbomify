@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.review_queue import locked, record_decision
 from sbomify.apps.security_advisories.models import (
     AdvisoryProductStatus,
     AdvisoryProposal,
@@ -446,10 +447,12 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
 def _locked_pending(team: Any, advisory_id: str, proposal_id: str) -> AdvisoryProposal | ServiceResult[Any]:
     advisory = find_advisory(team, advisory_id)
     proposal = (
-        AdvisoryProposal.objects.select_for_update(of=("self",))
-        .filter(team=team, advisory=advisory, pk=proposal_id)
-        .select_related("submitted_by", "submitted_token")
-        .first()
+        locked(
+            AdvisoryProposal.objects.filter(team=team, advisory=advisory).select_related(
+                "submitted_by", "submitted_token"
+            ),
+            proposal_id,
+        )
         if advisory is not None
         else None
     )
@@ -498,12 +501,14 @@ def approve_proposal(
     if not applied.ok:
         return ServiceResult.failure(applied.error or "Change not applied.", status_code=applied.status_code or 400)
 
-    proposal.status = AdvisoryProposal.Status.APPROVED
-    proposal.decided_by = user
-    proposal.decided_at = timezone.now()
-    proposal.decision_note = (decision_note or "").strip()
     proposal.revised = revised
-    proposal.save(update_fields=["payload", "status", "decided_by", "decided_at", "decision_note", "revised"])
+    record_decision(
+        proposal,
+        AdvisoryProposal.Status.APPROVED,
+        user=user,
+        note=(decision_note or "").strip(),
+        also=["payload", "revised"],
+    )
     advisory_service._announce(team, proposal.advisory_id, "proposal_decided")
     return ServiceResult.success(proposal)
 
@@ -529,12 +534,8 @@ def reject_proposal(
     if isinstance(found, ServiceResult):
         return found
     proposal = found
-    proposal.status = AdvisoryProposal.Status.REJECTED
-    proposal.decided_by = user
-    proposal.decided_at = timezone.now()
-    proposal.decision_note = note
     proposal.rejection_reason = reason
-    proposal.save(update_fields=["status", "decided_by", "decided_at", "decision_note", "rejection_reason"])
+    record_decision(proposal, AdvisoryProposal.Status.REJECTED, user=user, note=note, also=["rejection_reason"])
     advisory_service._announce(team, proposal.advisory_id, "proposal_decided")
     return ServiceResult.success(proposal)
 
