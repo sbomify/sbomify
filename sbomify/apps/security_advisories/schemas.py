@@ -334,6 +334,7 @@ class PublicAdvisoryStatusSchema(Schema):
     vulnerability: str
     product: str
     product_id: str | None = None
+    applies_to: str = Field("", description="The line of the product the row covers. Blank for the whole product.")
     status: str
     justification: str = ""
     impact_statement: str = ""

@@ -280,7 +280,8 @@ def _product_projection(advisory_product: AdvisoryProduct) -> dict[str, Any]:
     for status in advisory_product.statuses.all():
         for version_range in status.version_ranges.all():
             affected.setdefault(_range_display(version_range))
-            labels.setdefault(version_range_label(version_range))
+            label = version_range_label(version_range)
+            labels.setdefault(f"{status.applies_to}: {label}" if status.applies_to else label)
     return {
         # A stable non-null key for x-for. ``id`` is null for an unlinked
         # product, and Alpine rejects that as a key, so two unlinked products
@@ -307,7 +308,9 @@ def _status_projection(status: AdvisoryProductStatus, *, many_vulnerabilities: b
     return {
         "id": status.id,
         "label": f"{subject} ({vulnerability})" if many_vulnerabilities else subject,
-        "product": subject,
+        # The bare name: the line is its own field, so a client matching on the
+        # product keeps working when a product gains lines.
+        "product": subject_name(status),
         "product_id": product.id if product else None,
         "advisory_product_id": advisory_product.id if advisory_product else None,
         "applies_to": status.applies_to,

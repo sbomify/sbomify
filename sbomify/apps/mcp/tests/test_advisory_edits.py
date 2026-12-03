@@ -160,6 +160,45 @@ async def test_an_agent_records_where_the_bug_came_in(mcp_owner, make_token, pro
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_an_agent_gives_each_line_its_own_status(mcp_owner, make_token, product_in_bound_workspace):
+    token = await sync_to_async(make_token)(AGENT)
+    product_id = product_in_bound_workspace.id
+    draft = structured(await _tool(token, "create_advisory", title="Kernel bug", identifier="CVE-2026-0003"))
+    await _tool(token, "add_advisory_product", advisory_id=draft["id"], product_id=product_id)
+
+    await _tool(
+        token,
+        "set_advisory_product_status",
+        advisory_id=draft["id"],
+        product_id=product_id,
+        change={"applies_to": "Core 24", "status": "exploitable"},
+    )
+    await _tool(
+        token,
+        "add_advisory_product",
+        advisory_id=draft["id"],
+        product_id=product_id,
+        applies_to="Core 22",
+        change={"status": "not_affected", "justification": "code_not_present"},
+    )
+    await _tool(
+        token,
+        "set_advisory_product_status",
+        advisory_id=draft["id"],
+        product_id=product_id,
+        applies_to="Core 22",
+        change={"impact_statement": "The code came in with Linux 6.5."},
+    )
+    read = structured(await _tool(token, "get_advisory", advisory_id=draft["id"]))
+
+    lines = {row["applies_to"]: row for row in read["statuses"]["items"]}
+    assert set(lines) == {"Core 24", "Core 22"}
+    assert (lines["Core 24"]["status"], lines["Core 22"]["status"]) == ("exploitable", "not_affected")
+    assert lines["Core 22"]["product"] == product_in_bound_workspace.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_a_since_that_is_not_a_date_is_named(mcp_owner, make_token):
     token = await sync_to_async(make_token)(AGENT)
 

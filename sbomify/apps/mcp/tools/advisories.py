@@ -66,6 +66,11 @@ class ProductStatusChange(BaseModel):
     action_statement: str | None = Field(None, description="What users should do. Shown to readers.")
     recommended_version: str | None = None
     recommended_release_id: str | None = Field(None, description="A release of this product.")
+    applies_to: str | None = Field(
+        None,
+        description="A new name for the line of the product the row covers, such as an OS line; blank for the "
+        "whole product. To pick which line to change, pass applies_to to the tool instead.",
+    )
     introduced_version: str | None = Field(
         None, description="The first affected version. Without it, every version before the fix reads as affected."
     )
@@ -233,11 +238,19 @@ def register_tools(mcp: FastMCP) -> None:
 
     @mcp_tool(mcp, "set_advisory_product_status", "advisory:manage", writes=True, idempotent=False)
     async def set_advisory_product_status(
-        principal: Principal, advisory_id: str, product_id: str, change: ProductStatusChange, context: str = ""
+        principal: Principal,
+        advisory_id: str,
+        product_id: str,
+        change: ProductStatusChange,
+        applies_to: str | None = None,
+        context: str = "",
     ) -> dict[str, Any]:
         """Set how a product on the advisory is affected, and where its fix is.
 
         Applies to every vulnerability the advisory lists for that product. A
+        product can carry several lines, such as OS lines, each with its own
+        status: `applies_to` picks one ("" for the whole-product row), and a
+        product with several lines needs it. `get_advisory` lists the lines. A
         resolved advisory refuses moving a product back to in_triage or
         exploitable. On a published advisory the change is held for a person to
         approve, as `update_advisory` describes.
@@ -251,7 +264,9 @@ def register_tools(mcp: FastMCP) -> None:
             return _write(
                 principal,
                 advisory_id,
-                lambda request: apis.update_product_statuses(request, advisory_id, product_id, payload),
+                lambda request: apis.update_product_statuses(
+                    request, advisory_id, product_id, payload, applies_to=applies_to
+                ),
             )
 
         return await run_db(call)
@@ -263,12 +278,15 @@ def register_tools(mcp: FastMCP) -> None:
         product_id: str,
         affected_release_ids: list[str] | None = None,
         change: ProductStatusChange | None = None,
+        applies_to: str | None = None,
         context: str = "",
     ) -> dict[str, Any]:
-        """Name another affected product on the advisory, or more of its affected releases.
+        """Name another affected product on the advisory, a line of one, or more of its affected releases.
 
-        `change` sets the new product's status; without it the product starts
-        under investigation, which a resolved advisory refuses. On a published
+        `applies_to` names a line of the product, such as an OS line, so a
+        product already on the advisory gains a line with a status of its own.
+        `change` sets the new rows' status; without it they start under
+        investigation, which a resolved advisory refuses. On a published
         advisory the change is held for a person to approve, as
         `update_advisory` describes.
         """
@@ -277,11 +295,14 @@ def register_tools(mcp: FastMCP) -> None:
             from sbomify.apps.security_advisories import apis
             from sbomify.apps.security_advisories.schemas import AddAdvisoryProductSchema
 
+            fields = change.model_dump(exclude_unset=True) if change else {}
+            if applies_to is not None:
+                fields["applies_to"] = applies_to
             payload = AddAdvisoryProductSchema(
                 product_id=product_id,
                 affected_release_ids=list(affected_release_ids or []),
                 context=context,
-                **(change.model_dump(exclude_unset=True) if change else {}),
+                **fields,
             )
             return _write(
                 principal, advisory_id, lambda request: apis.add_advisory_product(request, advisory_id, payload)

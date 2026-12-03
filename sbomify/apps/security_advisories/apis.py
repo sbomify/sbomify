@@ -941,8 +941,9 @@ def _public_shape(projection: dict[str, Any]) -> dict[str, Any]:
             {
                 "id": row["id"],
                 "vulnerability": row["vulnerability"],
-                "product": row["product"],
+                "product": row["product_name"],
                 "product_id": row.get("product_id"),
+                "applies_to": row.get("applies_to", ""),
                 "status": row["status"],
                 "justification": row.get("justification_value", ""),
                 "impact_statement": row.get("impact_statement", ""),

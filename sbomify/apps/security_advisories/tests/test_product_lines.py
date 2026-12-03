@@ -34,9 +34,13 @@ from sbomify.apps.security_advisories.services.advisories import (
     update_product_status,
     update_product_statuses,
 )
+from sbomify.apps.security_advisories.csaf import render_csaf
+from sbomify.apps.security_advisories.services.advisories import get_advisory
 from sbomify.apps.security_advisories.services.proposals import approve_proposal
+from sbomify.apps.security_advisories.services.trust_center import anonymous_projection
 
 from .conftest import publish
+from .test_csaf import validate_csaf
 
 pytestmark = pytest.mark.django_db
 
@@ -347,3 +351,84 @@ class TestLineProposals:
         rows = _rows(published)
         assert rows["Core 22"].impact_statement == "The vulnerable code was added in Linux 6.5."
         assert rows["Core 20"].impact_statement == ""
+
+
+class TestReadingLines:
+    @pytest.fixture
+    def published(self, team, user, kernel_advisory, gateway) -> SecurityAdvisory:
+        _lines(team, user, kernel_advisory, gateway)
+        return publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+    def test_the_trust_center_heads_each_line(self, team, published):
+        headings = sorted(row["product"] for row in anonymous_projection(team, published)["statuses"])
+
+        assert headings == ["Acme Gateway (Core 20)", "Acme Gateway (Core 22)", "Acme Gateway (Core 24)"]
+
+    def test_csaf_lists_each_line_as_its_own_product(self, team, published):
+        document = render_csaf(
+            anonymous_projection(team, published),
+            publisher_name="Acme",
+            publisher_namespace="https://acme.example",
+            self_url="https://acme.example/advisory.json",
+            generator="sbomify",
+        )
+
+        validate_csaf(document)
+        names = {entry["product_id"]: entry["name"] for entry in document["product_tree"]["full_product_names"]}
+        vulnerability = document["vulnerabilities"][0]
+        groups = {group: {names[i] for i in ids} for group, ids in vulnerability["product_status"].items()}
+        assert groups["known_not_affected"] == {"Acme Gateway (Core 22)", "Acme Gateway (Core 20)"}
+        assert groups["known_affected"] == {"Acme Gateway (Core 24) >= 6.8.0, < 6.8.0-149.149"}
+        assert groups["fixed"] == {"Acme Gateway (Core 24) >= 6.8.0-149.149"}
+        flags = {flag["label"]: {names[i] for i in flag["product_ids"]} for flag in vulnerability["flags"]}
+        assert flags == {"vulnerable_code_not_present": {"Acme Gateway (Core 22)", "Acme Gateway (Core 20)"}}
+
+    def test_the_api_product_stays_the_bare_name(self, user, published):
+        response = Client().get(_v2(published.id), **get_api_headers(_agent(user)))
+
+        assert response.status_code == 200, response.content
+        rows = {s["applies_to"]: s for s in response.json()["statuses"]}
+        assert (rows["Core 22"]["product"], rows["Core 22"]["label"]) == ("Acme Gateway", "Acme Gateway (Core 22)")
+
+    def test_the_public_api_product_stays_the_bare_name(self, team, published):
+        response = Client().get(f"/api/v1/advisories/public/{team.key}/{published.id}")
+
+        assert response.status_code == 200, response.content
+        rows = {s["applies_to"]: s for s in response.json()["statuses"]}
+        assert set(rows) == {"Core 24", "Core 22", "Core 20"}
+        assert {s["product"] for s in rows.values()} == {"Acme Gateway"}
+
+    def test_the_detail_lists_affected_versions_by_line(self, team, published):
+        products = get_advisory(team, published.id).value["products"]
+
+        assert products[0]["affected_versions"] == ["Core 24: From 6.8.0, fixed in 6.8.0-149.149"]
+
+    def test_a_report_counts_a_vulnerability_affected_on_any_line(self, team, user, published, gateway):
+        from sbomify.apps.compliance.services.report_service import applicable_vulnerabilities
+
+        assert [v.cve_id for v in applicable_vulnerabilities(published, gateway)] == ["CVE-2026-0101"]
+
+    def test_a_report_skips_a_vulnerability_no_line_is_affected_by(self, team, user, kernel_advisory, gateway):
+        assert update_product_statuses(
+            team, user, kernel_advisory.id, gateway.id, changes={"applies_to": "Core 22", **NOT_AFFECTED}
+        ).ok
+        add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 20", **NOT_AFFECTED}
+        )
+
+        from sbomify.apps.compliance.services.report_service import applicable_vulnerabilities
+
+        assert applicable_vulnerabilities(kernel_advisory, gateway) == []
+
+    def test_a_report_counts_a_line_affected_after_one_that_is_not(self, team, user, kernel_advisory, gateway):
+        """The first row is not the product's answer: any affected line puts the vulnerability in scope."""
+        assert update_product_statuses(
+            team, user, kernel_advisory.id, gateway.id, changes={"applies_to": "Core 22", **NOT_AFFECTED}
+        ).ok
+        add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 24", "status": "exploitable"}
+        )
+
+        from sbomify.apps.compliance.services.report_service import applicable_vulnerabilities
+
+        assert [v.cve_id for v in applicable_vulnerabilities(kernel_advisory, gateway)] == ["CVE-2026-0101"]
