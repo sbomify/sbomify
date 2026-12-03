@@ -96,6 +96,32 @@ class TestRemotePins:
         assert pin.artifact_name == "lib.cdx.json"
         assert pin.component == subscription.component
 
+    def test_v1_artifact_counts_agree_with_the_artifacts_v1_lists(self, pinned, owner_client):
+        """v1 has no shape for a remote pin and lists none, so its counts must leave them out too."""
+        from sbomify.apps.sboms.models import SBOM
+
+        release, remote_artifact, _ = pinned
+        client, team = owner_client
+        component = Component.objects.create(team=team, name="ours")
+        release.product.components.add(component)
+        sbom = SBOM.objects.create(
+            component=component, name="ours", version="1.0", format="cyclonedx", format_version="1.6",
+            sbom_filename="ours.json", source="test",
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        ReleaseArtifact.objects.create(release=release, remote_artifact=remote_artifact)
+
+        detail = client.get(f"/api/v1/releases/{release.id}").json()
+        existing = client.get(f"/api/v1/releases/{release.id}/artifacts", {"mode": "existing"}).json()
+        listed = client.get("/api/v1/releases", {"product_id": release.product.id}).json()
+        by_component = client.get(f"/api/v1/components/{component.id}/releases").json()
+
+        assert (detail["artifacts_count"], len(detail["artifacts"])) == (1, 1)
+        assert (existing["pagination"]["total"], len(existing["items"])) == (1, 1)
+        for page in (listed, by_component):
+            (row,) = [r for r in page["items"] if r["id"] == release.id]
+            assert row["artifacts_count"] == 1
+
     def test_a_pin_names_exactly_one_artifact(self, pinned, sample_sbom):
         release, remote_artifact, _ = pinned
 

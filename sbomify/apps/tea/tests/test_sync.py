@@ -278,6 +278,31 @@ class TestFailures:
         assert [sync.backoff(n).total_seconds() / 3600 for n in (1, 2, 3, 4, 5, 9)] == [2, 4, 8, 16, 24, 24]
 
 
+def test_pins_only_in_archived_or_withdrawn_releases_are_read_once_a_day(subscription):
+    now = timezone.now()
+    product = Product.objects.create(team=subscription.component.team, name="product")
+    active = ProductRelease.objects.create(product=product, name="active")
+    archived = ProductRelease.objects.create(product=product, name="archived", archived_at=now)
+    withdrawn = ProductRelease.objects.create(product=product, name="withdrawn", withdrawn_at=now)
+
+    def pin(uuid, read_ago, into):
+        remote_release = TeaRemoteRelease.objects.create(
+            subscription=subscription, uuid=f"release-{uuid}", version=uuid, checked_at=now - read_ago
+        )
+        remote = TeaRemoteArtifact.objects.create(
+            release=remote_release, uuid=uuid, version=1, snapshot={}, snapshot_fingerprint=uuid
+        )
+        ReleaseArtifact.objects.create(release=into, remote_artifact=remote)
+
+    pin("in-active-release", timedelta(hours=1), active)
+    pin("archived-read-an-hour-ago", timedelta(hours=1), archived)
+    pin("withdrawn-read-a-day-ago", timedelta(hours=25), withdrawn)
+
+    due = sorted(row["uuid"] for row in sync._pinned_rows(subscription, now))
+
+    assert due == ["in-active-release", "withdrawn-read-a-day-ago"]
+
+
 class TestScheduling:
     def test_the_cron_queues_only_due_and_free_subscriptions(self, sample_team, make_subscription, mocker):
         from sbomify.apps.tea import tasks

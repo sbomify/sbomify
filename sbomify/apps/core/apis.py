@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -2722,7 +2722,7 @@ def list_component_releases(
         reads_internal = _release_internal_readers(request)
         for release in paginated_releases:
             # Count artifacts for this release
-            artifact_count = release.artifacts.count()
+            artifact_count = _listed_artifacts(release).count()
 
             # Check if release has SBOMs for download capability
             has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
@@ -3110,7 +3110,7 @@ def list_all_releases(
         for release in paginated_releases:
             try:
                 # Count artifacts for this release
-                artifact_count = release.artifacts.count()
+                artifact_count = _listed_artifacts(release).count()
 
                 # Check if release has SBOMs for download capability
                 has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
@@ -3223,6 +3223,11 @@ def _release_edges(release: Release) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
+    """A release's SBOMs and documents. A remote pin has no shape here; the TEA subscriptions API serves it."""
+    return release.artifacts.filter(remote_artifact__isnull=True)
+
+
 def _build_release_response(request: HttpRequest, release: Release, include_artifacts: bool = False) -> dict[str, Any]:
     """Build a standardized response for releases."""
     from sbomify.apps.core.models import Component
@@ -3238,7 +3243,7 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     # as the component panel: public and gated are listable, private is not.
     # Every derived field below (count, capability flags, rows) comes from this
     # one queryset so none of them can disagree about what the release holds.
-    artifacts_qs = release.artifacts.all()
+    artifacts_qs = _listed_artifacts(release)
     if not has_crud_permissions:
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
         artifacts_qs = artifacts_qs.filter(
@@ -4303,7 +4308,7 @@ def list_release_artifacts(
 
     if mode == "existing":
         # Return artifacts that are already in this release
-        existing_artifacts_queryset = ReleaseArtifact.objects.filter(release=release)
+        existing_artifacts_queryset = _listed_artifacts(release)
         if not can_manage:
             listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
             existing_artifacts_queryset = existing_artifacts_queryset.filter(

@@ -36,6 +36,33 @@ def test_a_subscription_does_not_count_toward_plan_limits(mixed):
     assert get_team_asset_counts(str(team.id))["components"] == 1
 
 
+def test_a_subscription_does_not_count_toward_a_plan_change_or_the_usage_card(mixed):
+    """A plan with room for one component fits a workspace with one component and a subscription."""
+    from sbomify.apps.billing.models import BillingPlan
+    from sbomify.apps.billing.services.plan_selection import usage_over
+    from sbomify.apps.billing.team_pricing_service import TeamPricingService
+
+    team = mixed[0]
+    one_component = BillingPlan(key="one-component", name="One component", max_components=1)
+
+    assert usage_over(team, one_component) == []
+    assert TeamPricingService().get_workspace_usage(team)["components"] == 1
+
+
+def test_vulnerability_stats_count_only_the_components_sbomify_scans(
+    mixed, sample_team_with_owner_member, authenticated_api_client  # noqa: F811
+):
+    client, token = authenticated_api_client
+    team = mixed[0]
+
+    response = client.get(
+        f"/api/v1/vulnerability-scanning/workspaces/{team.key}/vulnerability-stats", **get_api_headers(token)
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json()["total_components"] == 1
+
+
 def test_sbom_uploads_to_a_subscription_are_refused(
     sample_team_with_owner_member, authenticated_api_client, make_subscription  # noqa: F811
 ):
