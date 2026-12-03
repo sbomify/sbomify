@@ -67,10 +67,13 @@ package is what does not match.
 
 ### Claude, VS Code and Cursor
 
-- **Claude**, on claude.ai or Claude Desktop: Settings, Connectors, Add custom connector, with the
-  `/mcp` URL. Add the request header `Authorization` with the value `Bearer YOUR_TOKEN`. Claude
-  offers request headers to some organisations only. Without one, Claude signs in instead, which
-  needs the realm set up as described below, with `claude.ai` among the trusted hosts.
+- **Claude**, on claude.ai or Claude Desktop: open Connectors, select Add, then Add custom
+  connector, and enter the `/mcp` URL. On Team and Enterprise plans an Owner adds it under
+  Organization settings, Connectors. To use a token, add the request header `Authorization` with
+  the value `Bearer YOUR_TOKEN`. Claude sends that header for everyone in your Claude organization,
+  so they all act as the token's owner: give it only the scopes they all need. Request headers are
+  in beta for some organizations only. Without one, Claude signs in instead, which needs the realm
+  set up as described below, with `claude.ai` among the trusted hosts.
 - **VS Code**: [install the hosted sbomify server](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522sbomify%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fapp.sbomify.com%252Fmcp%2522%257D).
   To use a token, give the server in `mcp.json` the same `headers` as the snippet above. Without
   them, VS Code signs in, which needs the realm set up as described below.
