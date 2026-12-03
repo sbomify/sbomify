@@ -16,7 +16,8 @@ from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Prefetch, Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet, Value
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from sbomify.apps.core.models import Product, Release
@@ -1018,6 +1019,17 @@ def subject_name(status: AdvisoryProductStatus) -> str:
     return "All products"
 
 
+def on_line(rows: QuerySet[AdvisoryProductStatus], line: str) -> QuerySet[AdvisoryProductStatus]:
+    """The rows naming ``line``, case folded by the database's lower().
+
+    The unique constraint folds with lower(), so every lookup folds the same
+    way. ``iexact`` compares upper() instead, and a few characters, the Kelvin
+    sign among them, upper-case apart and lower-case together: the lookup
+    would call a line free that the constraint then refuses.
+    """
+    return rows.alias(line_key=Lower("applies_to")).filter(line_key=Lower(Value(line.strip())))
+
+
 def _product_link_name(link: AdvisoryProduct) -> str:
     return link.product.name if link.product else link.product_name
 
@@ -1126,15 +1138,10 @@ def _apply_status_changes(
     original = None if status._state.adding else {column: getattr(status, column) for column in _STATUS_COLUMNS}
     if "applies_to" in changes:
         line = (changes["applies_to"] or "").strip()
-        taken = (
-            AdvisoryProductStatus.objects.filter(
-                vulnerability_id=status.vulnerability_id,
-                advisory_product_id=status.advisory_product_id,
-                applies_to__iexact=line,
-            )
-            .exclude(pk=status.pk)
-            .exists()
-        )
+        siblings = AdvisoryProductStatus.objects.filter(
+            vulnerability_id=status.vulnerability_id, advisory_product_id=status.advisory_product_id
+        ).exclude(pk=status.pk)
+        taken = on_line(siblings, line).exists()
         if status.advisory_product_id and taken:
             raise _Refused(f"{subject_name(status)} already has a status for {line or 'the whole product'}.", 409)
         status.applies_to = line
@@ -1447,7 +1454,7 @@ def update_product_statuses(
         if vulnerability_id:
             rows = rows.filter(vulnerability_id=vulnerability_id)
         if applies_to is not None:
-            rows = rows.filter(applies_to__iexact=applies_to.strip())
+            rows = on_line(rows, applies_to)
         found = list(rows.order_by("created_at"))
         if not found:
             if applies_to is not None:
@@ -1505,14 +1512,11 @@ def add_advisory_product(
 
         problems = _publish_problems(advisory)
         link = advisory.products.filter(product=product).first()
-        stored = (
-            AdvisoryProductStatus.objects.filter(advisory_product=link, applies_to__iexact=line)
-            .values_list("applies_to", flat=True)
-            .first()
-            if link is not None
-            else None
-        )
-        listed = stored is not None
+        line_rows = on_line(AdvisoryProductStatus.objects.filter(advisory_product=link), line)
+        stored = line_rows.values_list("applies_to", flat=True).first() if link is not None else None
+        # Listed means every vulnerability has the line. One it skips gets a row
+        # here, so a line can be completed rather than refused as already there.
+        listed = stored is not None and line_rows.count() >= advisory.vulnerabilities.count()
         label = f"{product.name} ({stored or line})" if (stored or line) else product.name
         if listed and changes:
             raise _Refused(f"{label} is already on this advisory. Change its status from its row instead.")
@@ -1522,8 +1526,8 @@ def add_advisory_product(
                 link = AdvisoryProduct.objects.create(advisory=advisory, product=product)
             rows = []
             for vulnerability in advisory.vulnerabilities.all():
-                row = AdvisoryProductStatus.objects.filter(
-                    vulnerability=vulnerability, advisory_product=link, applies_to__iexact=line
+                row = on_line(
+                    AdvisoryProductStatus.objects.filter(vulnerability=vulnerability, advisory_product=link), line
                 ).first()
                 if row is None:
                     row = AdvisoryProductStatus(vulnerability=vulnerability, advisory_product=link, applies_to=line)

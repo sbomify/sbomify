@@ -68,6 +68,7 @@ class ProductStatusChange(BaseModel):
     recommended_release_id: str | None = Field(None, description="A release of this product.")
     applies_to: str | None = Field(
         None,
+        max_length=100,
         description="A new name for the line of the product the row covers, such as an OS line; blank for the "
         "whole product. To pick which line to change, pass applies_to to the tool instead.",
     )

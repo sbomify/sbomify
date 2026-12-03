@@ -1318,13 +1318,16 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
                     problems.append(f"{label} is affected but tells users nothing to do.")
 
     # A row for the whole product beside rows for its lines says two things
-    # about the same versions, and a reader cannot tell which one holds.
+    # about the same versions, and a reader cannot tell which one holds. A line
+    # that skips a vulnerability says nothing about it, which reads as safe.
     lines_by_product: dict[str, dict[str, str]] = {}
+    covered: dict[tuple[str, str], set[str]] = {}
     for vulnerability in vulnerabilities:
         for status in vulnerability.product_statuses.all():
             if status.advisory_product_id:
-                lines = lines_by_product.setdefault(status.advisory_product_id, {})
-                lines.setdefault(status.applies_to.lower(), status.applies_to)
+                key = status.applies_to.lower()
+                lines_by_product.setdefault(status.advisory_product_id, {}).setdefault(key, status.applies_to)
+                covered.setdefault((status.advisory_product_id, key), set()).add(vulnerability.pk)
     for product in products:
         lines = lines_by_product.get(product.id, {})
         if "" in lines and len(lines) > 1:
@@ -1333,5 +1336,9 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
                 f"{product.product_name} has a status for the whole product and for {named}. "
                 "Name the line the whole-product status covers."
             )
+        for key, line in lines.items():
+            for vulnerability in vulnerabilities:
+                if key and vulnerability.pk not in covered[(product.id, key)]:
+                    problems.append(f"{vulnerability} has no status for {product.product_name} ({line}).")
 
     return problems

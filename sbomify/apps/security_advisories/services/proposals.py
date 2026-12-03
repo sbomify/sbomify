@@ -220,7 +220,7 @@ def _status_link(advisory: SecurityAdvisory, payload: dict[str, Any]) -> tuple[l
         if vulnerability_id := payload.get("vulnerability_id"):
             rows = rows.filter(vulnerability_id=vulnerability_id)
         if payload.get("applies_to") is not None:
-            rows = rows.filter(applies_to__iexact=payload["applies_to"].strip())
+            rows = advisory_service.on_line(rows, payload["applies_to"])
         elif problem := advisory_service.line_choice_problem(link, list(rows)):
             raise _Invalid(problem, 409)
     found = list(rows.order_by("created_at"))
@@ -313,8 +313,10 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
             if payload.get("status_id")
             else (f"product:{payload.get('product_id')}:{payload.get('vulnerability_id') or ''}")
         )
-        if payload.get("applies_to") is not None:
-            target += f":{payload['applies_to'].strip().lower()}"
+        # Keyed on the line the rows resolve to, so a blank selector and none,
+        # which pick the same whole-product rows, are one change.
+        if not payload.get("status_id") and (line := rows[0].applies_to.lower()):
+            target += f":{line}"
         return target, {"subject": subject, **_status_baseline(rows, changes)}
 
     if kind == Kind.ADD_PRODUCT:
@@ -327,8 +329,9 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
         if Release.objects.filter(id__in=release_ids, product=product).count() != len(release_ids):
             raise _Invalid("Release not found", 404)
         line = str((payload.get("changes") or {}).get("applies_to") or "").strip()
-        listed = AdvisoryProductStatus.objects.filter(
-            vulnerability__advisory=advisory, advisory_product__product=product, applies_to__iexact=line
+        listed = advisory_service.on_line(
+            AdvisoryProductStatus.objects.filter(vulnerability__advisory=advisory, advisory_product__product=product),
+            line,
         ).exists()
         # Keyed on the line too: two lines of one product are two changes, and
         # one must not supersede the other while both wait for a person.

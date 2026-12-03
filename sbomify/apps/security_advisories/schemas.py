@@ -198,6 +198,7 @@ class ProductStatusUpdateSchema(Schema):
     recommended_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
     applies_to: str | None = Field(
         None,
+        max_length=100,
         description="The line of the product this row covers, such as an OS line. Blank for the whole product. "
         "Each line has its own status.",
     )

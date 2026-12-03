@@ -504,3 +504,91 @@ class TestTheDialogs:
         content = response.content.decode()
         assert 'id="advisory-product-lines"' in content
         assert "Acme Gateway (Core 22)" in content
+
+
+class TestTheReviewFindings:
+    def test_a_line_too_long_to_store_is_refused_before_it_is_queued(self, user, kernel_advisory, gateway, team):
+        _lines(team, user, kernel_advisory, gateway)
+        published = publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        response = Client().post(
+            _v2(published.id, "/products"),
+            data={"product_id": gateway.id, "applies_to": "x" * 300, **NOT_AFFECTED},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 422
+        assert not AdvisoryProposal.objects.filter(advisory=published).exists()
+
+    def test_a_selector_too_long_to_be_a_line_is_refused(self, user, kernel_advisory, gateway, team):
+        _lines(team, user, kernel_advisory, gateway)
+        published = publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        response = Client().patch(
+            _v2(published.id, f"/products/{gateway.id}/status?applies_to={'x' * 300}"),
+            data={"impact_statement": "None."},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 422
+
+    def test_the_clash_check_folds_case_the_way_the_constraint_does(self, team, user, kernel_advisory, gateway):
+        """The Kelvin sign upper-cases apart from k but lower-cases to it: the check must agree with lower()."""
+        from django.db import connection
+
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "k8s"})
+        whole = _rows(kernel_advisory)[""]
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT lower(%s) = lower(%s)", ["K8s", "k8s"])
+            same_line = cursor.fetchone()[0]
+
+        result = update_product_status(team, user, kernel_advisory.id, whole.id, changes={"applies_to": "K8s"})
+
+        assert result.status_code == (409 if same_line else None)
+
+    def test_a_blank_selector_and_none_are_one_proposal(self, user, kernel_advisory):
+        published = publish(kernel_advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+        headers = get_api_headers(_agent(user))
+        product_id = kernel_advisory.products.get().product_id
+
+        for suffix in ("?applies_to=", ""):
+            response = Client().patch(
+                _v2(published.id, f"/products/{product_id}/status{suffix}"),
+                data={"status": "exploitable"},
+                content_type="application/json",
+                **headers,
+            )
+            assert response.status_code == 202, response.content
+
+        assert AdvisoryProposal.objects.filter(advisory=published, status="pending").count() == 1
+
+    def test_publishing_refuses_a_line_that_skips_a_vulnerability(self, team, user, kernel_advisory, gateway):
+        from sbomify.apps.security_advisories.models import AdvisoryVulnerability
+
+        second = AdvisoryVulnerability.objects.create(advisory=kernel_advisory, cve_id="CVE-2026-0102")
+        link = kernel_advisory.products.get()
+        _rows(kernel_advisory)[""].delete()
+        _line(kernel_advisory.vulnerabilities.get(cve_id="CVE-2026-0101"), link, "Core 24", **NOT_AFFECTED)
+        _line(second, link, "Core 22", **NOT_AFFECTED)
+
+        problems = validate_publishable(kernel_advisory)
+
+        assert "CVE-2026-0102 has no status for Acme Gateway (Core 24)." in problems
+        assert "CVE-2026-0101 has no status for Acme Gateway (Core 22)." in problems
+
+    def test_adding_a_line_fills_the_vulnerabilities_it_skips(self, team, user, kernel_advisory, gateway):
+        from sbomify.apps.security_advisories.models import AdvisoryVulnerability
+
+        second = AdvisoryVulnerability.objects.create(advisory=kernel_advisory, cve_id="CVE-2026-0102")
+        link = kernel_advisory.products.get()
+        _rows(kernel_advisory)[""].delete()
+        _line(kernel_advisory.vulnerabilities.get(cve_id="CVE-2026-0101"), link, "Core 24", **NOT_AFFECTED)
+
+        result = add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 24", **NOT_AFFECTED}
+        )
+
+        assert result.ok, result.error
+        assert AdvisoryProductStatus.objects.get(vulnerability=second).status == "not_affected"

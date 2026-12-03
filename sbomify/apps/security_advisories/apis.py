@@ -27,7 +27,7 @@ from urllib.parse import quote
 from django.db import transaction
 from django.http import HttpRequest
 from django.urls import reverse
-from ninja import Router
+from ninja import Query, Router
 from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
@@ -497,7 +497,7 @@ def update_product_statuses(
     product_id: str,
     payload: ProductStatusUpdateSchema,
     vulnerability_id: str | None = None,
-    applies_to: str | None = None,
+    applies_to: str | None = Query(None, max_length=100),  # type: ignore[type-arg]
 ) -> tuple[int, Any]:
     team, error = _workspace(request)
     if error:
