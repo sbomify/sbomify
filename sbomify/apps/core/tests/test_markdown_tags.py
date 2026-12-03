@@ -145,10 +145,11 @@ def test_cells_are_escaped():
     assert "<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>" in html
 
 
-def test_a_ragged_row_is_padded_and_trimmed():
-    html = strict_markdown("| a | b |\n| --- | --- |\n| 1 |\n| 1 | 2 | 3 |")
-    assert "<tr><td>1</td><td></td></tr>" in html
-    assert "<tr><td>1</td><td>2</td></tr>" in html
+def test_a_ragged_row_is_filled_and_trimmed():
+    html = strict_markdown("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 |\n| 1 |\n| 1 | 2 | 3 | 4 |")
+    assert "<tr><td>1</td><td>2</td><td></td></tr>" in html
+    assert '<tr><td>1</td><td colspan="2"></td></tr>' in html
+    assert "<tr><td>1</td><td>2</td><td>3</td></tr>" in html
 
 
 def test_an_escaped_pipe_is_a_pipe():
@@ -177,3 +178,11 @@ def test_pipes_without_a_delimiter_row_stay_a_paragraph():
     html = strict_markdown("| a | b |\n| 1 | 2 |")
     assert "<table>" not in html
     assert "<p>| a | b | | 1 | 2 |</p>" in html
+
+
+def test_short_rows_cannot_amplify_the_output():
+    """One cell spans a short row's gap, so output stays in proportion to the input however wide the header."""
+    source = "|" + "a|" * 200 + "\n|" + "---|" * 200 + "\n" + "|\n" * 2000
+    html = strict_markdown(source)
+    assert html.count('<td></td><td colspan="199"></td>') == 2000
+    assert len(html) < 20 * len(source)

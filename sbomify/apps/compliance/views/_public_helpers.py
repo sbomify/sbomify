@@ -88,15 +88,22 @@ def _is_delimiter_row(line: str) -> bool:
 
 
 def _table_html(header: list[str], rows: list[list[str]]) -> str:
-    """A GitHub-style pipe table. Every row takes the header's width, padded or cut.
+    """A GitHub-style pipe table. Every row takes the header's width, cut or filled.
 
-    Column alignment is not carried: cells read left-aligned.
+    A short row is filled by one cell spanning the missing columns, not one
+    empty cell each: padding cell by cell lets a wide header and many one-pipe
+    rows render a number of cells quadratic in the input. Column alignment is
+    not carried: cells read left-aligned.
     """
     width = len(header)
 
     def row_html(cells: list[str], tag: str) -> str:
-        cells = (cells + [""] * width)[:width]
-        return "<tr>" + "".join(f"<{tag}>{inline_markup(cell)}</{tag}>" for cell in cells) + "</tr>"
+        cells = cells[:width]
+        html_cells = "".join(f"<{tag}>{inline_markup(cell)}</{tag}>" for cell in cells)
+        if missing := width - len(cells):
+            span = f' colspan="{missing}"' if missing > 1 else ""
+            html_cells += f"<{tag}{span}></{tag}>"
+        return f"<tr>{html_cells}</tr>"
 
     body = f"<tbody>{''.join(row_html(row, 'td') for row in rows)}</tbody>" if rows else ""
     # The wrapper scrolls: a <table> cannot, and a wide one would push a phone's page sideways.
