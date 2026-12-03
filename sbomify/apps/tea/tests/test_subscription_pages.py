@@ -47,6 +47,31 @@ def test_the_component_page_shows_upstream_releases_and_history(setup):
     assert "0.9" in body and "Not read" in body and "z.cdx.json" not in body
 
 
+def test_a_link_the_server_publishes_is_shown_only_when_it_is_http(setup):
+    """A remote server writes these URLs, so a javascript: one must not become a link on our page."""
+    client, subscription, server, _ = setup
+    script = artifact("x")
+    script["formats"][0]["url"] = "javascript:alert(document.cookie)"
+    server.publish("r3", "3.0", days_ago=0, artifacts=[script])
+    sync.check(subscription.pk, force=True, client_for=lambda _: server)
+
+    body = client.get(reverse("core:component_details", args=[subscription.component_id])).content.decode()
+
+    assert "x.cdx.json" in body
+    assert "javascript:alert" not in body
+
+
+def test_a_changed_artifact_list_is_said_in_plain_words(setup):
+    client, subscription, server, _ = setup
+    server.publish("r1", "1.0", days_ago=10, artifacts=[artifact("a"), artifact("c")])
+    sync.check(subscription.pk, force=True, client_for=lambda _: server)
+
+    body = client.get(reverse("core:component_details", args=[subscription.component_id])).content.decode()
+
+    assert "Artifacts updated" in body
+    assert "Collection" not in body
+
+
 def test_check_now_queues_a_forced_check(setup, mocker):
     client, subscription, _, _ = setup
     send = mocker.patch("sbomify.apps.tea.views.check_tea_subscription.send")

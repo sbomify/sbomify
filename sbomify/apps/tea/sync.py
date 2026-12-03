@@ -79,7 +79,7 @@ class Fetched:
 
 
 def backoff(failures: int) -> timedelta:
-    """Hourly after one failure, doubling to a day."""
+    """Two hours after one failure, doubling to a day."""
     return min(HEALTHY_INTERVAL * (1 << min(failures, 5)), MAX_INTERVAL)
 
 
@@ -356,7 +356,9 @@ def _apply_collection(
     if collection is None:
         return set()
     if row.collection_version is not None and collection.version != row.collection_version:
-        recorder.log(Event.COLLECTION_UPDATED, row, old=row.collection_version, new=collection.version)
+        recorder.log(
+            Event.COLLECTION_UPDATED, row, version=row.version, old=row.collection_version, new=collection.version
+        )
     row.collection_version = collection.version
 
     listed = {(a.uuid, a.version or 1): a for a in collection.artifacts}

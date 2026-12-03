@@ -40,10 +40,15 @@ def check_tea_subscription(subscription_id: str, force: bool = False) -> None:
     subscription = check(subscription_id, force=force)
     if subscription is None:
         return
-    delay = max(subscription.next_check_at - timezone.now(), timedelta(minutes=1))
-    check_tea_subscription.send_with_options(args=(subscription_id,), delay=int(delay.total_seconds() * 1000))
+    schedule_next(subscription)
     broadcast_on_commit(
         subscription.component.team.key,
         "tea_subscription_checked",
         {"component_id": subscription.component_id, "status": subscription.status},
     )
+
+
+def schedule_next(subscription: TeaSubscription) -> None:
+    """Queue the subscription's next check for when it is due, so checks go on without a scheduler."""
+    delay = max(subscription.next_check_at - timezone.now(), timedelta(minutes=1))
+    check_tea_subscription.send_with_options(args=(subscription.pk,), delay=int(delay.total_seconds() * 1000))

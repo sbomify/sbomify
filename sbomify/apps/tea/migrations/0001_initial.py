@@ -189,7 +189,7 @@ class Migration(migrations.Migration):
                         choices=[
                             ("release_added", "New upstream release"),
                             ("release_removed", "Upstream release removed"),
-                            ("collection_updated", "Collection updated"),
+                            ("collection_updated", "Artifacts updated"),
                             ("artifact_added", "Artifact added"),
                             ("artifact_replaced", "Artifact replaced upstream"),
                             ("artifact_changed", "Artifact changed upstream"),

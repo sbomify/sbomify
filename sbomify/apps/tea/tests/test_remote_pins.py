@@ -149,6 +149,13 @@ class TestTeaExport:
         assert signature.status_code == 302
         assert signature["Location"] == f"https://tea.example.com/tea/v1.0.0/artifact/{REMOTE_UUID}/3/signature/download?mediaType=application%2Fvnd.cyclonedx%2Bjson"
 
+    def test_a_download_never_redirects_to_plain_http(self, remote):
+        team, product, _, revision = remote
+        release = Release.objects.create(product=product, name="2.1")
+        pins.pin(release, revision(4, url="http://cdn.example.com/lib.json"))
+
+        assert get(f"{BASE}/artifact/{REMOTE_UUID}/4/download", team).status_code == 404
+
     def test_the_subscription_component_is_not_published_as_ours(self, pinned):
         team, release, subscription = pinned
 

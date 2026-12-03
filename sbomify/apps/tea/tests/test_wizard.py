@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from django.contrib.messages import get_messages
 from django.core.cache import cache
 from django.test import Client, override_settings
 from django.urls import reverse
@@ -127,10 +128,26 @@ def test_confirming_subscribes_and_opens_the_component(owner, fake):
     assert product.components.filter(pk=component.pk).exists()
 
 
-def test_confirm_needs_a_pick(owner, fake):
+def test_a_failed_pick_does_not_hide_the_ones_that_worked(owner, fake):
+    """Each pick is its own subscription: the ones that worked are kept, and the page says which did not."""
+    client, team = owner
+    picks = ["remote-component|r1|acme-core", "remote-component|r1|acme-core-again"]
+
+    done = step(client, "subscribe", server=SERVER.base_url, pick=picks, name_0="acme core", name_1="acme again")
+
+    assert done.status_code == 204
+    (component,) = Component.objects.filter(team=team)
+    assert component.name == "acme core"
+    assert done["HX-Redirect"] == reverse("core:component_details", kwargs={"component_id": component.id})
+    messages = [str(m) for m in get_messages(done.wsgi_request)]
+    assert messages == ["Not subscribed to acme-core-again: This workspace already subscribes to that component."]
+
+
+@pytest.mark.parametrize("name", ["confirm", "subscribe"])
+def test_confirm_and_subscribe_need_a_pick(owner, fake, name):
     client, _ = owner
 
-    response = step(client, "confirm", server=SERVER.base_url)
+    response = step(client, name, server=SERVER.base_url)
 
     assert "Pick at least one component" in response["HX-Trigger"]
 

@@ -77,6 +77,19 @@ class TestSubscribing:
         assert list(latest.artifacts.values_list("remote_artifact__uuid", flat=True)) == ["b"]
         assert list(cut.artifacts.values_list("remote_artifact__uuid", flat=True)) == ["a"]
 
+    def test_the_first_check_queues_the_next_one(self, owner, server, mocker):
+        """Checks keep coming on a deployment with no scheduler: each one queues the next."""
+        send = mocker.patch("sbomify.apps.tea.tasks.check_tea_subscription.send_with_options")
+        client, _ = owner
+
+        response = subscribe(client)
+
+        assert response.status_code == 201, response.content
+        subscription = TeaSubscription.objects.get(component_id=response.json()["component_id"])
+        send.assert_called_once()
+        assert send.call_args.kwargs["args"] == (subscription.pk,)
+        assert send.call_args.kwargs["delay"] > 30 * 60 * 1000
+
     def test_the_same_component_twice_is_refused(self, owner, server):
         client, _ = owner
         subscribe(client)

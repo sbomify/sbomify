@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import render
@@ -175,25 +176,36 @@ class TeaSubscribeView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
     def _subscribe(self, request: HttpRequest, team: Workspace) -> HttpResponse:
         server = self._server(request)
         picked = self._picked(request)
+        if not picked:
+            return htmx_error_response("Pick at least one component.")
         product_ids, pin_release_ids = request.POST.getlist("product_ids"), request.POST.getlist("pin_release_ids")
         authorize_targets(request, team, product_ids, pin_release_ids)
         created: list[TeaSubscription] = []
+        failed: list[tuple[str, DomainError]] = []
+        # Each pick is its own subscription, committed as it is made, so one that fails leaves the others standing.
         for index, pick in enumerate(picked):
             start = request.POST.get(f"release_{index}") or pick["release_uuid"]
-            created.append(
-                subscribe(
-                    team,
-                    Subscribe(
-                        server=server,
-                        component_uuid=pick["uuid"],
-                        release_uuids=[start] if start else [],
-                        tei=request.POST.get("tei", ""),
-                        name=request.POST.get(f"name_{index}", ""),
-                        product_ids=product_ids,
-                        pin_release_ids=pin_release_ids,
-                    ),
+            try:
+                created.append(
+                    subscribe(
+                        team,
+                        Subscribe(
+                            server=server,
+                            component_uuid=pick["uuid"],
+                            release_uuids=[start] if start else [],
+                            tei=request.POST.get("tei", ""),
+                            name=request.POST.get(f"name_{index}", ""),
+                            product_ids=product_ids,
+                            pin_release_ids=pin_release_ids,
+                        ),
+                    )
                 )
-            )
+            except DomainError as error:
+                failed.append((pick["name"] or pick["uuid"], error))
+        if not created:
+            return htmx_error_response(failed[0][1].detail)
+        for name, refusal in failed:
+            messages.warning(request, f"Not subscribed to {name}: {refusal.detail}")
         target = (
             reverse("core:component_details", kwargs={"component_id": created[0].component_id})
             if len(created) == 1

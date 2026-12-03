@@ -8,6 +8,8 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.test import Client
 
+from sbomify.apps.audit.context import AuditContext, audit_context
+from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease
@@ -101,3 +103,13 @@ class TestRemotePins:
             ReleaseArtifact.objects.create(release=release)
         with pytest.raises(ValidationError):
             ReleaseArtifact.objects.create(release=release, remote_artifact=remote_artifact, sbom=sample_sbom)
+
+
+def test_subscribing_is_in_the_audit_log(team_with_enterprise_plan, sample_user, make_subscription, django_capture_on_commit_callbacks):  # noqa: F811
+    """The server a subscription reads is a standing outbound connection, so who added it is recorded."""
+    with audit_context(AuditContext(user=sample_user)), django_capture_on_commit_callbacks(execute=True):
+        subscription = make_subscription(team_with_enterprise_plan)
+
+    event = AuditEvent.objects.get(workspace_id=team_with_enterprise_plan.pk, action="tea_subscription.created")
+    assert event.target_id == subscription.pk
+    assert event.metadata["fields"]["api_base_url"] == "https://tea.example.com/tea/v1.0.0"

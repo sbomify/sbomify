@@ -1359,7 +1359,9 @@ def _remote_download(
         location = f"{route}/signature/download" if signature else f"{route}/download"
         if fmt.get("mediaType"):
             location = f"{location}?{urlencode({'mediaType': fmt['mediaType']})}"
-    if not location.startswith(("https://", "http://")):
+    # The remote server chose this address. Plain http is for local development only, as subscribing is.
+    schemes = ("https://", "http://") if settings.TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS else ("https://",)
+    if not location.startswith(schemes):
         return NOT_FOUND
     return HttpResponseRedirect(location)
 

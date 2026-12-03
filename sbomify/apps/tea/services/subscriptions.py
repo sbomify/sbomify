@@ -18,6 +18,7 @@ from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.tea import pins, sync
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription, TeaSubscriptionEvent
 from sbomify.apps.tea.services.remote import RemoteServer, read
+from sbomify.apps.tea.tasks import schedule_next
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
 from sbomify.apps.teams.models import Workspace
 
@@ -55,13 +56,7 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
     The caller has checked that the user may create components here, and may
     pin into the releases named. A component whose first check fails is not kept.
     """
-    if TeaSubscription.objects.filter(
-        component__team=team,
-        api_base_url=request.server.base_url,
-        remote_component_uuid=request.component_uuid,
-    ).exists():
-        raise ConflictError("This workspace already subscribes to that component.")
-
+    _refuse_duplicate(team, request)
     with request.server.client() as client:
         remote = read(lambda: client.get_component(request.component_uuid))
     name = (request.name or remote.name).strip()[:255]
@@ -76,6 +71,9 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
 
     try:
         with transaction.atomic():
+            # Two requests for the same remote component both pass the check above; the lock makes one wait.
+            Workspace.objects.select_for_update().filter(pk=team.pk).first()
+            _refuse_duplicate(team, request)
             component = Component.objects.create(
                 team=team,
                 name=name,
@@ -102,6 +100,7 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
         message = checked.last_error if checked else "The first check did not run."
         component.delete()
         raise ExternalServiceError(message, service="tea")
+    schedule_next(checked)
 
     for product in products:
         product.components.add(component)
@@ -111,6 +110,15 @@ def subscribe(team: Workspace, request: Subscribe) -> TeaSubscription:
             pins.pin(release, artifact, allow_replacement=True)
     broadcast_on_commit(team.key, "component_created", {"component_id": str(component.id), "name": component.name})
     return checked
+
+
+def _refuse_duplicate(team: Workspace, request: Subscribe) -> None:
+    if TeaSubscription.objects.filter(
+        component__team=team,
+        api_base_url=request.server.base_url,
+        remote_component_uuid=request.component_uuid,
+    ).exists():
+        raise ConflictError("This workspace already subscribes to that component.")
 
 
 def _starting_artifacts(subscription: TeaSubscription, release_uuids: list[str]) -> list[TeaRemoteArtifact]:
@@ -158,10 +166,8 @@ def event_summary(event: TeaSubscriptionEvent) -> str:
     """One line on what an event names, in the words a user reads."""
     detail = event.detail
     kind = TeaSubscriptionEvent.Kind
-    if event.kind in (kind.RELEASE_ADDED, kind.RELEASE_REMOVED):
+    if event.kind in (kind.RELEASE_ADDED, kind.RELEASE_REMOVED, kind.COLLECTION_UPDATED):
         return f"Release {detail.get('version', '')}"
-    if event.kind == kind.COLLECTION_UPDATED:
-        return f"Collection version {detail.get('old')} to {detail.get('new')}"
     if event.kind == kind.LIFECYCLE_CHANGED:
         labels = dict(TeaRemoteRelease.Lifecycle.choices)
         old, new = labels.get(detail.get("old", ""), ""), labels.get(detail.get("new", ""), "")
@@ -217,6 +223,11 @@ def describe(subscription: TeaSubscription) -> dict[str, Any]:
     }
 
 
+def _web_url(url: str | None) -> str:
+    """A URL the remote server published, kept only if it is a web address: it becomes a link on our pages."""
+    return url if url and url.lower().startswith(("https://", "http://")) else ""
+
+
 def _artifact(artifact: TeaRemoteArtifact) -> dict[str, Any]:
     formats = artifact.snapshot.get("formats") or []
     return {
@@ -228,5 +239,5 @@ def _artifact(artifact: TeaRemoteArtifact) -> dict[str, Any]:
         "state": artifact.state,
         "state_display": artifact.get_state_display(),
         "state_tone": STATE_TONES.get(artifact.state, ""),
-        "formats": [{"media_type": f.get("mediaType") or "", "url": f.get("url") or ""} for f in formats],
+        "formats": [{"media_type": f.get("mediaType") or "", "url": _web_url(f.get("url"))} for f in formats],
     }

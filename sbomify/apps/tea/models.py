@@ -140,7 +140,7 @@ class TeaSubscriptionEvent(models.Model):
     class Kind(models.TextChoices):
         RELEASE_ADDED = "release_added", "New upstream release"
         RELEASE_REMOVED = "release_removed", "Upstream release removed"
-        COLLECTION_UPDATED = "collection_updated", "Collection updated"
+        COLLECTION_UPDATED = "collection_updated", "Artifacts updated"
         ARTIFACT_ADDED = "artifact_added", "Artifact added"
         ARTIFACT_REPLACED = "artifact_replaced", "Artifact replaced upstream"
         ARTIFACT_CHANGED = "artifact_changed", "Artifact changed upstream"
