@@ -103,7 +103,7 @@
             {% if advisory.advisory_type != 'workspace_notice' or advisory.statuses %}
                 <section class="flex flex-col gap-3 mb-10"
                          aria-labelledby="productStatusesHeading"
-                         x-data="{ open: false, rows: [], products: [], row: {}, form: {}, init() { this.rows = window.parseJsonScript('advisory-statuses') || []; this.products = window.parseJsonScript('advisory-product-options') || []; }, releasesFor(productId) { const product = this.products.find(p => p.id === productId); return product ? product.releases : []; }, edit(index) { this.row = this.rows[index]; this.form = { status: this.row.status, justification: this.row.justification, response: this.row.response, fixed_version: this.row.fixed_version, fixed_release_id: this.row.fixed_release_id || '', action_statement: this.row.action_statement, impact_statement: this.row.impact_statement }; this.open = true; }, pickRelease() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release) this.form.fixed_version = release.label; }, typeVersion() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release && release.label !== this.form.fixed_version.trim()) this.form.fixed_release_id = ''; } }">
+                         x-data="{ open: false, rows: [], products: [], row: {}, form: {}, init() { this.rows = window.parseJsonScript('advisory-statuses') || []; this.products = window.parseJsonScript('advisory-product-options') || []; }, releasesFor(productId) { const product = this.products.find(p => p.id === productId); return product ? product.releases : []; }, edit(index) { this.row = this.rows[index]; this.form = { status: this.row.status, justification: this.row.justification, response: this.row.response, introduced_version: this.row.introduced_version, fixed_version: this.row.fixed_version, fixed_release_id: this.row.fixed_release_id || '', action_statement: this.row.action_statement, impact_statement: this.row.impact_statement }; this.open = true; }, pickRelease() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release) this.form.fixed_version = release.label; }, typeVersion() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release && release.label !== this.form.fixed_version.trim()) this.form.fixed_release_id = ''; } }">
                     {{ advisory.statuses|json_script:"advisory-statuses" }}
                     {{ product_options|json_script:"advisory-product-options" }}
                     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -123,7 +123,7 @@
                         <c-tables.head>
                         <c-tables.header-cell scope="col">Product</c-tables.header-cell>
                         <c-tables.header-cell scope="col">Status</c-tables.header-cell>
-                        <c-tables.header-cell scope="col">Fixed in</c-tables.header-cell>
+                        <c-tables.header-cell scope="col">Affected versions</c-tables.header-cell>
                         <c-tables.header-cell scope="col">What users should do</c-tables.header-cell>
                         {% if can_edit_statuses %}<c-tables.actions-cell as="th" label="Edit" />{% endif %}
                         </c-tables.head>
@@ -137,7 +137,13 @@
                                     <div class="text-xs text-text-muted mt-1">{{ row.justification_label }}</div>
                                 {% endif %}
                                 </c-tables.cell>
-                                <c-tables.cell><span class="font-mono text-xs">{{ row.fixed_version|default:row.recommended_version|default:"—" }}</span></c-tables.cell>
+                                <c-tables.cell>
+                                {% for label in row.version_labels %}
+                                    <span class="block font-mono text-xs">{{ label }}</span>
+                                {% empty %}
+                                    <span class="font-mono text-xs">—</span>
+                                {% endfor %}
+                                </c-tables.cell>
                                 <c-tables.cell muted>{{ row.action_statement|default:"—" }}</c-tables.cell>
                                 {% if can_edit_statuses %}
                                     <c-tables.actions-cell>
@@ -176,6 +182,9 @@
                                     </c-forms.field>
                                 </div>
                                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <c-forms.field label="Affected from version" for="productStatusIntroducedVersion">
+                                    <c-forms.input id="productStatusIntroducedVersion" name="introduced_version" placeholder="1.0.0" x-model="form.introduced_version" />
+                                    </c-forms.field>
                                     <c-forms.field label="Fixed in version" for="productStatusFixedVersion">
                                     <c-forms.input id="productStatusFixedVersion" name="fixed_version" placeholder="1.4.3" x-model="form.fixed_version" @input="typeVersion()" />
                                     </c-forms.field>

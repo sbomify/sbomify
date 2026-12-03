@@ -65,6 +65,7 @@ STATUS_FIELD_LABELS: dict[str, str] = {
     "action_statement": "What users should do",
     "recommended_version": "Recommended version",
     "recommended_release_id": "Recommended release",
+    "introduced_version": "Affected from",
     "fixed_version": "Fixed in",
     "fixed_release_id": "Fixed in release",
 }

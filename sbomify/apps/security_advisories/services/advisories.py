@@ -295,12 +295,15 @@ def _product_projection(advisory_product: AdvisoryProduct) -> dict[str, Any]:
 
 def _status_projection(status: AdvisoryProductStatus, *, many_vulnerabilities: bool) -> dict[str, Any]:
     """One product status row, as the "Product statuses" table and its edit dialog read it."""
+    # Imported here: the trust center service imports this module.
+    from sbomify.apps.security_advisories.services.trust_center import _version_labels
+
     advisory_product = status.advisory_product
     product = advisory_product.product if advisory_product else None
     subject = status_subject(status)
     vulnerability = _vulnerability_label(status.vulnerability)
-    # From the prefetch: one range at most carries ``fixed``.
-    fix = next((r for r in status.version_ranges.all() if r.fixed), None)
+    # From the prefetch: one range at most is the row's own.
+    own = next((r for r in status.version_ranges.all() if _is_own_range(r)), None)
     return {
         "id": status.id,
         "label": f"{subject} ({vulnerability})" if many_vulnerabilities else subject,
@@ -322,8 +325,11 @@ def _status_projection(status: AdvisoryProductStatus, *, many_vulnerabilities: b
         "action_statement": status.action_statement,
         "recommended_version": status.recommended_version,
         "recommended_release_id": status.recommended_release_id,
-        "fixed_version": fix.fixed if fix else "",
-        "fixed_release_id": fix.fixed_release_id if fix else None,
+        "introduced_version": own.introduced if own else "",
+        "fixed_version": own.fixed if own else "",
+        "fixed_release_id": own.fixed_release_id if own and own.fixed else None,
+        # The affected versions in words, as the Trust Center words them.
+        "version_labels": _version_labels(status),
         # Every range but a bare fix: one that also says where the bug came
         # in is an affected span, which the Trust Center lists too.
         "affected_versions": [_range_display(r) for r in status.version_ranges.all() if not r.fixed or r.introduced],
@@ -942,10 +948,11 @@ OPEN_PRODUCT_STATES = frozenset({AdvisoryProductStatus.Status.IN_TRIAGE, Advisor
 # What a product status edit may write. Anything else is refused rather than
 # ignored, so a misspelt field cannot report success and store nothing.
 #
-# ``fixed_*`` is the first version carrying the fix, stored as the row's fixed
-# range: it is what the affected and unaffected versions, and CSAF's ``fixed``
-# products, are computed from. ``recommended_*`` is what users are told to move
-# to. Setting the fix without a recommendation recommends the fix.
+# ``introduced_version`` and ``fixed_*`` are the two ends of the row's own range:
+# where the bug came in and the first version carrying the fix. The affected and
+# unaffected versions, and CSAF's ``fixed`` products, are computed from them.
+# ``recommended_*`` is what users are told to move to. Setting the fix without
+# a recommendation recommends the fix.
 PRODUCT_STATUS_FIELDS = frozenset(
     {
         "status",
@@ -955,6 +962,7 @@ PRODUCT_STATUS_FIELDS = frozenset(
         "action_statement",
         "recommended_version",
         "recommended_release_id",
+        "introduced_version",
         "fixed_version",
         "fixed_release_id",
     }
@@ -968,6 +976,7 @@ _STATUS_FIELD_LABELS = {
     "impact_statement": "Impact",
     "action_statement": "What users should do",
     "recommended_version": "Recommended version",
+    "introduced_version": "Affected from",
     "fixed_version": "Fixed in",
 }
 
@@ -1001,18 +1010,25 @@ def _vulnerability_label(vulnerability: AdvisoryVulnerability) -> str:
     return vulnerability.cve_id or vulnerability.title or vulnerability.id
 
 
-def _fix_range(status: AdvisoryProductStatus) -> AdvisoryVersionRange | None:
-    """The row's range carrying a ``fixed`` endpoint, read from the table.
+def _is_own_range(version_range: AdvisoryVersionRange) -> bool:
+    """Whether a range is the one the row's bounds edit, not an affected-release pin.
 
-    A range holds ``fixed`` or ``last_affected``, never both, so the fix gets a
-    range of its own rather than being added to an affected-release pin. Not
-    from a prefetch: the edit that reads it may have just replaced it.
+    A range holds ``fixed`` or ``last_affected``, never both, and every pin
+    carries ``last_affected``. So the range without it is the row's own: where
+    the bug came in, where it was fixed, or both.
+    """
+    return not version_range.last_affected
+
+
+def _own_range(status: AdvisoryProductStatus) -> AdvisoryVersionRange | None:
+    """The row's own range, read from the table.
+
+    Not from a prefetch: the edit that reads it may have just replaced it.
     """
     if status._state.adding:
         return None
     return (
-        AdvisoryVersionRange.objects.filter(product_status=status)
-        .exclude(fixed="")
+        AdvisoryVersionRange.objects.filter(product_status=status, last_affected="")
         .select_related("fixed_release")
         .order_by("created_at")
         .first()
@@ -1042,7 +1058,7 @@ def _open_status_labels(advisory: SecurityAdvisory) -> list[str]:
 
 def _status_snapshot(status: AdvisoryProductStatus) -> dict[str, str]:
     """The row as the timeline quotes it: labels, not stored tokens."""
-    fix = _fix_range(status)
+    own = _own_range(status)
     return {
         "status": status.get_status_display(),
         "justification": status.get_justification_display() if status.justification else "",
@@ -1050,7 +1066,8 @@ def _status_snapshot(status: AdvisoryProductStatus) -> dict[str, str]:
         "impact_statement": status.impact_statement,
         "action_statement": status.action_statement,
         "recommended_version": status.recommended_version,
-        "fixed_version": fix.fixed if fix else "",
+        "introduced_version": own.introduced if own else "",
+        "fixed_version": own.fixed if own else "",
     }
 
 
@@ -1118,16 +1135,35 @@ def _apply_status_changes(
             status.recommended_release = None
         status.recommended_version = version
 
+    if changes.keys() & {"introduced_version", "fixed_version", "fixed_release_id"}:
+        _apply_bounds(team, status, original, changes)
+        return
+
+    _save_status(status, original)
+
+
+def _apply_bounds(
+    team: Any, status: AdvisoryProductStatus, original: dict[str, Any] | None, changes: dict[str, Any]
+) -> None:
+    """Save the row, then write its own range from the bounds sent and the ones stored.
+
+    A bound left out keeps its stored value, so a fix recorded today does not
+    lose the version the bug came in with.
+    """
+    own = _own_range(status)
+    introduced = own.introduced if own else ""
+    fixed_version = own.fixed if own else ""
+    fixed_release = own.fixed_release if own else None
+    if "introduced_version" in changes:
+        introduced = (changes["introduced_version"] or "").strip()
+
     if "fixed_version" in changes or "fixed_release_id" in changes:
-        fix = _fix_range(status)
-        old_fix_version = fix.fixed if fix else ""
+        old_fix_version = fixed_version
         typed = (changes.get("fixed_version") or "").strip()
         if "fixed_release_id" in changes:
             fixed_release = _pinnable_release(team, changes["fixed_release_id"], role="fixed")
-        else:
-            fixed_release = fix.fixed_release if fix else None
-            if fixed_release is not None and typed not in (fixed_release.version, fixed_release.name):
-                fixed_release = None
+        elif fixed_release is not None and typed not in (fixed_release.version, fixed_release.name):
+            fixed_release = None
         fixed_version = _pinned_version(typed, fixed_release, role="fixed")
 
         # The fix is what users move to, unless the caller said otherwise or
@@ -1140,30 +1176,30 @@ def _apply_status_changes(
             status.recommended_version = fixed_version
             status.recommended_release = fixed_release
 
-        # The row first: a new one has to exist before a range can point at it.
-        _save_status(status, original)
-        if fix is None and not fixed_version:
-            return
-        if fix is None:
-            fix = AdvisoryVersionRange(product_status=status)
-        elif fix.fixed == fixed_version and fix.fixed_release_id == (fixed_release.pk if fixed_release else None):
-            # Unchanged: a save would still move the public CSAF revision.
-            return
-        if not fixed_version and not fix.introduced:
-            fix.delete()
-            return
-        # Clearing a fix from a range that also says where the bug came in
-        # keeps that range, now open-ended: losing the fix must not lose
-        # the version that introduced it.
-        fix.fixed = fixed_version
-        fix.fixed_release = fixed_release if fixed_version else None
-        try:
-            fix.save()
-        except DjangoValidationError as error:
-            raise _Refused(_messages(error)) from error
-        return
-
+    # The row first: a new one has to exist before a range can point at it.
     _save_status(status, original)
+    fixed_release = fixed_release if fixed_version else None
+    if own is None:
+        if not (introduced or fixed_version):
+            return
+        own = AdvisoryVersionRange(product_status=status)
+    elif (own.introduced, own.fixed, own.fixed_release_id) == (
+        introduced,
+        fixed_version,
+        fixed_release.pk if fixed_release else None,
+    ):
+        # Unchanged: a save would still move the public CSAF revision.
+        return
+    if not (introduced or fixed_version):
+        own.delete()
+        return
+    own.introduced = introduced
+    own.fixed = fixed_version
+    own.fixed_release = fixed_release
+    try:
+        own.save()
+    except DjangoValidationError as error:
+        raise _Refused(_messages(error)) from error
 
 
 def _pinned_version(typed: str, release: Release | None, *, role: str) -> str:

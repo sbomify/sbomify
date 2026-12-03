@@ -97,6 +97,7 @@ class AdvisoryStatusSchema(Schema):
     action_statement: str = ""
     recommended_version: str = ""
     recommended_release_id: str | None = None
+    introduced_version: str = Field("", description="The first affected version, when it was recorded.")
     fixed_version: str = Field("", description="The first version carrying the fix.")
     fixed_release_id: str | None = None
     affected_versions: list[str] = Field(default_factory=list)
@@ -178,7 +179,9 @@ class ProductStatusUpdateSchema(Schema):
     ``fixed_version`` or ``fixed_release_id`` records the first version carrying
     the fix, which is what the trust center and CSAF list as fixed. Unless a
     recommendation is sent too, it also becomes what users are told to upgrade
-    to. Send an empty string or null to clear one.
+    to. ``introduced_version`` is where the bug came in: with a fix, the
+    affected range is from it up to the fix; alone, it and every later version.
+    Send an empty string or null to clear one.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -192,6 +195,9 @@ class ProductStatusUpdateSchema(Schema):
     action_statement: str | None = Field(None, description="What users should do. Shown to readers.")
     recommended_version: str | None = None
     recommended_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
+    introduced_version: str | None = Field(
+        None, description="The first affected version, so versions before it read as not affected."
+    )
     fixed_version: str | None = None
     fixed_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
     context: str = Field(

@@ -66,6 +66,9 @@ class ProductStatusChange(BaseModel):
     action_statement: str | None = Field(None, description="What users should do. Shown to readers.")
     recommended_version: str | None = None
     recommended_release_id: str | None = Field(None, description="A release of this product.")
+    introduced_version: str | None = Field(
+        None, description="The first affected version. Without it, every version before the fix reads as affected."
+    )
     fixed_version: str | None = Field(None, description="The first version that carries the fix.")
     fixed_release_id: str | None = Field(None, description="A release of this product that carries the fix.")
 
