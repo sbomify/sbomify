@@ -125,6 +125,11 @@ def pins_of(release: Release) -> QuerySet[ReleaseArtifact]:
     )
 
 
+def pin_count(release_id: str) -> int:
+    """How many remote artifacts a release pins. The v1 release counts leave them out."""
+    return ReleaseArtifact.objects.filter(release_id=release_id, remote_artifact__isnull=False).count()
+
+
 def findings(artifact: TeaRemoteArtifact) -> list[tuple[str, str]]:
     """What has happened upstream to a pinned artifact revision, worst first."""
     remote_release = artifact.release

@@ -18,6 +18,7 @@ from sbomify.apps.core.schemas import ReleaseLifecycleSchema
 from sbomify.apps.core.services.release_lifecycle import remove_supersession, supersession_links
 from sbomify.apps.core.services.release_links_card import build_release_links_context
 from sbomify.apps.core.services.release_vulnerabilities import build_release_vulnerabilities
+from sbomify.apps.tea.pins import pin_count
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 
 
@@ -38,6 +39,8 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
             )
 
         current_team = request.session.get("current_workspace", {})
+        # This page lists remote pins beside the SBOMs and documents the v1 count covers.
+        release["artifacts_count"] += pin_count(release["id"])
 
         # Page-header context per the design system contract: the copy chip and
         # breadcrumb trail are lists built here, and an empty editable type

@@ -94,3 +94,15 @@ def test_the_release_list_marks_a_release_whose_upstream_changed(setup):
     assert TeaSubscription.objects.get(pk=subscription.pk).status == TeaSubscription.Status.OK
     assert "Upstream changed" in body
 
+
+
+def test_the_release_page_counts_the_remote_artifacts_it_lists(setup):
+    """The page lists remote pins beside its SBOMs and documents, so its artifact count includes them."""
+    client, _, _, product = setup
+    cut = Release.objects.create(product=product, name="1.0")
+    pins.pin(cut, TeaRemoteArtifact.objects.get(uuid="a"))
+
+    response = client.get(reverse("core:release_details", args=[product.id, cut.id]))
+
+    assert response.status_code == 200
+    assert response.context["release"]["artifacts_count"] == 1
