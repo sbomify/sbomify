@@ -44,7 +44,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
-from django.db.models.functions import Length
+from django.db.models.functions import Length, Lower
 from django.utils import timezone
 
 from sbomify.apps.core.utils import generate_id
@@ -682,6 +682,10 @@ class AdvisoryProductStatus(models.Model):
 
     ``advisory_product`` NULL is a portfolio-wide statement, which is how a
     workspace notice says "nothing we ship is affected" without naming products.
+
+    ``applies_to`` names the line of the product a row speaks for, such as an OS
+    line, when one product ships several and the bug hits only some. Blank means
+    the whole product. Each line is its own row, with its own status and range.
     """
 
     class Status(models.TextChoices):
@@ -733,10 +737,15 @@ class AdvisoryProductStatus(models.Model):
         db_table = "security_advisories_product_statuses"
         ordering = ["created_at"]
         constraints = [
+            # One row per line of a product, the whole product being the blank
+            # line. Case-blind, so "Core 22" and "core 22" cannot be two rows
+            # saying different things about the same line.
             models.UniqueConstraint(
-                fields=["vulnerability", "advisory_product"],
+                "vulnerability",
+                "advisory_product",
+                Lower("applies_to"),
                 condition=Q(advisory_product__isnull=False),
-                name="security_advisory_unique_status_per_product",
+                name="security_advisory_unique_status_per_product_line",
             ),
             models.UniqueConstraint(
                 fields=["vulnerability", "advisory_component"],
@@ -769,6 +778,12 @@ class AdvisoryProductStatus(models.Model):
     advisory_component = models.ForeignKey(
         AdvisoryComponent, on_delete=models.CASCADE, null=True, blank=True, related_name="statuses"
     )
+    applies_to = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="The line of the product this row covers, such as an OS line. Blank for the whole product.",
+    )
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.IN_TRIAGE)
     justification = models.CharField(max_length=40, choices=Justification.choices, blank=True, default="")
@@ -800,6 +815,8 @@ class AdvisoryProductStatus(models.Model):
         # reading an operator must not get wrong.
         if self.advisory_product:
             scope = self.advisory_product.product_name
+            if self.applies_to:
+                scope = f"{scope} ({self.applies_to})"
         elif self.advisory_component:
             scope = self.advisory_component.component_name
         else:
@@ -829,6 +846,9 @@ class AdvisoryProductStatus(models.Model):
 
         if self.advisory_product_id and self.advisory_component_id:
             errors["advisory_component"] = "A status names a product or a component, not both."
+
+        if self.applies_to.strip() and not self.advisory_product_id:
+            errors["applies_to"] = "Only a product status names a line."
 
         if self.justification and self.status != self.Status.NOT_AFFECTED:
             errors["justification"] = "A justification only applies to a not_affected status."
@@ -905,6 +925,7 @@ class AdvisoryProductStatus(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        self.applies_to = self.applies_to.strip()
         self.full_clean(validate_unique=False, validate_constraints=False)
         super().save(*args, **kwargs)
 

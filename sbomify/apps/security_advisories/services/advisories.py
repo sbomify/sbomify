@@ -994,12 +994,14 @@ def status_subject(status: AdvisoryProductStatus) -> str:
     """What a status row speaks about: its product, its component, or the whole portfolio.
 
     The product's live name when it is still tracked, the retained name when it
-    is not. Shared with the trust center so the two pages cannot name a row
+    is not, followed by the line when the row names one: "Gateway (Core 22)".
+    Shared with the trust center and CSAF so no two readers can name a row
     differently.
     """
     if status.advisory_product is not None:
         product = status.advisory_product.product
-        return product.name if product else status.advisory_product.product_name
+        name = product.name if product else status.advisory_product.product_name
+        return f"{name} ({status.applies_to})" if status.applies_to else name
     if status.advisory_component is not None:
         component = status.advisory_component.component
         return component.name if component else status.advisory_component.component_name
