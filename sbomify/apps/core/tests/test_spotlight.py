@@ -259,6 +259,10 @@ class TestRootLevelCoverage:
     def test_root_level_pages_are_reachable(self, query, expected):
         assert expected in self._titles(query)
 
+    @pytest.mark.parametrize("query", ["ghsa", "pysec", "osv"])
+    def test_an_advisory_database_name_finds_vulnerabilities(self, query):
+        assert "Vulnerabilities" in self._titles(query)
+
     def test_a_shorter_title_wins_an_equal_match(self):
         """ "plug" should land on Plugins, not Plugin summary."""
         assert self._titles("plug")[0] == "Plugins"
@@ -274,94 +278,6 @@ class TestEntitySearch:
 
         setup_authenticated_client_session(client, member.team, member.user)
         return client.get(reverse("core:search"), {"q": q}).json()["results"]
-
-    def test_a_cve_finds_the_affected_component(self, client, sample_team_with_owner_member):
-        """ "Am I affected?" is what a pasted CVE is really asking."""
-        from django.utils import timezone
-
-        from sbomify.apps.core.models import Component
-        from sbomify.apps.plugins.models import VulnerabilityLifecycle
-
-        member = sample_team_with_owner_member
-        component = Component.objects.create(team=member.team, name="Gateway")
-        now = timezone.now()
-        VulnerabilityLifecycle.objects.create(
-            component=component,
-            advisory_id="CVE-2021-44228",
-            severity="critical",
-            first_seen_at=now,
-            last_seen_at=now,
-        )
-
-        results = self._search(client, member, "CVE-2021-44228")
-
-        assert results[0]["section"] == "findings"
-        assert "Gateway" in results[0]["title"]
-        assert results[0]["url"] == f"/component/{component.id}/"
-
-    def test_a_resolved_finding_is_not_offered(self, client, sample_team_with_owner_member):
-        """A closed finding is history; leading with it answers the question
-        wrongly."""
-        from django.utils import timezone
-
-        from sbomify.apps.core.models import Component
-        from sbomify.apps.plugins.models import VulnerabilityLifecycle
-
-        member = sample_team_with_owner_member
-        component = Component.objects.create(team=member.team, name="Fixed Gateway")
-        now = timezone.now()
-        VulnerabilityLifecycle.objects.create(
-            component=component,
-            advisory_id="CVE-2020-11111",
-            severity="high",
-            first_seen_at=now,
-            last_seen_at=now,
-            resolved_at=now,
-        )
-
-        assert self._search(client, member, "CVE-2020-11111") == []
-
-    def test_a_finding_a_vex_ruled_out_is_not_offered(self, client, sample_team_with_owner_member):
-        """The section is "Affected components". The lifecycle row stays open
-        while the scanner keeps reporting the CVE, so the VEX has to be asked."""
-        from django.utils import timezone
-
-        from sbomify.apps.core.models import Component
-        from sbomify.apps.plugins.models import AssessmentRun, VulnerabilityLifecycle
-        from sbomify.apps.sboms.models import SBOM
-        from sbomify.apps.vulnerability_scanning.findings import sync_findings
-
-        member = sample_team_with_owner_member
-        component = Component.objects.create(team=member.team, name="Ruled-out Gateway")
-        sbom = SBOM.objects.create(name="gw", component=component, version="1.0", format="cyclonedx")
-        run = AssessmentRun.objects.create(
-            sbom=sbom,
-            plugin_name="osv",
-            category="security",
-            status="completed",
-            result={
-                "findings": [
-                    {
-                        "id": "CVE-2021-45046",
-                        "severity": "critical",
-                        "component": {"name": "log4j-core", "version": "2.15.0", "ecosystem": "maven"},
-                        "analysis_state": "not_affected",
-                    }
-                ],
-                "summary": {"total_findings": 0, "suppressed_count": 1},
-            },
-        )
-        sync_findings(run)
-        now = timezone.now()
-        VulnerabilityLifecycle.objects.create(
-            component=component,
-            advisory_id="CVE-2021-45046",
-            severity="critical",
-            first_seen_at=now,
-            last_seen_at=now,
-        )
-
-        assert self._search(client, member, "CVE-2021-45046") == []
 
     def test_a_release_version_is_findable(self, client, sample_team_with_owner_member):
         from sbomify.apps.core.models import Product, Release
@@ -396,6 +312,221 @@ class TestEntitySearch:
 
         assert results[0]["title"] == "Billing"
         assert results[0]["section"] == "settings"
+
+
+@pytest.fixture
+def triage_store(mocker):
+    """In-memory object store for the triage VEX, and no reapply task."""
+    store: dict[str, bytes] = {}
+
+    def upload(content: bytes) -> str:
+        name = f"vex-{len(store)}.json"
+        store[name] = content
+        return name
+
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_sbom", side_effect=upload)
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", side_effect=lambda name: store.get(name))
+    mocker.patch("sbomify.apps.sboms.services.sboms.schedule_vex_reapply")
+    return store
+
+
+@pytest.mark.django_db
+class TestVulnerabilitySearch:
+    """A pasted vulnerability id answers "where does this stand here?": what the
+    latest scans report, what was decided, and plainly when nothing reports it."""
+
+    def _get(self, client, member, q):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        setup_authenticated_client_session(client, member.team, member.user)
+        return client.get(reverse("core:search"), {"q": q}).json()
+
+    def _scan(self, component, findings, *, version="1.0"):
+        from sbomify.apps.plugins.models import AssessmentRun
+        from sbomify.apps.sboms.models import SBOM
+        from sbomify.apps.vulnerability_scanning.findings import sync_findings
+
+        sbom = SBOM.objects.create(name=component.name, component=component, version=version, format="cyclonedx")
+        run = AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="osv",
+            category="security",
+            status="completed",
+            result={"findings": findings, "summary": {"total_findings": len(findings)}},
+        )
+        sync_findings(run)
+        return sbom
+
+    def _finding(self, advisory_id, *, aliases=(), state=None):
+        finding = {
+            "id": advisory_id,
+            "aliases": list(aliases),
+            "severity": "high",
+            "component": {"name": "django", "version": "5.2.17", "ecosystem": "PyPI"},
+        }
+        if state:
+            finding["analysis_state"] = state
+        return finding
+
+    def _component(self, member, name):
+        from sbomify.apps.core.models import Component
+
+        return Component.objects.create(team=member.team, name=name)
+
+    def _section(self, payload, section):
+        return [r for r in payload["results"] if r["section"] == section]
+
+    def test_the_latest_scan_reporting_it_is_found(self, client, sample_team_with_owner_member):
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        self._scan(component, [self._finding("CVE-2026-990001")])
+
+        payload = self._get(client, member, "CVE-2026-990001")
+
+        [row] = self._section(payload, "findings")
+        assert row["title"] == "CVE-2026-990001 · high · Python Stack"
+        page = reverse("core:component_details", kwargs={"component_id": component.id})
+        assert row["url"] == f"{page}?search=CVE-2026-990001#component-vulnerabilities"
+        assert not payload["unreported_vulnerability"]
+
+    def test_an_alias_finds_a_finding_filed_under_another_id(self, client, sample_team_with_owner_member):
+        """OSV files a PyPI advisory under GHSA or PYSEC and lists the CVE as an alias."""
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        self._scan(
+            component,
+            [
+                self._finding("GHSA-aaaa-bbbb-cccc", aliases=["CVE-2026-990002", "PYSEC-2026-1"]),
+                self._finding("PYSEC-2026-1", aliases=["CVE-2026-990002"]),
+            ],
+        )
+
+        payload = self._get(client, member, "cve-2026-990002")
+
+        assert [r["title"] for r in self._section(payload, "findings")] == ["CVE-2026-990002 · high · Python Stack"]
+
+    def test_an_older_sbom_reporting_it_does_not_count(self, client, sample_team_with_owner_member):
+        """Fixed in the newest version: the component no longer reports it."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from sbomify.apps.sboms.models import SBOM
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Fixed Stack")
+        old = self._scan(component, [self._finding("CVE-2026-990003")], version="1.0")
+        SBOM.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=1))
+        self._scan(component, [], version="1.1")
+
+        payload = self._get(client, member, "CVE-2026-990003")
+
+        assert self._section(payload, "findings") == []
+        assert payload["unreported_vulnerability"]
+
+    def test_a_vex_decision_is_shown_on_the_row_not_hidden(self, client, sample_team_with_owner_member):
+        """The scan still reports it, so hiding it would say nothing reports it."""
+        member = sample_team_with_owner_member
+        component = self._component(member, "Ruled-out Gateway")
+        self._scan(component, [self._finding("CVE-2026-990004", state="not_affected")])
+
+        payload = self._get(client, member, "CVE-2026-990004")
+
+        [row] = self._section(payload, "findings")
+        assert row["title"] == "CVE-2026-990004 · Not affected · Ruled-out Gateway"
+        assert "status=decided" in row["url"]
+
+    def test_open_rows_lead_decided_ones(self, client, sample_team_with_owner_member):
+        member = sample_team_with_owner_member
+        self._scan(self._component(member, "API"), [self._finding("CVE-2026-990012", state="not_affected")])
+        self._scan(self._component(member, "Worker"), [self._finding("CVE-2026-990012")])
+
+        payload = self._get(client, member, "CVE-2026-990012")
+
+        assert [r["title"] for r in self._section(payload, "findings")] == [
+            "CVE-2026-990012 · high · Worker",
+            "CVE-2026-990012 · Not affected · API",
+        ]
+
+    def test_a_triage_decision_on_an_unreported_id_is_found(self, client, sample_team_with_owner_member, triage_store):
+        from sbomify.apps.vulnerability_scanning.triage import TriageDecision, apply_triage_decisions
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        apply_triage_decisions(
+            component,
+            [
+                TriageDecision(
+                    vuln_id="CVE-2026-990005",
+                    state="not_affected",
+                    justification="code_not_present",
+                    aliases=("GHSA-dddd-eeee-ffff",),
+                )
+            ],
+        )
+
+        payload = self._get(client, member, "ghsa-dddd-eeee-ffff")
+
+        [row] = self._section(payload, "triage")
+        assert row["title"] == "GHSA-dddd-eeee-ffff · Not affected · Python Stack"
+        assert payload["unreported_vulnerability"]
+
+    def test_a_release_shipping_it_is_found(self, client, sample_team_with_owner_member):
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        sbom = self._scan(component, [self._finding("CVE-2026-990006")])
+        product = Product.objects.create(team=member.team, name="sbomify")
+        release = Release.objects.create(product=product, name="v26.12.0", version="26.12.0")
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        payload = self._get(client, member, "CVE-2026-990006")
+
+        [row] = [r for r in self._section(payload, "releases") if "CVE" in r["title"]]
+        assert row["title"] == "26.12.0 · sbomify · CVE-2026-990006"
+        page = reverse("vulnerability_scanning:vulnerability_scans", args=[member.team.key])
+        assert row["url"] == f"{page}?product={product.id}&release={release.id}&search=CVE-2026-990006"
+
+    def test_unreleased_sboms_do_not_crowd_out_a_release(self, client, sample_team_with_owner_member):
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        member = sample_team_with_owner_member
+        for index in range(6):
+            self._scan(self._component(member, f"Unreleased {index}"), [self._finding("CVE-2026-990011")])
+        sbom = self._scan(self._component(member, "Shipped"), [self._finding("CVE-2026-990011")])
+        release = Release.objects.create(
+            product=Product.objects.create(team=member.team, name="sbomify"), name="v1", version="1.0.0"
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        setup_authenticated_client_session(client, member.team, member.user)
+
+        payload = client.get(reverse("core:search"), {"q": "CVE-2026-990011", "limit": 1}).json()
+
+        assert [r["title"] for r in self._section(payload, "releases")] == ["1.0.0 · sbomify · CVE-2026-990011"]
+
+    def test_nothing_reporting_it_is_said_plainly(self, client, sample_team_with_owner_member):
+        payload = self._get(client, sample_team_with_owner_member, "CVE-2026-990007")
+
+        assert payload["results"] == []
+        assert payload["unreported_vulnerability"]
+
+    def test_a_name_query_is_not_a_vulnerability_id(self, client, sample_team_with_owner_member):
+        assert not self._get(client, sample_team_with_owner_member, "python-3.12")["unreported_vulnerability"]
+
+    def test_another_workspace_is_not_searched(self, client, sample_team_with_owner_member, triage_store):
+        from sbomify.apps.core.models import Component
+        from sbomify.apps.teams.models import Workspace
+        from sbomify.apps.vulnerability_scanning.triage import TriageDecision, apply_triage_decisions
+
+        other = Component.objects.create(team=Workspace.objects.create(name="Elsewhere"), name="Not Ours")
+        self._scan(other, [self._finding("CVE-2026-990008")])
+        apply_triage_decisions(other, [TriageDecision(vuln_id="CVE-2026-990008", state="in_triage")])
+
+        payload = self._get(client, sample_team_with_owner_member, "CVE-2026-990008")
+
+        assert payload["results"] == []
 
 
 @pytest.mark.django_db
