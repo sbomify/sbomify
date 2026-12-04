@@ -68,7 +68,7 @@ dependencies = [
     # so we avoid maintaining a second renderer. System deps for
     # WeasyPrint (libpango, libjpeg, libopenjp2, libffi) are added in
     # the Dockerfile's python-common-code stage.
-    "weasyprint>=69.0,<70",
+    "weasyprint>=69.0,<71",
     "defusedxml>=0.7.1",
     "defusedcsv>=3.0.0",
     "jsonschema>=4.26,<5",
