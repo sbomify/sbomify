@@ -512,8 +512,29 @@ class TestVulnerabilitySearch:
         assert payload["results"] == []
         assert payload["unreported_vulnerability"]
 
-    def test_a_name_query_is_not_a_vulnerability_id(self, client, sample_team_with_owner_member):
-        assert not self._get(client, sample_team_with_owner_member, "python-3.12")["unreported_vulnerability"]
+    @pytest.mark.parametrize("query", ["python-3.12", "sprint-2025-q1", "beta-2026-rc1"])
+    def test_a_name_query_is_not_a_vulnerability_id(self, client, sample_team_with_owner_member, query):
+        assert not self._get(client, sample_team_with_owner_member, query)["unreported_vulnerability"]
+
+    def test_a_whole_id_does_not_match_a_longer_one(self, client, sample_team_with_owner_member):
+        """CVE-2026-99001 is a prefix of CVE-2026-990013, and a different vulnerability."""
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+
+        member = sample_team_with_owner_member
+        sbom = self._scan(
+            self._component(member, "Python Stack"),
+            [self._finding("CVE-2026-990013"), self._finding("GHSA-aaaa-bbbb-ccc1", aliases=["CVE-2026-990014"])],
+        )
+        release = Release.objects.create(
+            product=Product.objects.create(team=member.team, name="sbomify"), name="v1", version="1.0.0"
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        payload = self._get(client, member, "CVE-2026-99001")
+
+        assert self._section(payload, "findings") == []
+        assert self._section(payload, "releases") == []
+        assert payload["unreported_vulnerability"]
 
     def test_another_workspace_is_not_searched(self, client, sample_team_with_owner_member, triage_store):
         from sbomify.apps.core.models import Component
