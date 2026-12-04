@@ -1100,3 +1100,68 @@ class TestTheReviewFindings:
         )
 
         assert response.status_code == 404
+
+
+class TestTheBoundsAreInOrder:
+    """A fix at or before the version the bug came in is an empty range: every reader reads not affected."""
+
+    @staticmethod
+    def _own(row: AdvisoryProductStatus) -> list[tuple[str, str]]:
+        return [(r.introduced, r.fixed) for r in row.version_ranges.filter(last_affected="")]
+
+    def test_a_fix_before_the_bug_came_in_is_refused(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        result = update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.4.3", "fixed_version": "1.0.0"}
+        )
+
+        assert result.status_code == 400
+        assert result.error == "The fixed version 1.0.0 must be later than the affected-from version 1.4.3."
+        assert self._own(row) == []
+
+    def test_a_fix_at_the_same_version_is_refused(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        result = update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.4", "fixed_version": "1.4.0"}
+        )
+
+        assert result.status_code == 400
+
+    def test_a_fix_sent_alone_is_checked_against_the_stored_bound(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "2.0.0"})
+
+        result = update_product_status(team, user, drafted.id, row.id, changes={"fixed_version": "1.9.10"})
+
+        assert result.status_code == 400
+        row.refresh_from_db()
+        assert (self._own(row), row.recommended_version) == ([("2.0.0", "")], "")
+
+    def test_numbers_compare_as_numbers(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.9", "fixed_version": "1.10"}
+        ).ok
+
+    def test_a_suffix_on_one_side_stays_unordered(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0-149.149", "fixed_version": "6.8.0"}
+        ).ok
+
+    def test_the_api_names_the_problem(self, owner_api, drafted, app):
+        client, headers = owner_api
+
+        response = client.patch(
+            _v2(drafted.id, f"/statuses/{_row(drafted, app).id}"),
+            data={"introduced_version": "1.4.3", "fixed_version": "1.0.0"},
+            content_type="application/json",
+            **headers,
+        )
+
+        assert response.status_code == 400, response.content
+        assert "must be later than the affected-from version" in response.content.decode()

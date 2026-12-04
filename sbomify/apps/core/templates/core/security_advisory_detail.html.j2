@@ -613,7 +613,7 @@
         {% comment %}Add a product the advisory missed, or more of its affected releases. The chosen product's releases arrive over HTMX, so the page does not carry every release in the workspace. A product already on the advisory only gains releases here: its status belongs to its row, so the status choice is switched off for it. Not teleported, because HTMX wires the select when the page loads and a teleported copy would not be.{% endcomment %}
         {% if can_edit_statuses and advisory.advisory_type != 'workspace_notice' %}
             <div class="contents"
-                 x-data="{ open: false, productId: '', appliesTo: '', status: 'in_triage', lines: {}, init() { this.lines = window.parseJsonScript('advisory-product-lines') || {}; }, get isListed() { return (this.lines[this.productId] || []).includes(this.appliesTo.trim().toLowerCase()); } }"
+                 x-data="{ open: false, productId: '', appliesTo: '', status: 'in_triage', lines: {}, init() { this.lines = window.parseJsonScript('advisory-product-lines') || {}; }, get isListed() { return (this.lines[this.productId] || []).includes(this.appliesTo.trim().toLowerCase()); }, get needsLine() { const lines = this.lines[this.productId] || []; return !this.appliesTo.trim() && lines.length > 0 && !lines.includes(''); } }"
                  @open-add-advisory-product-modal.window="open = true">
                 {{ advisory_product_lines|json_script:"advisory-product-lines" }}
                 <c-modal id="addAdvisoryProductModal" title="Add product" icon="fas fa-cube" teleport="false">
@@ -634,7 +634,9 @@
                         <c-forms.input id="addProductAppliesTo" name="applies_to" placeholder="Ubuntu Core 22" x-model="appliesTo" />
                         </c-forms.field>
                         {% comment %}A disabled fieldset posts none of its fields, so a line already listed sends only its releases.{% endcomment %}
-                        <fieldset class="space-y-4" x-show="!isListed" :disabled="isListed">
+                        <fieldset class="space-y-4"
+                                  x-show="!isListed && !needsLine"
+                                  :disabled="isListed || needsLine">
                             <c-forms.field label="Status" for="addProductStatus" hint="A resolved advisory needs a status that is not open.">
                             <c-forms.select id="addProductStatus" name="status" :options="product_status_options" selected="in_triage" x-model="status" />
                             </c-forms.field>
@@ -659,11 +661,12 @@
                             </c-forms.field>
                         </fieldset>
                         <c-forms.hint x-show="isListed">Already on this advisory. This adds the releases you tick. Change its status from its row.</c-forms.hint>
+                        <c-forms.hint x-show="needsLine">This product has a status per line. Name the line in Applies to.</c-forms.hint>
                     </div>
                 </form>
                 <c-slot name="footer">
                 <c-buttons.ghost @click="open = false">Cancel</c-buttons.ghost>
-                <c-buttons.primary type="submit" form="addAdvisoryProductForm">
+                <c-buttons.primary type="submit" form="addAdvisoryProductForm" ::disabled="needsLine">
                 <i class="fas fa-plus mr-2"></i>Add product
                 </c-buttons.primary>
                 </c-slot>

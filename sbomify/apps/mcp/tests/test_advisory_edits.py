@@ -199,6 +199,31 @@ async def test_an_agent_gives_each_line_its_own_status(mcp_owner, make_token, pr
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_an_agent_names_the_line_of_a_product_that_has_only_lines(
+    mcp_owner, make_token, product_in_bound_workspace
+):
+    token = await sync_to_async(make_token)(AGENT)
+    product_id = product_in_bound_workspace.id
+    draft = structured(await _tool(token, "create_advisory", title="Kernel bug", identifier="CVE-2026-0004"))
+    await _tool(token, "add_advisory_product", advisory_id=draft["id"], product_id=product_id)
+    await _tool(
+        token,
+        "set_advisory_product_status",
+        advisory_id=draft["id"],
+        product_id=product_id,
+        change={"applies_to": "Core 24"},
+    )
+
+    payload = parse(await _tool(token, "add_advisory_product", advisory_id=draft["id"], product_id=product_id))
+
+    assert payload["result"].get("isError") is True, payload
+    assert "Say which with applies_to" in json.dumps(payload)
+    rows = AdvisoryProductStatus.objects.filter(vulnerability__advisory_id=draft["id"])
+    assert [line async for line in rows.values_list("applies_to", flat=True)] == ["Core 24"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_a_since_that_is_not_a_date_is_named(mcp_owner, make_token):
     token = await sync_to_async(make_token)(AGENT)
 

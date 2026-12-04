@@ -930,6 +930,22 @@ class AdvisoryProductStatus(models.Model):
         super().save(*args, **kwargs)
 
 
+_DOTTED_VERSION = re.compile(r"\d+(\.\d+)*")
+
+
+def _in_wrong_order(introduced: str, fixed: str) -> bool:
+    """Whether a fix lands at or before the version the bug came in, an empty range.
+
+    Only plain dotted numbers are compared. Anything with a suffix is left
+    alone, because semver and Debian disagree on which way a suffix sorts.
+    """
+    if not (_DOTTED_VERSION.fullmatch(introduced) and _DOTTED_VERSION.fullmatch(fixed)):
+        return False
+    low, high = [int(p) for p in introduced.split(".")], [int(p) for p in fixed.split(".")]
+    width = max(len(low), len(high))
+    return low + [0] * (width - len(low)) >= high + [0] * (width - len(high))
+
+
 class AdvisoryVersionRange(models.Model):
     """One contiguous affected interval for a product status.
 
@@ -1009,6 +1025,10 @@ class AdvisoryVersionRange(models.Model):
             errors["last_affected"] = "A range carries fixed or last_affected, not both."
         if not (self.introduced or self.fixed or self.last_affected):
             errors["introduced"] = "A range needs at least one endpoint."
+        if _in_wrong_order(self.introduced, self.fixed):
+            errors["fixed"] = (
+                f"The fixed version {self.fixed} must be later than the affected-from version {self.introduced}."
+            )
 
         pinned = [(name, getattr(self, f"{name}_id")) for _, name in self._PIN_FIELDS]
         pinned_ids = [(name, pk) for name, pk in pinned if pk]

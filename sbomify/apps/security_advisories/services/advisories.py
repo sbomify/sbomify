@@ -1050,6 +1050,24 @@ def line_choice_problem(link: AdvisoryProduct, rows: list[AdvisoryProductStatus]
     return f"{_product_link_name(link)} has a status for more than one line: {named}. Say which with applies_to."
 
 
+def missing_line_problem(link: AdvisoryProduct | None, line: str) -> str:
+    """Why an add that names no line must name one, or "" when it need not.
+
+    A product whose rows all name a line has no whole-product row to add to,
+    and a new one beside the lines could never publish nor be deleted.
+    """
+    if line or link is None:
+        return ""
+    lines: dict[str, str] = {}
+    for applies_to in AdvisoryProductStatus.objects.filter(advisory_product=link).values_list("applies_to", flat=True):
+        if not applies_to:
+            return ""
+        lines.setdefault(applies_to.lower(), applies_to)
+    if not lines:
+        return ""
+    return f"{_product_link_name(link)} has a status per line: {', '.join(lines.values())}. Say which with applies_to."
+
+
 def _vulnerability_label(vulnerability: AdvisoryVulnerability) -> str:
     return vulnerability.cve_id or vulnerability.title or vulnerability.id
 
@@ -1512,6 +1530,8 @@ def add_advisory_product(
 
         problems = _publish_problems(advisory)
         link = advisory.products.filter(product=product).first()
+        if problem := missing_line_problem(link, line):
+            raise _Refused(problem, 409)
         line_rows = on_line(AdvisoryProductStatus.objects.filter(advisory_product=link), line)
         stored = line_rows.values_list("applies_to", flat=True).first() if link is not None else None
         # Listed means every vulnerability has the line. One it skips gets a row
@@ -1530,7 +1550,9 @@ def add_advisory_product(
                     AdvisoryProductStatus.objects.filter(vulnerability=vulnerability, advisory_product=link), line
                 ).first()
                 if row is None:
-                    row = AdvisoryProductStatus(vulnerability=vulnerability, advisory_product=link, applies_to=line)
+                    row = AdvisoryProductStatus(
+                        vulnerability=vulnerability, advisory_product=link, applies_to=stored or line
+                    )
                     _apply_status_changes(team, advisory, row, changes)
                     if (
                         advisory.remediation_status == SecurityAdvisory.RemediationStatus.RESOLVED
@@ -1565,7 +1587,9 @@ def add_advisory_product(
                     event_type=AdvisoryEvent.EventType.PRODUCT_ADDED,
                     actor=user,
                     body=f"{label} added" + (f", affected in {', '.join(new_versions)}." if new_versions else "."),
-                    payload=_stamped({"product_id": product.id, "applies_to": line, "affected": new_versions}, via),
+                    payload=_stamped(
+                        {"product_id": product.id, "applies_to": stored or line, "affected": new_versions}, via
+                    ),
                 )
             elif new_versions:
                 AdvisoryEvent.objects.create(

@@ -592,3 +592,109 @@ class TestTheReviewFindings:
 
         assert result.ok, result.error
         assert AdvisoryProductStatus.objects.get(vulnerability=second).status == "not_affected"
+
+
+class TestAddingWithNoLine:
+    """A product whose rows all name a line has no whole-product row to add to.
+
+    A new one beside the lines could never publish, and a status row can't be
+    deleted, so an add that names no line asks which one instead.
+    """
+
+    @pytest.fixture
+    def on_core_24(self, team, user, kernel_advisory) -> SecurityAdvisory:
+        whole = _rows(kernel_advisory)[""]
+        assert update_product_status(team, user, kernel_advisory.id, whole.id, changes={"applies_to": "Core 24"}).ok
+        return kernel_advisory
+
+    @pytest.fixture
+    def release(self, gateway):
+        from sbomify.apps.core.models import Release
+
+        return Release.objects.create(product=gateway, name="2026.11", version="2026.11")
+
+    def test_the_service_asks_for_the_line(self, team, user, on_core_24, gateway, release):
+        events = AdvisoryEvent.objects.filter(advisory=on_core_24).count()
+
+        result = add_advisory_product(team, user, on_core_24.id, product=gateway, affected_releases=[release])
+
+        assert result.status_code == 409
+        assert result.error == "Acme Gateway has a status per line: Core 24. Say which with applies_to."
+        assert set(_rows(on_core_24)) == {"Core 24"}
+        assert AdvisoryEvent.objects.filter(advisory=on_core_24).count() == events
+
+    def test_the_api_asks_for_the_line(self, user, on_core_24, gateway, release):
+        response = Client().post(
+            _v2(on_core_24.id, "/products"),
+            data={"product_id": gateway.id, "affected_release_ids": [release.id]},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 409, response.content
+        assert "Core 24" in response.content.decode()
+        assert set(_rows(on_core_24)) == {"Core 24"}
+
+    def test_an_agent_on_a_published_advisory_is_asked_before_it_queues(self, user, on_core_24, gateway):
+        published = publish(on_core_24, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        response = Client().post(
+            _v2(published.id, "/products"),
+            data={"product_id": gateway.id},
+            content_type="application/json",
+            **get_api_headers(_agent(user)),
+        )
+
+        assert response.status_code == 409, response.content
+        assert not AdvisoryProposal.objects.filter(advisory=published).exists()
+
+    def test_the_dialog_asks_for_the_line(self, client, sample_team_with_owner_member, on_core_24, gateway):
+        setup_authenticated_client_session(
+            client, sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        )
+
+        response = client.post(
+            reverse("core:security_advisory_detail", args=[on_core_24.id]),
+            {"intent": "add_product", "product": gateway.id, "applies_to": "", "status": "in_triage"},
+            follow=True,
+        )
+
+        shown = [str(m) for m in response.context["messages"]]
+        assert shown == ["Product not added: Acme Gateway has a status per line: Core 24. Say which with applies_to."]
+        assert set(_rows(on_core_24)) == {"Core 24"}
+
+    def test_the_dialog_knows_when_to_ask(self, client, sample_team_with_owner_member, on_core_24):
+        setup_authenticated_client_session(
+            client, sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        )
+
+        content = client.get(reverse("core:security_advisory_detail", args=[on_core_24.id])).content.decode()
+
+        assert "get needsLine()" in content
+        assert "This product has a status per line. Name the line in Applies to." in content
+
+    def test_a_product_with_a_whole_product_row_still_takes_no_line(self, team, user, kernel_advisory, gateway, release):
+        add_advisory_product(team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "Core 22"})
+
+        assert add_advisory_product(team, user, kernel_advisory.id, product=gateway, affected_releases=[release]).ok
+
+        assert [str(r) for r in _rows(kernel_advisory)[""].version_ranges.all()] == ["[2026.11, 2026.11]"]
+
+
+class TestFillingInALineKeepsItsSpelling:
+    def test_the_new_row_takes_the_lines_stored_spelling(self, team, user, kernel_advisory, gateway):
+        from sbomify.apps.security_advisories.models import AdvisoryVulnerability
+
+        second = AdvisoryVulnerability.objects.create(advisory=kernel_advisory, cve_id="CVE-2026-0102")
+        link = kernel_advisory.products.get()
+        _rows(kernel_advisory)[""].delete()
+        _line(kernel_advisory.vulnerabilities.get(cve_id="CVE-2026-0101"), link, "Core 22", **NOT_AFFECTED)
+
+        result = add_advisory_product(
+            team, user, kernel_advisory.id, product=gateway, changes={"applies_to": "core 22", **NOT_AFFECTED}
+        )
+
+        assert result.ok, result.error
+        assert AdvisoryProductStatus.objects.get(vulnerability=second).applies_to == "Core 22"
+        added = AdvisoryEvent.objects.filter(advisory=kernel_advisory, event_type="product_added").last()
+        assert added.payload["applies_to"] == "Core 22"

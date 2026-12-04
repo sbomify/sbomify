@@ -329,6 +329,8 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
         if Release.objects.filter(id__in=release_ids, product=product).count() != len(release_ids):
             raise _Invalid("Release not found", 404)
         line = str((payload.get("changes") or {}).get("applies_to") or "").strip()
+        if problem := advisory_service.missing_line_problem(advisory.products.filter(product=product).first(), line):
+            raise _Invalid(problem, 409)
         listed = advisory_service.on_line(
             AdvisoryProductStatus.objects.filter(vulnerability__advisory=advisory, advisory_product__product=product),
             line,
