@@ -554,6 +554,7 @@ Tests live in `sbomify/apps/mcp/tests/`; extend `test_security.py` whenever a to
 - **`audit_events` is append-only at the database.** Triggers in `audit/db.py` refuse `UPDATE` and `TRUNCATE`, and `DELETE` inside the workspace's retention window. Never add code or a migration that updates or deletes its rows.
 - **A new model people change in a workspace gets a `Tracked` entry** in `audit/signals.py`. Values safe to show go in `fields`; secrets and long free text in `redacted`, which records the name only.
 - **Anything else notable goes through `audit.recorder.record()`**, never a direct insert.
+- **Model signal receivers are bound per sender, never without one.** A sender-less `pre_delete`/`post_delete` receiver turns off Django's bulk delete for every model in the app. `signals.connect()` binds each tracked model and its proxies; `test_signal_scope.py` holds that line.
 
 ### WebSockets
 
@@ -607,7 +608,7 @@ Tiers, on the write side: `OWNER_ONLY` (owner) ⊂ `ADMINISTER` = `DELETE` (owne
 
 `operator` is the read-mostly security role: it reads everything internal (`READ_INTERNAL`) and holds exactly one write, `artifact:publish_vex`, which is the `TRIAGE` tier. That lets it record triage decisions in the app and through the triage API, and nothing else — no products, no components, no releases, no uploads, no settings. The VEX **file upload** endpoints pair `artifact:publish_vex` with `artifact:publish`, which operators do not have, so uploading an artifact stays with members, admins and CI bots. The split mirrors Dependency-Track's `VULNERABILITY_ANALYSIS` vs `BOM_UPLOAD`.
 
-Two things are deliberately carved *out* of `MANAGE` and up to `ADMINISTER`, because they are outward-facing rather than routine: `product:set_visibility` / `component:set_visibility` (publishing to the trust center) and `component:manage_publishers` (an OIDC binding is a standing, non-expiring publish grant to an external repo). Admins are near-owners: the only capabilities they lack are deleting the workspace and inviting someone as owner (`OWNER_ONLY`). The other owner-exclusive rules — *an admin may not remove an owner, and may not change the role of, or remove, an owner or another admin* — are relational rather than tiers, so they live in `check_member_removal` and `check_role_change` (`teams/permissions.py`) and must not be dropped when those gates are edited.
+Two things are deliberately carved *out* of `MANAGE` and up to `ADMINISTER`, because they are outward-facing rather than routine: `product:set_visibility` / `component:set_visibility` (publishing to the trust center) and `component:manage_publishers` (an OIDC binding is a standing, non-expiring publish grant to an external repo). Admins are near-owners: the only capabilities they lack are deleting the workspace, inviting someone as owner, and changing audit log retention (`OWNER_ONLY`). The other owner-exclusive rules — *an admin may not remove an owner, and may not change the role of, or remove, an owner or another admin* — are relational rather than tiers, so they live in `check_member_removal` and `check_role_change` (`teams/permissions.py`) and must not be dropped when those gates are edited.
 
 Prefer `can()` over new inline role checks. For views, CBV mixins in `sbomify.apps.teams.permissions`:
 
@@ -706,6 +707,7 @@ the table does settle is which word new code and new copy use.
 | Person in a workspace | member | |
 | Roles | owner, admin, member, operator, guest, bot | see the authz section |
 | Mixed BOM or document unit | **artifact** in UI; in code an SBOM row (typed by `bom_type`) or a Document row | the `/api/v1/sboms` prefix is frozen |
+| Any kind of bill of materials, and the component type that holds them | **xBOM** in UI | the value stays `bom` in code |
 | One specific BOM kind | SBOM, CBOM, HBOM, AI BOM, VEX | only when the type is the point |
 | The advisory itself, and security counts | **vulnerability** | the user-facing word |
 | One plugin-run result row | **finding** | the SDK and storage word, not user copy |

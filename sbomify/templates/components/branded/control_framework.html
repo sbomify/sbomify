@@ -1,0 +1,64 @@
+{% comment %}
+One published framework as a row in the trust center's frameworks list. It goes
+inside c-branded.surface flush, like a list-row, so the section reads like the
+Products and Advisories lists around it.
+
+A real framework is a few hundred controls, so nothing below the row's own
+line shows until someone asks, and then only one level: opening the framework
+lists its categories, and opening a category lists its controls. Every
+framework shares one details name, and every category in a framework shares
+another, so the browser keeps one of each open at a time and the page never
+unrolls into a few screens of controls.
+
+The row says where the controls come from and, when the source is live, the
+date it last verified them. It never says how many there are: the page shows
+completed controls only, and a count invites the reader to ask about the rest.
+{% endcomment %}
+<c-vars framework group="trust-center-frameworks" />
+<details name="{{ group }}"
+         class="group/framework border-b border-solid border-border last:border-b-0">
+    <summary class="flex cursor-pointer items-center justify-between gap-4 px-5 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+        <span class="min-w-0 flex flex-col gap-1.5">
+            <span class="text-sm font-semibold text-text [overflow-wrap:anywhere]">{{ framework.catalog.name }}</span>
+            <span class="flex items-center gap-3 [flex-wrap:wrap] text-xs text-text-muted">
+                {% if framework.catalog.version %}<c-branded.badge>{{ framework.catalog.version }}</c-branded.badge>{% endif %}
+                {% if framework.catalog.is_synced %}
+                    <c-branded.badge>
+                    {% if framework.catalog.is_monitored %}
+                        Monitored via
+                    {% else %}
+                        Synced from
+                    {% endif %}
+                    {{ framework.catalog.source_label }}</c-branded.badge>
+                {% endif %}
+                {% if framework.catalog.verified_at %}
+                    <span>Verified {{ framework.catalog.verified_at|date:"j M Y" }}</span>
+                {% endif %}
+            </span>
+        </span>
+        <i class="fas fa-chevron-down shrink-0 text-xs text-text-muted transition-transform duration-150 group-open/framework:rotate-180"
+           aria-hidden="true"></i>
+    </summary>
+    <ul class="flex list-none flex-col px-0 my-0 border-t border-solid border-border">
+        {% for category in framework.categories %}
+            <li class="border-b border-solid border-border last:border-b-0">
+                <details name="{{ group }}-{{ framework.catalog.name|slugify }}"
+                         class="group/category">
+                    <summary class="flex cursor-pointer items-center justify-between gap-4 py-[0.75rem] pr-[1.25rem] pl-[2rem] text-sm text-text focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+                        <span class="min-w-0 [overflow-wrap:anywhere]">{{ category.name }}</span>
+                        <i class="fas fa-chevron-down shrink-0 text-xs text-text-muted transition-transform duration-150 group-open/category:rotate-180"
+                           aria-hidden="true"></i>
+                    </summary>
+                    <ul class="flex list-none flex-col gap-2 my-0 pb-[0.75rem] pr-[1.25rem] pl-[2rem]">
+                        {% for control in category.controls %}
+                            <li class="flex flex-col gap-0.5 text-sm text-text-secondary [overflow-wrap:anywhere]">
+                                <span class="font-mono text-xs text-text-muted">{{ control.control_id }}</span>
+                                <span>{{ control.title }}</span>
+                            </li>
+                        {% endfor %}
+                    </ul>
+                </details>
+            </li>
+        {% endfor %}
+    </ul>
+</details>

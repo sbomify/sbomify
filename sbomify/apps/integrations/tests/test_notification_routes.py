@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
+import requests
 from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.integrations import oauth, tasks
 from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderUnavailable
 from sbomify.apps.integrations.models import Integration, NotificationRoute
 from sbomify.apps.integrations.providers.slack import SLACK, SlackChannelError
@@ -39,6 +43,30 @@ class TestTheTokenIsNeverRefreshed:
 
         with pytest.raises(ProviderAuthError):
             connections.access_token(connected_slack, SLACK)
+
+
+class TestReconnecting:
+    @staticmethod
+    def _token_for(slack_workspace_id: str) -> oauth.TokenSet:
+        return oauth.TokenSet("xoxb-new", "", None, SLACK.scopes, account={"id": slack_workspace_id, "name": "Example"})
+
+    def test_the_same_slack_workspace_keeps_its_channels(self, connected_slack) -> None:
+        _route(connected_slack)
+
+        connections.save_connection(connected_slack.team, SLACK, self._token_for("T0001"), None)
+
+        assert NotificationRoute.objects.filter(integration=connected_slack).count() == 1
+
+    def test_another_slack_workspace_drops_the_channels(self, connected_slack) -> None:
+        """A channel id names a channel in one Slack workspace only, so every post would fail."""
+        _route(connected_slack)
+        _route(connected_slack, NotificationRoute.Event.DAILY_DIGEST)
+
+        integration = connections.save_connection(connected_slack.team, SLACK, self._token_for("T0002"), None)
+
+        assert integration.pk == connected_slack.pk
+        assert integration.account["id"] == "T0002"
+        assert not NotificationRoute.objects.exists()
 
 
 class TestSetRoute:
@@ -272,6 +300,20 @@ class TestTheSettingsTab:
         assert "Frameworks on your Trust Center" not in content
         assert "xoxb-live" not in content
 
+    def test_a_token_refused_while_listing_channels_asks_for_a_reconnect_at_once(
+        self, admin_client_for_team, connected_slack, fake_slack
+    ) -> None:
+        fake_slack.fail_with = ProviderAuthError("Slack refused the stored credential.", service="slack")
+
+        first = self._panel(admin_client_for_team, connected_slack.team).content.decode()
+        second = self._panel(admin_client_for_team, connected_slack.team).content.decode()
+
+        for content in (first, second):
+            assert "Needs reconnecting" in content
+            assert "Reconnect Slack" in content
+            assert "Could not list your channels" not in content
+            assert content.count("Slack refused the stored credential.") == 1
+
     def test_choosing_a_channel_saves_it(self, admin_client_for_team, connected_slack, fake_slack) -> None:
         response = admin_client_for_team.post(
             reverse("integrations:panel", kwargs={"workspace_key": connected_slack.team.key}),
@@ -292,9 +334,7 @@ class TestTheSettingsTab:
         assert len(fake_slack.posts) == 1
 
     def test_slack_cannot_be_synced(self, admin_client_for_team, connected_slack, monkeypatch) -> None:
-        from sbomify.apps.integrations import views
-
-        monkeypatch.setattr(views.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
 
         response = admin_client_for_team.post(
             reverse("integrations:panel", kwargs={"workspace_key": connected_slack.team.key}),
@@ -345,7 +385,7 @@ class TestTheSettingsTab:
         assert NotificationRoute.objects.exists() is allowed
         assert len(fake_slack.posts) == (1 if allowed else 0)
 
-    def test_disconnecting_drops_every_route(self, admin_client_for_team, connected_slack) -> None:
+    def test_disconnecting_drops_every_route(self, admin_client_for_team, connected_slack, slack_api) -> None:
         _route(connected_slack)
 
         admin_client_for_team.post(
@@ -355,6 +395,121 @@ class TestTheSettingsTab:
 
         assert not Integration.objects.filter(provider="slack").exists()
         assert not NotificationRoute.objects.exists()
+
+
+@pytest.mark.usefixtures("slack_credentials")
+class TestDisconnectRevokesTheToken:
+    """A bot token never expires, so deleting our copy would leave it working in Slack."""
+
+    def test_revokes_the_token_it_deletes(self, connected_slack, slack_api) -> None:
+        calls, _answer = slack_api
+
+        result = connections.disconnect(connected_slack.team, "slack")
+
+        assert result.ok
+        assert result.value is False
+        assert not Integration.objects.filter(provider="slack").exists()
+        [call] = calls
+        assert call["method"] == "POST"
+        assert call["url"] == "https://slack.example/api/auth.revoke"
+        assert call["headers"]["Authorization"] == "Bearer xoxb-live"
+
+    @pytest.mark.parametrize(
+        "answer",
+        [{"status": 503, "body": {}}, {"raise": requests.ConnectionError("dns")}],
+        ids=["slack-busy", "slack-unreachable"],
+    )
+    def test_a_slack_that_does_not_answer_still_disconnects(
+        self, connected_slack, slack_api, caplog, monkeypatch, answer
+    ) -> None:
+        """The user asked to cut the connection, so ours goes. That Slack may still
+        accept the token is logged and reported, not swallowed."""
+        # LOGGING sets ``propagate: False`` on ``sbomify``, which keeps caplog blind.
+        monkeypatch.setattr(logging.getLogger("sbomify"), "propagate", True)
+        _calls, stub = slack_api
+        stub.update(answer)
+
+        result = connections.disconnect(connected_slack.team, "slack")
+
+        assert result.ok
+        assert result.value is True
+        assert not Integration.objects.filter(provider="slack").exists()
+        assert "Could not revoke the slack credential" in caplog.text
+        assert "xoxb-live" not in caplog.text
+
+    def test_a_token_another_workspace_still_uses_is_left_alone(self, connected_slack, slack_api) -> None:
+        """Two sbomify workspaces that install the app into one Slack workspace get
+        the same bot token. Revoking it for one would cut the other off."""
+        from sbomify.apps.teams.models import Workspace
+
+        calls, _answer = slack_api
+        other = Integration.objects.create(
+            team=Workspace.objects.create(name="Second workspace"),
+            provider=Integration.Provider.SLACK,
+            access_token=connected_slack.access_token,
+        )
+
+        result = connections.disconnect(connected_slack.team, "slack")
+
+        assert result.ok
+        assert result.value is False
+        assert calls == []
+        assert Integration.objects.filter(id=other.id).exists()
+
+    def test_a_token_slack_already_refuses_counts_as_revoked(self, connected_slack, slack_api) -> None:
+        _calls, stub = slack_api
+        stub["body"] = {"ok": False, "error": "token_revoked"}
+
+        result = connections.disconnect(connected_slack.team, "slack")
+
+        assert result.ok
+        assert result.value is False
+
+    def test_a_reconnect_landing_mid_disconnect_revokes_nothing(self, connected_slack, slack_api, monkeypatch) -> None:
+        """Slack can hand a reinstall the same bot token, so revoking here could
+        cut off the connection somebody has just made."""
+        from sbomify.apps.integrations import oauth
+
+        calls, _answer = slack_api
+        read = connections.get_integration
+
+        def read_then_reconnect(team, provider_key):
+            stale = read(team, provider_key)
+            connections.save_connection(
+                team,
+                SLACK,
+                oauth.TokenSet(access_token="xoxb-live", refresh_token="", expires_at=None, scopes=SLACK.scopes),
+                None,
+            )
+            return stale
+
+        monkeypatch.setattr(connections, "get_integration", read_then_reconnect)
+
+        result = connections.disconnect(connected_slack.team, "slack")
+
+        assert not result.ok
+        assert calls == []
+
+    def test_the_toast_says_when_slack_did_not_confirm(self, admin_client_for_team, connected_slack, slack_api) -> None:
+        _calls, stub = slack_api
+        stub.update({"status": 503, "body": {}})
+
+        response = admin_client_for_team.post(
+            reverse("integrations:panel", kwargs={"workspace_key": connected_slack.team.key}),
+            {"action": "disconnect", "provider": "slack"},
+        )
+
+        assert "Remove the sbomify app in Slack" in response["HX-Trigger"]
+
+    def test_the_toast_is_unchanged_when_slack_confirms(
+        self, admin_client_for_team, connected_slack, slack_api
+    ) -> None:
+        response = admin_client_for_team.post(
+            reverse("integrations:panel", kwargs={"workspace_key": connected_slack.team.key}),
+            {"action": "disconnect", "provider": "slack"},
+        )
+
+        assert "Disconnected Slack. sbomify no longer posts to it." in response["HX-Trigger"]
 
 
 @pytest.mark.usefixtures("slack_credentials")
@@ -380,7 +535,7 @@ class TestCallback:
                 account={"id": "T0001", "name": "Example Slack"},
             ),
         )
-        monkeypatch.setattr(views.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
+        monkeypatch.setattr(tasks.sync_integration, "send", lambda *_: pytest.fail("queued a sync"))
 
         response = admin_client_for_team.get(
             reverse("integrations:callback", kwargs={"provider": "slack"}), {"code": "c", "state": nonce}
@@ -394,7 +549,6 @@ class TestCallback:
 
 class TestTheScheduler:
     def test_never_queues_a_sync_for_slack(self, connected_slack, connected_vanta, monkeypatch) -> None:
-        from sbomify.apps.integrations import tasks
 
         queued: list[str] = []
         monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))

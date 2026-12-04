@@ -8,6 +8,7 @@ state the settings page can explain.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from django.utils import timezone
@@ -21,6 +22,27 @@ from sbomify.apps.integrations.providers import get_provider
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
+
+# How long a claim on a connection stays good. This is the sync actor's own time
+# limit: past it dramatiq has killed the run, so a claim still standing belongs
+# to a worker that is no longer there and the next run may take it.
+SYNC_LEASE = timedelta(minutes=30)
+
+# How long a running sync may go without a heartbeat before the settings page
+# stops calling it running. The lease above is how long a claim blocks another
+# worker, and it has to cover the longest run. This is how quickly a person
+# looking at the page learns a run has died, and that should be minutes: a
+# deploy that restarts the workers kills any run in flight.
+SYNC_STALE = timedelta(minutes=10)
+
+# How long a queued sync may wait for a worker before the settings page stops
+# saying it is syncing. A worker normally claims a message within seconds, so
+# ten minutes of nothing means nothing is consuming the queue.
+SYNC_QUEUE_GRACE = timedelta(minutes=10)
+
+# How often a running sync writes its heartbeat, at most. Well inside
+# SYNC_STALE, and rare enough to cost nothing next to one request per control.
+HEARTBEAT_INTERVAL = timedelta(minutes=1)
 
 
 def run_sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
@@ -100,6 +122,25 @@ def run_sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         last_sync_summary=result.value or {},
     )
     return result
+
+
+def heartbeat(integration: Integration) -> None:
+    """Tell the settings page this run is still alive.
+
+    Moves ``updated_at`` on a row this run has claimed, at most once per
+    HEARTBEAT_INTERVAL. Keyed like every write here, so a run that a reconnect
+    has superseded cannot keep the replacement's card looking busy. It also
+    renews the claim's lease, which is right: a worker that is still writing
+    still owns its run.
+    """
+    now = timezone.now()
+    last = getattr(integration, "_last_heartbeat", None)
+    if last is not None and now - last < HEARTBEAT_INTERVAL:
+        return
+    integration._last_heartbeat = now  # type: ignore[attr-defined]
+    Integration.objects.filter(
+        pk=integration.pk, connected_at=integration.connected_at, last_sync_status=Integration.SyncStatus.RUNNING
+    ).update(updated_at=now)
 
 
 def _record_failure(integration: Integration, message: str) -> None:

@@ -135,7 +135,7 @@ class TestNoComponents:
 
         assert response.status_code == 200
         body = response.content.decode()
-        assert "No BOM components yet" in body
+        assert "No xBOM components yet" in body
         assert UPLOAD_KINDS["vex"].empty_message in body
         assert f"{reverse('core:component_new')}?type=bom" in body
         assert "#upload-" not in body
@@ -148,7 +148,7 @@ class TestNoComponents:
         assert response.status_code == 200
         body = response.content.decode()
         assert "No document components yet" in body
-        assert "No BOM components yet" not in body
+        assert "No xBOM components yet" not in body
         assert UPLOAD_KINDS["document"].empty_message in body
         assert f"{reverse('core:component_new')}?type=document" in body
 
@@ -176,7 +176,7 @@ class TestIsolation:
         response = member_client.get(UPLOAD_URL, {"type": "sbom"})
 
         assert response.status_code == 200
-        assert "No BOM components yet" in response.content.decode()
+        assert "No xBOM components yet" in response.content.decode()
 
 
 class TestAccess:

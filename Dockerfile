@@ -5,8 +5,8 @@ ARG BUILD_ENV=production # Default to production
 # which builds it from source and attests the build. OSV_SCANNER_VERSION is
 # the osv-scanner version that release ships: the build checks the binary
 # reports it, and bin/generate_additional_packages.sh reads it for the SBOM.
-ARG SBOM_TOOLS_VERSION=v26.11.1
-ARG OSV_SCANNER_VERSION=v2.7.0
+ARG SBOM_TOOLS_VERSION=v26.12.0
+ARG OSV_SCANNER_VERSION=v2.7.1
 # For releases, see: https://github.com/sigstore/cosign/releases
 # Pin Cosign to a current release to pick up security fixes and ensure reproducible builds.
 ARG COSIGN_VERSION=v3.1.4
@@ -88,6 +88,9 @@ COPY sbomify/apps/compliance/templates/ ./sbomify/apps/compliance/templates/
 COPY sbomify/apps/controls/templates/ ./sbomify/apps/controls/templates/
 COPY sbomify/apps/oidc/templates/ ./sbomify/apps/oidc/templates/
 COPY sbomify/apps/ops/templates/ ./sbomify/apps/ops/templates/
+COPY sbomify/apps/access_tokens/templates/ ./sbomify/apps/access_tokens/templates/
+COPY sbomify/apps/audit/templates/ ./sbomify/apps/audit/templates/
+COPY sbomify/apps/integrations/templates/ ./sbomify/apps/integrations/templates/
 COPY sbomify/templates/ ./sbomify/templates/
 
 # Copy existing static files

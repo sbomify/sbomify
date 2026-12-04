@@ -9,7 +9,7 @@ is checked against that workspace before a single token is stored.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -25,7 +25,7 @@ from sbomify.apps.integrations import oauth
 from sbomify.apps.integrations.models import Integration
 from sbomify.apps.integrations.providers import ProviderSpec, get_provider
 from sbomify.apps.integrations.services import connections, notifications
-from sbomify.apps.integrations.tasks import sync_integration
+from sbomify.apps.integrations.tasks import queue_sync
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
 from sbomify.apps.teams.utils import redirect_to_team_settings
@@ -40,6 +40,16 @@ def _team_or_none(workspace_key: str) -> Workspace | None:
     return Workspace.objects.filter(key=workspace_key).first()
 
 
+def _panel_context(team: Workspace) -> dict[str, Any]:
+    """The panel's context, including whether any card should keep polling."""
+    cards = connections.provider_cards(team)
+    return {
+        "team": team,
+        "cards": cards,
+        "any_syncing": any(card["integration"] and card["integration"]["is_syncing"] for card in cards),
+    }
+
+
 class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMixin, View):
     """The tab body, loaded over HTMX, plus its two POST actions."""
 
@@ -50,14 +60,7 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
         if team is None:
             return htmx_error_response("Workspace not found")
 
-        return render(
-            request,
-            "integrations/integrations_panel.html.j2",
-            {
-                "team": team,
-                "cards": connections.provider_cards(team),
-            },
-        )
+        return render(request, "integrations/integrations_panel.html.j2", _panel_context(team))
 
     def post(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
         team = _team_or_none(workspace_key)
@@ -91,7 +94,12 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
         if not result.ok:
             return htmx_error_response(result.error or "Could not disconnect")
 
-        if provider.kind == "notifications":
+        if result.value:
+            message = (
+                f"Disconnected {provider.name}, but {provider.name} did not confirm sbomify lost access. "
+                f"Remove the sbomify app in {provider.name} to be sure."
+            )
+        elif provider.kind == "notifications":
             message = f"Disconnected {provider.name}. sbomify no longer posts to it."
         else:
             message = f"Disconnected {provider.name}. Its frameworks are no longer on your Trust Center."
@@ -116,15 +124,15 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
             team, spec, client_id, request.POST.get("client_secret", ""), cast(User, request.user)
         )
         if not result.ok or result.value is None:
-            cards = connections.provider_cards(team)
-            for card in cards:
+            context = _panel_context(team)
+            for card in context["cards"]:
                 if card["provider"]["key"] == spec.key:
                     card["credentials_error"] = result.error or f"Could not connect {spec.name}."
                     card["credentials_client_id"] = client_id.strip()
-            return render(request, "integrations/integrations_panel.html.j2", {"team": team, "cards": cards})
+            return render(request, "integrations/integrations_panel.html.j2", context)
 
         if spec.syncs:
-            sync_integration.send(result.value.id)
+            queue_sync(result.value.id)
         return htmx_success_response(
             f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",
             triggers={"refreshIntegrations": True},
@@ -150,9 +158,9 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
 
         # Queued, not run: a sync is one request per control against someone
         # else's API, which is not something a page load can wait for.
-        sync_integration.send(integration.id)
+        queue_sync(integration.id)
         return htmx_success_response(
-            f"Syncing {provider.name}. Reload this page in a minute to see the result.",
+            f"Syncing {provider.name}. Your frameworks update here when it finishes.",
             triggers={"refreshIntegrations": True},
         )
 
@@ -234,7 +242,7 @@ class IntegrationConnectView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return redirect_to_team_settings(workspace_key, SETTINGS_TAB)
 
         if spec.syncs:
-            sync_integration.send(result.value.id)
+            queue_sync(result.value.id)
         messages.success(
             request,
             f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",
@@ -295,7 +303,7 @@ class IntegrationCallbackView(LoginRequiredMixin, View):
 
         integration = connections.save_connection(team, spec, token_set, user)
         if spec.syncs:
-            sync_integration.send(integration.id)
+            queue_sync(integration.id)
             messages.success(
                 request,
                 f"Connected {spec.name}. Your frameworks appear here once the first sync finishes.",

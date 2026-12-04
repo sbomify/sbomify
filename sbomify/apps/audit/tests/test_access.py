@@ -11,6 +11,7 @@ from django.urls import reverse
 
 from sbomify.apps.audit.recorder import Target, record
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
+from sbomify.apps.teams.models import Member
 from sbomify.apps.teams.settings_tabs import visible_tabs
 
 from .conftest import events
@@ -137,6 +138,40 @@ def test_api_on_business_plan_is_payment_required(client, team_with_business_pla
     assert client.get(url, **get_api_headers(token)).status_code == 402
 
 
+@pytest.mark.parametrize(
+    ("method", "route"),
+    [
+        ("get", "api-2:list_audit_events"),
+        ("get", "api-2:export_audit_events"),
+        ("get", "api-2:get_audit_retention"),
+        ("put", "api-2:set_audit_retention"),
+    ],
+)
+def test_api_does_not_tell_an_outsider_which_plan_a_workspace_is_on(
+    client, django_user_model, enterprise, team_with_business_plan, method, route
+):
+    outsider = django_user_model.objects.create_user(username="outsider", email="outsider@example.com", password="x")
+    client.force_login(outsider)
+
+    def status(workspace) -> int:
+        url = reverse(route, kwargs={"workspace_key": workspace.key})
+        body = json.dumps({"retention_days": 90}) if method == "put" else None
+        return getattr(client, method)(url, body, content_type="application/json").status_code
+
+    assert {"enterprise": status(enterprise), "business": status(team_with_business_plan)} == {
+        "enterprise": 403,
+        "business": 403,
+    }
+
+
+def test_api_refuses_a_plain_member_before_mentioning_the_plan(client, django_user_model, team_with_business_plan):
+    member = django_user_model.objects.create_user(username="bizmember", email="bizmember@example.com", password="x")
+    Member.objects.create(team=team_with_business_plan, user=member, role="member")
+    client.force_login(member)
+    url = reverse("api-2:list_audit_events", kwargs={"workspace_key": team_with_business_plan.key})
+    assert client.get(url).status_code == 403
+
+
 @pytest.mark.parametrize(("days", "status"), [(29, 422), (3651, 422), (90, 200)])
 def test_api_retention_bounds(client, enterprise, make_token, days, status):
     url = reverse("api-2:set_audit_retention", kwargs={"workspace_key": enterprise.key})
@@ -156,6 +191,51 @@ def test_retention_change_is_itself_audited(owner_client, enterprise, django_cap
     assert response.status_code == 200
     [event] = events(enterprise, action="workspace.updated")
     assert event.metadata["changes"]["audit_log_retention_days"] == {"from": 365, "to": 730}
+
+
+@pytest.fixture
+def admin_user(django_user_model, enterprise):
+    from sbomify.apps.teams.models import Member
+
+    user = django_user_model.objects.create_user(username="plainadmin", email="admin@example.com", password="x")
+    Member.objects.create(team=enterprise, user=user, role="admin")
+    return user
+
+
+def test_admin_reads_the_log_but_cannot_change_retention(
+    client, enterprise, admin_user, django_capture_on_commit_callbacks
+):
+    setup_authenticated_client_session(client, enterprise, admin_user)
+    page = client.get(_events_url(enterprise), **HX)
+    assert page.status_code == 200
+    assert "Only the workspace owner can change this." in page.content.decode()
+    assert 'name="retention_days"' not in page.content.decode()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post(
+            reverse("audit:retention", kwargs={"workspace_key": enterprise.key}), {"retention_days": 30}
+        )
+
+    assert "Only the workspace owner can change audit log retention." in response.headers["HX-Trigger"]
+    enterprise.refresh_from_db()
+    assert enterprise.audit_log_retention_days == 365
+    [refused] = events(enterprise, action="workspace.updated")
+    assert refused.outcome == "denied"
+    assert refused.actor_user_id == admin_user.pk
+    assert refused.metadata["changes"]["audit_log_retention_days"] == {"from": 365, "to": 30}
+
+
+def test_admin_token_cannot_change_retention_over_the_api(client, enterprise, admin_user, make_token):
+    url = reverse("api-2:set_audit_retention", kwargs={"workspace_key": enterprise.key})
+    response = client.put(
+        url,
+        json.dumps({"retention_days": 30}),
+        content_type="application/json",
+        **get_api_headers(make_token(user=admin_user)),
+    )
+    assert response.status_code == 403
+    enterprise.refresh_from_db()
+    assert enterprise.audit_log_retention_days == 365
 
 
 def test_multi_word_target_types_read_as_words(owner_client, enterprise, sample_user, django_capture_on_commit_callbacks):

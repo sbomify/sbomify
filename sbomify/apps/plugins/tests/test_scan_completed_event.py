@@ -15,7 +15,7 @@ from sbomify.apps.plugins.orchestrator import PluginOrchestrator, PluginOrchestr
 from sbomify.apps.plugins.sdk.base import RetryLaterError
 
 
-def _run(monkeypatch, mocker, sbom_id: str, outcome, **task_kwargs):
+def _run(monkeypatch, mocker, sbom_id: str, outcome, run_reason: str = "on_upload", **task_kwargs):
     def run_assessment_by_name(*args, **kwargs):
         if isinstance(outcome, Exception):
             raise outcome
@@ -23,7 +23,7 @@ def _run(monkeypatch, mocker, sbom_id: str, outcome, **task_kwargs):
 
     monkeypatch.setattr(PluginOrchestrator, "run_assessment_by_name", run_assessment_by_name)
     capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
-    result = tasks.run_assessment_task.fn(sbom_id=sbom_id, plugin_name="ntia", run_reason="on_upload", **task_kwargs)
+    result = tasks.run_assessment_task.fn(sbom_id=sbom_id, plugin_name="ntia", run_reason=run_reason, **task_kwargs)
     return result, capture
 
 
@@ -58,6 +58,23 @@ def test_early_end_sends_completed_to_the_workspace(monkeypatch, mocker, sample_
             groups={"workspace": workspace_key},
         )
     ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("outcome", "task_kwargs"),
+    [
+        (None, {}),
+        (RetryLaterError("attestation not published"), {"_retry_later_count": len(tasks.RETRY_LATER_DELAYS_MS)}),
+        (PluginOrchestratorError("Plugin 'ntia' is disabled"), {}),
+    ],
+    ids=["skipped", "retry_exhausted", "orchestrator_error"],
+)
+def test_a_scheduled_refresh_that_ends_early_sends_nothing(monkeypatch, mocker, sample_sbom, outcome, task_kwargs):
+    """A scheduled refresh never sent ``initiated``, so ending early must not send ``completed`` either."""
+    _, capture = _run(monkeypatch, mocker, sample_sbom.id, outcome, run_reason="scheduled_refresh", **task_kwargs)
+
+    assert _completed_calls(capture) == []
 
 
 @pytest.mark.django_db

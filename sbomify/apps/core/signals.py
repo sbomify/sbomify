@@ -8,7 +8,7 @@ from typing import Any
 from allauth.account.signals import user_signed_up
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save
+from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
 from django.dispatch import receiver
 
 from sbomify.logging import getLogger
@@ -450,6 +450,54 @@ def cleanup_component_release_on_sbom_delete(sender: Any, instance: Any, **kwarg
         pass
     except Exception:
         logger.error("Error cleaning up ComponentRelease for SBOM %s", instance.id, exc_info=True)
+
+
+def _bump_document_releases(component_id: Any, version: str, reason: Any) -> None:
+    """A document is in the collection of every component release of its component and version."""
+    from sbomify.apps.core.models import ComponentRelease
+
+    try:
+        for release in ComponentRelease.objects.filter(component_id=component_id, version=version):
+            release.bump_collection_version(reason)
+    except Exception:
+        logger.error("Error bumping collections for component %s version %s", component_id, version, exc_info=True)
+
+
+@receiver(pre_save, sender="documents.Document")
+def remember_document_version(sender: Any, instance: Any, update_fields: Any = None, **kwargs: Any) -> None:
+    """An edited version moves the document to another release, so post_save needs the one it left."""
+    instance._version_before_save = None
+    if instance._state.adding or (update_fields is not None and "version" not in update_fields):
+        return
+    instance._version_before_save = sender.objects.filter(pk=instance.pk).values_list("version", flat=True).first()
+
+
+@receiver(post_save, sender="documents.Document")
+def bump_collection_version_on_document_saved(sender: Any, instance: Any, created: Any, **kwargs: Any) -> None:
+    from sbomify.apps.core.models import ComponentRelease
+
+    if created:
+        _bump_document_releases(
+            instance.component_id, instance.version, ComponentRelease.CollectionUpdateReason.ARTIFACT_ADDED
+        )
+        return
+    previous = getattr(instance, "_version_before_save", None)
+    if previous is not None and previous != instance.version:
+        _bump_document_releases(
+            instance.component_id, previous, ComponentRelease.CollectionUpdateReason.ARTIFACT_REMOVED
+        )
+        _bump_document_releases(
+            instance.component_id, instance.version, ComponentRelease.CollectionUpdateReason.ARTIFACT_ADDED
+        )
+
+
+@receiver(post_delete, sender="documents.Document")
+def bump_collection_version_on_document_deleted(sender: Any, instance: Any, **kwargs: Any) -> None:
+    from sbomify.apps.core.models import ComponentRelease
+
+    _bump_document_releases(
+        instance.component_id, instance.version, ComponentRelease.CollectionUpdateReason.ARTIFACT_REMOVED
+    )
 
 
 @receiver(

@@ -19,6 +19,7 @@ write back.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any, Iterator
 
 import requests
@@ -51,6 +52,9 @@ RATE_LIMIT_ATTEMPTS = 3
 # everything else that imports it.
 _sleep = time.sleep
 _monotonic = time.monotonic
+
+# Reader-facing note; mapping ownership is recorded separately in its source.
+LINK_NOTE = "Mapped in Vanta"
 
 # Vanta caps a page at 100 items. Asking for the cap is what keeps a 300
 # control framework to three requests instead of thirty.
@@ -86,22 +90,27 @@ VANTA = ProviderSpec(
 )
 
 
-def _results(payload: Any) -> tuple[list[dict[str, Any]], str | None]:
-    """Pull one page of items and the next cursor out of a Vanta response.
+def _results(payload: Any) -> tuple[list[dict[str, Any]], str | None, int]:
+    """Pull one page of items, the next cursor, and how many entries were dropped.
 
     Vanta wraps a list in ``results``, with ``data`` and ``pageInfo`` inside
     it. Single-object responses have no wrapper at all. Being tolerant of both
     here means every caller below can treat a page as a plain list.
+
+    An entry that is not an object is dropped rather than failing the page,
+    but it is counted: a list with a ``null`` in it is not a complete answer,
+    and a caller that needs one has to be able to tell.
     """
     if not isinstance(payload, dict):
-        return [], None
+        return [], None, 0
 
     results = payload.get("results")
     if not isinstance(results, dict):
-        return [], None
+        return [], None, 0
 
     data = results.get("data")
     items = [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+    dropped = len(data) - len(items) if isinstance(data, list) else 0
 
     page_info = results.get("pageInfo")
     cursor: str | None = None
@@ -115,7 +124,7 @@ def _results(payload: Any) -> tuple[list[dict[str, Any]], str | None]:
             raise VantaUnavailable("Vanta offered another page with no cursor to fetch it with")
         cursor = end_cursor
 
-    return items, cursor
+    return items, cursor, dropped
 
 
 def _is_list_page(payload: dict[str, Any]) -> bool:
@@ -131,6 +140,15 @@ class VantaClient:
         self._access_token = access_token
         self._base_url = base_url.rstrip("/")
         self._last_request_at: float | None = None
+        # Entries dropped from list pages because they were not objects,
+        # across every list this client has read. A caller compares it before
+        # and after reading one list to learn whether that list was whole.
+        self.dropped_items = 0
+        # Called before every request attempt, retries and further pages
+        # included. A sync uses it as a heartbeat: one framework's controls
+        # can be many pages and rate-limit waits, all inside a single list()
+        # call, and the run must not look dead while it is reading them.
+        self.on_request: Callable[[], None] | None = None
 
     def _pace(self) -> None:
         """Wait until the next request fits under Vanta's per-minute limit."""
@@ -142,6 +160,8 @@ class VantaClient:
 
     def _send(self, url: str, params: dict[str, Any]) -> requests.Response:
         for attempt in range(RATE_LIMIT_ATTEMPTS):
+            if self.on_request is not None:
+                self.on_request()
             self._pace()
             try:
                 response = request_with_retry(
@@ -193,7 +213,8 @@ class VantaClient:
             # tolerant reading: the sync never prunes against an empty list.
             if cursor and not _is_list_page(payload):
                 raise VantaUnavailable(f"Vanta returned a malformed page partway through {path}")
-            items, cursor = _results(payload)
+            items, cursor, dropped = _results(payload)
+            self.dropped_items += dropped
             yield from items
 
             if not cursor:
@@ -215,3 +236,23 @@ class VantaClient:
     def control(self, control_id: str) -> dict[str, Any]:
         """One control, which is the only place Vanta exposes its status."""
         return self._get(f"/v1/controls/{control_id}")
+
+    def framework_requirements(self, framework_id: str) -> list[dict[str, Any]] | None:
+        """The framework's requirements, each with the controls Vanta maps to it.
+
+        ``MY_PROGRAM`` rather than ``CATALOG``: the mapping the account has
+        actually made, including controls it added, not the framework's
+        published default. None when the response cannot be read, which the
+        caller must not take to mean "no requirements".
+        """
+        payload = self._get(
+            f"/v1/frameworks/{framework_id}",
+            {"includeRequirements": "true", "requirementsScope": "MY_PROGRAM", "includeStatus": "false"},
+        )
+        requirements = payload.get("requirements")
+        if not isinstance(requirements, dict):
+            return None
+        items = requirements.get("items")
+        if not isinstance(items, list):
+            return None
+        return [item for item in items if isinstance(item, dict)]

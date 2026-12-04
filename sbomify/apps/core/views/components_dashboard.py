@@ -39,7 +39,7 @@ class ComponentsDashboardView(InventoryView):
 # Component type as the New Component form offers it, shaped for
 # c-layout.choice-group: the tile wears the icon the type wears elsewhere.
 COMPONENT_TYPE_OPTIONS: list[dict[str, str]] = [
-    {"value": "bom", "label": "BOM", "icon": "fas fa-file-code"},
+    {"value": "bom", "label": "xBOM", "icon": "fas fa-file-code"},
     {"value": "document", "label": "Document", "icon": "fas fa-file-lines"},
 ]
 

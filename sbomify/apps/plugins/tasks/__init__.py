@@ -337,15 +337,20 @@ def _backed_off_sbom_ids(plugin_name: str, team_ids: set[int], since: Any) -> se
 RETRY_LATER_DELAYS_MS = [minutes * 60 * 1000 for minutes in (2, 4, 8, 16, 32, 60, 60, 60, 60, 60)]
 
 
-def _capture_scan_completed(sbom_id: str, plugin_name: str, status: str, workspace_key: str | None = None) -> None:
+def _capture_scan_completed(
+    sbom_id: str, plugin_name: str, status: str, run_reason: str, workspace_key: str | None = None
+) -> None:
     """Send ``vulnerability_scan:completed`` for a run that ended, however it ended. Never raises.
 
     ``initiated`` goes out when the run is enqueued, so every ending the task
     returns from sends this, or the run reads as started and never finished.
+    A scheduled refresh sends neither: it is background upkeep, not a run anyone caused.
     Callers that already hold the workspace key pass it to skip the lookup.
     """
     from sbomify.apps.core.posthog_service import capture
 
+    if run_reason == RunReason.SCHEDULED_REFRESH:
+        return
     try:
         if workspace_key is None:
             from sbomify.apps.sboms.models import SBOM
@@ -560,7 +565,7 @@ def run_assessment_task(
                     else:
                         announce_assessment_settled(sbom_id, plugin_name, RunStatus.COMPLETED.value)
 
-                _capture_scan_completed(sbom_id, plugin_name, "retry_exhausted")
+                _capture_scan_completed(sbom_id, plugin_name, "retry_exhausted", run_reason)
                 response = {
                     "status": "retry_exhausted",
                     "plugin_name": plugin_name,
@@ -593,7 +598,7 @@ def run_assessment_task(
                         f"for skipped plugin '{plugin_name}' on SBOM {sbom_id}"
                     )
                     announce_assessment_settled(sbom_id, plugin_name, "skipped")
-            _capture_scan_completed(sbom_id, plugin_name, "skipped")
+            _capture_scan_completed(sbom_id, plugin_name, "skipped", run_reason)
             return {
                 "status": "skipped",
                 "plugin_name": plugin_name,
@@ -608,7 +613,7 @@ def run_assessment_task(
         try:
             workspace_key: str = assessment_run.sbom.component.team.key or ""
 
-            _capture_scan_completed(sbom_id, plugin_name, assessment_run.status, workspace_key)
+            _capture_scan_completed(sbom_id, plugin_name, assessment_run.status, run_reason, workspace_key)
 
             if not workspace_key:
                 logger.debug("[TASK_run_assessment] Skipping broadcast/notification — no workspace key")
@@ -649,13 +654,13 @@ def run_assessment_task(
         # it is rather than raised as a fault — it was producing two error
         # lines apiece in the error tracker for a race the design allows.
         logger.info(f"[TASK_run_assessment] Nothing to assess: {e}")
-        _capture_scan_completed(sbom_id, plugin_name, "skipped")
+        _capture_scan_completed(sbom_id, plugin_name, "skipped", run_reason)
         return {"status": "skipped", "reason": str(e), "sbom_id": sbom_id, "task": "run_assessment"}
 
     except PluginOrchestratorError as e:
         logger.error(f"[TASK_run_assessment] Orchestrator error: {e}")
         announce_assessment_settled(sbom_id, plugin_name, RunStatus.FAILED.value)
-        _capture_scan_completed(sbom_id, plugin_name, RunStatus.FAILED.value)
+        _capture_scan_completed(sbom_id, plugin_name, RunStatus.FAILED.value, run_reason)
         return format_task_error("run_assessment", sbom_id, str(e))
 
     except Exception as e:
@@ -925,7 +930,9 @@ def enqueue_assessment(
             groups=groups,
         )
 
-    transaction.on_commit(_capture_scan_initiated)
+    # Like vulnerability_scan:completed, a scheduled refresh is not counted.
+    if run_reason != RunReason.SCHEDULED_REFRESH:
+        transaction.on_commit(_capture_scan_initiated)
     return True
 
 

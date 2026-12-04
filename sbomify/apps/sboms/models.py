@@ -501,7 +501,7 @@ class Component(models.Model):
         DOCUMENT: Components containing document artifacts (NDAs, policies, etc.).
         """
 
-        BOM = "bom", "BOM"
+        BOM = "bom", "xBOM"
         DOCUMENT = "document", "Document"
 
     class Visibility(models.TextChoices):
@@ -544,7 +544,7 @@ class Component(models.Model):
         max_length=20,
         choices=ComponentType.choices,
         default=ComponentType.BOM,
-        help_text="Type of component (BOM, Document)",
+        help_text="Type of component (xBOM, Document)",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     visibility = models.CharField(

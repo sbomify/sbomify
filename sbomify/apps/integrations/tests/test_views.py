@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
@@ -10,11 +11,12 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from sbomify.apps.controls.models import ControlCatalog
+from sbomify.apps.controls.models import Control, ControlCatalog
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
-from sbomify.apps.integrations import oauth
+from sbomify.apps.integrations import oauth, tasks
 from sbomify.apps.integrations.exceptions import ProviderAuthError
 from sbomify.apps.integrations.models import Integration
+from sbomify.apps.integrations.services.sync import SYNC_QUEUE_GRACE, SYNC_STALE
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
 from sbomify.apps.teams.models import Member
 
@@ -37,10 +39,8 @@ def _token_set() -> oauth.TokenSet:
 @pytest.fixture
 def no_queue(monkeypatch):
     """Swallow the queued sync so a view test never needs a broker."""
-    from sbomify.apps.integrations import views
-
     queued: list[str] = []
-    monkeypatch.setattr(views.sync_integration, "send", lambda integration_id: queued.append(integration_id))
+    monkeypatch.setattr(tasks.sync_integration, "send", lambda integration_id: queued.append(integration_id))
     return queued
 
 
@@ -144,6 +144,174 @@ class TestPanel:
         assert b"vrt_live" not in response.content
 
 
+# The status pill beside "Connected", matched on its own text so "Syncing..." on
+# the button does not count.
+_SYNCING_BADGE = re.compile(r">\s*Syncing\s*<")
+
+
+def _catalog(integration, name: str, controls: int = 0) -> ControlCatalog:
+    catalog = ControlCatalog.objects.create(
+        team=integration.team,
+        name=name,
+        version="",
+        source=ControlCatalog.Source.VANTA,
+        external_id=f"fw_{name}",
+    )
+    for number in range(controls):
+        Control.objects.create(catalog=catalog, group="", control_id=f"C{number}", title=f"Control {number}")
+    return catalog
+
+
+@pytest.mark.usefixtures("vanta_credentials")
+class TestASyncInProgress:
+    """Frameworks must not pop in, and a half-read one must not look finished."""
+
+    def _panel(self, client, integration) -> str:
+        return client.get(_panel_url(integration.team), HTTP_HX_REQUEST="true").content.decode()
+
+    def test_a_queued_sync_shows_as_syncing_before_a_worker_takes_it(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert _SYNCING_BADGE.search(html)
+        assert "Syncing..." in html
+        assert "Sync now<" not in html
+
+    def test_the_first_sync_shows_a_placeholder_instead_of_half_read_frameworks(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(last_sync_status=Integration.SyncStatus.RUNNING)
+        _catalog(connected_vanta, "HIPAA", controls=2)
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "Reading your frameworks from Vanta" in html
+        # A first sync is several minutes of paced requests; say so, or it reads as stuck.
+        assert "takes a few minutes" in html
+        assert "HIPAA" not in html
+        assert "0 controls" not in html
+        assert "No frameworks yet" not in html
+
+    def test_a_later_sync_keeps_the_list_and_does_not_call_an_empty_framework_final(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, last_sync_at=timezone.now() - timedelta(hours=6)
+        )
+        _catalog(connected_vanta, "HIPAA", controls=2)
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "HIPAA" in html
+        assert "2 controls" in html
+        assert "Controls still syncing" in html
+        assert "0 controls" not in html
+
+    def test_a_syncing_panel_polls_so_a_lost_completion_cannot_strand_it(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(last_sync_status=Integration.SyncStatus.RUNNING)
+
+        assert "data-sync-poll" in self._panel(admin_client_for_team, connected_vanta)
+
+    def test_an_idle_panel_does_not_poll(self, admin_client_for_team, connected_vanta) -> None:
+        """Including once the lease runs out, which is how a stranded panel stops polling."""
+        stale = timezone.now() - tasks.SYNC_LEASE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=stale, sync_queued_at=stale
+        )
+
+        assert "data-sync-poll" not in self._panel(admin_client_for_team, connected_vanta)
+
+    def test_a_queued_sync_no_worker_picks_up_does_not_leave_the_card_stuck(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        """What stage showed: queued, never claimed, and "Syncing" for the full lease."""
+        never_claimed = timezone.now() - SYNC_QUEUE_GRACE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=never_claimed)
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
+        assert "data-sync-poll" not in html
+        assert "Sync has not started" in html
+        assert "Sync now" in html
+
+    def test_a_run_that_stopped_heartbeating_is_reported_as_stopped(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        """A deploy restarting the worker mid-run is told within minutes, not half an hour."""
+        quiet = timezone.now() - SYNC_STALE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=quiet
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert not _SYNCING_BADGE.search(html)
+        assert "Last sync stopped" in html
+
+    def test_a_run_with_a_recent_heartbeat_is_still_syncing(self, admin_client_for_team, connected_vanta) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=timezone.now() - timedelta(minutes=2)
+        )
+
+        assert _SYNCING_BADGE.search(self._panel(admin_client_for_team, connected_vanta))
+
+    def test_asking_again_after_a_stopped_run_shows_syncing(self, admin_client_for_team, connected_vanta) -> None:
+        quiet = timezone.now() - SYNC_STALE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=quiet, sync_queued_at=timezone.now()
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert _SYNCING_BADGE.search(html)
+        assert "Last sync stopped" not in html
+
+    def test_the_syncing_button_carries_no_loader(self, admin_client_for_team, connected_vanta) -> None:
+        """At button size the brand loader read as two dashes; the badge already says it is syncing."""
+        Integration.objects.filter(pk=connected_vanta.pk).update(sync_queued_at=timezone.now())
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+        button = html[html.index("Syncing...") - 600 : html.index("Syncing...")]
+
+        assert "tw-brand-loader" not in button
+        assert "disabled" in button
+
+    def test_a_finished_sync_shows_the_real_counts(self, admin_client_for_team, connected_vanta) -> None:
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.OK, last_sync_at=timezone.now()
+        )
+        _catalog(connected_vanta, "ISO 27001")
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert "0 controls" in html
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
+
+    def test_a_run_from_a_worker_that_died_stops_showing_as_syncing(
+        self, admin_client_for_team, connected_vanta
+    ) -> None:
+        stale = timezone.now() - tasks.SYNC_LEASE - timedelta(minutes=1)
+        Integration.objects.filter(pk=connected_vanta.pk).update(
+            last_sync_status=Integration.SyncStatus.RUNNING, updated_at=stale, sync_queued_at=stale
+        )
+
+        html = self._panel(admin_client_for_team, connected_vanta)
+
+        assert not _SYNCING_BADGE.search(html)
+        assert "Syncing..." not in html
+        assert "No frameworks yet" in html
+
+
 class TestPanelActions:
     @pytest.mark.usefixtures("vanta_credentials")
     def test_sync_queues_a_run(self, admin_client_for_team, connected_vanta, no_queue) -> None:
@@ -153,6 +321,8 @@ class TestPanelActions:
 
         assert response.status_code == 200
         assert no_queue == [connected_vanta.id]
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.sync_queued_at is not None
 
     def test_sync_on_nothing_connected_is_refused(
         self, admin_client_for_team, sample_team_with_owner_member  # noqa: F811

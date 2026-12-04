@@ -63,7 +63,7 @@ the value with a leading newline.
     assessable. Without this branch it falls through to the all-clear below
     and is told its completed scans found nothing, having run none.
     {% endcomment %}
-    <c-feedback.empty-state compact icon_size="sm" icon="fas fa-shield-halved" title="Nothing to scan yet" message="Add a BOM component and upload an SBOM to see vulnerabilities here." />
+    <c-feedback.empty-state compact icon_size="sm" icon="fas fa-shield-halved" title="Nothing to scan yet" message="Add an xBOM component and upload an SBOM to see vulnerabilities here." />
 {% else %}
     <c-feedback.empty-state compact icon_size="sm" icon="fas fa-check" title="No open vulnerabilities to review" message="Completed scans have no unsuppressed vulnerabilities to show." />
 {% endif %}

@@ -10,13 +10,16 @@ from typing import TYPE_CHECKING, Any
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
+from django.utils.module_loading import import_string
 
+from sbomify.apps.core.domain.exceptions import ExternalServiceError
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.integrations import oauth
 from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderScopeRefused, ProviderUnavailable
 from sbomify.apps.integrations.models import Integration
-from sbomify.apps.integrations.providers import PROVIDERS, ProviderSpec
+from sbomify.apps.integrations.providers import PROVIDERS, ProviderSpec, get_provider
 from sbomify.apps.integrations.services import notifications
+from sbomify.apps.integrations.services.sync import SYNC_QUEUE_GRACE, SYNC_STALE
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -49,8 +52,15 @@ def save_connection(
     call has just replaced, so the reconnect ends it: the claim comes off, and
     the run the callback queues can take the connection straight away instead
     of waiting out a lease it would otherwise have just renewed.
+
+    A reconnect to a different account at the provider also drops the
+    notification routes. A Slack channel id names a channel in one Slack
+    workspace only, so every route kept from the old one would fail to post.
     """
-    integration, _created = Integration.objects.update_or_create(
+    previous_account = (
+        Integration.objects.filter(team=team, provider=provider.key).values_list("account", flat=True).first()
+    )
+    integration, created = Integration.objects.update_or_create(
         team=team,
         provider=provider.key,
         defaults={
@@ -68,6 +78,9 @@ def save_connection(
             "connected_at": timezone.now(),
         },
     )
+
+    if not created and (previous_account or {}).get("id") != (token_set.account or {}).get("id"):
+        integration.routes.all().delete()
 
     if integration.last_sync_status == Integration.SyncStatus.RUNNING:
         integration.last_sync_status = Integration.SyncStatus.FAILED
@@ -126,16 +139,19 @@ def connect_with_client_credentials(
 
 
 def access_token(integration: Integration, provider: ProviderSpec) -> str:
-    """A usable access token, refreshing and persisting the rotation first.
+    """A usable access token, replacing and persisting a stale one first.
 
-    Vanta rotates the refresh token on every use, so the new one is saved
-    before the access token is handed out: if the caller then dies mid-sync,
-    the workspace is still connected.
+    Vanta's grant has no refresh token: a token that ran out is replaced by
+    minting another from the workspace's client ID and secret. A provider with
+    a refresh token spends it, and may rotate it. Either way the new credential
+    is saved before the access token is handed out, so if the caller then dies
+    mid-sync, the workspace is still connected.
 
-    **The refresh is serialised on the row.** A provider that rotates its
-    refresh token turns a concurrent refresh into a lost connection rather than
-    a wasted request: two callers read the same token, both spend it, and the
-    loser gets a 401 that reads as a dead credential and marks a perfectly good
+    **The replacement is serialised on the row.** Two callers replacing at once
+    lose a connection rather than waste a request. Vanta keeps one active token
+    per application, so the second mint revokes the token the first caller is
+    using. A rotating refresh token is spent by both callers, and the loser
+    gets a 401 that reads as a dead credential and marks a perfectly good
     connection as needing a reconnect. "Sync now" landing on top of the
     scheduled run is exactly that race. Taking the row lock first means the
     second caller waits, then finds the token already fresh and never sends a
@@ -278,7 +294,7 @@ def _mark_revoked(integration: Integration, message: str) -> None:
         _copy_credential(current, integration)
 
 
-def disconnect(team: Workspace, provider_key: str) -> ServiceResult[None]:
+def disconnect(team: Workspace, provider_key: str) -> ServiceResult[bool]:
     """Drop the connection and take everything it published off the trust center.
 
     The synced frameworks and their controls are kept but unpublished. Keeping
@@ -290,6 +306,11 @@ def disconnect(team: Workspace, provider_key: str) -> ServiceResult[None]:
     connection looked up here. A reconnect that lands in between has replaced
     the credential, and deleting the row would throw away a connection somebody
     has just authorized, so the disconnect stops and changes nothing.
+
+    A provider with a ``revoke_path`` is then asked to revoke the credential
+    the transaction deleted, outside the row lock. The disconnect stands
+    whatever the provider answers. The value is True when the provider may
+    still accept the credential, because it could not be asked.
     """
     integration = get_integration(team, provider_key)
     if integration is None:
@@ -311,10 +332,33 @@ def disconnect(team: Workspace, provider_key: str) -> ServiceResult[None]:
         ControlCatalog.objects.filter(team=team, source=provider_key, is_published=True).update(
             is_published=False, updated_at=timezone.now()
         )
+        deleted_token = locked.access_token
         locked.delete()
 
     logger.info("Disconnected %s for workspace %s", provider_key, team.key)
-    return ServiceResult.success(None)
+    provider = get_provider(provider_key)
+    if provider is None or not provider.revoke_path or not deleted_token:
+        return ServiceResult.success(False)
+    # Two sbomify workspaces that install one Slack app into the same Slack
+    # workspace hold the same bot token, so revoking it here would cut the other
+    # one off. A reconnect that landed since the delete holds it too.
+    if Integration.objects.filter(provider=provider_key, access_token=deleted_token).exists():
+        logger.info("Kept the %s credential for workspace %s: another connection uses it", provider_key, team.key)
+        return ServiceResult.success(False)
+    return ServiceResult.success(not _revoke(provider, deleted_token, team))
+
+
+def _revoke(provider: ProviderSpec, access_token: str, team: Workspace) -> bool:
+    """Whether the provider no longer accepts ``access_token``. Never raises."""
+    try:
+        import_string(provider.revoke_path)(access_token)
+    except ProviderAuthError:
+        # The provider already refuses it, which is the state a revoke asks for.
+        logger.info("The %s credential for workspace %s was already revoked", provider.key, team.key)
+    except ExternalServiceError as exc:
+        logger.warning("Could not revoke the %s credential for workspace %s: %s", provider.key, team.key, exc)
+        return False
+    return True
 
 
 def provider_cards(team: Workspace) -> list[dict[str, Any]]:
@@ -345,6 +389,14 @@ def provider_cards(team: Workspace) -> list[dict[str, Any]]:
             if integration is not None and provider.kind == "compliance"
             else []
         )
+        # Built before anything reads the connection's status: listing the
+        # channels is what finds a refused token, and it marks the connection
+        # revoked there and then.
+        notifications_panel = (
+            notifications.routes_panel(integration)
+            if integration is not None and provider.kind == "notifications"
+            else None
+        )
         cards.append(
             {
                 "provider": _provider_card(provider),
@@ -361,17 +413,34 @@ def provider_cards(team: Workspace) -> list[dict[str, Any]]:
                         # is still marked published.
                         "is_published": catalog.is_published and catalog.is_active,
                         "control_count": catalog.control_count,
+                        "linked_to": _linked_to(catalog),
                     }
                     for catalog in catalogs
                 ],
-                "notifications": (
-                    notifications.routes_panel(integration)
-                    if integration is not None and provider.kind == "notifications"
-                    else None
-                ),
+                "notifications": notifications_panel,
             }
         )
     return cards
+
+
+def _linked_to(catalog: Any) -> dict[str, Any] | None:
+    """Which of the workspace's own frameworks a synced one is linked to, and how far.
+
+    One target per synced framework, by construction of the sync, so the first
+    link names it.
+    """
+    from sbomify.apps.controls.models import Control, ControlMapping
+
+    links = ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
+    first = links.select_related("target_control__catalog").first()
+    if first is None:
+        return None
+    target = first.target_control.catalog
+    return {
+        "name": target.name,
+        "linked": links.values("target_control_id").distinct().count(),
+        "total": Control.objects.filter(catalog=target).count(),
+    }
 
 
 def _provider_card(provider: ProviderSpec) -> dict[str, Any]:
@@ -399,11 +468,48 @@ def _provider_card(provider: ProviderSpec) -> dict[str, Any]:
     }
 
 
+def is_syncing(integration: Integration) -> bool:
+    """Whether a sync is queued or running for this connection right now."""
+    return sync_activity(integration) == "syncing"
+
+
+def sync_activity(integration: Integration) -> str:
+    """What the connection's sync is doing: ``syncing``, ``not_started``, ``stopped`` or ``idle``.
+
+    A running sync writes a heartbeat (``updated_at``) at least every minute,
+    so one that has gone quiet for SYNC_STALE has died, usually because a
+    deploy restarted the worker under it. A queued sync that no worker has
+    claimed in SYNC_QUEUE_GRACE is not going to start: nothing is consuming
+    the queue. Both used to count as syncing for the claim's full 30-minute
+    lease, which on a page someone is watching reads as stuck. They are now
+    said plainly instead, and the next scheduled sync tries again.
+
+    A connection that needs reconnecting is never syncing: the worker claims
+    none of them.
+    """
+    if integration.status != Integration.Status.CONNECTED:
+        return "idle"
+    now = timezone.now()
+    if integration.last_sync_status == Integration.SyncStatus.RUNNING:
+        if integration.updated_at >= now - SYNC_STALE:
+            return "syncing"
+        # A run that died. A newer queued mark means someone has asked again.
+        if integration.sync_queued_at is None or integration.sync_queued_at < integration.updated_at:
+            return "stopped"
+    if integration.sync_queued_at is not None:
+        return "syncing" if integration.sync_queued_at >= now - SYNC_QUEUE_GRACE else "not_started"
+    return "idle"
+
+
 def _sync_state(integration: Integration | None) -> dict[str, Any] | None:
     """What the Integrations tab says about a connection, and nothing else."""
     if integration is None:
         return None
+    activity = sync_activity(integration)
     return {
+        "is_syncing": activity == "syncing",
+        "sync_not_started": activity == "not_started",
+        "sync_stopped": activity == "stopped",
         "last_sync_at": integration.last_sync_at,
         "last_sync_status": integration.last_sync_status,
         "last_sync_error": integration.last_sync_error,
