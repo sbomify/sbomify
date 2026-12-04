@@ -13,7 +13,7 @@ dependencies = [
     "django-extensions~=4.1",
     "django-widget-tweaks>=1.5.0,<2",
     "django-ratelimit>=4.1,<5",
-    "pyjwt>=2.14.0,<3",
+    "pyjwt>=2.15.0,<3",
     "pydantic>=2.11.9,<3",
     "django-anymail[sendgrid]~=15.0",
     "whitenoise>=6.11.0,<7",
@@ -68,7 +68,7 @@ dependencies = [
     # so we avoid maintaining a second renderer. System deps for
     # WeasyPrint (libpango, libjpeg, libopenjp2, libffi) are added in
     # the Dockerfile's python-common-code stage.
-    "weasyprint>=69.0,<70",
+    "weasyprint>=70.0,<71",
     "defusedxml>=0.7.1",
     "defusedcsv>=3.0.0",
     "jsonschema>=4.26,<5",
