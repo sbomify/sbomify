@@ -27,7 +27,7 @@ from urllib.parse import quote
 from django.db import transaction
 from django.http import HttpRequest
 from django.urls import reverse
-from ninja import Router
+from ninja import Query, Router
 from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
@@ -486,7 +486,8 @@ def update_product_status(
     summary="Update a product's status on an advisory",
     description=(
         "The same edit, applied to the product's row for every vulnerability on the advisory, or only to "
-        "vulnerability_id's. product_id is the sbomify product. " + _STATUS_DESCRIPTION
+        "vulnerability_id's. product_id is the sbomify product. applies_to picks one line of the product, blank "
+        "for the whole-product row; a product with several lines needs it. " + _STATUS_DESCRIPTION
     ),
 )
 @decorate_view(transaction.atomic)
@@ -496,6 +497,7 @@ def update_product_statuses(
     product_id: str,
     payload: ProductStatusUpdateSchema,
     vulnerability_id: str | None = None,
+    applies_to: str | None = Query(None, max_length=100),  # type: ignore[type-arg]
 ) -> tuple[int, Any]:
     team, error = _workspace(request)
     if error:
@@ -505,14 +507,10 @@ def update_product_statuses(
         return 403, ErrorResponse(detail="Forbidden", error_code=ErrorCode.FORBIDDEN)
 
     changes = payload.model_dump(exclude_unset=True, exclude={"context"})
-    if held := _proposed(
-        request,
-        team,
-        advisory_id,
-        AdvisoryProposal.Kind.PRODUCT_STATUS,
-        {"product_id": product_id, "vulnerability_id": vulnerability_id or "", "changes": changes},
-        payload.context,
-    ):
+    target = {"product_id": product_id, "vulnerability_id": vulnerability_id or "", "changes": changes}
+    if applies_to is not None:
+        target["applies_to"] = applies_to
+    if held := _proposed(request, team, advisory_id, AdvisoryProposal.Kind.PRODUCT_STATUS, target, payload.context):
         return held
 
     updated = advisory_service.update_product_statuses(
@@ -522,6 +520,7 @@ def update_product_statuses(
         product_id,
         changes=changes,
         vulnerability_id=vulnerability_id,
+        applies_to=applies_to,
         via=_via(request),
     )
     if not updated.ok:
@@ -540,10 +539,11 @@ def update_product_statuses(
         409: ErrorResponse,
     },
     auth=AUTH,
-    summary="Add a product, or affected releases, to an advisory",
+    summary="Add a product, a line of one, or affected releases, to an advisory",
     description=(
-        "A product already on the advisory gains only the releases it does not list yet. A new product starts "
-        "under investigation unless a status is sent, which a resolved advisory requires."
+        "A product or line already on the advisory gains only the releases it does not list yet. A new product, "
+        "or a new line of one (applies_to), starts under investigation unless a status is sent, which a resolved "
+        "advisory requires."
     ),
 )
 @decorate_view(transaction.atomic)
@@ -941,8 +941,9 @@ def _public_shape(projection: dict[str, Any]) -> dict[str, Any]:
             {
                 "id": row["id"],
                 "vulnerability": row["vulnerability"],
-                "product": row["product"],
+                "product": row["product_name"],
                 "product_id": row.get("product_id"),
+                "applies_to": row.get("applies_to", ""),
                 "status": row["status"],
                 "justification": row.get("justification_value", ""),
                 "impact_statement": row.get("impact_statement", ""),

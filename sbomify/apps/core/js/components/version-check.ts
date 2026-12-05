@@ -6,10 +6,15 @@
  * against the same ranges the page shows and says which applies.
  *
  * It only answers when it can. Versions compare segment by segment when both
- * sides are dotted numbers (an optional leading "v", a pre-release after "-",
+ * sides are dotted numbers (an optional leading "v", a suffix after "-",
  * build metadata after "+" ignored). Anything else, a commit hash or a date
  * tag, matches by equality alone, so a pinned commit still answers while a
  * span bounded by one says it cannot tell rather than guessing.
+ *
+ * A suffix on one side only is not ordered either. Semver reads 1.0.0-rc1 as
+ * before 1.0.0, Debian reads 6.8.0-149 as after 6.8.0, and the string cannot
+ * say which it is. Guessing semver told a reader on an affected distribution
+ * kernel that they were not affected.
  */
 
 export interface VersionRange {
@@ -56,11 +61,22 @@ export function compareVersions(a: string, b: string): number | null {
         const diff = (left.core[i] ?? 0) - (right.core[i] ?? 0);
         if (diff !== 0) return Math.sign(diff);
     }
-    // 1.0.0-rc1 comes before 1.0.0, the same as semver.
     if (left.pre === right.pre) return 0;
-    if (!left.pre) return 1;
-    if (!right.pre) return -1;
-    return left.pre < right.pre ? -1 : 1;
+    if (!left.pre || !right.pre) return null;
+    return comparePre(left.pre, right.pre);
+}
+
+/** Suffixes by dot segment, numbers as numbers: 99 before 149, rc1 before rc2. */
+function comparePre(a: string, b: string): number {
+    const left = a.split('.');
+    const right = b.split('.');
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        if (left[i] === right[i]) continue;
+        const numeric = /^\d+$/.test(left[i]) && /^\d+$/.test(right[i]);
+        if (numeric) return Math.sign(Number(left[i]) - Number(right[i]));
+        return left[i] < right[i] ? -1 : 1;
+    }
+    return Math.sign(left.length - right.length);
 }
 
 export function rangeMatch(range: VersionRange, version: string): RangeMatch {
