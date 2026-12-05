@@ -20,9 +20,12 @@ task group during ASGI lifespan startup.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin
 
+from django.conf import settings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import Icon
 from mcp.types import Tool as MCPTool
 
 from . import registry
@@ -210,9 +213,27 @@ def _transport_security() -> TransportSecuritySettings:
     )
 
 
+def _icons(base_url: str) -> list[Icon] | None:
+    """The logo a client draws beside the server, in the ``initialize`` handshake.
+
+    A client fetches it, so it needs an absolute URL. With no ``APP_BASE_URL``
+    there is none to build, and the server goes without.
+    """
+    from sbomify.apps.core.url_utils import normalize_base_url
+
+    base_url = normalize_base_url(base_url)
+    if not base_url:
+        return None
+
+    src = urljoin(f"{base_url}/", f"{settings.STATIC_URL}img/logo-circle.svg")
+    return [Icon(src=src, mimeType="image/svg+xml", sizes=["any"])]
+
+
 mcp: FastMCP = ScopedFastMCP(
     name="sbomify",
     instructions=INSTRUCTIONS,
+    website_url="https://sbomify.com",
+    icons=_icons(settings.APP_BASE_URL),
     stateless_http=True,
     json_response=True,
     streamable_http_path=MCP_PATH_PREFIX,
