@@ -404,7 +404,8 @@ class TeamPricingService:
         member count would read under on a workspace with invitations out and
         over on one with OIDC publishers.
         """
-        from sbomify.apps.core.models import Component, Product
+        from sbomify.apps.core.models import Product
+        from sbomify.apps.core.queries import get_team_asset_count
         from sbomify.apps.teams.queries import get_team_user_counts
 
         _, pending_invites, seats = get_team_user_counts(team.id)
@@ -412,5 +413,5 @@ class TeamPricingService:
             "members": seats,
             "pending_invites": pending_invites,
             "products": Product.objects.filter(team=team).count(),
-            "components": Component.objects.filter(team=team).count(),
+            "components": get_team_asset_count(str(team.id), "component"),
         }
