@@ -8,12 +8,13 @@ eleven identical Activate rows used to push that work below the fold.
 {% comment %}
 Activating, deactivating, importing or deleting a framework, from another
 session, the API or a product's first CRA assessment, broadcasts
-controls_catalogs_changed, and a reconnect sends resync. Either refetches the
+controls_catalogs_changed. An integration sync, which can add frameworks,
+sends integration_synced, and a reconnect sends resync. Any of them refetches the
 tab and morphs this whole region, so the active framework cards and the
 framework list stay in step. Each card also refreshes itself on its own
 messages.
 {% endcomment %}
-<c-layout.frame id="controls-frameworks" x-data="liveRegion({ refresh: [], refreshAny: ['controls_catalogs_changed'], key: 'catalog_id', id: '' })" hx-get="{% url 'workspaces:team_settings_tab' team.key 'controls' %}" hx-select="#controls-frameworks" hx-target="this" hx-trigger="live-refresh" hx-swap="morph" hx-disinherit="*">
+<c-layout.frame id="controls-frameworks" x-data="liveRegion({ refresh: [], refreshAny: ['controls_catalogs_changed', 'integration_synced'], key: 'catalog_id', id: '' })" hx-get="{% url 'workspaces:team_settings_tab' team.key 'controls' %}" hx-select="#controls-frameworks" hx-target="this" hx-trigger="live-refresh" hx-swap="morph" hx-disinherit="*">
 {% for controls in active_controls_tables %}
     {% if controls.assessment_summary is not None %}
         {% include 'controls/assessment_summary.html.j2' %}

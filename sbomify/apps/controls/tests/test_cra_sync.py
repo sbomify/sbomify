@@ -429,7 +429,7 @@ class TestTrustCenter:
         html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
 
         region = html.split('id="controls-frameworks"', 1)[1].split(">", 1)[0]
-        assert "refreshAny: ['controls_catalogs_changed']" in region
+        assert "refreshAny: ['controls_catalogs_changed', 'integration_synced']" in region
         assert 'hx-trigger="live-refresh"' in region
         assert 'hx-select="#controls-frameworks"' in region
         assert 'hx-target="this"' in region
