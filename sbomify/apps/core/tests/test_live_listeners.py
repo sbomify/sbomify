@@ -107,6 +107,8 @@ def test_product_controls_tab_follows_assessment_answers() -> None:
     panel = source.split('id="product-controls-panel"', 1)[1].split(">", 1)[0]
 
     assert "liveRegion({ refresh: ['controls_updated'], key: 'product_id'" in panel
-    assert 'hx-trigger="live-refresh[this.dataset.loaded]"' in panel
+    # htmx 2 only fires when the filter returns exactly ``true``; a bare ``this.dataset.loaded``
+    # evaluates to the string "1" and never does.
+    assert "hx-trigger=\"live-refresh[this.dataset.loaded === '1']\"" in panel
     # Without its own target the panel inherits #product-content's, and a refresh replaces the whole page body.
     assert 'hx-target="this"' in panel

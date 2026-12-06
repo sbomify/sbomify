@@ -67,7 +67,7 @@
             <div id="product-controls-panel"
                  x-data="liveRegion({ refresh: ['controls_updated'], key: 'product_id', id: '{{ product.id|escapejs }}' })"
                  hx-get="{% url 'controls:product_controls' current_team.key product.id %}"
-                 hx-trigger="live-refresh[this.dataset.loaded]"
+                 hx-trigger="live-refresh[this.dataset.loaded === '1']"
                  hx-target="this"
                  hx-swap="innerHTML show:none focus-scroll:false"
                  hx-disinherit="*"
