@@ -236,5 +236,15 @@ def delete_catalog(catalog_id: str, team: Workspace) -> ServiceResult[None]:
     except ControlCatalog.DoesNotExist:
         return ServiceResult.failure("Catalog not found", status_code=404)
 
+    # An assessment's catalogue mirrors its findings. Deleting it would take
+    # the mirrored statuses with it while the findings stay, and recreating it
+    # only brings the controls back, so the answers would read as unanswered
+    # until each was saved again. Deactivating it is how to hide it.
+    if catalog.is_assessment_owned:
+        return ServiceResult.failure(
+            "This framework is kept in step with your CRA assessments and can't be deleted. Deactivate it instead.",
+            status_code=409,
+        )
+
     catalog.delete()
     return ServiceResult.success(None)

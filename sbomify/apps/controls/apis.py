@@ -306,7 +306,7 @@ def update_catalog(request: HttpRequest, catalog_id: str, payload: CatalogPatchS
 
 @router.delete(
     "/catalogs/{catalog_id}/",
-    response={204: None, 403: ErrorResponse, 404: ErrorResponse},
+    response={204: None, 403: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
     summary="Delete a catalog and all its controls/statuses",
 )

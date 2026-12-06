@@ -18,6 +18,7 @@ from sbomify.apps.compliance.services.oscal_service import update_finding
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
 from sbomify.apps.controls.services.automation_service import auto_update_from_assessment
+from sbomify.apps.controls.services.catalog_service import delete_catalog
 from sbomify.apps.controls.services.cra_sync import ensure_cra_control_catalog, sync_cra_assessment
 from sbomify.apps.controls.services.public_service import get_public_controls_list, get_public_product_controls_list
 from sbomify.apps.controls.services.status_service import bulk_update_statuses, upsert_status
@@ -145,7 +146,6 @@ class TestFindingSync:
         assert sync_cra_assessment(assessment.oscal_assessment_result) == 1
         assert ControlStatus.objects.get(control__catalog__source="cra").status == ControlStatus.Status.COMPLIANT
 
-
     def test_a_failed_mirror_rolls_the_answer_back(self, assessment) -> None:
         finding = _finding(assessment, "cra-sd-1")
         with (
@@ -193,6 +193,7 @@ class TestFindingSync:
         assert second.pk == first.pk
         assert ControlCatalog.objects.filter(team=team, source=ControlCatalog.Source.CRA).count() == 1
 
+
 @pytest.mark.django_db
 class TestReadOnly:
     def test_manual_status_edit_is_refused(self, team, assessment, sample_user) -> None:
@@ -225,6 +226,28 @@ class TestReadOnly:
         assert response.status_code == 409
         assert "CRA assessment" in response.json()["detail"]
         assert not ControlStatus.objects.filter(control=control).exists()
+
+    def test_delete_is_refused_and_keeps_statuses(self, team, assessment) -> None:
+        update_finding(_finding(assessment, "cra-sd-1"), "satisfied")
+        catalog = _cra_catalog(team)
+
+        result = delete_catalog(catalog.id, team)
+
+        assert not result.ok
+        assert result.status_code == 409
+        assert ControlStatus.objects.filter(
+            control__catalog=catalog, control__control_id="cra-sd-1", status=ControlStatus.Status.COMPLIANT
+        ).exists()
+
+    def test_rest_delete_is_refused_with_409(self, team, assessment, authenticated_api_client) -> None:
+        client, access_token = authenticated_api_client
+        catalog = _cra_catalog(team)
+
+        response = client.delete(f"/api/v1/controls/catalogs/{catalog.id}/", **get_api_headers(access_token))
+
+        assert response.status_code == 409
+        assert "Deactivate it instead" in response.json()["detail"]
+        assert ControlCatalog.objects.filter(pk=catalog.pk).exists()
 
     def test_plugin_results_never_promote_cra_controls(self, team, assessment, mocker) -> None:
         catalog = _cra_catalog(team)
