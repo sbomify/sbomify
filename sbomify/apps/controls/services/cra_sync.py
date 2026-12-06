@@ -86,7 +86,7 @@ def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCata
     for version in candidate_versions(oscal_catalog.version):
         try:
             with transaction.atomic():
-                return ControlCatalog.objects.create(version=version, **fields)
+                catalog = ControlCatalog.objects.create(version=version, **fields)
         except IntegrityError:
             # Either another product's sync created this catalogue first (the
             # CRA identity is unique, so reuse theirs) or the workspace
@@ -97,6 +97,9 @@ def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCata
             ).first()
             if raced is not None:
                 return raced
+        else:
+            _broadcast_catalog_created(catalog)
+            return catalog
     raise IntegrityError(
         f"No free version for CRA catalogue {oscal_catalog.name!r} {oscal_catalog.version!r} in workspace {team.pk}"
     )
@@ -159,6 +162,13 @@ def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = N
         if moved:
             broadcast_controls_updated(catalog, product)
     return moved
+
+
+def _broadcast_catalog_created(catalog: ControlCatalog) -> None:
+    """Tell open Controls tabs, once it commits, that the framework list gained a catalogue."""
+    from sbomify.apps.teams.broadcasts import broadcast_on_commit
+
+    broadcast_on_commit(catalog.team.key, "controls_catalog_created", {"catalog_id": str(catalog.pk)})
 
 
 def broadcast_controls_updated(catalog: ControlCatalog, product: Any) -> None:

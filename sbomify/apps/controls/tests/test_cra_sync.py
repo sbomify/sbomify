@@ -186,6 +186,29 @@ class TestFindingSync:
             data={"product_id": str(product.pk), "catalog_id": str(_cra_catalog(team).pk)},
         )
 
+    def test_the_first_assessment_tells_open_pages_the_framework_list_grew(
+        self, team, sample_user, django_capture_on_commit_callbacks: Any
+    ) -> None:
+        """Only creating the catalogue announces it; a second product reuses it silently."""
+        with (
+            patch("sbomify.apps.teams.broadcasts.broadcast_to_workspace") as mock_broadcast,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            first = Product.objects.create(name="Gateway firmware", team=team)
+            assert get_or_create_assessment(first.id, sample_user, team).ok
+            second = Product.objects.create(name="Camera firmware", team=team)
+            assert get_or_create_assessment(second.id, sample_user, team).ok
+        created = [
+            call for call in mock_broadcast.call_args_list if call.kwargs["message_type"] == "controls_catalog_created"
+        ]
+        assert [call.kwargs for call in created] == [
+            {
+                "workspace_key": team.key,
+                "message_type": "controls_catalog_created",
+                "data": {"catalog_id": str(_cra_catalog(team).pk)},
+            }
+        ]
+
     def test_name_clash_fallback_reuses_an_existing_assessment_copy(self, team, assessment) -> None:
         """Two products racing past the clash both land on one catalogue, not an IntegrityError."""
         from sbomify.apps.controls.services import cra_sync
@@ -397,6 +420,19 @@ class TestTrustCenter:
         ) in region
         assert 'hx-trigger="live-refresh"' in region
         assert f'hx-select="#assessment-summary-{catalog.pk}"' in region
+
+    def test_framework_list_follows_a_catalogue_created_elsewhere(self, team, sample_user) -> None:
+        """A first CRA assessment started in another session adds its framework without a reload."""
+        client = Client()
+        setup_authenticated_client_session(client, team, sample_user)
+
+        html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
+
+        region = html.split('id="controls-frameworks"', 1)[1].split(">", 1)[0]
+        assert "refreshAny: ['controls_catalog_created']" in region
+        assert 'hx-trigger="live-refresh"' in region
+        assert 'hx-select="#controls-frameworks"' in region
+        assert 'hx-target="this"' in region
 
     def test_not_on_the_workspace_page(self, team, sample_user, assessment) -> None:
         """CRA conformity is per product, so there is no workspace-wide claim to show."""
