@@ -8,6 +8,7 @@ import pytest
 from django.apps import apps as django_apps
 from django.test import Client
 from django.urls import reverse
+from django.utils.html import escape
 
 from sbomify.apps.compliance.models import OSCALFinding
 from sbomify.apps.compliance.services.oscal_service import update_finding
@@ -111,9 +112,9 @@ class TestFindingSync:
         status = ControlStatus.objects.get(control__catalog__source="cra", control__control_id="cra-sd-1")
         assert status.status == ControlStatus.Status.NOT_IMPLEMENTED
         logs = list(
-            ControlStatusLog.objects.filter(control=status.control).order_by("created_at").values_list(
-                "old_status", "new_status"
-            )
+            ControlStatusLog.objects.filter(control=status.control)
+            .order_by("created_at")
+            .values_list("old_status", "new_status")
         )
         assert logs == [("", "compliant"), ("compliant", "not_implemented")]
 
@@ -193,6 +194,35 @@ class TestTrustCenter:
             {"name": "Vulnerability Handling", "controls": [{"control_id": "cra-vh-1", "title": _title("cra-vh-1")}]}
         ]
 
+    def test_product_trust_center_page_renders_the_framework(self, team, sample_user, assessment) -> None:
+        update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
+        self._activate(Client(), team, sample_user)
+        team.is_public = True
+        team.save(update_fields=["is_public"])
+        Product.objects.filter(pk=assessment.product_id).update(is_public=True)
+
+        response = Client().get(f"/public/product/{assessment.product_id}/")
+
+        assert response.status_code == 200
+        html = response.content.decode()
+        assert "Compliance frameworks" in html
+        assert "EU CRA Annex I" in html
+        assert escape(_title("cra-vh-1")) in html
+        assert escape(_title("cra-vh-2")) not in html
+
+    def test_product_controls_tab_labels_assessment_answers(self, team, sample_user, assessment) -> None:
+        update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
+        self._activate(client := Client(), team, sample_user)
+
+        response = client.get(
+            reverse("controls:product_controls", args=[team.key, assessment.product_id]), HTTP_HX_REQUEST="true"
+        )
+
+        html = response.content.decode()
+        assert "From assessment" in html
+        assert "Not answered" in html
+        assert 'name="status"' not in html.split("EU CRA Annex I", 1)[1]
+
     def test_not_on_the_workspace_page(self, team, sample_user, assessment) -> None:
         """CRA conformity is per product, so there is no workspace-wide claim to show."""
         update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
@@ -201,8 +231,13 @@ class TestTrustCenter:
 
     def test_activating_a_synced_catalog_does_not_publish_it(self, team, sample_user) -> None:
         catalog = ControlCatalog.objects.create(
-            team=team, name="SOC 2", version="", source=ControlCatalog.Source.VANTA, external_id="soc2",
-            is_active=False, is_published=False,
+            team=team,
+            name="SOC 2",
+            version="",
+            source=ControlCatalog.Source.VANTA,
+            external_id="soc2",
+            is_active=False,
+            is_published=False,
         )
         client = Client()
         setup_authenticated_client_session(client, team, sample_user)
