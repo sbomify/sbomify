@@ -108,3 +108,5 @@ def test_product_controls_tab_follows_assessment_answers() -> None:
 
     assert "liveRegion({ refresh: ['controls_updated'], key: 'product_id'" in panel
     assert 'hx-trigger="live-refresh[this.dataset.loaded]"' in panel
+    # Without its own target the panel inherits #product-content's, and a refresh replaces the whole page body.
+    assert 'hx-target="this"' in panel
