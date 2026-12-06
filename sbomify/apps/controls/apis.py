@@ -470,7 +470,7 @@ def list_controls(request: HttpRequest, catalog_id: str, product_id: str | None 
 
 @router.put(
     "/controls/{control_id}/status/",
-    response={200: ControlStatusSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse},
+    response={200: ControlStatusSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
     summary="Upsert a control status",
 )

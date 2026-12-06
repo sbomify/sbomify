@@ -6,7 +6,11 @@ eleven identical Activate rows used to push that work below the fold.
 <c-layout.frame>
 <c-layout.section-header title="Compliance controls" subtitle="Choose frameworks and set the defaults your products inherit." />
 {% for controls in active_controls_tables %}
-    {% include 'controls/controls_table.html.j2' %}
+    {% if controls.assessment_summary is not None %}
+        {% include 'controls/assessment_summary.html.j2' %}
+    {% else %}
+        {% include 'controls/controls_table.html.j2' %}
+    {% endif %}
 {% empty %}
     <c-feedback.empty-state compact icon="fas fa-list-check" title="No active frameworks" message="Activate a framework below to start recording control statuses." />
 {% endfor %}

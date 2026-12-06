@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from django.db import transaction
 from trestle.oscal.assessment_results import AssessmentResults, ImportAp, Result
 from trestle.oscal.catalog import Catalog
 from trestle.oscal.common import (
@@ -228,11 +229,15 @@ def update_finding(
     finding.status = status
     finding.notes = notes
     finding.justification = justification
-    finding.save(update_fields=["status", "notes", "justification", "updated_at"])
-
     from sbomify.apps.controls.services.cra_sync import sync_cra_finding
 
-    sync_cra_finding(finding, actor)
+    # One transaction for the answer and its control-status mirror: the
+    # finding row's write lock then serialises concurrent saves end to end,
+    # so a slower save cannot mirror a stale answer over a newer one, and a
+    # failed mirror rolls the answer back instead of leaving the two apart.
+    with transaction.atomic():
+        finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+        sync_cra_finding(finding, actor)
 
     from sbomify.apps.compliance.audit import log_finding_update
 

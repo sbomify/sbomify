@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib
+import json
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps as django_apps
@@ -19,7 +22,7 @@ from sbomify.apps.controls.services.cra_sync import ensure_cra_control_catalog, 
 from sbomify.apps.controls.services.public_service import get_public_controls_list, get_public_product_controls_list
 from sbomify.apps.controls.services.status_service import bulk_update_statuses, upsert_status
 from sbomify.apps.core.models import Product
-from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
 
 
 @pytest.fixture
@@ -131,6 +134,53 @@ class TestFindingSync:
         assert ControlStatus.objects.get(control__catalog__source="cra").status == ControlStatus.Status.COMPLIANT
 
 
+    def test_a_failed_mirror_rolls_the_answer_back(self, assessment) -> None:
+        finding = _finding(assessment, "cra-sd-1")
+        with (
+            patch("sbomify.apps.controls.services.cra_sync._write_status", side_effect=RuntimeError("boom")),
+            pytest.raises(RuntimeError),
+        ):
+            update_finding(finding, "satisfied")
+        finding.refresh_from_db()
+        assert finding.status == "unanswered"
+
+    def test_a_saved_answer_tells_open_pages_after_commit(
+        self, team, assessment, django_capture_on_commit_callbacks: Any
+    ) -> None:
+        with (
+            patch("sbomify.apps.teams.broadcasts.broadcast_to_workspace") as mock_broadcast,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            update_finding(_finding(assessment, "cra-sd-1"), "satisfied")
+        mock_broadcast.assert_called_once_with(
+            workspace_key=team.key,
+            message_type="controls_updated",
+            data={"product_id": str(assessment.product_id), "catalog_id": str(_cra_catalog(team).pk)},
+        )
+
+    def test_name_clash_fallback_reuses_an_existing_assessment_copy(self, team, assessment) -> None:
+        """Two products racing past the clash both land on one catalogue, not an IntegrityError."""
+        from sbomify.apps.controls.services import cra_sync
+
+        oscal_catalog = assessment.oscal_assessment_result.catalog
+        _cra_catalog(team).delete()
+        ControlCatalog.objects.create(
+            team=team, name=oscal_catalog.name, version=oscal_catalog.version, source=ControlCatalog.Source.CUSTOM
+        )
+        first = cra_sync.ensure_cra_control_catalog(team, oscal_catalog)
+        # The loser's lookup ran before the winner committed, so it sees no CRA catalogue.
+        real_filter = ControlCatalog.objects.filter
+        calls = {"n": 0}
+
+        def stale_filter(*args: Any, **kwargs: Any) -> Any:
+            calls["n"] += 1
+            return ControlCatalog.objects.none() if calls["n"] <= 1 else real_filter(*args, **kwargs)
+
+        with patch.object(ControlCatalog.objects, "filter", side_effect=stale_filter):
+            second = cra_sync._create_catalog(team, oscal_catalog)
+        assert second.pk == first.pk
+        assert ControlCatalog.objects.filter(team=team, source=ControlCatalog.Source.CRA).count() == 1
+
 @pytest.mark.django_db
 class TestReadOnly:
     def test_manual_status_edit_is_refused(self, team, assessment, sample_user) -> None:
@@ -147,6 +197,21 @@ class TestReadOnly:
         control = Control.objects.get(catalog__source="cra", control_id="cra-sd-1")
         result = bulk_update_statuses([{"control_id": control.id, "status": "compliant"}], sample_user, team=team)
         assert not result.ok
+        assert not ControlStatus.objects.filter(control=control).exists()
+
+    def test_rest_edit_is_refused_with_409(self, team, assessment, authenticated_api_client) -> None:
+        client, access_token = authenticated_api_client
+        control = Control.objects.get(catalog__team=team, catalog__source="cra", control_id="cra-sd-1")
+
+        response = client.put(
+            f"/api/v1/controls/controls/{control.id}/status/",
+            data=json.dumps({"status": "compliant", "product_id": assessment.product_id}),
+            content_type="application/json",
+            **get_api_headers(access_token),
+        )
+
+        assert response.status_code == 409
+        assert "CRA assessment" in response.json()["detail"]
         assert not ControlStatus.objects.filter(control=control).exists()
 
     def test_plugin_results_never_promote_cra_controls(self, team, assessment, mocker) -> None:
@@ -222,6 +287,34 @@ class TestTrustCenter:
         assert "From assessment" in html
         assert "Not answered" in html
         assert 'name="status"' not in html.split("EU CRA Annex I", 1)[1]
+
+    def test_withdrawn_answer_reads_not_answered(self, team, sample_user, assessment) -> None:
+        finding = _finding(assessment, "cra-vh-1")
+        update_finding(finding, "satisfied")
+        update_finding(finding, "unanswered")
+        self._activate(client := Client(), team, sample_user)
+
+        response = client.get(
+            reverse("controls:product_controls", args=[team.key, assessment.product_id]), HTTP_HX_REQUEST="true"
+        )
+
+        assert ControlStatus.objects.filter(control__control_id="cra-vh-1").exists()
+        assert "From assessment" not in response.content.decode()
+
+    def test_settings_lists_product_progress_not_workspace_defaults(self, team, sample_user, assessment) -> None:
+        update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
+        update_finding(_finding(assessment, "cra-vh-2"), "not-satisfied")
+        self._activate(client := Client(), team, sample_user)
+
+        response = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"]))
+
+        html = response.content.decode()
+        catalog = _cra_catalog(team)
+        card = html.split(f'id="controls-table-{catalog.pk}"', 1)[1]
+        assert "Router firmware" in card
+        assert "2 of 21" in card
+        assert "1 satisfied" in card
+        assert f'aria-controls="controls-body-{catalog.pk}"' not in html
 
     def test_not_on_the_workspace_page(self, team, sample_user, assessment) -> None:
         """CRA conformity is per product, so there is no workspace-wide claim to show."""

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from django.db import IntegrityError, transaction
+from django.db.models import Count
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
 
@@ -74,8 +75,15 @@ def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCata
         if raced is not None:
             return raced
         # The workspace imported its own copy of the catalogue under the same
-        # name and version. Keep both, distinguishable by version.
-        return ControlCatalog.objects.create(version=f"{oscal_catalog.version} (assessment)", **fields)
+        # name and version. Keep both, distinguishable by version. Two
+        # products starting assessments at once can both get here, so the
+        # insert is keyed on the CRA identity: the loser reuses the winner's.
+        identity = {"team": team, "source": ControlCatalog.Source.CRA, "external_id": oscal_catalog.id}
+        defaults = {key: value for key, value in fields.items() if key not in identity}
+        catalog, _created = ControlCatalog.objects.get_or_create(
+            **identity, defaults={**defaults, "version": f"{oscal_catalog.version} (assessment)"}
+        )
+        return catalog
 
 
 def _sync_controls(catalog: ControlCatalog, oscal_catalog: OSCALCatalog) -> None:
@@ -112,6 +120,8 @@ def sync_cra_finding(finding: OSCALFinding, actor: Any = None) -> None:
     if control is None:
         return
     _write_status(control, product, finding, actor)
+    # Notes can change without the status moving, so any save refreshes.
+    _broadcast_controls_updated(catalog, product)
 
 
 def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = None) -> int:
@@ -130,7 +140,79 @@ def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = N
             control = controls.get(finding.control_id)
             if control is not None and _write_status(control, product, finding, actor):
                 moved += 1
+        if moved:
+            _broadcast_controls_updated(catalog, product)
     return moved
+
+
+def _broadcast_controls_updated(catalog: ControlCatalog, product: Any) -> None:
+    """Tell open pages, once the write commits, that this product's controls changed."""
+    from sbomify.apps.teams.broadcasts import broadcast_on_commit
+
+    broadcast_on_commit(
+        catalog.team.key,
+        "controls_updated",
+        {"product_id": str(product.pk), "catalog_id": str(catalog.pk)},
+    )
+
+
+def answered_control_ids(catalog: ControlCatalog, product: Any) -> set[Any]:
+    """The catalogue's control PKs this product's assessment currently answers.
+
+    A withdrawn answer keeps its status row, and its history, at the default
+    status, so whether a row exists does not tell answered from unanswered;
+    the finding does.
+    """
+    from sbomify.apps.compliance.models import OSCALFinding
+
+    answered = OSCALFinding.objects.filter(
+        assessment_result__cra_assessment__product=product,
+        assessment_result__catalog_id=catalog.external_id,
+    ).exclude(status="unanswered")
+    return set(
+        Control.objects.filter(
+            catalog=catalog, external_id__in=answered.values_list("control_id", flat=True)
+        ).values_list("id", flat=True)
+    )
+
+
+def product_summaries(catalog: ControlCatalog) -> list[dict[str, Any]]:
+    """Per-product progress for a CRA catalogue, for workspace-level pages.
+
+    CRA conformity is declared per product, so there are no workspace-wide
+    statuses to show. Scored like the controls table: satisfied counts,
+    not-applicable leaves the total.
+    """
+    from sbomify.apps.compliance.models import CRAAssessment, OSCALFinding
+
+    assessments = list(
+        CRAAssessment.objects.filter(team=catalog.team, oscal_assessment_result__catalog_id=catalog.external_id)
+        .select_related("product")
+        .order_by("product__name")
+    )
+    counts: dict[Any, dict[str, int]] = {}
+    for row in (
+        OSCALFinding.objects.filter(assessment_result_id__in=[a.oscal_assessment_result_id for a in assessments])
+        .values("assessment_result_id", "status")
+        .annotate(n=Count("id"))
+    ):
+        counts.setdefault(row["assessment_result_id"], {})[row["status"]] = row["n"]
+    summaries = []
+    for assessment in assessments:
+        by_status = counts.get(assessment.oscal_assessment_result_id, {})
+        total = sum(by_status.values())
+        scored = total - by_status.get("not-applicable", 0)
+        satisfied = by_status.get("satisfied", 0)
+        summaries.append(
+            {
+                "product": assessment.product,
+                "total": total,
+                "answered": total - by_status.get("unanswered", 0),
+                "satisfied": satisfied,
+                "percentage": round(satisfied / scored * 100, 1) if scored else 0.0,
+            }
+        )
+    return summaries
 
 
 def _write_status(control: Control, product: Any, finding: OSCALFinding, actor: Any) -> bool:

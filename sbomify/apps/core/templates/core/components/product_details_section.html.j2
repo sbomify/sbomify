@@ -63,7 +63,14 @@
              x-cloak
              class="flex flex-col gap-4">
             {% include 'compliance/components/cra_product_card.html.j2' %}
-            <div id="product-controls-panel">
+            {# Once the tab has loaded it, an answer changed in another session or over the API refreshes it, as does a reconnect. #}
+            <div id="product-controls-panel"
+                 x-data="liveRegion({ refresh: ['controls_updated'], key: 'product_id', id: '{{ product.id|escapejs }}' })"
+                 hx-get="{% url 'controls:product_controls' current_team.key product.id %}"
+                 hx-trigger="live-refresh[this.dataset.loaded]"
+                 hx-swap="innerHTML show:none focus-scroll:false"
+                 hx-disinherit="*"
+                 hx-on::after-swap="this.dataset.loaded = '1'">
                 <c-feedback.loading message="Loading compliance controls" />
             </div>
         </div>

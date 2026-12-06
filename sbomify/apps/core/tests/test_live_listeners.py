@@ -99,3 +99,12 @@ def test_assessment_state_regions_listen(template: str, expected: list[str]) -> 
 
     for message in expected:
         assert message in listener
+
+
+def test_product_controls_tab_follows_assessment_answers() -> None:
+    """``controls_updated`` comes from the CRA sync; the tab refetches once it has loaded, and on resync."""
+    source = (REPO_ROOT / "sbomify/apps/core/templates/core/components/product_details_section.html.j2").read_text()
+    panel = source.split('id="product-controls-panel"', 1)[1].split(">", 1)[0]
+
+    assert "liveRegion({ refresh: ['controls_updated'], key: 'product_id'" in panel
+    assert 'hx-trigger="live-refresh[this.dataset.loaded]"' in panel
