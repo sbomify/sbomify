@@ -111,4 +111,7 @@ def test_product_controls_tab_follows_assessment_answers() -> None:
     # evaluates to the string "1" and never does.
     assert "hx-trigger=\"live-refresh[this.dataset.loaded === '1']\"" in panel
     # Without its own target the panel inherits #product-content's, and a refresh replaces the whole page body.
-    assert 'hx-target="this"' in panel
+    # It targets the loaded content and morphs it, so the tables keep their open, filter and expanded state.
+    assert 'hx-target="find #product-controls-content"' in panel
+    assert 'hx-select="#product-controls-content"' in panel
+    assert 'hx-swap="morph show:none focus-scroll:false"' in panel
