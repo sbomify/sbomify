@@ -257,6 +257,10 @@ def delete_catalog(catalog_id: str, team: Workspace) -> ServiceResult[None]:
             status_code=409,
         )
 
-    broadcast_catalogs_changed(catalog)
-    catalog.delete()
+    # Outside a transaction on_commit runs at once, so without this block the
+    # message would go out before the row is gone and a page would refetch a
+    # list that still has it.
+    with transaction.atomic():
+        broadcast_catalogs_changed(catalog)
+        catalog.delete()
     return ServiceResult.success(None)

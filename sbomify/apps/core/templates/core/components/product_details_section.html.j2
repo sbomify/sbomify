@@ -65,12 +65,13 @@
             {% include 'compliance/components/cra_product_card.html.j2' %}
             {% comment %}
             Once the tab has loaded it, an answer changed in another session or
-            over the API refreshes it, as does a reconnect. The refresh morphs the
+            over the API refreshes it, as does a reconnect or a framework being
+            added, removed, activated or deactivated. The refresh morphs the
             loaded content rather than replacing it, so each table keeps the
             reader's open card, status filter and expanded categories.
             {% endcomment %}
             <div id="product-controls-panel"
-                 x-data="liveRegion({ refresh: ['controls_updated'], key: 'product_id', id: '{{ product.id|escapejs }}' })"
+                 x-data="liveRegion({ refresh: ['controls_updated'], refreshAny: ['controls_catalogs_changed'], key: 'product_id', id: '{{ product.id|escapejs }}' })"
                  hx-get="{% url 'controls:product_controls' current_team.key product.id %}"
                  hx-trigger="live-refresh[this.dataset.loaded === '1']"
                  hx-target="find #product-controls-content"

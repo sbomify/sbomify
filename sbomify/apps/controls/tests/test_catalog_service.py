@@ -368,6 +368,23 @@ class TestFrameworkListChangesAreBroadcast:
             assert delete_catalog(str(catalog.id), team).ok
         assert self._sent(mock_broadcast) == [str(catalog.id)] * 4
 
+    @pytest.mark.django_db(transaction=True)
+    def test_delete_is_announced_after_the_row_is_gone(self, sample_team_with_owner_member) -> None:
+        # Outside a transaction on_commit runs at once, so the message must not be queued before the delete.
+        team = sample_team_with_owner_member.team
+        catalog = import_oscal_catalog(team, SAMPLE_OSCAL_CATALOG).value
+        assert catalog is not None
+        catalog_id = catalog.pk
+        still_there: list[bool] = []
+
+        def record(**kwargs) -> None:
+            if kwargs["message_type"] == "controls_catalogs_changed":
+                still_there.append(ControlCatalog.objects.filter(pk=catalog_id).exists())
+
+        with patch(self.BROADCAST, side_effect=record):
+            assert delete_catalog(str(catalog_id), team).ok
+        assert still_there == [False]
+
     def test_activating_an_active_catalog_sends_nothing(
         self, sample_team_with_owner_member, django_capture_on_commit_callbacks
     ) -> None:
