@@ -137,7 +137,7 @@ def sync_cra_finding(finding: OSCALFinding, actor: Any = None) -> None:
         return
     _write_status(control, product, finding, actor)
     # Notes can change without the status moving, so any save refreshes.
-    _broadcast_controls_updated(catalog, product)
+    broadcast_controls_updated(catalog, product)
 
 
 def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = None) -> int:
@@ -157,11 +157,11 @@ def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = N
             if control is not None and _write_status(control, product, finding, actor):
                 moved += 1
         if moved:
-            _broadcast_controls_updated(catalog, product)
+            broadcast_controls_updated(catalog, product)
     return moved
 
 
-def _broadcast_controls_updated(catalog: ControlCatalog, product: Any) -> None:
+def broadcast_controls_updated(catalog: ControlCatalog, product: Any) -> None:
     """Tell open pages, once the write commits, that this product's controls changed."""
     from sbomify.apps.teams.broadcasts import broadcast_on_commit
 

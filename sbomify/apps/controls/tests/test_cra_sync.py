@@ -170,6 +170,22 @@ class TestFindingSync:
             data={"product_id": str(assessment.product_id), "catalog_id": str(_cra_catalog(team).pk)},
         )
 
+    def test_starting_an_assessment_tells_open_pages_after_commit(
+        self, team, sample_user, django_capture_on_commit_callbacks: Any
+    ) -> None:
+        """A new assessment adds a row to the workspace summary, so open Controls tabs refresh."""
+        product = Product.objects.create(name="Gateway firmware", team=team)
+        with (
+            patch("sbomify.apps.teams.broadcasts.broadcast_to_workspace") as mock_broadcast,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            assert get_or_create_assessment(product.id, sample_user, team).ok
+        mock_broadcast.assert_any_call(
+            workspace_key=team.key,
+            message_type="controls_updated",
+            data={"product_id": str(product.pk), "catalog_id": str(_cra_catalog(team).pk)},
+        )
+
     def test_name_clash_fallback_reuses_an_existing_assessment_copy(self, team, assessment) -> None:
         """Two products racing past the clash both land on one catalogue, not an IntegrityError."""
         from sbomify.apps.controls.services import cra_sync

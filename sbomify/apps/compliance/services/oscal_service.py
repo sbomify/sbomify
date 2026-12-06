@@ -168,9 +168,11 @@ def create_assessment_result(
     ]
     OSCALFinding.objects.bulk_create(findings)
 
-    from sbomify.apps.controls.services.cra_sync import ensure_cra_control_catalog
+    from sbomify.apps.controls.services.cra_sync import broadcast_controls_updated, ensure_cra_control_catalog
 
-    ensure_cra_control_catalog(team, catalog)
+    # The workspace Controls tab lists each product's progress, so a new
+    # assessment adds a row there.
+    broadcast_controls_updated(ensure_cra_control_catalog(team, catalog), product)
     return ar
 
 
