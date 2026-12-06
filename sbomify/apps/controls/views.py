@@ -11,6 +11,7 @@ from django.views import View
 from sbomify.apps.controls.models import Control, ControlStatus
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    broadcast_catalogs_changed,
     deactivate_catalog,
     delete_catalog,
 )
@@ -79,6 +80,7 @@ class ControlsCatalogView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                         catalog.is_published = True
                         update_fields.append("is_published")
                     catalog.save(update_fields=update_fields)
+                    broadcast_catalogs_changed(catalog)
                     messages.success(request, f"Activated {catalog.name} with {catalog.controls.count()} controls.")
                 except ControlCatalog.DoesNotExist:
                     messages.error(request, "Catalog not found")

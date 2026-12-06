@@ -34,6 +34,7 @@ from sbomify.apps.controls.services.automation_service import (
 )
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    broadcast_catalogs_changed,
     delete_catalog,
     get_active_catalogs,
     get_all_catalogs,
@@ -293,6 +294,7 @@ def update_catalog(request: HttpRequest, catalog_id: str, payload: CatalogPatchS
 
     catalog.is_active = payload.is_active
     catalog.save(update_fields=["is_active", "updated_at"])
+    broadcast_catalogs_changed(catalog)
 
     return 200, CatalogSchema(
         id=catalog.id,

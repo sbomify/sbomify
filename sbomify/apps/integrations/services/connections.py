@@ -538,6 +538,7 @@ def set_catalog_published(team: Workspace, catalog_id: str, published: bool) -> 
     would put nothing on the page.
     """
     from sbomify.apps.controls.models import ControlCatalog
+    from sbomify.apps.controls.services.catalog_service import broadcast_catalogs_changed
 
     catalog = ControlCatalog.objects.filter(id=catalog_id, team=team).first()
     if catalog is None:
@@ -557,6 +558,7 @@ def set_catalog_published(team: Workspace, catalog_id: str, published: bool) -> 
     if published and not (catalog.is_published and catalog.is_active):
         catalog.is_published = catalog.is_active = True
         catalog.save(update_fields=["is_published", "is_active", "updated_at"])
+        broadcast_catalogs_changed(catalog)
     elif not published and catalog.is_published:
         catalog.is_published = False
         catalog.save(update_fields=["is_published", "updated_at"])

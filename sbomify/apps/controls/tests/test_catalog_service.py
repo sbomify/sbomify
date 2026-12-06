@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from sbomify.apps.controls.models import Control, ControlCatalog
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    deactivate_catalog,
     delete_catalog,
     get_active_catalogs,
     import_oscal_catalog,
@@ -338,3 +341,45 @@ class TestAFrameworkYouMaintainYourselfStaysPublic:
         assert result.ok
         assert result.value is not None
         assert result.value.is_published is True
+
+
+@pytest.mark.django_db
+class TestFrameworkListChangesAreBroadcast:
+    """Open Controls tabs hear about every change to which frameworks exist or are active."""
+
+    BROADCAST = "sbomify.apps.teams.broadcasts.broadcast_to_workspace"
+
+    def _sent(self, mock_broadcast) -> list[str]:
+        return [
+            call.kwargs["data"]["catalog_id"]
+            for call in mock_broadcast.call_args_list
+            if call.kwargs["message_type"] == "controls_catalogs_changed"
+        ]
+
+    def test_activate_deactivate_and_delete(
+        self, sample_team_with_owner_member, django_capture_on_commit_callbacks
+    ) -> None:
+        team = sample_team_with_owner_member.team
+        with patch(self.BROADCAST) as mock_broadcast, django_capture_on_commit_callbacks(execute=True):
+            catalog = activate_builtin_catalog(team, "soc2-type2").value
+            assert catalog is not None
+            assert deactivate_catalog(str(catalog.id), team).ok
+            assert activate_builtin_catalog(team, "soc2-type2").ok
+            assert delete_catalog(str(catalog.id), team).ok
+        assert self._sent(mock_broadcast) == [str(catalog.id)] * 4
+
+    def test_activating_an_active_catalog_sends_nothing(
+        self, sample_team_with_owner_member, django_capture_on_commit_callbacks
+    ) -> None:
+        team = sample_team_with_owner_member.team
+        assert activate_builtin_catalog(team, "soc2-type2").ok
+        with patch(self.BROADCAST) as mock_broadcast, django_capture_on_commit_callbacks(execute=True):
+            assert activate_builtin_catalog(team, "soc2-type2").ok
+        assert self._sent(mock_broadcast) == []
+
+    def test_import(self, sample_team_with_owner_member, django_capture_on_commit_callbacks) -> None:
+        team = sample_team_with_owner_member.team
+        with patch(self.BROADCAST) as mock_broadcast, django_capture_on_commit_callbacks(execute=True):
+            catalog = import_oscal_catalog(team, SAMPLE_OSCAL_CATALOG).value
+        assert catalog is not None
+        assert self._sent(mock_broadcast) == [str(catalog.id)]

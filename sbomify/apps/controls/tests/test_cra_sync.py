@@ -199,12 +199,12 @@ class TestFindingSync:
             second = Product.objects.create(name="Camera firmware", team=team)
             assert get_or_create_assessment(second.id, sample_user, team).ok
         created = [
-            call for call in mock_broadcast.call_args_list if call.kwargs["message_type"] == "controls_catalog_created"
+            call for call in mock_broadcast.call_args_list if call.kwargs["message_type"] == "controls_catalogs_changed"
         ]
         assert [call.kwargs for call in created] == [
             {
                 "workspace_key": team.key,
-                "message_type": "controls_catalog_created",
+                "message_type": "controls_catalogs_changed",
                 "data": {"catalog_id": str(_cra_catalog(team).pk)},
             }
         ]
@@ -429,10 +429,20 @@ class TestTrustCenter:
         html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
 
         region = html.split('id="controls-frameworks"', 1)[1].split(">", 1)[0]
-        assert "refreshAny: ['controls_catalog_created']" in region
+        assert "refreshAny: ['controls_catalogs_changed']" in region
         assert 'hx-trigger="live-refresh"' in region
         assert 'hx-select="#controls-frameworks"' in region
         assert 'hx-target="this"' in region
+
+    def test_framework_region_covers_the_active_framework_cards(self, team, sample_user, assessment) -> None:
+        """Activated elsewhere, a framework needs its card as well as its Active badge, so one region holds both."""
+        self._activate(client := Client(), team, sample_user)
+
+        html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
+
+        region = html.split('id="controls-frameworks"', 1)[1]
+        assert f'id="assessment-summary-{_cra_catalog(team).pk}"' in region
+        assert "Import catalog" in region
 
     def test_not_on_the_workspace_page(self, team, sample_user, assessment) -> None:
         """CRA conformity is per product, so there is no workspace-wide claim to show."""

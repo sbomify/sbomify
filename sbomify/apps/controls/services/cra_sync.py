@@ -20,6 +20,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
+from sbomify.apps.controls.services.catalog_service import broadcast_catalogs_changed
 
 if TYPE_CHECKING:
     from sbomify.apps.compliance.models import OSCALAssessmentResult, OSCALCatalog, OSCALFinding
@@ -98,7 +99,7 @@ def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCata
             if raced is not None:
                 return raced
         else:
-            _broadcast_catalog_created(catalog)
+            broadcast_catalogs_changed(catalog)
             return catalog
     raise IntegrityError(
         f"No free version for CRA catalogue {oscal_catalog.name!r} {oscal_catalog.version!r} in workspace {team.pk}"
@@ -162,13 +163,6 @@ def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = N
         if moved:
             broadcast_controls_updated(catalog, product)
     return moved
-
-
-def _broadcast_catalog_created(catalog: ControlCatalog) -> None:
-    """Tell open Controls tabs, once it commits, that the framework list gained a catalogue."""
-    from sbomify.apps.teams.broadcasts import broadcast_on_commit
-
-    broadcast_on_commit(catalog.team.key, "controls_catalog_created", {"catalog_id": str(catalog.pk)})
 
 
 def broadcast_controls_updated(catalog: ControlCatalog, product: Any) -> None:
