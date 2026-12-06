@@ -259,6 +259,22 @@ class TestTrustCenter:
             {"name": "Vulnerability Handling", "controls": [{"control_id": "cra-vh-1", "title": _title("cra-vh-1")}]}
         ]
 
+    def test_stale_assessment_is_not_published(self, team, sample_user, assessment) -> None:
+        """A scope change that stales the assessment withdraws its claims; the statuses stay as evidence."""
+        from sbomify.apps.compliance.models import CRAAssessment
+
+        update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
+        self._activate(Client(), team, sample_user)
+        product = Product.objects.get(pk=assessment.product_id)
+        assert get_public_product_controls_list(product).ok
+
+        CRAAssessment.objects.filter(pk=assessment.pk).update(status=CRAAssessment.WizardStatus.STALE)
+
+        assert not get_public_product_controls_list(product).ok
+        assert ControlStatus.objects.filter(
+            control__control_id="cra-vh-1", product=product, status=ControlStatus.Status.COMPLIANT
+        ).exists()
+
     def test_product_trust_center_page_renders_the_framework(self, team, sample_user, assessment) -> None:
         update_finding(_finding(assessment, "cra-vh-1"), "satisfied")
         self._activate(Client(), team, sample_user)
@@ -315,6 +331,18 @@ class TestTrustCenter:
         assert "2 of 21" in card
         assert "1 satisfied" in card
         assert f'aria-controls="controls-body-{catalog.pk}"' not in html
+
+    def test_settings_summary_follows_answers_for_its_catalog(self, team, sample_user, assessment) -> None:
+        """Saved elsewhere, an answer broadcasts controls_updated with the catalogue id; the card listens for it."""
+        self._activate(client := Client(), team, sample_user)
+
+        html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
+
+        catalog = _cra_catalog(team)
+        region = html.split(f'id="assessment-summary-{catalog.pk}"', 1)[1].split(">", 1)[0]
+        assert f"liveRegion({{ refresh: ['controls_updated'], key: 'catalog_id', id: '{catalog.pk}' }})" in region
+        assert 'hx-trigger="live-refresh"' in region
+        assert f'hx-select="#assessment-summary-{catalog.pk}"' in region
 
     def test_not_on_the_workspace_page(self, team, sample_user, assessment) -> None:
         """CRA conformity is per product, so there is no workspace-wide claim to show."""

@@ -5,35 +5,47 @@ per product, set in each product's CRA assessment, so there are no workspace
 defaults to show: a table of them would read as nothing implemented. Each
 product's progress is listed instead, linking to the product where the
 answers can be read in full.
+
+An answer saved in another session or over the API broadcasts
+controls_updated for this catalogue, and a reconnect sends resync; either
+refetches the tab and morphs this card in place.
 {% endcomment %}
-<c-cards.card flush id="controls-table-{{ controls.catalog.id }}">
-<c-tables.toolbar>
-<c-layout.section-header title="{{ controls.catalog.name }}" subtitle="Answered in each product's CRA assessment" level="3" />
-</c-tables.toolbar>
-{% if controls.assessment_summary %}
-    <c-tables.table>
-    <c-tables.head>
-    <c-tables.header-cell>Product</c-tables.header-cell>
-    <c-tables.header-cell>Answered</c-tables.header-cell>
-    <c-tables.header-cell>Satisfied</c-tables.header-cell>
-    </c-tables.head>
-    <tbody>
-        {% for row in controls.assessment_summary %}
-            <c-tables.row>
-            <c-tables.cell>
-            <a href="{% url 'core:product_details' row.product.id %}"
-               title="{{ row.product.name }}"
-               class="transition-colors hover:opacity-80">{{ row.product.name }}</a>
-            </c-tables.cell>
-            <c-tables.cell nowrap>{{ row.answered|intcomma }} of {{ row.total|intcomma }}</c-tables.cell>
-            <c-tables.cell>
-            <c-progress :value="row.percentage" label_text="{{ row.satisfied|intcomma }} satisfied" />
-            </c-tables.cell>
-            </c-tables.row>
-        {% endfor %}
-    </tbody>
-    </c-tables.table>
-{% else %}
-    <c-feedback.empty-state compact icon="fas fa-list-check" title="No CRA assessments yet" message="Start a CRA assessment on a product to record its answers here." />
-{% endif %}
-</c-cards.card>
+<div id="assessment-summary-{{ controls.catalog.id }}"
+     x-data="liveRegion({ refresh: ['controls_updated'], key: 'catalog_id', id: '{{ controls.catalog.id|escapejs }}' })"
+     hx-get="{% url 'workspaces:team_settings_tab' controls.catalog.team.key 'controls' %}"
+     hx-select="#assessment-summary-{{ controls.catalog.id }}"
+     hx-trigger="live-refresh"
+     hx-swap="morph"
+     hx-disinherit="*">
+    <c-cards.card flush id="controls-table-{{ controls.catalog.id }}">
+    <c-tables.toolbar>
+    <c-layout.section-header title="{{ controls.catalog.name }}" subtitle="Answered in each product's CRA assessment" level="3" />
+    </c-tables.toolbar>
+    {% if controls.assessment_summary %}
+        <c-tables.table>
+        <c-tables.head>
+        <c-tables.header-cell>Product</c-tables.header-cell>
+        <c-tables.header-cell>Answered</c-tables.header-cell>
+        <c-tables.header-cell>Satisfied</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for row in controls.assessment_summary %}
+                <c-tables.row>
+                <c-tables.cell>
+                <a href="{% url 'core:product_details' row.product.id %}"
+                   title="{{ row.product.name }}"
+                   class="transition-colors hover:opacity-80">{{ row.product.name }}</a>
+                </c-tables.cell>
+                <c-tables.cell nowrap>{{ row.answered|intcomma }} of {{ row.total|intcomma }}</c-tables.cell>
+                <c-tables.cell>
+                <c-progress :value="row.percentage" label_text="{{ row.satisfied|intcomma }} satisfied" />
+                </c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+    {% else %}
+        <c-feedback.empty-state compact icon="fas fa-list-check" title="No CRA assessments yet" message="Start a CRA assessment on a product to record its answers here." />
+    {% endif %}
+    </c-cards.card>
+</div>
