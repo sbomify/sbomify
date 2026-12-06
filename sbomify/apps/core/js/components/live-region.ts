@@ -23,6 +23,12 @@ const EDITABLE = 'input, textarea, select, [contenteditable]';
 interface LiveRegionOptions {
     /** Message types that mean the region's subject changed. */
     refresh: string[];
+    /**
+     * Message types that refresh the region whatever subject they name: for a
+     * region listing several things, such as a summary naming each product,
+     * where a rename or delete of any of them changes what it shows.
+     */
+    refreshAny?: string[];
     /** Message types that mean the region's subject is gone. */
     remove?: string[];
     /** The payload field naming the subject, and its value on this page. */
@@ -60,7 +66,7 @@ export function liveRegion(options: LiveRegionOptions) {
     return {
         timer: null as ReturnType<typeof setTimeout> | null,
         due: false,
-        options: { remove: [], leaveTo: '', wait: DEFAULT_WAIT_MS, ...options } as Required<LiveRegionOptions>,
+        options: { remove: [], refreshAny: [], leaveTo: '', wait: DEFAULT_WAIT_MS, ...options } as Required<LiveRegionOptions>,
 
         init(this: LiveRegionScope) {
             // A refresh held back during an edit runs once focus leaves.
@@ -76,7 +82,7 @@ export function liveRegion(options: LiveRegionOptions) {
         },
 
         receive(this: LiveRegionScope, message: LiveMessage) {
-            const { refresh, remove, key, id, leaveTo, wait } = this.options;
+            const { refresh, refreshAny, remove, key, id, leaveTo, wait } = this.options;
             const type = message.type ?? '';
             const aboutThis = message[key] === id;
 
@@ -84,7 +90,7 @@ export function liveRegion(options: LiveRegionOptions) {
                 window.location.assign(leaveTo);
                 return;
             }
-            if (type !== 'resync' && !(aboutThis && refresh.includes(type))) return;
+            if (type !== 'resync' && !refreshAny.includes(type) && !(aboutThis && refresh.includes(type))) return;
 
             if (this.timer) clearTimeout(this.timer);
             this.timer = setTimeout(() => {

@@ -8,10 +8,11 @@ answers can be read in full.
 
 An answer saved in another session or over the API broadcasts
 controls_updated for this catalogue, and a reconnect sends resync; either
-refetches the tab and morphs this card in place.
+refetches the tab and morphs this card in place. The card names each product,
+so renaming or deleting any product refreshes it too.
 {% endcomment %}
 <div id="assessment-summary-{{ controls.catalog.id }}"
-     x-data="liveRegion({ refresh: ['controls_updated'], key: 'catalog_id', id: '{{ controls.catalog.id|escapejs }}' })"
+     x-data="liveRegion({ refresh: ['controls_updated'], refreshAny: ['product_updated', 'product_deleted'], key: 'catalog_id', id: '{{ controls.catalog.id|escapejs }}' })"
      hx-get="{% url 'workspaces:team_settings_tab' controls.catalog.team.key 'controls' %}"
      hx-select="#assessment-summary-{{ controls.catalog.id }}"
      hx-trigger="live-refresh"

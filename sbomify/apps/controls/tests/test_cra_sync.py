@@ -375,7 +375,10 @@ class TestTrustCenter:
 
         catalog = _cra_catalog(team)
         region = html.split(f'id="assessment-summary-{catalog.pk}"', 1)[1].split(">", 1)[0]
-        assert f"liveRegion({{ refresh: ['controls_updated'], key: 'catalog_id', id: '{catalog.pk}' }})" in region
+        assert (
+            "liveRegion({ refresh: ['controls_updated'], refreshAny: ['product_updated', 'product_deleted'], "
+            f"key: 'catalog_id', id: '{catalog.pk}' }})"
+        ) in region
         assert 'hx-trigger="live-refresh"' in region
         assert f'hx-select="#assessment-summary-{catalog.pk}"' in region
 
