@@ -166,6 +166,10 @@ def create_assessment_result(
         for control in controls
     ]
     OSCALFinding.objects.bulk_create(findings)
+
+    from sbomify.apps.controls.services.cra_sync import ensure_cra_control_catalog
+
+    ensure_cra_control_catalog(team, catalog)
     return ar
 
 
@@ -225,6 +229,10 @@ def update_finding(
     finding.notes = notes
     finding.justification = justification
     finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+
+    from sbomify.apps.controls.services.cra_sync import sync_cra_finding
+
+    sync_cra_finding(finding, actor)
 
     from sbomify.apps.compliance.audit import log_finding_update
 

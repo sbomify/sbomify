@@ -47,7 +47,7 @@ def controls_table_context(
         "categories": categories,
         "total": sum(len(category["controls"]) for category in categories),
         "product": product,
-        "can_edit": can(request, "workspace:administer", catalog.team),
+        "can_edit": can(request, "workspace:administer", catalog.team) and not catalog.is_assessment_owned,
         "status_url": status_url,
         "bulk_url": reverse("controls:bulk_category_update", args=[catalog.team.key]),
         "statuses": ControlStatus.Status.choices,

@@ -29,6 +29,7 @@ eleven identical Activate rows used to push that work below the fold.
         <c-tables.cell>
         {{ framework.name }}
         {% if framework.catalog.source == 'custom' %}<c-badges.secondary>Imported</c-badges.secondary>{% endif %}
+        {% if framework.catalog.source == 'cra' %}<c-badges.secondary>From CRA assessments</c-badges.secondary>{% endif %}
         </c-tables.cell>
         <c-tables.cell>
         {% if framework.catalog.is_active %}

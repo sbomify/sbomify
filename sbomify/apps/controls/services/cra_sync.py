@@ -1,0 +1,163 @@
+"""Mirror CRA assessment findings onto the shared controls model.
+
+The CRA wizard records one OSCAL finding per Annex I requirement per product.
+The Controls tab and the trust center read ``ControlCatalog`` /
+``ControlStatus``, the same rows manual and Vanta-synced frameworks use, so
+each workspace gets one CRA catalogue whose controls are the OSCAL controls
+and whose product-scope statuses are the findings.
+
+The findings stay the system of record. This module only ever writes from a
+finding to a status, never back, and the catalogue is read-only everywhere
+else (see ``ASSESSMENT_SOURCES``).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from django.db import IntegrityError, transaction
+
+from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
+
+if TYPE_CHECKING:
+    from sbomify.apps.compliance.models import OSCALAssessmentResult, OSCALCatalog, OSCALFinding
+    from sbomify.apps.teams.models import Workspace
+
+# An unanswered finding is no claim at all, which is what a control without a
+# status row already means, so it maps to nothing rather than to a status.
+FINDING_STATUS_MAP: dict[str, str | None] = {
+    "satisfied": ControlStatus.Status.COMPLIANT,
+    "not-satisfied": ControlStatus.Status.NOT_IMPLEMENTED,
+    "not-applicable": ControlStatus.Status.NOT_APPLICABLE,
+    "unanswered": None,
+}
+
+
+def ensure_cra_control_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCatalog:
+    """The workspace's controls catalogue for one OSCAL CRA catalogue. Idempotent.
+
+    Identity is the OSCAL catalogue's id, held in ``external_id`` the way a
+    Vanta framework's id is, so a catalogue version bump arrives as a second
+    catalogue instead of rewriting the controls older assessments answered.
+
+    It arrives inactive and unpublished. Answering a CRA assessment has never
+    put per-requirement results on the trust center, so doing it now is the
+    workspace's decision: activating it on the Controls tab, like any other
+    framework, is what publishes it.
+    """
+    external_id = oscal_catalog.id
+    catalog = ControlCatalog.objects.filter(
+        team=team, source=ControlCatalog.Source.CRA, external_id=external_id
+    ).first()
+    if catalog is None:
+        catalog = _create_catalog(team, oscal_catalog)
+    _sync_controls(catalog, oscal_catalog)
+    return catalog
+
+
+def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCatalog:
+    fields: dict[str, Any] = {
+        "team": team,
+        "name": oscal_catalog.name,
+        "source": ControlCatalog.Source.CRA,
+        "external_id": oscal_catalog.id,
+        "is_active": False,
+        "is_published": False,
+    }
+    try:
+        with transaction.atomic():
+            return ControlCatalog.objects.create(version=oscal_catalog.version, **fields)
+    except IntegrityError:
+        raced = ControlCatalog.objects.filter(
+            team=team, source=ControlCatalog.Source.CRA, external_id=oscal_catalog.id
+        ).first()
+        if raced is not None:
+            return raced
+        # The workspace imported its own copy of the catalogue under the same
+        # name and version. Keep both, distinguishable by version.
+        return ControlCatalog.objects.create(version=f"{oscal_catalog.version} (assessment)", **fields)
+
+
+def _sync_controls(catalog: ControlCatalog, oscal_catalog: OSCALCatalog) -> None:
+    """Create any OSCAL control the catalogue does not have yet, matched on the OSCAL row id."""
+    existing = set(Control.objects.filter(catalog=catalog).values_list("external_id", flat=True))
+    missing = [
+        Control(
+            catalog=catalog,
+            group=control.group_title,
+            control_id=control.control_id,
+            title=control.title,
+            description=control.description,
+            external_id=control.id,
+            sort_order=control.sort_order,
+        )
+        for control in oscal_catalog.controls.order_by("sort_order")
+        if control.id not in existing
+    ]
+    if missing:
+        Control.objects.bulk_create(missing, ignore_conflicts=True)
+
+
+def sync_cra_finding(finding: OSCALFinding, actor: Any = None) -> None:
+    """Write one finding to its product's status on the matching CRA control."""
+    from sbomify.apps.compliance.models import CRAAssessment
+
+    assessment_result = finding.assessment_result
+    try:
+        product = assessment_result.cra_assessment.product
+    except CRAAssessment.DoesNotExist:
+        return
+    catalog = ensure_cra_control_catalog(assessment_result.team, assessment_result.catalog)
+    control = Control.objects.filter(catalog=catalog, external_id=finding.control_id).first()
+    if control is None:
+        return
+    _write_status(control, product, finding, actor)
+
+
+def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = None) -> int:
+    """Write every finding of one assessment. Returns how many statuses moved."""
+    from sbomify.apps.compliance.models import CRAAssessment
+
+    try:
+        product = assessment_result.cra_assessment.product
+    except CRAAssessment.DoesNotExist:
+        return 0
+    catalog = ensure_cra_control_catalog(assessment_result.team, assessment_result.catalog)
+    controls = {control.external_id: control for control in Control.objects.filter(catalog=catalog)}
+    moved = 0
+    with transaction.atomic():
+        for finding in assessment_result.findings.all():
+            control = controls.get(finding.control_id)
+            if control is not None and _write_status(control, product, finding, actor):
+                moved += 1
+    return moved
+
+
+def _write_status(control: Control, product: Any, finding: OSCALFinding, actor: Any) -> bool:
+    """Product scope only: CRA conformity is declared per product. True if the status moved."""
+    status = FINDING_STATUS_MAP.get(finding.status)
+    existing = ControlStatus.objects.filter(control=control, product=product).first()
+    old_status = existing.status if existing else ""
+    if status is None:
+        # Withdrawing an answer leaves no claim behind, but a row that already
+        # exists keeps its history, so it goes back to the default instead.
+        if existing is None:
+            return False
+        status = ControlStatus.Status.NOT_IMPLEMENTED
+    notes = finding.justification or finding.notes
+    updated_by = actor if getattr(actor, "is_authenticated", False) else None
+    ControlStatus.objects.update_or_create(
+        control=control,
+        product=product,
+        defaults={"status": status, "notes": notes, "updated_by": updated_by},
+    )
+    if old_status == status:
+        return False
+    ControlStatusLog.objects.create(
+        control=control,
+        product=product,
+        old_status=old_status,
+        new_status=status,
+        changed_by=updated_by,
+    )
+    return True

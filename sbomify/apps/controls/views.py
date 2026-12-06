@@ -69,7 +69,12 @@ class ControlsCatalogView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 try:
                     catalog = ControlCatalog.objects.get(id=catalog_id, team=team)
                     catalog.is_active = True
-                    catalog.save(update_fields=["is_active", "updated_at"])
+                    # Active frameworks the workspace answers itself appear on
+                    # the Trust Center. A synced one is published from the
+                    # Integrations tab instead, so activating it here does not.
+                    if not catalog.is_integration_owned:
+                        catalog.is_published = True
+                    catalog.save(update_fields=["is_active", "is_published", "updated_at"])
                     messages.success(request, f"Activated {catalog.name} with {catalog.controls.count()} controls.")
                 except ControlCatalog.DoesNotExist:
                     messages.error(request, "Catalog not found")
