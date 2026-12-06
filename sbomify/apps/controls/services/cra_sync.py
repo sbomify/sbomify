@@ -13,6 +13,7 @@ else (see ``ASSESSMENT_SOURCES``).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from django.db import IntegrityError, transaction
@@ -56,6 +57,23 @@ def ensure_cra_control_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> 
     return catalog
 
 
+# How many "(assessment N)" versions to try before giving up. Each one is
+# a catalogue the workspace imported under the same name, so running out
+# means something is wrong rather than that the workspace is busy.
+MAX_VERSION_ATTEMPTS = 50
+
+
+def candidate_versions(version: str) -> Iterator[str]:
+    """The version to try first, then the fallbacks for a name/version clash.
+
+    The 0012 backfill migration keeps a frozen copy of this sequence.
+    """
+    yield version
+    yield f"{version} (assessment)"
+    for n in range(2, MAX_VERSION_ATTEMPTS):
+        yield f"{version} (assessment {n})"
+
+
 def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCatalog:
     fields: dict[str, Any] = {
         "team": team,
@@ -65,25 +83,23 @@ def _create_catalog(team: Workspace, oscal_catalog: OSCALCatalog) -> ControlCata
         "is_active": False,
         "is_published": False,
     }
-    try:
-        with transaction.atomic():
-            return ControlCatalog.objects.create(version=oscal_catalog.version, **fields)
-    except IntegrityError:
-        raced = ControlCatalog.objects.filter(
-            team=team, source=ControlCatalog.Source.CRA, external_id=oscal_catalog.id
-        ).first()
-        if raced is not None:
-            return raced
-        # The workspace imported its own copy of the catalogue under the same
-        # name and version. Keep both, distinguishable by version. Two
-        # products starting assessments at once can both get here, so the
-        # insert is keyed on the CRA identity: the loser reuses the winner's.
-        identity = {"team": team, "source": ControlCatalog.Source.CRA, "external_id": oscal_catalog.id}
-        defaults = {key: value for key, value in fields.items() if key not in identity}
-        catalog, _created = ControlCatalog.objects.get_or_create(
-            **identity, defaults={**defaults, "version": f"{oscal_catalog.version} (assessment)"}
-        )
-        return catalog
+    for version in candidate_versions(oscal_catalog.version):
+        try:
+            with transaction.atomic():
+                return ControlCatalog.objects.create(version=version, **fields)
+        except IntegrityError:
+            # Either another product's sync created this catalogue first (the
+            # CRA identity is unique, so reuse theirs) or the workspace
+            # imported its own copy under this name and version (keep both,
+            # distinguishable by version, and try the next one).
+            raced = ControlCatalog.objects.filter(
+                team=team, source=ControlCatalog.Source.CRA, external_id=oscal_catalog.id
+            ).first()
+            if raced is not None:
+                return raced
+    raise IntegrityError(
+        f"No free version for CRA catalogue {oscal_catalog.name!r} {oscal_catalog.version!r} in workspace {team.pk}"
+    )
 
 
 def _sync_controls(catalog: ControlCatalog, oscal_catalog: OSCALCatalog) -> None:

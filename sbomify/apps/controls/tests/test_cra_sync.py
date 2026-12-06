@@ -78,6 +78,18 @@ class TestCatalog:
         assert catalog.source == ControlCatalog.Source.CRA
         assert catalog.version == f"{oscal_catalog.version} (assessment)"
 
+    def test_name_clash_with_the_fallback_too_tries_the_next_version(self, team, assessment) -> None:
+        oscal_catalog = assessment.oscal_assessment_result.catalog
+        _cra_catalog(team).delete()
+        for version in (oscal_catalog.version, f"{oscal_catalog.version} (assessment)"):
+            ControlCatalog.objects.create(
+                team=team, name=oscal_catalog.name, version=version, source=ControlCatalog.Source.CUSTOM
+            )
+        catalog = ensure_cra_control_catalog(team, oscal_catalog)
+        assert catalog.source == ControlCatalog.Source.CRA
+        assert catalog.version == f"{oscal_catalog.version} (assessment 2)"
+        assert ensure_cra_control_catalog(team, oscal_catalog).pk == catalog.pk
+
 
 @pytest.mark.django_db
 class TestFindingSync:
@@ -397,3 +409,17 @@ class TestBackfillMigration:
             )
         )
         assert statuses == {"cra-sd-1": "compliant", "cra-sd-2": "not_applicable"}
+
+    def test_backfill_skips_every_taken_version(self, team, assessment) -> None:
+        oscal_catalog = assessment.oscal_assessment_result.catalog
+        _cra_catalog(team).delete()
+        for version in (oscal_catalog.version, f"{oscal_catalog.version} (assessment)"):
+            ControlCatalog.objects.create(
+                team=team, name=oscal_catalog.name, version=version, source=ControlCatalog.Source.CUSTOM
+            )
+
+        migration = importlib.import_module("sbomify.apps.controls.migrations.0012_backfill_cra_catalogs")
+        migration.backfill_cra_catalogs(django_apps, None)
+        migration.backfill_cra_catalogs(django_apps, None)
+
+        assert _cra_catalog(team).version == f"{oscal_catalog.version} (assessment 2)"

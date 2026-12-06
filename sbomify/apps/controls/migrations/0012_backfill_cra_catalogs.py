@@ -8,6 +8,16 @@ FINDING_STATUS_MAP = {
     "not-applicable": "not_applicable",
 }
 
+# Frozen copy of ``cra_sync.candidate_versions``.
+MAX_VERSION_ATTEMPTS = 50
+
+
+def candidate_versions(version):
+    yield version
+    yield f"{version} (assessment)"
+    for n in range(2, MAX_VERSION_ATTEMPTS):
+        yield f"{version} (assessment {n})"
+
 
 def backfill_cra_catalogs(apps, schema_editor):
     """Mirror every existing CRA assessment onto the controls model.
@@ -33,11 +43,14 @@ def backfill_cra_catalogs(apps, schema_editor):
             team_id=assessment.team_id, source="cra", external_id=oscal_catalog.id
         ).first()
         if catalog is None:
-            version = oscal_catalog.version
-            if ControlCatalog.objects.filter(
-                team_id=assessment.team_id, name=oscal_catalog.name, version=version
-            ).exists():
-                version = f"{version} (assessment)"
+            taken = set(
+                ControlCatalog.objects.filter(team_id=assessment.team_id, name=oscal_catalog.name).values_list(
+                    "version", flat=True
+                )
+            )
+            version = next((v for v in candidate_versions(oscal_catalog.version) if v not in taken), None)
+            if version is None:
+                raise RuntimeError(f"No free version for CRA catalogue {oscal_catalog.name!r} in team {assessment.team_id}")
             catalog = ControlCatalog.objects.create(
                 team_id=assessment.team_id,
                 name=oscal_catalog.name,
