@@ -199,6 +199,22 @@ class TestFindingSync:
         catalog_reads = [q for q in queries.captured_queries if 'FROM "controls_controlcatalog"' in q["sql"]]
         assert len(catalog_reads) <= 2
 
+    def test_a_repeated_answer_mirrors_its_last_save(self, team, sample_user, assessment) -> None:
+        """A finding named twice in one step mirrors what it was saved as last, not a stale snapshot."""
+        finding = _finding(assessment, "cra-sd-1")
+        data = {
+            "findings": [
+                {"finding_id": finding.pk, "status": "satisfied"},
+                {"finding_id": finding.pk, "status": "unanswered"},
+            ]
+        }
+        assert save_step_data(assessment, 3, data, sample_user).ok
+        finding.refresh_from_db()
+        assert finding.status == "unanswered"
+        assert not ControlStatus.objects.filter(
+            control__catalog=_cra_catalog(team), product=assessment.product, status=ControlStatus.Status.COMPLIANT
+        ).exists()
+
     def test_a_rejected_wizard_answer_still_mirrors_the_ones_before_it(self, team, sample_user, assessment) -> None:
         first = _finding(assessment, "cra-sd-1")
         mandatory = _finding(assessment, "cra-vh-1")

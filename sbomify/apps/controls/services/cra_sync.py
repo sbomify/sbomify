@@ -140,6 +140,9 @@ def sync_cra_findings(findings: Sequence[OSCALFinding], actor: Any = None) -> No
     """
     from sbomify.apps.compliance.models import CRAAssessment
 
+    # A step may name one finding twice; only its last save is the answer, and
+    # the status snapshot below is read once, so each finding writes once.
+    findings = list({finding.pk: finding for finding in findings}.values())
     if not findings:
         return
     assessment_result = findings[0].assessment_result
