@@ -9,13 +9,15 @@ from unittest.mock import patch
 
 import pytest
 from django.apps import apps as django_apps
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.html import escape
 
 from sbomify.apps.compliance.models import OSCALFinding
 from sbomify.apps.compliance.services.oscal_service import update_finding
-from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
+from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment, save_step_data
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
 from sbomify.apps.controls.services.automation_service import auto_update_from_assessment
 from sbomify.apps.controls.services.catalog_service import delete_catalog
@@ -169,6 +171,48 @@ class TestFindingSync:
             message_type="controls_updated",
             data={"product_id": str(assessment.product_id), "catalog_id": str(_cra_catalog(team).pk)},
         )
+
+    def test_a_wizard_step_mirrors_its_answers_as_one_batch(
+        self, team, sample_user, assessment, django_capture_on_commit_callbacks: Any
+    ) -> None:
+        findings = list(OSCALFinding.objects.filter(assessment_result=assessment.oscal_assessment_result))
+        data = {"findings": [{"finding_id": f.pk, "status": "satisfied"} for f in findings]}
+        with (
+            patch("sbomify.apps.teams.broadcasts.broadcast_to_workspace") as mock_broadcast,
+            django_capture_on_commit_callbacks(execute=True),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            assert save_step_data(assessment, 3, data, sample_user).ok
+
+        statuses = ControlStatus.objects.filter(control__catalog=_cra_catalog(team), product=assessment.product)
+        assert statuses.filter(status=ControlStatus.Status.COMPLIANT).count() == len(findings) == 21
+        controls_calls = [
+            mock_broadcast_call
+            for mock_broadcast_call in mock_broadcast.call_args_list
+            if mock_broadcast_call.kwargs["message_type"] == "controls_updated"
+        ]
+        assert len(controls_calls) == 1
+        # The catalogue, its control list and the product's statuses are read
+        # once for the step, not once per answer.
+        control_reads = [q for q in queries.captured_queries if 'FROM "controls_control"' in q["sql"]]
+        assert len(control_reads) <= 3
+        catalog_reads = [q for q in queries.captured_queries if 'FROM "controls_controlcatalog"' in q["sql"]]
+        assert len(catalog_reads) <= 2
+
+    def test_a_rejected_wizard_answer_still_mirrors_the_ones_before_it(self, team, sample_user, assessment) -> None:
+        first = _finding(assessment, "cra-sd-1")
+        mandatory = _finding(assessment, "cra-vh-1")
+        data = {
+            "findings": [
+                {"finding_id": first.pk, "status": "satisfied"},
+                {"finding_id": mandatory.pk, "status": "not-applicable", "justification": "n/a"},
+            ]
+        }
+        assert not save_step_data(assessment, 3, data, sample_user).ok
+        first.refresh_from_db()
+        assert first.status == "satisfied"
+        status = ControlStatus.objects.get(control__catalog__source="cra", control__control_id="cra-sd-1")
+        assert status.status == ControlStatus.Status.COMPLIANT
 
     def test_starting_an_assessment_tells_open_pages_after_commit(
         self, team, sample_user, django_capture_on_commit_callbacks: Any

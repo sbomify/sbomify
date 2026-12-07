@@ -13,7 +13,7 @@ else (see ``ASSESSMENT_SOURCES``).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from django.db import IntegrityError, transaction
@@ -128,20 +128,48 @@ def _sync_controls(catalog: ControlCatalog, oscal_catalog: OSCALCatalog) -> None
 
 def sync_cra_finding(finding: OSCALFinding, actor: Any = None) -> None:
     """Write one finding to its product's status on the matching CRA control."""
+    sync_cra_findings([finding], actor)
+
+
+def sync_cra_findings(findings: Sequence[OSCALFinding], actor: Any = None) -> None:
+    """Write several findings of one assessment, resolving everything they share once.
+
+    A wizard step saves every requirement at once, and per finding the
+    catalogue lookup, its control sync and the broadcast are the same work
+    each time, so they happen once per batch rather than once per answer.
+    """
     from sbomify.apps.compliance.models import CRAAssessment
 
-    assessment_result = finding.assessment_result
+    if not findings:
+        return
+    assessment_result = findings[0].assessment_result
+    if any(finding.assessment_result_id != assessment_result.pk for finding in findings):
+        raise ValueError("sync_cra_findings takes the findings of one assessment")
     try:
         product = assessment_result.cra_assessment.product
     except CRAAssessment.DoesNotExist:
         return
     catalog = ensure_cra_control_catalog(assessment_result.team, assessment_result.catalog)
-    control = Control.objects.filter(catalog=catalog, external_id=finding.control_id).first()
-    if control is None:
-        return
-    _write_status(control, product, finding, actor)
-    # Notes can change without the status moving, so any save refreshes.
-    broadcast_controls_updated(catalog, product)
+    controls = {
+        control.external_id: control
+        for control in Control.objects.filter(
+            catalog=catalog, external_id__in={finding.control_id for finding in findings}
+        )
+    }
+    statuses = {
+        status.control_id: status
+        for status in ControlStatus.objects.filter(control__in=controls.values(), product=product)
+    }
+    wrote = False
+    for finding in findings:
+        control = controls.get(finding.control_id)
+        if control is None:
+            continue
+        _write_status(control, product, finding, actor, existing=statuses.get(control.pk))
+        wrote = True
+    if wrote:
+        # Notes can change without the status moving, so any save refreshes.
+        broadcast_controls_updated(catalog, product)
 
 
 def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = None) -> int:
@@ -156,9 +184,15 @@ def sync_cra_assessment(assessment_result: OSCALAssessmentResult, actor: Any = N
     controls = {control.external_id: control for control in Control.objects.filter(catalog=catalog)}
     moved = 0
     with transaction.atomic():
+        statuses = {
+            status.control_id: status
+            for status in ControlStatus.objects.filter(control__catalog=catalog, product=product)
+        }
         for finding in assessment_result.findings.all():
             control = controls.get(finding.control_id)
-            if control is not None and _write_status(control, product, finding, actor):
+            if control is not None and _write_status(
+                control, product, finding, actor, existing=statuses.get(control.pk)
+            ):
                 moved += 1
         if moved:
             broadcast_controls_updated(catalog, product)
@@ -235,24 +269,52 @@ def product_summaries(catalog: ControlCatalog) -> list[dict[str, Any]]:
     return summaries
 
 
-def _write_status(control: Control, product: Any, finding: OSCALFinding, actor: Any) -> bool:
-    """Product scope only: CRA conformity is declared per product. True if the status moved."""
+class _Unset:
+    """``_write_status`` was not handed the current row and looks it up itself."""
+
+
+def _write_status(
+    control: Control,
+    product: Any,
+    finding: OSCALFinding,
+    actor: Any,
+    *,
+    existing: ControlStatus | None | type[_Unset] = _Unset,
+) -> bool:
+    """Product scope only: CRA conformity is declared per product. True if the status moved.
+
+    Batch callers pass the product's current row for this control as
+    ``existing`` (``None`` when there is none) so it isn't fetched once per
+    finding; the default looks it up.
+    """
+    current: ControlStatus | None
+    if isinstance(existing, ControlStatus) or existing is None:
+        current = existing
+    else:
+        current = ControlStatus.objects.filter(control=control, product=product).first()
     status = FINDING_STATUS_MAP.get(finding.status)
-    existing = ControlStatus.objects.filter(control=control, product=product).first()
-    old_status = existing.status if existing else ""
+    old_status = current.status if current else ""
     if status is None:
         # Withdrawing an answer leaves no claim behind, but a row that already
         # exists keeps its history, so it goes back to the default instead.
-        if existing is None:
+        if current is None:
             return False
         status = ControlStatus.Status.NOT_IMPLEMENTED
     notes = finding.justification or finding.notes
     updated_by = actor if getattr(actor, "is_authenticated", False) else None
-    ControlStatus.objects.update_or_create(
-        control=control,
-        product=product,
-        defaults={"status": status, "notes": notes, "updated_by": updated_by},
-    )
+    if current is None:
+        # update_or_create rather than create: a concurrent first answer for
+        # this control from another product-level sync is then an update.
+        ControlStatus.objects.update_or_create(
+            control=control,
+            product=product,
+            defaults={"status": status, "notes": notes, "updated_by": updated_by},
+        )
+    else:
+        current.status = status
+        current.notes = notes
+        current.updated_by = updated_by
+        current.save(update_fields=["status", "notes", "updated_by", "updated_at"])
     if old_status == status:
         return False
     ControlStatusLog.objects.create(

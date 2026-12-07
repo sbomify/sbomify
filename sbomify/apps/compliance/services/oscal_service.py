@@ -183,6 +183,7 @@ def update_finding(
     justification: str = "",
     *,
     actor: Any = None,
+    mirror: bool = True,
 ) -> OSCALFinding:
     """Update a finding's status, notes, and justification.
 
@@ -195,6 +196,10 @@ def update_finding(
     existing call sites (tests, migration helpers) that don't carry a
     user context continue to work; production callers from the API
     layer pass ``request.user``.
+
+    ``mirror=False`` skips writing the answer to its CRA control status. Only
+    for a caller saving several findings in one transaction, which must then
+    pass them all to ``sync_cra_findings`` before that transaction commits.
     """
     # Coerce to strings to guard against None from upstream callers
     notes = str(notes) if notes else ""
@@ -239,7 +244,8 @@ def update_finding(
     # failed mirror rolls the answer back instead of leaving the two apart.
     with transaction.atomic():
         finding.save(update_fields=["status", "notes", "justification", "updated_at"])
-        sync_cra_finding(finding, actor)
+        if mirror:
+            sync_cra_finding(finding, actor)
 
     from sbomify.apps.compliance.audit import log_finding_update
 
