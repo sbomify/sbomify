@@ -106,9 +106,11 @@ def test_product_controls_tab_follows_assessment_answers() -> None:
     source = (REPO_ROOT / "sbomify/apps/core/templates/core/components/product_details_section.html.j2").read_text()
     panel = source.split('id="product-controls-panel"', 1)[1].split(">", 1)[0]
 
-    # Activating or deactivating a framework changes which tables the tab lists.
+    # Activating or deactivating a framework changes which tables the tab lists, and an
+    # integration sync can add a framework or change control statuses.
     assert (
-        "liveRegion({ refresh: ['controls_updated'], refreshAny: ['controls_catalogs_changed'], key: 'product_id'"
+        "liveRegion({ refresh: ['controls_updated'], refreshAny: ['controls_catalogs_changed', 'integration_synced'], "
+        "key: 'product_id'"
         in panel
     )
     # htmx 2 only fires when the filter returns exactly ``true``; a bare ``this.dataset.loaded``
