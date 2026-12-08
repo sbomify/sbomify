@@ -18,6 +18,7 @@ def report_plan_limit_reached(
     limit: int,
     usage: int,
     limit_plan: str | None,
+    scheduled_downgrade: bool = False,
 ) -> None:
     """Send ``billing:plan_limit_reached`` for an action a plan limit refused.
 
@@ -27,7 +28,10 @@ def report_plan_limit_reached(
 
     ``limit_plan`` is the plan whose limit refused it. That is the workspace's
     own plan, unless a cancelled subscription is about to drop it to a smaller
-    one whose limits already apply.
+    one whose limits already apply; the caller says so with
+    ``scheduled_downgrade``. It is not inferred from the two plans differing,
+    since a workspace whose plan has no ``BillingPlan`` row is held to the
+    community limits without any downgrade.
 
     Sent under the workspace key with no request, as the other billing events
     are, so it carries nothing about the person who was refused.
@@ -41,7 +45,7 @@ def report_plan_limit_reached(
             "resource": resource_type,
             "plan": plan,
             "limit_plan": limit_plan,
-            "scheduled_downgrade": limit_plan != plan,
+            "scheduled_downgrade": scheduled_downgrade,
             "limit": limit,
             "usage": usage,
         },

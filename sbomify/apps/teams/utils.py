@@ -483,7 +483,7 @@ def can_add_user_to_team(
         scheduled = None if is_joining_via_invite else _scheduled_downgrade_plan(team, cancel_due)
         if scheduled is not None and scheduled.max_users is not None:
             if get_team_asset_count(str(team.id), "user") >= scheduled.max_users:
-                _report_seat_limit(team, scheduled.max_users, scheduled.key, report)
+                _report_seat_limit(team, scheduled.max_users, scheduled.key, report, scheduled_downgrade=True)
                 return (
                     False,
                     f"You cannot add this member because your scheduled downgrade to {scheduled.name} would "
@@ -511,10 +511,19 @@ def can_add_user_to_team(
         return True, ""
 
 
-def _report_seat_limit(team: Workspace, max_users: int, limit_plan: str | None, report: bool) -> None:
+def _report_seat_limit(
+    team: Workspace, max_users: int, limit_plan: str | None, report: bool, *, scheduled_downgrade: bool = False
+) -> None:
     if report:
         usage = get_team_asset_count(str(team.id), "user")
-        report_plan_limit_reached(team, "user", limit=max_users, usage=usage, limit_plan=limit_plan)
+        report_plan_limit_reached(
+            team,
+            "user",
+            limit=max_users,
+            usage=usage,
+            limit_plan=limit_plan,
+            scheduled_downgrade=scheduled_downgrade,
+        )
 
 
 def _seats_full(team: Workspace, max_users: int, is_joining_via_invite: bool) -> bool:

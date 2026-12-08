@@ -689,7 +689,12 @@ def _check_billing_limits(team_id: str, resource_type: str) -> tuple[bool, str, 
                 current_count = get_team_asset_count(team_id, resource_type) if max_allowed is not None else 0
                 if max_allowed is not None and (current_count + 1) > max_allowed:
                     report_plan_limit_reached(
-                        team, resource_type, limit=max_allowed, usage=current_count, limit_plan=target_plan.key
+                        team,
+                        resource_type,
+                        limit=max_allowed,
+                        usage=current_count,
+                        limit_plan=target_plan.key,
+                        scheduled_downgrade=True,
                     )
                     error_message = (
                         f"You cannot create this {resource_type} because your scheduled downgrade to "

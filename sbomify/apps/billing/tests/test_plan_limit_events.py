@@ -107,6 +107,34 @@ class PlanLimitReachedTests(TestCase):
         assert properties["resource"] == "user"
         assert (properties["limit"], properties["usage"]) == (1, 1)
 
+    def test_unknown_plan_falls_back_without_calling_it_a_downgrade(self):
+        """A plan with no ``BillingPlan`` row is held to community limits, but nothing is scheduled."""
+        self.team.billing_plan = "retired"
+        self.team.save()
+        with patch(CAPTURE) as capture:
+            can_add, _ = can_add_user_to_team(self.team, report=True)
+        assert not can_add
+        properties = self._only_payload(capture)
+        assert properties["plan"] == "retired"
+        assert properties["limit_plan"] == "community"
+        assert properties["scheduled_downgrade"] is False
+
+    def test_seat_refused_by_scheduled_downgrade(self):
+        self.team.billing_plan = "business"
+        self.team.billing_plan_limits = {
+            "cancel_at_period_end": True,
+            "scheduled_downgrade_plan": "community",
+            "stripe_customer_id": "cus_test",
+            "stripe_subscription_id": "sub_test",
+        }
+        self.team.save()
+        with patch(CAPTURE) as capture:
+            can_add, _ = can_add_user_to_team(self.team, cancel_due=True, report=True)
+        assert not can_add
+        properties = self._only_payload(capture)
+        assert (properties["plan"], properties["limit_plan"]) == ("business", "community")
+        assert properties["scheduled_downgrade"] is True
+
     def test_seat_check_is_silent_by_default(self):
         """Advisory reads, such as at signup, decide nothing and must not count."""
         with patch(CAPTURE) as capture:
