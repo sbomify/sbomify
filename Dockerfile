@@ -215,7 +215,7 @@ RUN if [ "${BUILD_ENV}" = "production" ]; then \
     fi
 
 ### Stage 5: Download pre-built binaries for OSV-Scanner and Cosign
-FROM alpine:3.24 AS binary-downloader
+FROM alpine:3.25 AS binary-downloader
 ARG SBOM_TOOLS_VERSION
 ARG OSV_SCANNER_VERSION
 ARG COSIGN_VERSION
