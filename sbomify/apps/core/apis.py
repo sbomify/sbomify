@@ -23,6 +23,7 @@ from pydantic import BaseModel, ValidationError
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth, optional_token_auth
 from sbomify.apps.billing.billing_processing import RESOURCE_TYPE_TO_LIMIT_FIELD, get_resource_limit
 from sbomify.apps.billing.config import is_billing_enabled
+from sbomify.apps.billing.limit_events import report_plan_limit_reached
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_end, invalidate_subscription_cache
 from sbomify.apps.core.analytics import events
@@ -266,6 +267,7 @@ def _enforce_limit_under_lock(team_id: str, resource_type: str) -> tuple[bool, s
 
     current_count = get_team_asset_count(team_id, resource_type)
     if (current_count + 1) > max_allowed:
+        report_plan_limit_reached(team, resource_type, limit=max_allowed, usage=current_count, limit_plan=plan.key)
         return (
             False,
             f"You have reached the maximum {max_allowed} {resource_type}s allowed by your plan. "
@@ -684,7 +686,11 @@ def _check_billing_limits(team_id: str, resource_type: str) -> tuple[bool, str, 
                 max_allowed = get_resource_limit(target_plan, resource_type)
 
                 # Check if creating this resource would exceed target plan limits
-                if max_allowed is not None and (get_team_asset_count(team_id, resource_type) + 1) > max_allowed:
+                current_count = get_team_asset_count(team_id, resource_type) if max_allowed is not None else 0
+                if max_allowed is not None and (current_count + 1) > max_allowed:
+                    report_plan_limit_reached(
+                        team, resource_type, limit=max_allowed, usage=current_count, limit_plan=target_plan.key
+                    )
                     error_message = (
                         f"You cannot create this {resource_type} because your scheduled downgrade to "
                         f"{target_plan.name} would exceed the plan limit of {max_allowed} {resource_type}s. "
@@ -731,6 +737,7 @@ def _check_billing_limits(team_id: str, resource_type: str) -> tuple[bool, str, 
     # Check if creating this resource would exceed the limit
     # We check (current_count + 1) > max_allowed to prevent creating one more that would exceed
     if max_allowed is not None and (current_count + 1) > max_allowed:
+        report_plan_limit_reached(team, resource_type, limit=max_allowed, usage=current_count, limit_plan=plan.key)
         return (
             False,
             f"You have reached the maximum {max_allowed} {resource_type}s allowed by your plan. "

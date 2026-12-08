@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from sbomify.apps.billing.billing_processing import get_resource_limit
 from sbomify.apps.billing.config import get_unlimited_plan_limits, is_billing_enabled
+from sbomify.apps.billing.limit_events import report_plan_limit_reached
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_end
 from sbomify.apps.billing.stripe_client import get_stripe_client
@@ -393,7 +394,9 @@ def user_seat(team: Workspace, *, is_joining_via_invite: bool = False) -> Iterat
     cancel_due = None if is_joining_via_invite or not is_billing_enabled() else _cancel_still_due(team)
     with transaction.atomic():
         locked = Workspace.objects.select_for_update().get(pk=team.pk)
-        yield can_add_user_to_team(locked, is_joining_via_invite=is_joining_via_invite, cancel_due=cancel_due)
+        yield can_add_user_to_team(
+            locked, is_joining_via_invite=is_joining_via_invite, cancel_due=cancel_due, report=True
+        )
 
 
 def _cancel_still_due(team: Workspace) -> bool:
@@ -427,7 +430,7 @@ def _scheduled_downgrade_plan(team: Workspace, cancel_due: bool | None = None) -
 
 
 def can_add_user_to_team(
-    team: Workspace, is_joining_via_invite: bool = False, cancel_due: bool | None = None
+    team: Workspace, is_joining_via_invite: bool = False, cancel_due: bool | None = None, report: bool = False
 ) -> tuple[bool, str]:
     """
     Check if a team can add more users based on their billing plan limits.
@@ -439,6 +442,9 @@ def can_add_user_to_team(
                                (because the pending user is already counted in total_users).
         cancel_due: Whether Stripe still holds the scheduled cancel, read before a
                     row lock was taken. None reads it here, which can reach Stripe.
+        report: Send ``billing:plan_limit_reached`` when the limit refuses. Only
+                for a caller that refuses an invite or a join on this verdict,
+                not one that only reads it to decide something else.
 
     Returns:
         Tuple of (can_add, error_message). If can_add is False, error_message contains the reason.
@@ -453,6 +459,7 @@ def can_add_user_to_team(
             plan = BillingPlan.objects.get(key="community")
             max_users = get_resource_limit(plan, "user")
             if max_users is not None and _seats_full(team, max_users, is_joining_via_invite):
+                _report_seat_limit(team, max_users, "community", report)
                 return (
                     False,
                     f"Community plan allows only {max_users} users. Please upgrade your plan to add more members.",
@@ -463,6 +470,7 @@ def can_add_user_to_team(
 
         # Fallback limit is 1
         if _seats_full(team, 1, is_joining_via_invite):
+            _report_seat_limit(team, 1, "community", report)
             return (False, "Community plan allows only 1 user (owner). Please upgrade your plan to add more members.")
         return True, ""
 
@@ -475,6 +483,7 @@ def can_add_user_to_team(
         scheduled = None if is_joining_via_invite else _scheduled_downgrade_plan(team, cancel_due)
         if scheduled is not None and scheduled.max_users is not None:
             if get_team_asset_count(str(team.id), "user") >= scheduled.max_users:
+                _report_seat_limit(team, scheduled.max_users, scheduled.key, report)
                 return (
                     False,
                     f"You cannot add this member because your scheduled downgrade to {scheduled.name} would "
@@ -486,6 +495,7 @@ def can_add_user_to_team(
             return True, ""
 
         if _seats_full(team, max_users, is_joining_via_invite):
+            _report_seat_limit(team, max_users, plan.key, report)
             return (
                 False,
                 f"Your {plan.name} plan allows only {max_users} users. Please upgrade your plan to add more members.",
@@ -496,8 +506,15 @@ def can_add_user_to_team(
     except BillingPlan.DoesNotExist:
         # If plan doesn't exist, treat as community
         if _seats_full(team, 1, is_joining_via_invite):
+            _report_seat_limit(team, 1, "community", report)
             return (False, "Community plan allows only 1 user (owner). Please upgrade your plan to add more members.")
         return True, ""
+
+
+def _report_seat_limit(team: Workspace, max_users: int, limit_plan: str | None, report: bool) -> None:
+    if report:
+        usage = get_team_asset_count(str(team.id), "user")
+        report_plan_limit_reached(team, "user", limit=max_users, usage=usage, limit_plan=limit_plan)
 
 
 def _seats_full(team: Workspace, max_users: int, is_joining_via_invite: bool) -> bool:
