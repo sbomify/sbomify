@@ -1173,6 +1173,10 @@ WEBSITE_BASE_URL = os.environ.get("WEBSITE_BASE_URL", APP_BASE_URL)
 # See sbomify/apps/mcp/server.py.
 MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "")
 
+# The token OpenAI's plugin directory issues to verify the MCP host, served at
+# /.well-known/openai-apps-challenge. Empty serves nothing.
+OPENAI_APPS_CHALLENGE = os.environ.get("OPENAI_APPS_CHALLENGE", "").strip()
+
 # Resource caps for the MCP endpoint. The caller there is an LLM whose inputs are
 # frequently attacker-influenced, so these bound what a coerced agent can consume.
 # See sbomify/apps/mcp/limits.py.

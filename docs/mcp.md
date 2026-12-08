@@ -128,6 +128,7 @@ MCP OAuth does not work there. Use a personal access token on that stack.
 | --- | --- |
 | `APP_BASE_URL` | Its hostname is added to the MCP `Host` allow-list |
 | `MCP_ALLOWED_HOSTS` | Comma-separated extra hostnames (staging aliases, extra CNAMEs) |
+| `OPENAI_APPS_CHALLENGE` | The domain token from OpenAI's plugin dashboard, served at `/.well-known/openai-apps-challenge` (default empty: a 404) |
 | `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: `DATA_UPLOAD_MAX_MEMORY_SIZE`, 100 MB) |
 | `MCP_MAX_ARTIFACT_PARSE_BYTES` | Largest stored artifact `get_artifact_packages` will parse (default 25 MB). Parsing takes two to four times an SBOM's size in memory; a document built of so many small parts that it would take more than eight times this is refused too |
 | `MCP_MAX_RESPONSE_BYTES` | Ceiling on one tool's response (default 1 MB) |
@@ -216,3 +217,7 @@ skips the publish job. Set it only once the realm behind the listed endpoint pas
 "Signing in instead of using a token" with `claude.ai` trusted: the listing tells people with no
 token to sign in. The registry version is the tag without its `v`. The registry refuses changes
 to a published version, so a fix to the listing goes out with the next release.
+
+OpenAI's plugin directory, which ChatGPT and Codex share, checks that we own the host by fetching
+`/.well-known/openai-apps-challenge`. Put the token its dashboard issues in `OPENAI_APPS_CHALLENGE`.
+Trust Center domains never serve it.
