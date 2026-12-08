@@ -42,6 +42,10 @@ its budget.
 No tool deletes anything. Destructive actions are refused at registration, so "delete our SBOMs" has
 nothing to call.
 
+Each tool tells the client whether it only reads. Writes that replace or cancel something, such as
+the `update_*` tools and `withdraw_vex_submission`, are marked destructive, so a client can ask you
+before it runs one.
+
 Some writes stay with a person in sbomify, because they publish, attest or administer:
 
 - publishing an advisory, and changing product or component visibility;
