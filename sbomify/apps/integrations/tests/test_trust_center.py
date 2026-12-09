@@ -330,6 +330,19 @@ class TestTheFrameworksListStaysCompact:
         assert "x-cloak" not in panels[0].split(">", 1)[0]
         assert "x-cloak" in panels[1].split(">", 1)[0]
 
+    def test_the_tab_strip_scrolls_and_panels_take_focus(self, public_team) -> None:
+        """Later tabs stay reachable on a phone, and Tab lands in the chosen framework."""
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        section = self._section(public_team)
+
+        strip = section.split('role="tablist"', 1)[0].rsplit("<div", 1)[1]
+        assert "overflow-x-auto" in strip
+        panel = section.split('role="tabpanel"', 1)[1].split(">", 1)[0]
+        assert 'tabindex="0"' in panel
+        # The card minimum never exceeds the column, so a 320px screen gets one fitting column.
+        assert "minmax(min(17rem,100%),1fr)" in section
+
     def test_category_names_are_headings_and_counts_are_labelled(self, public_team) -> None:
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 

@@ -39,7 +39,7 @@ that card alone rather than stretching its neighbours into empty space.
             <span>Verified {{ framework.catalog.verified_at|date:"j M Y" }}</span>
         {% endif %}
     </div>
-    <ul class="grid list-none items-start gap-4 px-0 my-0 [grid-template-columns:repeat(auto-fill,minmax(17rem,1fr))]">
+    <ul class="grid list-none items-start gap-4 px-0 my-0 [grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr))]">
         {% for category in framework.categories %}
             <li class="flex flex-col rounded-xl border border-solid border-border bg-surface overflow-clip">
                 <div class="flex flex-col gap-3 px-5 pt-[1rem] pb-[1rem]">
