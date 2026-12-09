@@ -1272,6 +1272,22 @@ class TestFilingWhatWasCopied:
         assert current.ok, current.error
         assert current.value.snapshot["srp_fields"]["general_information"] == "Edited by someone else."
 
+    def test_a_save_that_changes_nothing_keeps_the_copy_fileable(self, report, owner):
+        # The page form posts every field, so saving it unchanged must not move the revision.
+        copied = report.revision
+
+        saved = report_service.update_report(
+            report,
+            owner,
+            values={"title": report.srp_fields["title"]},
+            dates={"aware_at": report.aware_at},
+            revision=copied,
+        )
+
+        assert saved.ok, saved.error
+        filed = report_service.record_filing(report, owner, stage=Stage.EARLY_WARNING, revision=copied)
+        assert filed.ok, filed.error
+
     def test_the_page_files_only_the_revision_it_showed(self, team, owner, report):
         client = _client_for(team, owner)
         detail = client.get(reverse("compliance:cra_report_detail", args=[report.id])).content.decode()
