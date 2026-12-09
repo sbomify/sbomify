@@ -42,7 +42,7 @@ describe('dirtySettingsForm', () => {
     })
 
     test('an untouched form is not dirty, whatever it holds', () => {
-        const form = build({ name: 'My Workspace', sbom_freshness_days: '45' })
+        const form = build({ name: 'My Workspace', default_support_period_years: '5' })
 
         expect(form.hasUnsavedChanges()).toBe(false)
     })
@@ -56,15 +56,15 @@ describe('dirtySettingsForm', () => {
     })
 
     test('discard puts every field back and clears the dirty state', () => {
-        const form = build({ name: 'Before', sbom_freshness_days: '45' })
+        const form = build({ mode: 'custom', critical: '7' })
 
-        form.fields.name = 'After'
-        form.fields.sbom_freshness_days = ''
+        form.fields.mode = 'recommended'
+        form.fields.critical = ''
         expect(form.hasUnsavedChanges()).toBe(true)
 
         form.discard()
 
-        expect(form.fields).toEqual({ name: 'Before', sbom_freshness_days: '45' })
+        expect(form.fields).toEqual({ mode: 'custom', critical: '7' })
         expect(form.hasUnsavedChanges()).toBe(false)
     })
 
@@ -78,14 +78,14 @@ describe('dirtySettingsForm', () => {
     })
 
     test('an emptied field and an unset one are the same value', () => {
-        // '' means no policy and '0' is a window that expires immediately, so
-        // the two must not collapse into each other.
-        const form = build({ sbom_freshness_days: '' })
+        // '' means no target and '0' means fix immediately, so the two must
+        // not collapse into each other.
+        const form = build({ critical: '' })
 
-        form.fields.sbom_freshness_days = '0'
+        form.fields.critical = '0'
         expect(form.hasUnsavedChanges()).toBe(true)
 
-        form.fields.sbom_freshness_days = ''
+        form.fields.critical = ''
         expect(form.hasUnsavedChanges()).toBe(false)
     })
 

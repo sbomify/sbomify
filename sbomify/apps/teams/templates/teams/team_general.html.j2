@@ -30,9 +30,6 @@
                     <c-buttons.secondary type="submit" form="default-workspace-form" size="sm">Make default</c-buttons.secondary>
                 {% endif %}
                 </c-forms.field>
-                <c-forms.field horizontal label="Freshness window (days)" for="sbom-freshness-days" hint="Flag components with an older SBOM as stale. Leave empty for no policy. Components can override this.">
-                <c-forms.input size="sm" type="number" id="sbom-freshness-days" name="sbom_freshness_days" value="{{ team.sbom_freshness_days|default_if_none:'' }}" placeholder="No freshness policy" min="0" max="3650" step="1" x-model="fields.sbom_freshness_days" />
-                </c-forms.field>
                 </c-cards.card>
                 <div class="flex items-center justify-end gap-2">
                     <c-buttons.secondary size="sm" disabled ::disabled="!hasUnsavedChanges()" @click="discard()">Discard</c-buttons.secondary>

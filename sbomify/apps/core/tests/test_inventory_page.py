@@ -61,7 +61,9 @@ def test_inventory_distinguishes_unassessed_clear_and_documents(sample_team_with
     assert [r["id"] for r in inventory(member, view="components", risk="clear")["rows"]] == [clean.id]
     rows = {r["id"]: r for r in inventory(member, view="components")["rows"]}
     assert not rows[document.id]["security_applicable"]
-    assert rows[clean.id]["freshness_label"] == "No policy"
+    # A component with nothing uploaded says so, rather than waiting on a scan that cannot run.
+    assert rows[empty.id]["scan_label"] == "No SBOM"
+    assert rows[clean.id]["scan_label"] == "Scanned"
 
 
 def test_product_scope_and_security_rollup(sample_team_with_owner_member: Member) -> None:
@@ -76,7 +78,7 @@ def test_product_scope_and_security_rollup(sample_team_with_owner_member: Member
     row = inventory(member)["rows"][0]
     assert row["component_count"] == 1
     assert row["counts"]["high"] == 1
-    assert row["no_policy"] == 1
+    assert row["missing_sboms"] == 0
     assert "Secret" not in str(inventory(member, view="components"))
 
 
@@ -407,7 +409,7 @@ def test_tab_links_carry_the_slice_and_leave_the_list_behind(sample_team_with_ow
             risk="attention",
             visibility="gated",
             per_page="25",
-            sort="freshness_label",
+            sort="scan_label",
             direction="desc",
         )["tabs"]
     }
@@ -417,10 +419,10 @@ def test_tab_links_carry_the_slice_and_leave_the_list_behind(sample_team_with_ow
         assert "page" not in query, kind
         assert query["risk"] == ["attention"], kind
         assert query["per_page"] == ["25"], kind
-    # Gated visibility and a freshness sort exist on components alone, so the
+    # Gated visibility and a scan sort exist on components alone, so the
     # other two tabs open on their own defaults rather than a reset arrival.
     assert tabs["components"]["visibility"] == ["gated"]
-    assert tabs["components"]["sort"] == ["freshness_label"]
+    assert tabs["components"]["sort"] == ["scan_label"]
     assert tabs["components"]["direction"] == ["desc"]
     assert "visibility" not in tabs["products"]
     assert "sort" not in tabs["products"]

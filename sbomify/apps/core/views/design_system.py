@@ -414,7 +414,7 @@ class DesignSystemView(LoginRequiredMixin, View):
             "overview_demo_counts": {"total": 6, "critical": 1, "high": 2, "medium": 2, "low": 1, "other": 3},
             "overview_demo_last_scanned": date(2026, 3, 2),
             "overview_demo_sla": {"label": "3 days over", "overdue": True},
-            "overview_demo_evidence": {"component_count": 3, "stale": 1, "missing_sboms": 1},
+            "overview_demo_evidence": {"component_count": 3, "security_component_count": 3, "missing_sboms": 1},
             "overview_demo_empty": {"is_first_visit": True, "metrics": {"open": 0}},
             # Both panels show a slice of a longer list and say so. The demo
             # carries the totals as well as the rows, because the sentence that
@@ -459,9 +459,7 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "security_component_count": 3,
                     "counts": {"total": 6, "critical": 1, "high": 2, "medium": 2, "low": 1, "other": 3},
                     "unassessed": 0,
-                    "stale": 1,
-                    "missing_sboms": 0,
-                    "no_policy": 0,
+                    "missing_sboms": 1,
                     "past_sla": 2,
                 },
                 {
@@ -471,9 +469,7 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "security_component_count": 0,
                     "counts": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "other": 0},
                     "unassessed": 0,
-                    "stale": 0,
                     "missing_sboms": 0,
-                    "no_policy": 0,
                     "past_sla": 0,
                 },
             ],
@@ -793,9 +789,7 @@ class DesignSystemView(LoginRequiredMixin, View):
             "counts": context["overview_demo_counts"],
             "unassessed": 1,
             "past_sla": 2,
-            "stale": 1,
-            "missing_sboms": 0,
-            "no_policy": 0,
+            "missing_sboms": 1,
             "visibility": "public",
             "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
         }
