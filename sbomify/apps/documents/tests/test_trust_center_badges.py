@@ -103,7 +103,7 @@ def test_a_gated_report_still_earns_the_badge(public_team: Workspace) -> None:
     badges = public_certification_badges(public_team, HttpRequest())
 
     assert [badge["label"] for badge in badges] == ["ISO 27001"]
-    assert badges[0]["note"] == "Report available on request"
+    assert badges[0]["note"] == "Request the report"
 
 
 @pytest.mark.django_db

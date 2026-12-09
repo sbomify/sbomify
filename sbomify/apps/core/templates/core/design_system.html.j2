@@ -2378,7 +2378,13 @@ first-of-type rule that drops the leading hairline reads the section's position
                     </c-branded.version-check>
                 {% endwith %}
             {% endwith %}
-            <c-branded.control-framework :framework="demo_control_framework" group="design-system-frameworks" open="open" />
+            <div class="flex flex-col gap-4 mt-4" x-data="{ active: 0 }">
+                <c-branded.nav role="tablist" aria-label="Frameworks">
+                <c-branded.tab ::aria-selected="active === 0 ? 'true' : 'false'" @click="active = 0">SOC 2</c-branded.tab>
+                <c-branded.tab ::aria-selected="active === 1 ? 'true' : 'false'" @click="active = 1">ISO 27001</c-branded.tab>
+                </c-branded.nav>
+                <c-branded.control-framework :framework="demo_control_framework" />
+            </div>
             <c-branded.surface class="mt-4">
             <c-branded.expandable more="Read the full description" less="Show less">
             <c-branded.markdown class="text-sm leading-7 text-text-secondary">

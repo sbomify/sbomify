@@ -529,7 +529,7 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "label": dict(Document.ComplianceSubcategory.choices)[key],
                     "summary": meta["summary"],
                     "image": badge_seal_url(key),
-                    "note": "Report available on request" if index == 0 else "",
+                    "note": "Request the report" if index == 0 else "",
                 }
                 for index, (key, meta) in enumerate(BADGE_CATALOGUE.items())
             ],

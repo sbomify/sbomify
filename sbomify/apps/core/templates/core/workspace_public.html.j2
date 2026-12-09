@@ -29,15 +29,34 @@
         Security advisories, software bills of materials, and compliance artifacts for everything we ship, published as we publish them.
     {% endif %}
     </c-slot>
-    <c-branded.stats>
-    <c-branded.stat label="Advisor{{ advisories.total|pluralize:'y,ies' }}">{{ advisories.total|intcomma }}</c-branded.stat>
-    {% if controls_passing %}
-        <c-branded.stat label="Control{{ controls_passing|pluralize }} passing">{{ controls_passing|intcomma }}</c-branded.stat>
+    {% comment %}
+    Only figures that say something. A zero or an empty "Not yet" reads as a
+    statistic about an absence, so each figure appears once there is
+    something to count. The compliance figure counts the same list the
+    Compliance artifacts section shows; certificates have their own figure.
+    {% endcomment %}
+    {% if certifications or controls_passing or products or compliance_artifacts or advisories.total %}
+        <c-branded.stats>
+        {% if certifications %}
+            <c-branded.stat label="Certification{{ certifications|length|pluralize }}">{{ certifications|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if controls_passing %}
+            <c-branded.stat label="Control{{ controls_passing|pluralize }} passing">{{ controls_passing|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if products %}
+            <c-branded.stat label="Product{{ products|length|pluralize }}">{{ products|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if compliance_artifacts %}
+            <c-branded.stat label="Compliance artifact{{ compliance_artifacts|length|pluralize }}">{{ compliance_artifacts|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if advisories.total %}
+            <c-branded.stat label="Advisor{{ advisories.total|pluralize:'y,ies' }}">{{ advisories.total|intcomma }}</c-branded.stat>
+            {% if advisories.latest_display %}
+                <c-branded.stat label="Latest advisory">{{ advisories.latest_display }}</c-branded.stat>
+            {% endif %}
+        {% endif %}
+        </c-branded.stats>
     {% endif %}
-    <c-branded.stat label="Product{{ products|length|pluralize }}">{{ products|length|intcomma }}</c-branded.stat>
-    <c-branded.stat label="Compliance artifact{{ global_components|length|pluralize }}">{{ global_components|length|intcomma }}</c-branded.stat>
-    <c-branded.stat label="Latest advisory">{{ advisories.latest_display|default:"Not yet" }}</c-branded.stat>
-    </c-branded.stats>
     </c-branded.page-header>
     </c-branded.masthead>
 {% endblock %}
@@ -58,7 +77,7 @@
         {% if certifications %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="certifications">
                 <c-branded.section-header title="Certifications" subtitle="Audits, certifications and declared conformity. Open one for the document behind it." />
-                <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]">
+                <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))] sm:[grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]">
                     {% for certification in certifications %}
                         {% public_url 'core:component_details_public' component_id=certification.component_id component_slug=certification.component_slug as certification_url %}
                         <c-branded.credential label="{{ certification.label }}" summary="{{ certification.summary }}" image="{{ certification.image }}" href="{{ certification_url }}" note="{{ certification.note }}" />
@@ -80,9 +99,27 @@
         {% if controls_summary_list %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="frameworks">
                 <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls in the frameworks we publish, grouped by category." />
-                <div class="flex flex-col gap-4">
+                {% comment %}
+                One framework at a time behind a tab strip, so a second framework
+                is one click away instead of a collapsed row below the first.
+                x-cloak keeps the later panels from flashing before Alpine starts.
+                {% endcomment %}
+                <div class="flex flex-col gap-4" x-data="{ active: 0 }">
+                    <c-branded.nav role="tablist" aria-label="Frameworks" @keydown.right.prevent="active = (active + 1) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())" @keydown.left.prevent="active = (active + {{ controls_summary_list|length|add:'-1' }}) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())">
                     {% for catalog_summary in controls_summary_list %}
-                        {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary open=forloop.first %}
+                        <c-branded.tab id="framework-tab-{{ forloop.counter0 }}" aria-controls="framework-panel-{{ forloop.counter0 }}" ::aria-selected="active === {{ forloop.counter0 }} ? 'true' : 'false'" ::tabindex="active === {{ forloop.counter0 }} ? 0 : -1" @click="active = {{ forloop.counter0 }}">
+                        {{ catalog_summary.catalog.name }}
+                        </c-branded.tab>
+                    {% endfor %}
+                    </c-branded.nav>
+                    {% for catalog_summary in controls_summary_list %}
+                        <div id="framework-panel-{{ forloop.counter0 }}"
+                             role="tabpanel"
+                             aria-labelledby="framework-tab-{{ forloop.counter0 }}"
+                             x-show="active === {{ forloop.counter0 }}"
+                             {% if not forloop.first %}x-cloak{% endif %}>
+                            {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
+                        </div>
                     {% endfor %}
                 </div>
             </section>
@@ -103,13 +140,21 @@
                 {% endfor %}
                 </c-branded.surface>
             {% else %}
-                <c-feedback.empty-state icon="fas fa-shield-halved" icon_variant="neutral" title="No published advisories">
-                {% if advisories.hidden_count %}
-                    No security advisories are visible to you. New disclosures appear here as they are released.
-                {% else %}
-                    We have not published any security advisories. New disclosures appear here as they are released.
-                {% endif %}
-                </c-feedback.empty-state>
+                {% comment %}
+                One line, not an empty-state panel: "nothing to disclose" is a
+                fine answer for a trust center, and a large icon in the middle
+                of the page made it the loudest thing on it.
+                {% endcomment %}
+                <c-branded.surface class="flex items-center gap-3 text-sm text-text-secondary">
+                <i class="fas fa-shield-halved text-text-muted" aria-hidden="true"></i>
+                <p class="my-0">
+                    {% if advisories.hidden_count %}
+                        No security advisories are visible to you. New disclosures appear here as they are released.
+                    {% else %}
+                        No security advisories published. New disclosures appear here as they are released.
+                    {% endif %}
+                </p>
+                </c-branded.surface>
             {% endif %}
             {% include "core/components/trust_center/restricted_notice.html.j2" with hidden_count=advisories.hidden_count viewer_is_authenticated=advisories.viewer_is_authenticated viewer_has_gated_grant=advisories.viewer_has_gated_grant %}
         </section>
@@ -250,7 +295,7 @@
                         <c-branded.surface flush>
                         <c-branded.list-row href="{% public_url 'core:component_details_public' component_id=component.id component_slug=component.slug %}">
                         <c-slot name="heading">{{ component.name }}</c-slot>
-                        <c-slot name="summary">Organization-level artifact, applicable across everything we ship.</c-slot>
+                        {% if component.description %}<c-slot name="summary">{{ component.description|truncatechars:140 }}</c-slot>{% endif %}
                         <c-slot name="side">
                         <c-branded.badge>{{ component.component_type_display }}</c-branded.badge>
                         </c-slot>

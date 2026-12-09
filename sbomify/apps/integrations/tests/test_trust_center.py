@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -313,8 +314,8 @@ class TestTheFrameworksListStaysCompact:
         content = _page(team).decode()
         return content.split('id="frameworks"', 1)[1].split("</section>", 1)[0]
 
-    def test_the_first_framework_starts_open_and_the_rest_closed(self, public_team) -> None:
-        """A closed list of framework names shows a visitor no evidence; one open at a time keeps it short."""
+    def test_frameworks_are_tabs_and_only_the_first_panel_shows_at_first(self, public_team) -> None:
+        """A second framework is one click away, not a collapsed row below the first."""
         _framework(public_team, source=ControlCatalog.Source.VANTA)
         second = _framework(public_team, source=ControlCatalog.Source.BUILTIN)
         second.name = "ISO 27001"
@@ -322,11 +323,20 @@ class TestTheFrameworksListStaysCompact:
 
         section = self._section(public_team)
 
-        frameworks = section.split("<details")[1:]
-        openers = [chunk.split(">", 1)[0] for chunk in frameworks if 'name="trust-center-frameworks"' in chunk]
-        assert len(openers) == 2
-        assert " open" in openers[0]
-        assert " open" not in openers[1]
+        assert 'role="tablist"' in section
+        assert section.count('role="tab"') == 2
+        assert section.count('role="tabpanel"') == 2
+        panels = section.split('role="tabpanel"')[1:]
+        assert "x-cloak" not in panels[0].split(">", 1)[0]
+        assert "x-cloak" in panels[1].split(">", 1)[0]
+
+    def test_category_names_are_headings_and_counts_are_labelled(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        section = " ".join(self._section(public_team).split())
+
+        assert re.search(r"<h3[^>]*> Security </h3>", section)
+        assert "1 passing" in strip_tags(section)
 
     def test_a_category_shows_three_controls_and_folds_the_rest(self, public_team) -> None:
         catalog = _framework(public_team, source=ControlCatalog.Source.BUILTIN)
