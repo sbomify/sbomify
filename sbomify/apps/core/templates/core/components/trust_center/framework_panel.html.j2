@@ -1,1 +1,5 @@
-<c-branded.control-framework :framework="catalog_summary" />
+{% if open %}
+    <c-branded.control-framework :framework="catalog_summary" open="open" />
+{% else %}
+    <c-branded.control-framework :framework="catalog_summary" />
+{% endif %}

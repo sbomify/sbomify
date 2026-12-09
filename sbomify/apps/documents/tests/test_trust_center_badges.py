@@ -281,7 +281,9 @@ def test_the_demo_seed_publishes_a_certification_that_earns_a_badge() -> None:
 
 
 @pytest.mark.django_db
-def test_re_seeding_tags_a_certificate_seeded_before_subcategories(public_team: Workspace, mocker: MockerFixture) -> None:
+def test_re_seeding_tags_a_certificate_seeded_before_subcategories(
+    public_team: Workspace, mocker: MockerFixture
+) -> None:
     """A demo database seeded earlier keeps its rows, so the tag has to catch up.
 
     ``_ensure_document`` returns early on an existing name/version, which would
@@ -407,3 +409,22 @@ def test_a_gated_certification_does_not_borrow_a_public_component_slug(public_te
     assert badges[0]["component_id"] == gated.id
     assert badges[0]["component_slug"] == gated.id, "the gated component must not take the shared slug"
     assert public.slug == gated.slug, "precondition: the two names share a slug"
+
+
+@pytest.mark.django_db
+def test_a_certified_document_is_not_listed_again_under_compliance_artifacts(public_team: Workspace) -> None:
+    """The badge already links to it, so the page shows the certificate once."""
+    from django.test import Client
+    from django.urls import reverse
+    from django.utils.html import strip_tags
+
+    _document(_component(public_team, "ISO 27001 Certificate"))
+    _document(_component(public_team, "Access Control Policy"), subcategory=None, filename="access.pdf")
+
+    response = Client().get(reverse("core:workspace_public", kwargs={"workspace_key": public_team.key}))
+
+    assert response.status_code == 200
+    artifacts = response.content.decode().split('id="compliance"', 1)[1].split("</section>", 1)[0]
+    text = strip_tags(artifacts)
+    assert "Access Control Policy" in text
+    assert "ISO 27001 Certificate" not in text

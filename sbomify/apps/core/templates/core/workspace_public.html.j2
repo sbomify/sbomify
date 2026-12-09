@@ -31,6 +31,9 @@
     </c-slot>
     <c-branded.stats>
     <c-branded.stat label="Advisor{{ advisories.total|pluralize:'y,ies' }}">{{ advisories.total|intcomma }}</c-branded.stat>
+    {% if controls_passing %}
+        <c-branded.stat label="Control{{ controls_passing|pluralize }} passing">{{ controls_passing|intcomma }}</c-branded.stat>
+    {% endif %}
     <c-branded.stat label="Product{{ products|length|pluralize }}">{{ products|length|intcomma }}</c-branded.stat>
     <c-branded.stat label="Compliance artifact{{ global_components|length|pluralize }}">{{ global_components|length|intcomma }}</c-branded.stat>
     <c-branded.stat label="Latest advisory">{{ advisories.latest_display|default:"Not yet" }}</c-branded.stat>
@@ -76,12 +79,12 @@
         {% endcomment %}
         {% if controls_summary_list %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="frameworks">
-                <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls in the frameworks we publish. Open a framework, then a category, to see its controls." />
-                <c-branded.surface flush>
-                {% for catalog_summary in controls_summary_list %}
-                    {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
-                {% endfor %}
-                </c-branded.surface>
+                <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls in the frameworks we publish, grouped by category." />
+                <div class="flex flex-col gap-4">
+                    {% for catalog_summary in controls_summary_list %}
+                        {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary open=forloop.first %}
+                    {% endfor %}
+                </div>
             </section>
         {% endif %}
         {# ---- Security advisories -------------------------------------------- #}
@@ -151,7 +154,9 @@
                 <c-tables.head>
                 <c-tables.header-cell scope="col" nowrap>Product</c-tables.header-cell>
                 <c-tables.header-cell scope="col" class="hidden md:table-cell">Components</c-tables.header-cell>
-                <c-tables.header-cell scope="col" class="hidden md:table-cell">Assurance</c-tables.header-cell>
+                {% if show_assurance %}
+                    <c-tables.header-cell scope="col" class="hidden md:table-cell">Assurance</c-tables.header-cell>
+                {% endif %}
                 <c-tables.header-cell scope="col">
                 <span class="sr-only">View</span>
                 </c-tables.header-cell>
@@ -172,17 +177,19 @@
                         <c-tables.cell class="hidden md:table-cell whitespace-nowrap">
                         {{ product.component_count|intcomma }} component{{ product.component_count|pluralize }}
                         </c-tables.cell>
-                        <c-tables.cell class="hidden md:table-cell">
-                        {% if product.passing_assessments %}
-                            <span class="inline-flex items-center gap-1">
-                                {% for assessment in product.passing_assessments %}
-                                    {% include 'plugins/components/public_assessment_icon.html.j2' with assessment=assessment %}
-                                {% endfor %}
-                            </span>
-                        {% else %}
-                            <span class="opacity-50">—</span>
+                        {% if show_assurance %}
+                            <c-tables.cell class="hidden md:table-cell">
+                            {% if product.passing_assessments %}
+                                <span class="inline-flex items-center gap-1">
+                                    {% for assessment in product.passing_assessments %}
+                                        {% include 'plugins/components/public_assessment_icon.html.j2' with assessment=assessment %}
+                                    {% endfor %}
+                                </span>
+                            {% else %}
+                                <span class="opacity-50">—</span>
+                            {% endif %}
+                            </c-tables.cell>
                         {% endif %}
-                        </c-tables.cell>
                         <c-tables.cell end>
                         <c-buttons.secondary size="sm" href="{% public_url 'core:product_details_public' product_id=product.id product_slug=product.slug %}" aria-label="View {{ product.name }}">View</c-buttons.secondary>
                         </c-tables.cell>
@@ -226,8 +233,11 @@
         Hidden when there is nothing to show, like Certifications above: an
         empty state here reads as an absence the workspace may simply not have
         filled yet.
+
+        A document already shown as a certification badge is left out, so the
+        same certificate does not appear twice on one page.
         {% endcomment %}
-        {% if global_components %}
+        {% if compliance_artifacts %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="compliance">
                 <c-branded.section-header title="Compliance artifacts" subtitle="Organization-wide certifications, attestations and policy documents." />
                 {% comment %}
@@ -236,7 +246,7 @@
                 already stretches its link across the whole card.
                 {% endcomment %}
                 <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(18rem,1fr))]">
-                    {% for component in global_components %}
+                    {% for component in compliance_artifacts %}
                         <c-branded.surface flush>
                         <c-branded.list-row href="{% public_url 'core:component_details_public' component_id=component.id component_slug=component.slug %}">
                         <c-slot name="heading">{{ component.name }}</c-slot>

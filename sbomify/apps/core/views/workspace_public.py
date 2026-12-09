@@ -231,6 +231,10 @@ class WorkspacePublicView(View):
         # documents. Same for every visitor: a badge says the workspace holds
         # the certification, and the artifact behind it keeps its own gate.
         certifications = public_certification_badges(team, request)
+        certified_component_ids = {certification["component_id"] for certification in certifications}
+        compliance_artifacts = [
+            component for component in global_artifacts_data if component["id"] not in certified_component_ids
+        ]
 
         return render(
             request,
@@ -245,6 +249,14 @@ class WorkspacePublicView(View):
                 "global_components": global_artifacts_data,
                 "advisories": advisories,
                 "certifications": certifications,
+                "compliance_artifacts": compliance_artifacts,
+                "controls_passing": sum(framework["passing_count"] for framework in controls_summary_list),
+                # Security scans never render a badge, so they must not decide whether the column shows either.
+                "show_assurance": any(
+                    assessment.get("category") != "security"
+                    for product in products_data
+                    for assessment in product["passing_assessments"]
+                ),
                 "is_custom_domain": is_custom_domain,
                 "custom_domain": team.custom_domain if is_custom_domain else None,
                 "is_workspace_admin": is_workspace_admin,

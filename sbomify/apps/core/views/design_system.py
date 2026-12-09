@@ -355,15 +355,25 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "source_label": "Vanta",
                     "verified_at": date(2026, 12, 1),
                 },
-                "passing_count": 2,
+                "passing_count": 7,
                 "categories": [
                     {
                         "name": "Access control",
                         "controls": [
                             {"control_id": "CC6.1", "title": "Access is reviewed regularly"},
                             {"control_id": "CC6.2", "title": "System credentials are managed"},
+                            {"control_id": "CC6.3", "title": "Unique account authentication enforced"},
+                            {"control_id": "CC6.6", "title": "Remote access is encrypted"},
+                            {"control_id": "CC6.7", "title": "Portable media is encrypted"},
                         ],
-                    }
+                    },
+                    {
+                        "name": "Incident response",
+                        "controls": [
+                            {"control_id": "CC7.3", "title": "Incident response plan established"},
+                            {"control_id": "CC7.4", "title": "Incidents are reviewed after resolution"},
+                        ],
+                    },
                 ],
             },
             "vulnerability_demo": vulnerability_demo,
