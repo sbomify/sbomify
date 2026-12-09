@@ -8,9 +8,7 @@
         for vulnerability scanning and compliance checks.
     </p>
     <p>It only takes a minute: pick a name, add a short description, and you're good to go.</p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ base_url }}{% url 'core:components_dashboard' %}"
-           class="button">Create your first component</a>
-    </p>
+    {% url 'core:components_dashboard' as path %}
+    {% include "core/emails/button.html.j2" with href=base_url|add:path label="Create your first component" %}
     <p>Got questions? Just reply to this email.</p>
 {% endblock %}

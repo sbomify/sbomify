@@ -8,7 +8,5 @@
         Your workspace will revert to the community plan with limited features.
     </p>
     <p>Changed your mind? You can reactivate any time:</p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ action_url }}" class="button">Reactivate subscription</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=action_url label="Reactivate subscription" %}
 {% endblock %}

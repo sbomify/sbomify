@@ -1,0 +1,18 @@
+{% comment %}
+The call to action every email shares:
+{% include "core/emails/button.html.j2" with href=review_link label="Review request" %}
+
+The fill sits on the table cell and every style is inline, so a client that
+strips <style> (Gmail's app for non-Google accounts, Outlook on Windows) still
+draws a navy button with a white label, and an inverting dark mode inverts the
+fill and the label together. The two spans keep the label white in Gmail's own
+dark mode; base.html.j2 says how. Write a button through this file, never as a
+bare a.button.
+{% endcomment %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" class="button-table" style="margin: 48px auto">
+<tr>
+<td align="center" bgcolor="#25293f" class="button-cell" style="background-color: #25293f; border-radius: 8px">
+<a href="{{ href }}" class="button" style="display: inline-block; padding: 13px 24px; border-radius: 8px; color: #ffffff; font-size: 15px; font-weight: 500; text-decoration: none"><span class="gmail-blend-screen"><span class="gmail-blend-difference">{{ label }}</span></span></a>
+</td>
+</tr>
+</table>

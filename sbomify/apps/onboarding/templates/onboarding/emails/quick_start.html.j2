@@ -24,9 +24,8 @@
         Once your SBOM is uploaded, head over to Plugins to enable vulnerability
         scanning and compliance checks.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ base_url }}{% url 'core:dashboard' %}" class="button">Go to dashboard</a>
-    </p>
+    {% url 'core:dashboard' as path %}
+    {% include "core/emails/button.html.j2" with href=base_url|add:path label="Go to dashboard" %}
     <div class="highlight-box">
         <h3>Pro Tip</h3>
         <p>

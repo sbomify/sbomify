@@ -19,7 +19,5 @@
             {% endif %}
         </p>
     {% endif %}
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ review_link }}" class="button">Review request</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=review_link label="Review request" %}
 {% endblock %}
