@@ -334,6 +334,9 @@ def untracked_notice(release: Release, *, public_only: bool = False) -> dict[str
         return None
     on, state = min(passed, key=lambda item: item[0])
     notice: dict[str, Any] = {"on": on, "reason": _UNTRACKED_REASONS[state]}
+    # A Trust Center visitor has no business with the workspace's plan.
+    if state == Release.LifecycleState.ARCHIVED and release.archived_reason and not public_only:
+        notice["reason"] = "It was archived to stay within the plan's limit on active releases"
     shipped = _shipped_sboms([release.pk], public_only=public_only)[release.pk]
     scanned = tracked_sboms(SBOM.objects.filter(pk__in=shipped), team_id=release.product.team_id).count()
     if scanned:
@@ -922,7 +925,9 @@ def set_release_state(
             f"Choose why the release is withdrawn: {', '.join(Release.WithdrawnReason.values)}.", status_code=400
         )
 
-    with transaction.atomic():
+    from sbomify.apps.core.services.release_limit import enforce_release_limit
+
+    with transaction.atomic(), enforce_release_limit(release.product.team_id, protect=release.pk):
         product = Product.objects.select_for_update().filter(pk=release.product_id).first()
         locked = Release.objects.select_for_update().filter(pk=release.pk).first()
         if product is None or locked is None:
@@ -937,9 +942,9 @@ def set_release_state(
         if action == "withdraw":
             updates: dict[str, Any] = {"withdrawn_at": locked.withdrawn_at or now, "withdrawn_reason": reason}
         elif action == "archive":
-            updates = {"archived_at": locked.archived_at or now}
+            updates = {"archived_at": locked.archived_at or now, "archived_reason": ""}
         else:
-            updates = {"withdrawn_at": None, "withdrawn_reason": "", "archived_at": None}
+            updates = {"withdrawn_at": None, "withdrawn_reason": "", "archived_at": None, "archived_reason": ""}
         Release.objects.filter(pk=locked.pk).update(**updates)
         recompute_release_lifecycle(product)
         audit(action, locked, actor_id, reason=reason)
