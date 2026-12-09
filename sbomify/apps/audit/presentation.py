@@ -46,6 +46,8 @@ _LABELS = {
     "access_token.created": "API token created",
     "access_token.updated": "API token updated",
     "access_token.deleted": "API token revoked",
+    "tea_subscription.created": "TEA subscription added",
+    "tea_subscription.deleted": "TEA subscription removed",
     "product_component.created": "Component added to product",
     "product_component.deleted": "Component removed from product",
     "trusted_publisher.created": "Trusted publisher added",
