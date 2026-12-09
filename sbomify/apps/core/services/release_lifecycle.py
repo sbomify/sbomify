@@ -33,6 +33,7 @@ from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.core.models import (
     LATEST_RELEASE_NAME,
     Component,
@@ -612,6 +613,8 @@ def link_pending_supersessions(release: Release) -> ServiceResult[int]:
                 status_code=409,
             )
         ReleaseSupersession.objects.filter(pk=edge.pk).update(to_release=release)
+        edge.to_release = release
+        record_update(edge, {"to_release_id": None})
         linked.append(edge.from_release)
     recompute_release_lifecycle(product)
     broadcast_releases_updated(product, linked)
@@ -776,6 +779,7 @@ def recompute_release_lifecycle(product: Product) -> None:
 
     fields = ("superseded_at", "end_of_support", "end_of_life", "effective_end_of_support", "effective_end_of_life")
     changed = []
+    before: dict[str, dict[str, Any]] = {}
     for pk, release in releases.items():
         end_of_support, end_of_life = own[pk]
         derived = (
@@ -785,12 +789,16 @@ def recompute_release_lifecycle(product: Product) -> None:
             end_of_support or product_support,
             end_of_life or product_life,
         )
-        if tuple(getattr(release, field) for field in fields) != derived:
+        stored = tuple(getattr(release, field) for field in fields)
+        if stored != derived:
+            before[pk] = dict(zip(fields, stored, strict=True))
             for field, value in zip(fields, derived, strict=True):
                 setattr(release, field, value)
             changed.append(release)
     if changed:
         Release.objects.bulk_update(changed, fields)
+        for release in changed:
+            record_update(release, before[release.pk])
         broadcast_releases_updated(product, changed)
         broadcast_dependents([release.pk for release in changed])
 
@@ -941,6 +949,10 @@ def set_release_state(
         else:
             updates = {"withdrawn_at": None, "withdrawn_reason": "", "archived_at": None}
         Release.objects.filter(pk=locked.pk).update(**updates)
+        before = {field: getattr(locked, field) for field in updates}
+        for field, value in updates.items():
+            setattr(locked, field, value)
+        record_update(locked, before)
         recompute_release_lifecycle(product)
         audit(action, locked, actor_id, reason=reason)
         after_lifecycle_change(product.pk)
