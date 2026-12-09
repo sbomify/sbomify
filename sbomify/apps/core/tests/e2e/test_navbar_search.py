@@ -150,6 +150,33 @@ def test_search_states_and_literal_titles(authenticated_page: Page, search_resul
 
 
 @pytest.mark.django_db
+def test_an_unreported_vulnerability_id_is_said_plainly(
+    authenticated_page: Page, search_results: list[dict[str, Any]]
+) -> None:
+    """An empty list for a CVE reads as "not affected". Say what is true: no scan reports it."""
+    page = authenticated_page
+    response: dict[str, Any] = {"results": [], "unreported_vulnerability": True}
+    page.route("**/search/?*", lambda route: route.fulfill(json=response))
+    page.goto("/products/")
+    search = page.get_by_role("combobox", name="Search products, components and pages")
+    panel = page.locator("#navbar-search-dropdown")
+
+    search.fill("CVE-2026-990007")
+    expect(panel.get_by_text("No component reports this vulnerability", exact=True)).to_be_visible()
+    expect(panel.get_by_text("No results", exact=True)).to_be_hidden()
+
+    response = {"results": search_results[:1], "unreported_vulnerability": True}
+    search.fill("CVE-2026-990009")
+    expect(panel.get_by_role("option")).to_have_count(1)
+    expect(panel.get_by_text("No component's latest scan reports this vulnerability.", exact=True)).to_be_visible()
+
+    response = {"results": search_results[:1], "unreported_vulnerability": False}
+    search.fill("CVE-2026-990010")
+    expect(panel.get_by_role("option")).to_have_count(1)
+    expect(panel.get_by_text("No component's latest scan reports this vulnerability.", exact=True)).to_be_hidden()
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("dismissal", ["escape", "clear", "outside", "replace"])
 def test_pending_search_cannot_restore_dismissed_results(
     authenticated_page: Page, search_results: list[dict[str, Any]], dismissal: str
