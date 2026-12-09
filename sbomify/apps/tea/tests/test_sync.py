@@ -464,3 +464,51 @@ def test_each_upstream_change_shows_on_the_pin_and_leaves_it_as_pinned(subscript
     pin.remote_artifact.refresh_from_db()
     assert pin.remote_artifact.snapshot == snapshot
     assert pins.findings(pin.remote_artifact)[0] == finding
+
+
+@pytest.mark.parametrize("upstream", [_changed, _newer_release, None], ids=["changed", "newer-release", "unchanged"])
+def test_a_check_that_finds_a_change_repaints_the_releases_pinning_it(
+    subscription, server, upstream, mocker, django_capture_on_commit_callbacks
+):
+    run(subscription, server)
+    product = Product.objects.create(team=subscription.component.team, name="product")
+    cut = ProductRelease.objects.create(product=product, name="1.0")
+    pins.pin(cut, TeaRemoteArtifact.objects.get(uuid="a", version=1))
+    broadcast = mocker.patch("sbomify.apps.core.services.release_lifecycle.broadcast_to_workspace")
+
+    if upstream is not None:
+        upstream(server)
+    with django_capture_on_commit_callbacks(execute=True):
+        run(subscription, server)
+
+    told = [call.kwargs["data"]["release_id"] for call in broadcast.call_args_list]
+    assert told == ([] if upstream is None else [cut.id])
+
+
+def test_a_replaced_revision_stays_replaced_once_its_release_is_unlisted(subscription, server):
+    run(subscription, server)
+    product = Product.objects.create(team=subscription.component.team, name="product")
+    cut = ProductRelease.objects.create(product=product, name="1.0")
+    pinned = TeaRemoteArtifact.objects.get(uuid="a", version=1)
+    pins.pin(cut, pinned)
+    _replaced(server)
+    run(subscription, server)
+
+    # Unlisted, the release's collection is not read: only the pinned revision is, and it still answers as it was.
+    _release_removed(server)
+    run(subscription, server)
+
+    pinned.refresh_from_db()
+    assert pinned.state == State.REPLACED
+    assert pins.findings(pinned)[:2] == [pins.RELEASE_REMOVED, pins.NEWER_REVISION]
+
+
+def test_a_revision_rewritten_then_removed_is_logged_gone_once(subscription, server):
+    run(subscription, server)
+    _changed(server)
+    run(subscription, server)
+
+    _removed(server)
+    run(subscription, server)
+
+    assert events(subscription).count(Event.ARTIFACT_GONE) == 1

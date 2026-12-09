@@ -36,8 +36,9 @@ from libtea.exceptions import TeaConnectionError, TeaError, TeaNotFoundError, Te
 from libtea.models import CLE, Artifact, Collection, Component, Release
 
 from sbomify.apps.core.domain.exceptions import DomainError, ExternalServiceError
+from sbomify.apps.core.models import Release as ProductRelease
 from sbomify.apps.core.models import ReleaseArtifact
-from sbomify.apps.core.services.release_lifecycle import _surviving, fold_dates
+from sbomify.apps.core.services.release_lifecycle import _surviving, broadcast_releases_updated, fold_dates
 from sbomify.apps.sboms.models import CLEEventType
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription, TeaSubscriptionEvent
 from sbomify.apps.tea.pins import repoint_latest_pins
@@ -312,6 +313,15 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
         TeaSubscriptionEvent.objects.bulk_create(recorder.events)
         # A latest release moves only when its pins differ from the head's current artifacts.
         repoint_latest_pins(subscription)
+        if recorder.events:
+            _repaint_pinning_releases(subscription)
+
+
+def _repaint_pinning_releases(subscription: TeaSubscription) -> None:
+    """Tell the pages of each product release pinning this subscription that its findings may have moved."""
+    releases = ProductRelease.objects.filter(artifacts__remote_artifact__release__subscription=subscription)
+    for release in releases.select_related("product__team").distinct():
+        broadcast_releases_updated(release.product, [release])
 
 
 class _Recorder:
@@ -321,6 +331,7 @@ class _Recorder:
         self.subscription = subscription
         self.quiet = quiet
         self.events: list[TeaSubscriptionEvent] = []
+        self._logged: set[tuple[str, str, str, int]] = set()
 
     def log(
         self,
@@ -331,6 +342,12 @@ class _Recorder:
     ) -> None:
         if self.quiet:
             return
+        # A revision rewritten in place has a row for each content it had; one change upstream is one event.
+        if artifact is not None:
+            key = (kind, artifact.release_id, artifact.uuid, artifact.version)
+            if key in self._logged:
+                return
+            self._logged.add(key)
         self.events.append(
             TeaSubscriptionEvent(
                 subscription=self.subscription, kind=kind, release=release, artifact=artifact, detail=detail
@@ -488,6 +505,9 @@ def _apply_direct_reads(
             else:
                 fp = fingerprint(direct)
                 state = State.CURRENT if fp == artifact.snapshot_fingerprint else State.CHANGED
+                # Only a collection shows a replacement, so a direct read that matches leaves one already seen.
+                if state == State.CURRENT and artifact.state == State.REPLACED:
+                    state = State.REPLACED
                 live = fp
             if _set_state(artifact, state, live, recorder, now):
                 changed.append(artifact)
