@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.shortcuts import render
 from django.views import View
@@ -150,6 +150,15 @@ def _list_public_global_components(team: Workspace, request: HttpRequest) -> lis
             team=team, visibility__in=(Component.Visibility.PUBLIC, Component.Visibility.GATED), is_global=True
         )
         .exclude(nda_only)
+        # What the newest document on the component says about itself, so a
+        # card can describe the artifact instead of repeating one stock line.
+        .annotate(
+            latest_description=Subquery(
+                workspace_documents.exclude(document_type=Document.DocumentType.NDA)
+                .order_by("-created_at")
+                .values("description")[:1]
+            )
+        )
         .order_by("name")
     )
     return [
@@ -157,6 +166,7 @@ def _list_public_global_components(team: Workspace, request: HttpRequest) -> lis
             "id": component.id,
             "name": component.name,
             "slug": get_component_public_slug(component, request),
+            "description": component.latest_description or "",
             "component_type": component.component_type,
             "component_type_display": component.get_component_type_display(),
             "visibility": component.visibility,
@@ -231,6 +241,10 @@ class WorkspacePublicView(View):
         # documents. Same for every visitor: a badge says the workspace holds
         # the certification, and the artifact behind it keeps its own gate.
         certifications = public_certification_badges(team, request)
+        certified_component_ids = {certification["component_id"] for certification in certifications}
+        compliance_artifacts = [
+            component for component in global_artifacts_data if component["id"] not in certified_component_ids
+        ]
 
         return render(
             request,
@@ -245,6 +259,14 @@ class WorkspacePublicView(View):
                 "global_components": global_artifacts_data,
                 "advisories": advisories,
                 "certifications": certifications,
+                "compliance_artifacts": compliance_artifacts,
+                "controls_passing": sum(framework["passing_count"] for framework in controls_summary_list),
+                # Security scans never render a badge, so they must not decide whether the column shows either.
+                "show_assurance": any(
+                    assessment.get("category") != "security"
+                    for product in products_data
+                    for assessment in product["passing_assessments"]
+                ),
                 "is_custom_domain": is_custom_domain,
                 "custom_domain": team.custom_domain if is_custom_domain else None,
                 "is_workspace_admin": is_workspace_admin,
