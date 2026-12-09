@@ -507,3 +507,13 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
     roles = _ROLE_ACTIONS[action]  # present: validated against ALL_ACTIONS above
     allowed = verify_item_access(request, resource, list(roles))
     return Decision(allowed, "" if allowed else f"requires role in {roles}")
+
+
+def person_can(request: Any, action: str, resource: Any) -> bool:
+    """``can``, and the request does not come from an AI agent token.
+
+    For decisions a review queue keeps for a person: approving what an agent
+    sent. An agent token belongs to a person whose role passes, so the role
+    check alone would let the agent approve its own work.
+    """
+    return bool(can(request, action, resource)) and credential_channel(request) != "agent"

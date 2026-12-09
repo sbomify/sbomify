@@ -32,7 +32,7 @@ from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_token_auth
-from sbomify.apps.core.authz import can, credential_channel
+from sbomify.apps.core.authz import can, credential_channel, person_can
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.url_utils import build_custom_domain_url, get_base_url
 from sbomify.apps.core.views.workspace_public import fetch_public_team
@@ -759,7 +759,7 @@ def _reviewer(request: HttpRequest) -> tuple[Workspace | None, tuple[int, ErrorR
     if error:
         return None, error
     assert team is not None
-    if not can(request, "advisory:publish", team) or credential_channel(request) == "agent":
+    if not person_can(request, "advisory:publish", team):
         return None, (403, ErrorResponse(detail="Forbidden", error_code=ErrorCode.FORBIDDEN))
     return team, None
 
