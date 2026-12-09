@@ -117,7 +117,7 @@ def get_sbom_data(sbom_id: str) -> tuple[SBOM, dict[str, Any]]:
             raise SBOMDataError(f"Failed to fetch SBOM data for {sbom_id}: database error")
 
     if not sbom_instance.sbom_filename:
-        raise SBOMDataError(f"SBOM ID: {sbom_id} has no sbom_filename")
+        raise SBOMContentMissingError(f"SBOM {sbom_id} has no stored file")
 
     # 2) Download SBOM data from S3
     from sbomify.apps.core.object_store import StorageClient
@@ -427,7 +427,7 @@ def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
             raise SBOMDataError(f"Failed to fetch SBOM data for {sbom_id}: database error")
 
     if not sbom_instance.sbom_filename:
-        raise SBOMDataError(f"SBOM ID: {sbom_id} has no sbom_filename")
+        raise SBOMContentMissingError(f"SBOM {sbom_id} has no stored file")
 
     # 2) Download SBOM data from S3
     from sbomify.apps.core.object_store import StorageClient
