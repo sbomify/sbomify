@@ -12,7 +12,7 @@ from typing import Any
 from django import forms
 
 from sbomify.apps.core.models import Product, Release
-from sbomify.apps.security_advisories.models import CVE_ID_RE, AdvisoryProductStatus, SecurityAdvisory, Severity
+from sbomify.apps.security_advisories.models import CVE_ID_RE, SecurityAdvisory, Severity
 from sbomify.apps.teams.models import Workspace
 
 
@@ -91,15 +91,15 @@ class AdvisoryCreateForm(forms.Form):
 
 
 class AdvisoryAddProductForm(forms.Form):
-    """The detail page's "Add product" dialog: a product, its affected releases and where it starts.
+    """The detail page's "Add product" dialog: a product and its affected releases.
 
     Scoped to one workspace like the create form, so another workspace's ids
-    fail validation rather than attaching foreign rows.
+    fail validation rather than attaching foreign rows. The status fields the
+    dialog also posts are the service's to check, as for the edit dialog.
     """
 
     product = forms.ModelChoiceField(queryset=Product.objects.none())
     affected_releases = forms.ModelMultipleChoiceField(queryset=Release.objects.none(), required=False)
-    status = forms.ChoiceField(choices=AdvisoryProductStatus.Status.choices, required=False)
 
     def __init__(self, team: Workspace, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)

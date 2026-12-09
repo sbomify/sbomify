@@ -393,6 +393,7 @@
     <c-layout.page-header title="An advisory with supporting detail" subtitle="Security advisory" :breadcrumbs="demo_breadcrumbs" description="Supporting descriptions use the same header. Longer text can be expanded without clipping the page title. This keeps the complete title readable while leaving the page's actions available at every screen size." />
     <c-layout.page-header title="An advisory written in Markdown" subtitle="Security advisory" description_markdown description="A **heap overflow** in `libexample` before 2.4.1. See the [upstream notice](https://example.com/notice)." />
     <c-typography.markdown text="Timeline notes use the same component on their own: **bold**, `code`, [links](https://example.com) and lists." class="max-w-3xl" />
+    <c-typography.markdown :text="demo_markdown_table" class="max-w-3xl" />
     <hr class="border-border">
     <div class="flex flex-col gap-4">
         <c-layout.section-header icon="fas fa-plus-circle" title="Generate a new token" subtitle="Tokens are shown once and cannot be retrieved later." />
@@ -2399,6 +2400,32 @@ first-of-type rule that drops the leading hairline reads the section's position
                 <li>Restrict the management port to trusted networks.</li>
                 <li>Restart the gateway after upgrading.</li>
             </ol>
+            <h3>Versions</h3>
+            <div class="markdown-table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Line</th>
+                            <th>Versions</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>Core 24</td>
+                            <td>From 2.0.0, fixed in 2.4.1</td>
+                            <td>
+                                <strong>Fixed</strong>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td>Core 22</td>
+                            <td>None</td>
+                            <td>Not affected</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
             </c-branded.markdown>
             </c-branded.expandable>
             </c-branded.surface>
