@@ -60,6 +60,12 @@ MAX_COUNTER = 2**31 - 1
 # The most a check records, so one server can't fill the database.
 MAX_RELEASES = 5000
 MAX_ARTIFACTS = 1000
+# The caps above hold per answer; these hold across checks, so a server cannot grow
+# a subscription's rows without bound by changing its answer every time.
+MAX_STORED_RELEASES = 2 * MAX_RELEASES
+MAX_STORED_ARTIFACTS = 50_000
+# The component page shows the latest 50 events; older ones are dropped past this.
+MAX_EVENTS = 1000
 
 _T = TypeVar("_T")
 
@@ -311,10 +317,42 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
         subscription.lease_until = None
         subscription.save()
         TeaSubscriptionEvent.objects.bulk_create(recorder.events)
+        _prune_and_cap(subscription)
         # A latest release moves only when its pins differ from the head's current artifacts.
         repoint_latest_pins(subscription)
         if recorder.events:
             _repaint_pinning_releases(subscription)
+
+
+def _prune_and_cap(subscription: TeaSubscription) -> None:
+    """Drop what no one needs any more, then refuse the check if the subscription is still too large.
+
+    A revision the server rewrote in place is superseded by the row for its new
+    content; unpinned, nothing reads it. Events past the newest ``MAX_EVENTS``
+    are dropped. Raising here rolls the whole check back.
+    """
+    TeaRemoteArtifact.objects.filter(
+        release__subscription=subscription, state=State.CHANGED, pins__isnull=True
+    ).delete()
+    stale_events = list(
+        TeaSubscriptionEvent.objects.filter(subscription=subscription)
+        .order_by("-created_at", "-id")
+        .values_list("id", flat=True)[MAX_EVENTS:]
+    )
+    if stale_events:
+        TeaSubscriptionEvent.objects.filter(id__in=stale_events).delete()
+    if subscription.releases.count() > MAX_STORED_RELEASES:
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"This server has listed more than {MAX_STORED_RELEASES:,} releases over time. "
+            "sbomify keeps at most that many.",
+        )
+    if TeaRemoteArtifact.objects.filter(release__subscription=subscription).count() > MAX_STORED_ARTIFACTS:
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"This server has listed more than {MAX_STORED_ARTIFACTS:,} artifacts over time. "
+            "sbomify keeps at most that many.",
+        )
 
 
 def _repaint_pinning_releases(subscription: TeaSubscription) -> None:

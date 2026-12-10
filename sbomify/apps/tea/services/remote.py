@@ -9,6 +9,7 @@ neither it nor the domain it was fetched from.
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -16,13 +17,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
+import pydantic
+import requests
 from django.conf import settings
 from libtea import TeaClient
-from libtea.discovery import fetch_well_known, parse_tei, select_best_endpoint
+from libtea._constants import USER_AGENT
+from libtea.discovery import parse_tei, select_best_endpoint
 from libtea.exceptions import TeaConnectionError, TeaDiscoveryError, TeaError, TeaNotFoundError, TeaServerError
-from libtea.models import Collection, Identifier
+from libtea.models import Collection, Identifier, TeaWellKnown
 
 from sbomify.apps.core.domain.exceptions import ExternalServiceError, NotFoundError, ValidationError
 from sbomify.apps.core.net import is_public_address
@@ -38,6 +42,9 @@ PREVIEW_LIMIT = 25
 BLOCKED_HOSTS = frozenset({"metadata", "metadata.google.internal", "instance-data", "kubernetes.default.svc"})
 _VERSIONED_BASE = re.compile(r"/v(?P<version>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?)$")
 _LEGACY_REFUSED = "This server speaks TEA {offered}. sbomify subscribes to TEA 1.0 servers only."
+# A discovery document lists a few endpoints; nothing legitimate comes near this.
+MAX_WELL_KNOWN_BYTES = 256 * 1024
+MAX_DISCOVERY_REDIRECTS = 5
 
 _T = TypeVar("_T")
 
@@ -108,9 +115,58 @@ def connect(server: str) -> RemoteServer:
     return RemoteServer(text, match["version"])
 
 
+def fetch_well_known(host: str, *, timeout: float, port: int | None = None) -> TeaWellKnown:
+    """Read a server's ``.well-known/tea``, checking every hop's address and capping the body.
+
+    libtea's own ``fetch_well_known`` reads the whole body, however large, so
+    sbomify fetches the document itself and only parses it with libtea's model.
+    """
+    url = f"https://{host}:{port}/.well-known/tea" if port else f"https://{host}/.well-known/tea"
+    for _hop in range(MAX_DISCOVERY_REDIRECTS + 1):
+        check_address(url)
+        try:
+            with requests.get(
+                url, stream=True, timeout=timeout, allow_redirects=False, headers={"user-agent": USER_AGENT}
+            ) as response:
+                if 300 <= response.status_code < 400:
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise TeaDiscoveryError(f"Discovery redirect without Location header from {url}")
+                    url = urljoin(url, location)
+                    continue
+                if response.status_code >= 400:
+                    raise TeaDiscoveryError(f"Failed to fetch {url}: HTTP {response.status_code}")
+                body = _read_capped(response, MAX_WELL_KNOWN_BYTES)
+        except requests.RequestException as exc:
+            raise TeaDiscoveryError(f"Failed to fetch {url}: {exc}") from exc
+        try:
+            return TeaWellKnown.model_validate(json.loads(body))
+        except (ValueError, RecursionError, pydantic.ValidationError) as exc:
+            raise TeaDiscoveryError(f"Invalid .well-known/tea document from {host}") from exc
+    raise TeaDiscoveryError(f"Too many discovery redirects (max {MAX_DISCOVERY_REDIRECTS})")
+
+
+def _read_capped(response: requests.Response, cap: int) -> bytes:
+    """The response body, refused once it is over ``cap`` bytes (stated or actually sent)."""
+    try:
+        stated = int(response.headers.get("Content-Length", "0"))
+    except ValueError:
+        stated = 0
+    if stated > cap:
+        raise TeaDiscoveryError(f"Discovery document over {cap} bytes")
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        body += chunk
+        if len(body) > cap:
+            raise TeaDiscoveryError(f"Discovery document over {cap} bytes")
+    return bytes(body)
+
+
 def _from_domain(domain: str) -> RemoteServer:
     host, _, port_text = domain.partition(":")
     if port_text and not port_text.isdigit():
+        raise ValidationError("That is not a server address.")
+    if urlsplit(f"https://{domain}/").netloc != domain:
         raise ValidationError("That is not a server address.")
     check_address(f"https://{domain}/")
     try:
