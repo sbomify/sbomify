@@ -33,6 +33,11 @@ def _attribute_names(rendered: str) -> list[set[str]]:
         "![a https://y/onerror=alert(1)//](https://x.invalid/i.png)",
         # A code span inside a link target must not land there as markup either.
         '[a](https://x/ `q"onfocus=alert(1)`)',
+        # Link syntax in a code span inside image alt text: the link pass ran
+        # over the finished ``<img>`` and closed ``alt`` with the anchor's quotes.
+        "![`[x](https://a/ onerror=location=origin// )`](https://img.example/image.png)",
+        "![`[x](https://a/ onerror=alert(1)//)` and more](https://img.example/i.png)",
+        "![**`[x](https://a/ onfocus=alert(1) autofocus//)`**](https://img.example/i.png)",
     ],
 )
 def test_autolink_in_attribute_does_not_break_out(payload: str) -> None:
@@ -65,4 +70,26 @@ def test_ordinary_links_images_and_autolinks_are_unchanged() -> None:
 
     assert '<a href="https://a.example/x"' in rendered
     assert '<a href="https://b.example/?a=1&amp;b=2"' in rendered
+    assert '<img src="https://c.example/i.png" alt="s"' in rendered
+
+
+def test_image_alt_keeps_link_and_emphasis_syntax_as_text() -> None:
+    rendered = markdown_to_html("![`[x](https://a/ q)` **b**](https://img.example/i.png)")
+
+    assert "<a " not in rendered
+    assert "<strong>" not in rendered
+    assert 'alt="`[x](https://a/ q)` **b**"' in rendered
+
+
+def test_link_href_is_not_rewritten_by_emphasis() -> None:
+    rendered = markdown_to_html("[a](https://x.example/*b*/c*)")
+
+    assert 'href="https://x.example/*b*/c*"' in rendered
+    assert "<em>" not in rendered
+
+
+def test_linked_image_renders_the_image_inside_the_link() -> None:
+    rendered = markdown_to_html("[![s](https://c.example/i.png)](https://d.example/)")
+
+    assert '<a href="https://d.example/"' in rendered
     assert '<img src="https://c.example/i.png" alt="s"' in rendered

@@ -342,7 +342,12 @@ def inline_markup(text: str) -> str:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
             return alt
-        return f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        # The finished tag is stashed, so the link, bold and italic passes
+        # below never see its attribute values. Otherwise a code span in the
+        # alt, put back as its source text, could hold link syntax that the
+        # link pass turns into an ``<a>`` whose quotes close ``alt``.
+        tag = f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        return _put(tag, alt)
 
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _safe_image, text)
 
@@ -358,6 +363,9 @@ def inline_markup(text: str) -> str:
             label = label.replace(slot, url)
         link_text = html.escape(html.unescape(label), quote=True)
         url = html.escape(sanitize_url(html.unescape(_as_text(m.group(2)))), quote=True)
+        # The href is stashed so the bold and italic passes cannot add tags
+        # inside it; the link text stays in place for them.
+        url = _put(url, url)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _safe_link, text)
