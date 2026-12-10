@@ -112,6 +112,14 @@ describe('a live region', () => {
         expect(fired).toBe(0)
     })
 
+    test('a refreshAny message refreshes whatever subject it names', () => {
+        region({ refreshAny: ['product_updated'] })
+        send({ type: 'product_updated', product_id: 'p-9' })
+        runTimers()
+
+        expect(fired).toBe(1)
+    })
+
     test('a resync refreshes whatever it is about', () => {
         region()
         send({ type: 'resync' })

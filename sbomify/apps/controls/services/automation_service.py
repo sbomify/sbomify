@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import transaction
 
 from sbomify.apps.controls.models import (
+    ASSESSMENT_SOURCES,
     INTEGRATION_SOURCES,
     Control,
     ControlCatalog,
@@ -73,7 +74,10 @@ def auto_update_from_assessment(team: Workspace, plugin_name: str, passed: bool)
     # answer and be silently undone a few hours later. The SOC 2 codes below
     # are exactly the ones a synced SOC 2 catalogue also uses, so this is not
     # hypothetical.
-    active_catalogs = ControlCatalog.objects.filter(team=team, is_active=True).exclude(source__in=INTEGRATION_SOURCES)
+    # The same goes for catalogues another sbomify workflow owns, such as CRA.
+    active_catalogs = ControlCatalog.objects.filter(team=team, is_active=True).exclude(
+        source__in=INTEGRATION_SOURCES | ASSESSMENT_SOURCES
+    )
     controls = Control.objects.filter(catalog__in=active_catalogs, control_id__in=control_ids)
 
     if not controls.exists():
