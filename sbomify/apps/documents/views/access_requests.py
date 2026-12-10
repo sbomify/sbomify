@@ -597,19 +597,22 @@ class NDASigningView(View):
 
                                 invitation.delete()
 
-                                # Auto-approve the access request since user has been invited and is now a member
+                                # Auto-approve the access request since user has been invited and is now a member.
+                                # Only a pending one, as accept_invite does: a REVOKED or REJECTED request is an
+                                # admin's decision, and an invitation left over from before it must not undo it.
                                 was_pending = access_request.status == AccessRequest.Status.PENDING
-                                access_request.status = AccessRequest.Status.APPROVED
-                                access_request.decided_at = timezone.now()
-                                # Set decided_by to the inviter if available, otherwise leave as None
-                                if inviter_id:
-                                    try:
-                                        inviter = get_user_model().objects.get(id=inviter_id)
-                                        access_request.decided_by = inviter
-                                    except get_user_model().DoesNotExist:
-                                        # Inviter user not found, continue without setting decided_by
-                                        pass
-                                access_request.save()
+                                if was_pending:
+                                    access_request.status = AccessRequest.Status.APPROVED
+                                    access_request.decided_at = timezone.now()
+                                    # Set decided_by to the inviter if available, otherwise leave as None
+                                    if inviter_id:
+                                        try:
+                                            inviter = get_user_model().objects.get(id=inviter_id)
+                                            access_request.decided_by = inviter
+                                        except get_user_model().DoesNotExist:
+                                            # Inviter user not found, continue without setting decided_by
+                                            pass
+                                    access_request.save()
 
                                 # Only emit document:access_approved when this is genuinely a
                                 # trust-center invitation (signalled by the `invitation_inviter:`

@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, quote, urlencode
 
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter, get_adapter
-from allauth.socialaccount.models import SocialLogin
+from allauth.socialaccount.models import SocialAccount, SocialLogin
 from allauth.socialaccount.providers.oauth2.client import OAuth2Client
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -344,6 +344,36 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
             holders = User.objects.filter(email__iexact=existing_user.email, is_active=True, deleted_at__isnull=True)
             try:
                 existing_user = holders.get()
+                # An account already bound to another identity at this provider is that identity's.
+                # A second subject holding the same address now (the first changed theirs, or was
+                # deleted, and someone else registered it) must not be added beside it.
+                provider_id = sociallogin.account.provider
+                if (
+                    SocialAccount.objects.filter(user=existing_user, provider=provider_id)
+                    .exclude(uid=sociallogin.account.uid)
+                    .exists()
+                ):
+                    logger.warning(
+                        "Social sign-in refused: account %s is already linked to another %s identity",
+                        existing_user.id,
+                        provider_id,
+                    )
+                    from allauth.core.exceptions import ImmediateHttpResponse
+                    from django.shortcuts import render
+
+                    raise ImmediateHttpResponse(
+                        render(
+                            request,
+                            "socialaccount/authentication_error.html.j2",
+                            {
+                                "error_message": (
+                                    "This email address belongs to an account that signs in with a different "
+                                    "identity. Contact support to sign in."
+                                )
+                            },
+                            status=409,
+                        )
+                    )
                 # Only an address the provider confirmed may claim an existing account, and only an
                 # account that owns that address too.
                 if _provider_confirmed_email(sociallogin) and _account_owns_its_email(existing_user):
