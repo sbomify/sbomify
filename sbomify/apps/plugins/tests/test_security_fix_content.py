@@ -103,6 +103,65 @@ def test_licence_cycle_still_resolves_to_none() -> None:
     assert resolve_spdx3_license_expression("A", licenses) is None
 
 
+def _near_limit_expression(element_id: str) -> dict[str, Any]:
+    return {
+        "type": "simplelicensing_LicenseExpression",
+        "spdxId": element_id,
+        "simplelicensing_licenseExpression": " AND ".join(["MIT"] * 1_190),  # ~6,000 chars
+    }
+
+
+def test_a_set_repeating_one_cached_member_is_refused_early() -> None:
+    licenses: dict[str, dict[str, Any]] = {
+        "S": {
+            "type": "expandedlicensing_ConjunctiveLicenseSet",
+            "spdxId": "S",
+            "expandedlicensing_member": ["E"] * 100_000,
+        },
+        "E": _near_limit_expression("E"),
+    }
+    started = time.monotonic()
+    assert resolve_spdx3_license_expression("S", licenses) is None
+    assert time.monotonic() - started < 1
+
+
+def test_a_set_of_repeated_small_members_hits_the_node_limit() -> None:
+    licenses: dict[str, dict[str, Any]] = {
+        "S": {
+            "type": "expandedlicensing_DisjunctiveLicenseSet",
+            "spdxId": "S",
+            "expandedlicensing_member": ["https://spdx.org/licenses/MIT"] * 1_500,
+        },
+    }
+    assert resolve_spdx3_license_expression("S", licenses) is None
+
+
+def test_with_addition_of_two_near_limit_operands_is_refused() -> None:
+    licenses: dict[str, dict[str, Any]] = {
+        "W": {
+            "type": "expandedlicensing_WithAdditionOperator",
+            "spdxId": "W",
+            "expandedlicensing_subjectLicense": "A",
+            "expandedlicensing_subjectAddition": "B",
+        },
+        "A": _near_limit_expression("A"),
+        "B": _near_limit_expression("B"),
+    }
+    assert resolve_spdx3_license_expression("W", licenses) is None
+    assert resolve_spdx3_license_expression("A", licenses) is not None
+
+
+def test_an_oversized_root_expression_is_refused() -> None:
+    licenses: dict[str, dict[str, Any]] = {
+        "E": {
+            "type": "simplelicensing_LicenseExpression",
+            "spdxId": "E",
+            "simplelicensing_licenseExpression": " OR ".join(["MIT"] * 3_000),
+        },
+    }
+    assert resolve_spdx3_license_expression("E", licenses) is None
+
+
 def test_vulnerability_rows_keep_only_http_references() -> None:
     findings = [
         {

@@ -92,6 +92,25 @@ ACTION_STATUS = {
 }
 
 
+def _approve_if_still_pending(access_request: AccessRequest, inviter_id: object) -> bool:
+    """Approve the request only if it is PENDING in the database right now.
+
+    The check and the write are one conditional UPDATE. A caller's instance may have been
+    read before an administrator rejected or revoked the request, and that committed decision
+    must win over a stale in-memory PENDING. decided_by is the inviter if that user still
+    exists, otherwise None. Returns whether this call approved it.
+    """
+    inviter = get_user_model().objects.filter(id=inviter_id).first() if inviter_id else None
+    updated = AccessRequest.objects.filter(pk=access_request.pk, status=AccessRequest.Status.PENDING).update(
+        status=AccessRequest.Status.APPROVED,
+        decided_at=timezone.now(),
+        decided_by=inviter,
+    )
+    if updated:
+        access_request.refresh_from_db(fields=["status", "decided_at", "decided_by"])
+    return bool(updated)
+
+
 def _broadcast_access_request_updated(team: Workspace, request_id: str, user_id: str, status: str) -> None:
     """Tell the workspace's open pages an access request changed, once it is committed."""
     if not team.key:
@@ -600,19 +619,7 @@ class NDASigningView(View):
                                 # Auto-approve the access request since user has been invited and is now a member.
                                 # Only a pending one, as accept_invite does: a REVOKED or REJECTED request is an
                                 # admin's decision, and an invitation left over from before it must not undo it.
-                                was_pending = access_request.status == AccessRequest.Status.PENDING
-                                if was_pending:
-                                    access_request.status = AccessRequest.Status.APPROVED
-                                    access_request.decided_at = timezone.now()
-                                    # Set decided_by to the inviter if available, otherwise leave as None
-                                    if inviter_id:
-                                        try:
-                                            inviter = get_user_model().objects.get(id=inviter_id)
-                                            access_request.decided_by = inviter
-                                        except get_user_model().DoesNotExist:
-                                            # Inviter user not found, continue without setting decided_by
-                                            pass
-                                    access_request.save()
+                                was_pending = _approve_if_still_pending(access_request, inviter_id)
 
                                 # Only emit document:access_approved when this is genuinely a
                                 # trust-center invitation (signalled by the `invitation_inviter:`
@@ -654,19 +661,7 @@ class NDASigningView(View):
                             cache.delete(cache_key)  # Clean up after use
 
                         # Auto-approve the access request if it's still pending
-                        if access_request.status == AccessRequest.Status.PENDING:
-                            access_request.status = AccessRequest.Status.APPROVED
-                            access_request.decided_at = timezone.now()
-                            # Set decided_by to the inviter if available, otherwise leave as None
-                            if inviter_id:
-                                try:
-                                    inviter = get_user_model().objects.get(id=inviter_id)
-                                    access_request.decided_by = inviter
-                                except get_user_model().DoesNotExist:
-                                    # Inviter user not found, continue without setting decided_by
-                                    pass
-                            access_request.save()
-
+                        if _approve_if_still_pending(access_request, inviter_id):
                             # Invalidate cache after transaction commits
                             transaction.on_commit(lambda: _invalidate_access_requests_cache(team))
 

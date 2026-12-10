@@ -464,6 +464,11 @@ class _LicenseWalk:
         self.nodes = 0
         self.cyclic = False
 
+    def count_node(self) -> None:
+        self.nodes += 1
+        if self.nodes > _MAX_LICENSE_NODES:
+            raise _LicenseWalkTooLarge
+
 
 def resolve_spdx3_license_expression(
     target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str] = frozenset()
@@ -480,9 +485,14 @@ def resolve_spdx3_license_expression(
     expansion passes ``_MAX_LICENSE_NODES`` or ``_MAX_LICENSE_EXPRESSION_CHARS``.
     """
     try:
-        return _resolve_license(target, licenses, _seen, _LicenseWalk())
+        result = _resolve_license(target, licenses, _seen, _LicenseWalk())
     except _LicenseWalkTooLarge:
         return None
+    # The root is checked too: a WITH of two near-limit operands, or a bare
+    # LicenseExpression string, never passes through an operand's check.
+    if result is not None and len(result) > _MAX_LICENSE_EXPRESSION_CHARS:
+        return None
+    return result
 
 
 def _resolve_license(
@@ -490,6 +500,9 @@ def _resolve_license(
 ) -> str | None:
     if isinstance(target, str):
         if target in walk.memo:
+            # A cached reference still counts: a set listing the same id
+            # thousands of times must hit the node limit, not expand freely.
+            walk.count_node()
             return walk.memo[target]
         if target in seen:
             walk.cyclic = True
@@ -504,9 +517,7 @@ def _resolve_license(
 def _resolve_license_element(
     target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str], walk: _LicenseWalk
 ) -> str | None:
-    walk.nodes += 1
-    if walk.nodes > _MAX_LICENSE_NODES:
-        raise _LicenseWalkTooLarge
+    walk.count_node()
     element: dict[str, Any] | None
     if isinstance(target, dict):
         element = target
@@ -583,10 +594,22 @@ def _resolve_compound_license(
             members = [members]
         if not isinstance(members, list):
             return None
+        if len(members) > _MAX_LICENSE_NODES:
+            raise _LicenseWalkTooLarge
+        joiner = " AND " if bare_type.endswith("ConjunctiveLicenseSet") else " OR "
         # Every member is resolved before any of them is judged, so the walk
         # visits the same elements whatever the outcome, and the cycle guard
-        # sees the same ids either way.
-        resolved_members = [_operand(m) for m in members]
+        # sees the same ids either way. The composed length is tracked while
+        # collecting, so an oversized set stops before it is all in memory.
+        resolved_members: list[str | None] = []
+        total = 0
+        for member in members:
+            resolved = _operand(member)
+            if resolved is not None:
+                total += len(resolved) + len(joiner)
+                if total > _MAX_LICENSE_EXPRESSION_CHARS:
+                    raise _LicenseWalkTooLarge
+            resolved_members.append(resolved)
         if len(resolved_members) < 2:
             return None
         operands: list[str] = []
@@ -594,9 +617,6 @@ def _resolve_compound_license(
             if resolved is None:
                 return None  # a set with an unresolvable member must not half-score
             operands.append(resolved)
-        joiner = " AND " if bare_type.endswith("ConjunctiveLicenseSet") else " OR "
-        if sum(len(operand) + len(joiner) for operand in operands) > _MAX_LICENSE_EXPRESSION_CHARS:
-            raise _LicenseWalkTooLarge
         return joiner.join(operands)
 
     if bare_type.endswith("OrLaterOperator"):

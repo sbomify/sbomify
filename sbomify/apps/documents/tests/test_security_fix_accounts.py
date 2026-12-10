@@ -65,3 +65,31 @@ def test_nda_step_does_not_approve_a_decided_request(team: Workspace, status: st
 
 def test_nda_step_still_approves_a_pending_request(team: Workspace) -> None:
     assert _sign_with_leftover_invitation(team, AccessRequest.Status.PENDING).status == AccessRequest.Status.APPROVED
+
+
+def test_a_rejection_committed_after_the_read_is_not_overwritten(team: Workspace) -> None:
+    """The view holds an AccessRequest read before joining; an admin's rejection since must win."""
+    from sbomify.apps.documents.views import access_requests as views
+
+    real_update = views.update_user_teams_session
+
+    def reject_then_continue(request, user):  # type: ignore[no-untyped-def]
+        # Runs inside the acceptance, after the view read the request as PENDING.
+        AccessRequest.objects.filter(user=user, team=team).update(status=AccessRequest.Status.REJECTED)
+        return real_update(request, user)
+
+    with patch.object(views, "update_user_teams_session", side_effect=reject_then_continue):
+        access_request = _sign_with_leftover_invitation(team, AccessRequest.Status.PENDING)
+    assert access_request.status == AccessRequest.Status.REJECTED
+
+
+def test_approve_if_still_pending_refuses_a_stale_instance(team: Workspace) -> None:
+    from sbomify.apps.documents.views.access_requests import _approve_if_still_pending
+
+    user = get_user_model().objects.create_user(username="stale", email="stale@example.com")
+    stale = AccessRequest.objects.create(team=team, user=user, status=AccessRequest.Status.PENDING)
+    AccessRequest.objects.filter(pk=stale.pk).update(status=AccessRequest.Status.REJECTED)
+
+    assert _approve_if_still_pending(stale, None) is False
+    stale.refresh_from_db()
+    assert stale.status == AccessRequest.Status.REJECTED

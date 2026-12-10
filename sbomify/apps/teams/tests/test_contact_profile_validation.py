@@ -277,3 +277,23 @@ def test_an_api_error_reaches_the_settings_in_their_word(
 
     messages = [message["message"] for message in json.loads(response.headers["HX-Trigger"])["messages"]]
     assert messages == ["Party not found"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("url", ["example.com", "ftp://example.com", "javascript:alert(1)"])
+def test_form_answers_a_non_http_website_with_a_message_not_a_500(
+    authenticated_web_client: Client, team_with_business_plan: Workspace, url: str
+) -> None:
+    workspace = team_with_business_plan
+    data = profile_form_data()
+    data["entities-0-website_urls_text"] = f"https://ok.example\n{url}"
+
+    response = authenticated_web_client.post(
+        reverse("workspaces:contact_profiles_form", args=[workspace.key]), data, HTTP_HX_REQUEST="true"
+    )
+
+    assert response.status_code < 500
+    messages = json.loads(response["HX-Trigger"])["messages"]
+    assert messages[0]["type"] == "error"
+    assert "http:// or https://" in messages[0]["message"]
+    assert not ContactProfile.objects.filter(team=workspace, name=data["name"]).exists()
