@@ -8,11 +8,14 @@ restates, because the track's width and gutter are what make the header, the
 nav and the content read as one column. A page that drifted a few pixels from
 the others would show it on every visit.
 
-The band is the platform's page ground, not the brand: a header coloured by a
-pale brand washes out the title, and a dark one fights the logo above it.
+The band is not filled with the brand: a header coloured by a pale brand washes
+out the title, and a dark one fights the logo above it. It takes a low-alpha
+brand tint that fades into the page ground instead, which is the one other way
+the brand may sit behind text: the title and lede stay on the neutral ink, and
+the band still reads as this workspace's rather than a blank strip.
 {% endcomment %}
 <c-vars class />
-<div class="border-b border-solid border-border{% if class %} {{ class }}{% endif %}"
+<div class="border-b border-solid border-border bg-[linear-gradient(180deg,color-mix(in_oklab,var(--brand)_16%,transparent),color-mix(in_oklab,var(--brand)_4%,transparent))]{% if class %} {{ class }}{% endif %}"
      {{ attrs }}>
     <div class="mx-auto max-w-[1200px] px-4 py-10 flex flex-col gap-5">{{ slot }}</div>
 </div>
