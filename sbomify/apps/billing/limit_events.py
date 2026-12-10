@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sbomify.apps.core.analytics import events
 from sbomify.apps.core.posthog_service import capture_for_workspace
 
 if TYPE_CHECKING:
@@ -40,7 +39,7 @@ def report_plan_limit_reached(
     plan = team.billing_plan or limit_plan
     capture_for_workspace(
         team.key,
-        events.BILLING_PLAN_LIMIT_REACHED,
+        "billing:plan_limit_reached",
         {
             "resource": resource_type,
             "plan": plan,
