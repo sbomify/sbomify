@@ -651,11 +651,25 @@ class Invitation(models.Model):
     def granted_role(self) -> str:
         """The role accepting this invitation gives.
 
-        An owner invitation whose issuer is no longer an owner, or is unknown,
-        gives admin instead.
-        """
-        from sbomify.apps.core.authz import ROLE_ADMIN, ROLE_OWNER, can
+        An invitation gives no more than its issuer could still grant at accept
+        time:
 
+        * owner needs an issuer who is still an owner; otherwise (or with no
+          recorded issuer) it gives admin;
+        * admin and owner from a recorded issuer who no longer holds
+          ``member:manage`` here (removed or demoted) give member at most.
+
+        Revoking the issuer's pending invitations when they lose
+        ``member:manage`` (``_revoke_invitations_of_former_manager`` below) is
+        the primary control; this keeps a row that escaped it from re-granting
+        administrative power. Invitations with no recorded issuer (legacy rows,
+        trust-center guest invitations) keep their non-owner role.
+        """
+        from sbomify.apps.core.authz import ROLE_ADMIN, ROLE_MEMBER, ROLE_OWNER, can
+
+        privileged = self.role in (ROLE_OWNER, ROLE_ADMIN)
+        if self.invited_by is not None and privileged and not can(self.invited_by, "member:manage", self.team):
+            return ROLE_MEMBER
         if self.role != ROLE_OWNER:
             return self.role
         if self.invited_by is not None and can(self.invited_by, "member:grant_owner", self.team):
@@ -700,6 +714,37 @@ class Invitation(models.Model):
         Check if the invitation has expired.
         """
         return timezone.now() > self.expires_at
+
+
+def _revoke_invitations_of_former_manager(instance: Member, **kwargs: Any) -> None:
+    """Withdraw the invitations a member issued once they can no longer issue them.
+
+    Removing a member or moving them below ``member:manage`` leaves their pending
+    invitations in place otherwise, and accepting one later re-grants the role
+    they were stripped of, to them or to an address they control. Bound to the
+    model signals so every removal and role-change path is covered.
+    """
+    from sbomify.apps.core.authz import ADMINISTER
+
+    if kwargs.get("raw"):
+        return
+    if kwargs.get("signal") is models.signals.post_save:
+        # A new membership has issued nothing here, and a save that did not
+        # write the role cannot have taken the capability away.
+        update_fields = kwargs.get("update_fields")
+        if kwargs.get("created") or instance.role in ADMINISTER:
+            return
+        if update_fields is not None and "role" not in update_fields:
+            return
+    Invitation.objects.filter(team_id=instance.team_id, invited_by_id=instance.user_id).delete()
+
+
+models.signals.post_save.connect(
+    _revoke_invitations_of_former_manager, sender=Member, dispatch_uid="teams_revoke_invitations_on_member_save"
+)
+models.signals.post_delete.connect(
+    _revoke_invitations_of_former_manager, sender=Member, dispatch_uid="teams_revoke_invitations_on_member_delete"
+)
 
 
 class ContactProfile(models.Model):

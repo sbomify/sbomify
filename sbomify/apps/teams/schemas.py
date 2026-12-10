@@ -2,9 +2,22 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.conf import settings
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+def _web_urls_only(urls: list[str] | None) -> list[str] | None:
+    """Refuse a website URL that is not http(s).
+
+    These are rendered as links, so a ``javascript:`` or ``data:`` value would run
+    in the reader's browser when clicked. Blank entries pass: they are dropped later.
+    """
+    for url in urls or []:
+        if url and urlsplit(url.strip()).scheme.lower() not in ("http", "https"):
+            raise ValueError("Website URLs must start with http:// or https://")
+    return urls
 
 
 class TeamUpdateSchema(BaseModel):
@@ -271,6 +284,7 @@ class ContactEntityCreateSchema(BaseModel):
     phone: str | None = None
     address: str | None = None
     website_urls: list[str] = Field(default_factory=list)
+    check_website_urls = field_validator("website_urls")(_web_urls_only)
     is_manufacturer: bool = False
     is_supplier: bool = False
     is_author: bool = False
@@ -299,6 +313,7 @@ class ContactEntityUpdateSchema(BaseModel):
     phone: str | None = None
     address: str | None = None
     website_urls: list[str] | None = None
+    check_website_urls = field_validator("website_urls")(_web_urls_only)
     is_manufacturer: bool | None = None
     is_supplier: bool | None = None
     is_author: bool | None = None
@@ -367,6 +382,7 @@ class ContactProfileCreateSchema(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None)
     website_urls: list[str] = Field(default_factory=list)
+    check_website_urls = field_validator("website_urls")(_web_urls_only)
     contacts: list[ContactProfileContactSchema] = Field(default_factory=list)
     is_default: bool = False
 
@@ -387,6 +403,7 @@ class ContactProfileUpdateSchema(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None)
     website_urls: list[str] | None = None
+    check_website_urls = field_validator("website_urls")(_web_urls_only)
     contacts: list[ContactProfileContactSchema] | None = None
     is_default: bool | None = None
 
