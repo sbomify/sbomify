@@ -20,6 +20,9 @@ as a figures strip.
 The h1's margin is important because static/css/base.css gives every h1 a
 bottom margin from an unlayered rule, which beats a plain my-0 and doubled the
 gap between the title and the lede.
+
+A title can hold one long word, such as a dotted package name in an advisory,
+so the h1 may break inside a word instead of running off a phone.
 {% endcomment %}
 <c-vars title lede class />
 <header class="flex flex-col gap-4{% if class %} {{ class }}{% endif %}" {{ attrs }}>
@@ -35,7 +38,7 @@ gap between the title and the lede.
                 {% endcomment %}
                 <div class="flex items-center gap-2 text-xs font-semibold text-text-muted">{{ eyebrow }}</div>
             {% endif %}
-            <h1 class="text-3xl font-semibold text-text my-0! text-balance">{{ title }}</h1>
+            <h1 class="text-3xl font-semibold text-text my-0! text-balance [overflow-wrap:anywhere]">{{ title }}</h1>
             {% if lede %}<p class="text-base text-text-secondary my-0 max-w-[60ch]">{{ lede }}</p>{% endif %}
         </div>
         {% if actions %}<div class="shrink-0 flex items-center gap-2">{{ actions }}</div>{% endif %}

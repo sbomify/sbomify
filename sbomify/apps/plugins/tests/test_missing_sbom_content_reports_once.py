@@ -104,6 +104,16 @@ def test_missing_content_has_its_own_type(sbom, mocker, stored, fetch) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("fetch", [get_sbom_data, get_sbom_data_bytes])
+def test_a_row_with_no_file_is_missing_content_too(sbom, fetch) -> None:
+    """A row is never given a file later, so it is as missing as an object that is not in the bucket."""
+    SBOM.objects.filter(pk=sbom.pk).update(sbom_filename="")
+
+    with pytest.raises(SBOMContentMissingError, match="has no stored file"):
+        fetch(sbom.id)
+
+
+@pytest.mark.django_db
 def test_first_failure_reports_and_repeats_do_not(sbom, object_missing, captured) -> None:
     first = _run(sbom)
     assert first.status == RunStatus.FAILED.value

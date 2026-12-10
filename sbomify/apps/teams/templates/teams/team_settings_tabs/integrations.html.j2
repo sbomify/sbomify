@@ -1,10 +1,12 @@
 {% comment %}
-    A sync result names one connection, but the panel shows them all, so the
-    region keys on the message type. liveRegion holds the refresh while a
+    A sync message names one connection, but the panel shows them all, so the
+    region keys on the scope both sync messages carry. It repaints when a
+    sync is queued, so an idle tab shows one the scheduler or another admin
+    started, and when it finishes. liveRegion holds the refresh while a
     publish control has focus, and also matches resync.
 {% endcomment %}
 <div id="integrations-wrapper"
-     x-data="liveRegion({ refresh: ['integration_synced'], key: 'type', id: 'integration_synced' })"
+     x-data="liveRegion({ refresh: ['integration_sync_queued', 'integration_synced'], key: 'scope', id: 'integrations' })"
      hx-get="{% url 'integrations:panel' team.key %}"
      hx-trigger="load, refreshIntegrations from:body, live-refresh"
      hx-swap="innerHTML">

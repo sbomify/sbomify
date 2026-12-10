@@ -315,9 +315,12 @@ def _present(row: dict[str, Any], *, concise: bool = False) -> dict[str, Any]:
     from sbomify.apps.vulnerability_scanning.services.fix_prompt import MAX_ALIASES
 
     aliases = row.get("aliases") or []
+    advisory = untrusted(row.get("id"), limit=128)
     return serializers.compact(
         {
-            "id": untrusted(row.get("id"), limit=128),
+            "id": advisory,
+            # The same id under the name get_fix_prompt takes, so a row passes to it as it is.
+            "advisory": advisory,
             "severity": row.get("severity"),
             "package": untrusted(row.get("package"), limit=512),
             "version": untrusted(row.get("version"), limit=128),
@@ -397,7 +400,9 @@ def register_tools(mcp: FastMCP) -> None:
         and the state that suppressed them.
 
         Each finding names the package and version it affects plus the component
-        and SBOM it was found in, so it can be traced back to what ships it.
+        and SBOM it was found in, so it can be traced back to what ships it. A
+        detailed row carries `get_fix_prompt`'s arguments under its parameter
+        names, `advisory` included, so pass them as they are.
         `response_format` "concise" drops the component, SBOM, provider, CVSS
         and fix fields, keeping the advisory, severity, package and the
         malicious and known-exploited markers. Use it when triaging what

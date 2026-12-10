@@ -167,9 +167,10 @@ def register_tools(mcp: FastMCP) -> None:
     ) -> dict[str, Any]:
         """The fix prompt and the triage prompt for one vulnerability in one package of a component.
 
-        Identify the vulnerability the way `list_vulnerabilities` returns it:
-        `component_id` and the advisory `id`, narrowed by `package`, `version`,
-        `ecosystem` and `purl`, and `sbom_id` for the SBOM it was found in.
+        Pass the fields of a detailed `list_vulnerabilities` row under the same
+        names: `component_id`, `advisory`, `package`, `version`, `ecosystem`,
+        `purl` and `sbom_id`. A row has a `purl` only when the scanner reported
+        one. Without it, leave `purl` out rather than taking one from the SBOM.
 
         `triage_prompt` tells you how to decide whether the vulnerability affects
         the component and how to write the decision for

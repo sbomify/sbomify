@@ -23,7 +23,7 @@ id allows a live gallery example; only the navbar instance owns the shortcut.
         <kbd class="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-[10px] leading-4 font-normal text-text-muted">
             {# The server renders the label Alpine will set, so the hint does not grow once scripts run. Kept on one line: whitespace inside would widen it. #}
             {# djlint:off #}
-            <span x-text="shortcutLabel">{% if "Mac" in request.headers.user_agent %}⌘{% else %}Ctrl{% endif %}</span>K
+            <span x-text="shortcutLabel">{% if "Mac" in request.headers.user_agent %}⌘{% else %}^{% endif %}</span>K
             {# djlint:on #}
         </kbd>
     </span>
@@ -68,11 +68,18 @@ id allows a live gallery example; only the navbar instance owns the shortcut.
             </div>
         </template>
     </div>
+    <p x-show="status === 'ready' && results.length && unreported"
+       class="px-5 pt-1 pb-3 text-xs leading-5 text-text-muted">
+        No component's latest scan reports this vulnerability.
+    </p>
     <div x-show="status === 'loading'" aria-hidden="true">
         <c-feedback.loading-list message="Searching..." />
     </div>
-    <div x-show="status === 'ready' && !results.length">
+    <div x-show="status === 'ready' && !results.length && !unreported">
         <c-feedback.empty-state size="sm" icon="fas fa-search" icon_variant="neutral" title="No results" message="Try a different name or keyword." />
+    </div>
+    <div x-show="status === 'ready' && !results.length && unreported">
+        <c-feedback.empty-state size="sm" icon="fas fa-search" icon_variant="neutral" title="No component reports this vulnerability" message="None of your latest scans list it. A scanner may not cover it yet." />
     </div>
     <div x-show="status === 'error'">
         <c-feedback.empty-state size="sm" icon="fas fa-search" icon_variant="neutral" title="Search is unavailable" message="Try again in a moment.">

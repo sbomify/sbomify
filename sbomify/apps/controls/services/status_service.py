@@ -245,6 +245,18 @@ def bulk_update_statuses(
     return ServiceResult.success(count)
 
 
+def category_label(name: str) -> str:
+    """How a category name reads on a page.
+
+    Vanta names its domains like ``IDENTIFICATION_&_AUTHENTICATION``. Underscores
+    become spaces and an all-caps name becomes sentence case, so both the trust
+    center and the Controls tab read "Identification & authentication". Names
+    already written for people, such as the built-in catalogues', pass through.
+    """
+    label = name.replace("_", " ")
+    return label.capitalize() if label.isupper() else label
+
+
 def get_controls_summary(
     team: Workspace, product: Product | None = None, catalog: ControlCatalog | None = None
 ) -> ServiceResult[dict[str, Any]]:
@@ -319,6 +331,7 @@ def get_controls_detail(catalog: ControlCatalog, product: Product | None = None)
         result.append(
             {
                 "name": group_name,
+                "label": category_label(group_name),
                 "icon": _GROUP_ICONS.get(group_name, "fa-circle"),
                 "controls": group_controls,
                 "total": cat_total,

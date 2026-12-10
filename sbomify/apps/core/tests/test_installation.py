@@ -58,7 +58,7 @@ class TestTelemetryClient:
         assert posthog_service._get_telemetry_client() is posthog_cls.return_value
 
         posthog_cls.assert_called_once_with(
-            "phc_tt6dpYfx2yVK876BTJCBP5Xd6uZ95mrxmEyHvyE2UGq5", host="https://us.i.posthog.com"
+            "phc_tt6dpYfx2yVK876BTJCBP5Xd6uZ95mrxmEyHvyE2UGq5", host="https://t.sbomify.com"
         )
 
     def test_does_not_depend_on_user_analytics(self, settings) -> None:

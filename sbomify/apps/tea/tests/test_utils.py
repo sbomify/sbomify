@@ -183,7 +183,7 @@ class TestCrossWorkspaceIsolation:
         other_team = Workspace.objects.create(name="Other Team", key="other-ws", tea_enabled=True, is_public=True)
 
         client = Client()
-        url = f"{TEA_URL_PREFIX}/product/{tea_enabled_product.id}?workspace_key={other_team.key}"
+        url = f"{TEA_URL_PREFIX}/product/{tea_enabled_product.uuid}?workspace_key={other_team.key}"
         response = client.get(url)
 
         assert response.status_code == 404
@@ -198,7 +198,7 @@ class TestCrossWorkspaceIsolation:
         other_team = Workspace.objects.create(name="Other Team", key="other-ws-2", tea_enabled=True, is_public=True)
 
         client = Client()
-        url = f"{TEA_URL_PREFIX}/component/{tea_enabled_component.id}?workspace_key={other_team.key}"
+        url = f"{TEA_URL_PREFIX}/component/{tea_enabled_component.uuid}?workspace_key={other_team.key}"
         response = client.get(url)
 
         assert response.status_code == 404

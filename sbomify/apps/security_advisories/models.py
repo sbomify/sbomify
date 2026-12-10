@@ -44,7 +44,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
-from django.db.models.functions import Length
+from django.db.models.functions import Length, Lower
 from django.utils import timezone
 
 from sbomify.apps.core.utils import generate_id
@@ -682,6 +682,10 @@ class AdvisoryProductStatus(models.Model):
 
     ``advisory_product`` NULL is a portfolio-wide statement, which is how a
     workspace notice says "nothing we ship is affected" without naming products.
+
+    ``applies_to`` names the line of the product a row speaks for, such as an OS
+    line, when one product ships several and the bug hits only some. Blank means
+    the whole product. Each line is its own row, with its own status and range.
     """
 
     class Status(models.TextChoices):
@@ -733,10 +737,15 @@ class AdvisoryProductStatus(models.Model):
         db_table = "security_advisories_product_statuses"
         ordering = ["created_at"]
         constraints = [
+            # One row per line of a product, the whole product being the blank
+            # line. Case-blind, so "Core 22" and "core 22" cannot be two rows
+            # saying different things about the same line.
             models.UniqueConstraint(
-                fields=["vulnerability", "advisory_product"],
+                "vulnerability",
+                "advisory_product",
+                Lower("applies_to"),
                 condition=Q(advisory_product__isnull=False),
-                name="security_advisory_unique_status_per_product",
+                name="security_advisory_unique_status_per_product_line",
             ),
             models.UniqueConstraint(
                 fields=["vulnerability", "advisory_component"],
@@ -769,6 +778,12 @@ class AdvisoryProductStatus(models.Model):
     advisory_component = models.ForeignKey(
         AdvisoryComponent, on_delete=models.CASCADE, null=True, blank=True, related_name="statuses"
     )
+    applies_to = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="The line of the product this row covers, such as an OS line. Blank for the whole product.",
+    )
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.IN_TRIAGE)
     justification = models.CharField(max_length=40, choices=Justification.choices, blank=True, default="")
@@ -800,6 +815,8 @@ class AdvisoryProductStatus(models.Model):
         # reading an operator must not get wrong.
         if self.advisory_product:
             scope = self.advisory_product.product_name
+            if self.applies_to:
+                scope = f"{scope} ({self.applies_to})"
         elif self.advisory_component:
             scope = self.advisory_component.component_name
         else:
@@ -829,6 +846,9 @@ class AdvisoryProductStatus(models.Model):
 
         if self.advisory_product_id and self.advisory_component_id:
             errors["advisory_component"] = "A status names a product or a component, not both."
+
+        if self.applies_to.strip() and not self.advisory_product_id:
+            errors["applies_to"] = "Only a product status names a line."
 
         if self.justification and self.status != self.Status.NOT_AFFECTED:
             errors["justification"] = "A justification only applies to a not_affected status."
@@ -905,8 +925,25 @@ class AdvisoryProductStatus(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        self.applies_to = self.applies_to.strip()
         self.full_clean(validate_unique=False, validate_constraints=False)
         super().save(*args, **kwargs)
+
+
+_DOTTED_VERSION = re.compile(r"\d+(\.\d+)*")
+
+
+def _in_wrong_order(introduced: str, fixed: str) -> bool:
+    """Whether a fix lands at or before the version the bug came in, an empty range.
+
+    Only plain dotted numbers are compared. Anything with a suffix is left
+    alone, because semver and Debian disagree on which way a suffix sorts.
+    """
+    if not (_DOTTED_VERSION.fullmatch(introduced) and _DOTTED_VERSION.fullmatch(fixed)):
+        return False
+    low, high = [int(p) for p in introduced.split(".")], [int(p) for p in fixed.split(".")]
+    width = max(len(low), len(high))
+    return low + [0] * (width - len(low)) >= high + [0] * (width - len(high))
 
 
 class AdvisoryVersionRange(models.Model):
@@ -988,6 +1025,10 @@ class AdvisoryVersionRange(models.Model):
             errors["last_affected"] = "A range carries fixed or last_affected, not both."
         if not (self.introduced or self.fixed or self.last_affected):
             errors["introduced"] = "A range needs at least one endpoint."
+        if _in_wrong_order(self.introduced, self.fixed):
+            errors["fixed"] = (
+                f"The fixed version {self.fixed} must be later than the affected-from version {self.introduced}."
+            )
 
         pinned = [(name, getattr(self, f"{name}_id")) for _, name in self._PIN_FIELDS]
         pinned_ids = [(name, pk) for name, pk in pinned if pk]
@@ -1283,7 +1324,10 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
                     problems.append(f"{vulnerability} has no status for {product.product_name}.")
 
         for status in statuses:
-            label = f"{vulnerability} / {status.advisory_product or status.advisory_component or 'all products'}"
+            subject = f"{status.advisory_product or status.advisory_component or 'all products'}"
+            if status.applies_to:
+                subject = f"{subject} ({status.applies_to})"
+            label = f"{vulnerability} / {subject}"
             if status.status == AdvisoryProductStatus.Status.RESOLVED and not status.names_fix:
                 problems.append(f"{label} is fixed but names no fixed version.")
             if status.status == AdvisoryProductStatus.Status.NOT_AFFECTED:
@@ -1292,5 +1336,29 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
             if status.status == AdvisoryProductStatus.Status.EXPLOITABLE:
                 if not status.action_statement.strip() and not vulnerability.recommendation.strip():
                     problems.append(f"{label} is affected but tells users nothing to do.")
+
+    # A row for the whole product beside rows for its lines says two things
+    # about the same versions, and a reader cannot tell which one holds. A line
+    # that skips a vulnerability says nothing about it, which reads as safe.
+    lines_by_product: dict[str, dict[str, str]] = {}
+    covered: dict[tuple[str, str], set[str]] = {}
+    for vulnerability in vulnerabilities:
+        for status in vulnerability.product_statuses.all():
+            if status.advisory_product_id:
+                key = status.applies_to.lower()
+                lines_by_product.setdefault(status.advisory_product_id, {}).setdefault(key, status.applies_to)
+                covered.setdefault((status.advisory_product_id, key), set()).add(vulnerability.pk)
+    for product in products:
+        lines = lines_by_product.get(product.id, {})
+        if "" in lines and len(lines) > 1:
+            named = ", ".join(line for line in lines.values() if line)
+            problems.append(
+                f"{product.product_name} has a status for the whole product and for {named}. "
+                "Name the line the whole-product status covers."
+            )
+        for key, line in lines.items():
+            for vulnerability in vulnerabilities:
+                if key and vulnerability.pk not in covered[(product.id, key)]:
+                    problems.append(f"{vulnerability} has no status for {product.product_name} ({line}).")
 
     return problems

@@ -191,6 +191,7 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.ApiVersionDeprecationMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "sbomify.apps.audit.middleware.AuditMiddleware",
     "sbomify.apps.core.middleware.TrustCenterSessionScopeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -243,7 +244,14 @@ API_TOKEN_HEAVY_RATE_LIMIT = "1000000/min"
 # under tests; switching off the cache keeps API responses fresh and
 # avoids stale-read failures in mutation-then-read scenarios.
 TEA_CACHE_TTL = 0
+# Tests that talk to a live_server opt in with override_settings.
+TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS = False
 
 TESTING = True
 PLAYWRIGHT_DJANGO_HOST = os.environ.get("PLAYWRIGHT_DJANGO_HOST", "host.docker.internal")
 PLAYWRIGHT_CDP_ENDPOINT = os.environ.get("PLAYWRIGHT_CDP_ENDPOINT", "http://localhost:9222")
+
+# Django flushes a transactional test's database with TRUNCATE, which the audit
+# log refuses in production. Every other guard on the table stays installed;
+# test_db_guards installs this one in a transaction to prove it holds.
+AUDIT_LOG_BLOCK_TRUNCATE = False

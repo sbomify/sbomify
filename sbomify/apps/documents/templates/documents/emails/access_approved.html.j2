@@ -9,7 +9,5 @@
         Your request for access to the workspace <strong>{{ team.name }}</strong> has been approved.
         You can now view gated documents and SBOMs in the Trust Center.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ login_link }}" class="button">View Trust Center</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=login_link label="View Trust Center" %}
 {% endblock %}

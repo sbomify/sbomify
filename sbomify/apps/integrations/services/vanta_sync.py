@@ -17,6 +17,13 @@ Two shapes of the Vanta API drive the code:
 
 * **Frameworks are identified by id, not by name.** A renamed framework has to
   update in place or a workspace ends up publishing the same programme twice.
+
+A synced framework is also **linked** to the workspace's own copy of the same
+framework, when it has one: Vanta maps its controls onto the framework's
+requirements ("CC6.1", "A.5.15"), and those codes are the ``control_id`` of
+the built-in catalogues. Each link is a ``ControlMapping`` from the Vanta
+control to the built-in control it covers. Linking only records the
+relationship; it never writes a status into the built-in catalogue.
 """
 
 from __future__ import annotations
@@ -29,10 +36,18 @@ from django.conf import settings
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
-from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
+from sbomify.apps.controls.models import (
+    INTEGRATION_SOURCES,
+    Control,
+    ControlCatalog,
+    ControlMapping,
+    ControlStatus,
+    ControlStatusLog,
+)
 from sbomify.apps.core.services.results import ServiceResult
-from sbomify.apps.integrations.providers.vanta import VANTA, VantaClient
+from sbomify.apps.integrations.providers.vanta import LINK_NOTE, VANTA, VantaClient
 from sbomify.apps.integrations.services.connections import access_token
+from sbomify.apps.integrations.services.sync import heartbeat
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -62,6 +77,14 @@ SYNC_NOTE = "Synced from Vanta"
 _UNGROUPED = "General"
 
 
+# How much of a Vanta framework's requirements have to match a catalogue's
+# control codes before the two are taken to be the same framework. Requirement
+# codes are short ("1.1", "3.2"), so a few coincidences between unrelated
+# frameworks are expected; a majority is not.
+LINK_MIN_MATCHES = 3
+LINK_MIN_SHARE = 0.5
+
+
 @dataclass
 class SyncSummary:
     """What one run did, for the settings page and the task log."""
@@ -70,7 +93,11 @@ class SyncSummary:
     controls: int = 0
     statuses_changed: int = 0
     controls_removed: int = 0
+    controls_linked: int = 0
     framework_names: list[str] = field(default_factory=list)
+    # Only frameworks whose complete, nonempty control response was refreshed.
+    # Stored with the successful run, so no-data runs cannot renew public claims.
+    refreshed_catalog_ids: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -83,8 +110,11 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
     not a result the caller should record as a failed sync and retry; the
     generic runner turns it into a reconnect prompt.
     """
+    from sbomify.apps.integrations.models import Integration as IntegrationModel
+
     token = access_token(integration, VANTA)
     client = VantaClient(token, settings.VANTA_API_BASE_URL)
+    client.on_request = lambda: heartbeat(integration)
 
     # The credential this run belongs to. A sync is one request per control, so
     # it stays open for minutes, and a reconnect or a disconnect inside that
@@ -110,13 +140,34 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         if not framework_id:
             continue
 
+        heartbeat(integration)
         catalog = _upsert_catalog(integration, framework, framework_id)
         seen_catalog_ids.append(catalog.id)
         summary.frameworks += 1
         summary.framework_names.append(catalog.name)
 
+        dropped_before = getattr(client, "dropped_items", 0)
         controls = list(client.framework_controls(framework_id))
-        _sync_framework_controls(client, catalog, controls, detail_cache, summary, integration, generation)
+        # The client drops list entries it cannot read. Whatever the controls
+        # it did return say, a framework whose list had any is not a complete
+        # refresh, and must not renew the "monitored" claim.
+        whole_list = getattr(client, "dropped_items", 0) == dropped_before
+        refreshed = _sync_framework_controls(client, catalog, controls, detail_cache, summary, integration, generation)
+        refreshed = refreshed and whole_list
+
+        if _superseded(integration, generation):
+            return _superseded_result(integration)
+        requirements = client.framework_requirements(framework_id)
+        # Fetch outside the lock, then validate the connection and hold it
+        # through the mapping writes so a reconnect cannot slip between them.
+        with transaction.atomic():
+            if not (
+                IntegrationModel.objects.select_for_update().filter(pk=integration.pk, connected_at=generation).exists()
+            ):
+                return _superseded_result(integration)
+            summary.controls_linked += link_framework(catalog, requirements)
+        if refreshed:
+            summary.refreshed_catalog_ids.append(catalog.id)
 
     if _superseded(integration, generation):
         return _superseded_result(integration)
@@ -142,6 +193,136 @@ def sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
         summary.statuses_changed,
     )
     return ServiceResult.success(summary.as_dict())
+
+
+def _normalise_code(code: str) -> str:
+    return "".join(code.split()).upper().rstrip(".")
+
+
+def _code_variants(code: str) -> set[str]:
+    """The forms one requirement code can take across sources.
+
+    ISO 27001's Annex A controls are "A.5.1" in the built-in catalogue and can
+    appear without the prefix elsewhere, so both forms are tried.
+    """
+    normalised = _normalise_code(code)
+    variants = {normalised}
+    if normalised.startswith("A."):
+        variants.add(normalised[2:])
+    else:
+        variants.add(f"A.{normalised}")
+    return variants
+
+
+def link_framework(catalog: ControlCatalog, requirements: list[dict[str, Any]] | None) -> int:
+    """Link a synced framework's controls to the workspace's own copy of it.
+
+    Returns how many of the workspace's controls ended up linked. ``None``
+    requirements means Vanta's answer could not be read, so the links from the
+    last good run are kept rather than dropped on a shape surprise.
+
+    The target is whichever catalogue the workspace holds, built-in or
+    imported, whose control codes match most of this framework's requirement
+    codes. Names are not compared: Vanta's framework names are its own, and
+    the codes are what the two actually share.
+    """
+    covered_by: dict[str, set[str]] = {}
+    has_shorthand = False
+    for item in requirements or []:
+        shorthand = _text(item.get("shorthand"))
+        code = shorthand or _text(item.get("id"))
+        control_ids = item.get("controlIds")
+        if not code or not isinstance(control_ids, list):
+            continue
+        has_shorthand = has_shorthand or bool(shorthand)
+        covered_by.setdefault(_normalise_code(code), set()).update(_text(c) for c in control_ids if _text(c))
+
+    # A framework whose requirements carry no codes at all is far more likely
+    # a response shape the parser missed than a framework without any, so it
+    # is treated like an unreadable answer and the last good links stay.
+    if requirements is None or not covered_by:
+        return _existing_link_count(catalog)
+
+    target, matches = _best_target(catalog, covered_by)
+    # An id may be an opaque identifier rather than a control code. Without
+    # shorthand or a matching target, it cannot establish that links changed.
+    if target is None and not has_shorthand:
+        return _existing_link_count(catalog)
+
+    desired: set[tuple[str, str]] = set()
+    if target is not None:
+        synced = {row.external_id: row.id for row in Control.objects.filter(catalog=catalog).only("id", "external_id")}
+        for code, target_control_id in matches.items():
+            for vanta_id in covered_by[code]:
+                source_id = synced.get(_fit_distinct(Control, "external_id", vanta_id))
+                if source_id:
+                    desired.add((source_id, target_control_id))
+
+    with transaction.atomic():
+        existing = ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
+        current = set(existing.values_list("source_control_id", "target_control_id"))
+        stale = current - desired
+        if stale:
+            for source_id, target_id in stale:
+                existing.filter(source_control_id=source_id, target_control_id=target_id).delete()
+        ControlMapping.objects.bulk_create(
+            [
+                ControlMapping(
+                    source_control_id=source_id,
+                    target_control_id=target_id,
+                    relation_type=ControlMapping.RelationType.RELATED,
+                    notes=LINK_NOTE,
+                    source=ControlMapping.Source.VANTA,
+                )
+                for source_id, target_id in sorted(desired - current)
+            ],
+            ignore_conflicts=True,
+        )
+
+    # Counted from what was written: a pair a member already mapped by hand
+    # stays theirs, so the sync's insert for it is skipped and it is not linked.
+    return _existing_link_count(catalog)
+
+
+def _existing_link_count(catalog: ControlCatalog) -> int:
+    return (
+        ControlMapping.objects.filter(source_control__catalog=catalog, source=ControlMapping.Source.VANTA)
+        .values("target_control_id")
+        .distinct()
+        .count()
+    )
+
+
+def _best_target(
+    catalog: ControlCatalog, covered_by: dict[str, set[str]]
+) -> tuple[ControlCatalog | None, dict[str, str]]:
+    """The workspace catalogue this framework is, and which codes match in it."""
+    if not covered_by:
+        return None, {}
+
+    best: tuple[ControlCatalog | None, dict[str, str]] = (None, {})
+    candidates = ControlCatalog.objects.filter(team=catalog.team).exclude(source__in=INTEGRATION_SOURCES)
+    for candidate in candidates:
+        controls = Control.objects.filter(catalog=candidate).values_list("id", "control_id")
+        exact = {_normalise_code(code): control_id for control_id, code in controls}
+        matches = {}
+        for code in covered_by:
+            if code in exact:
+                matches[code] = exact[code]
+                continue
+            # Exact codes win, and an alias is only tried when the framework
+            # does not list the other form itself: requirements carrying both
+            # 5.1 and A.5.1 name two different things.
+            for variant in _code_variants(code) - {code}:
+                if variant not in covered_by and variant in exact:
+                    matches[code] = exact[variant]
+        if len(matches) > len(best[1]):
+            best = (candidate, matches)
+
+    target, matches = best
+    if len(matches) < LINK_MIN_MATCHES or len(matches) < LINK_MIN_SHARE * len(covered_by):
+        return None, {}
+    return target, matches
 
 
 def _superseded(integration: Integration, generation: Any) -> bool:
@@ -171,19 +352,25 @@ def _sync_framework_controls(
     summary: SyncSummary,
     integration: Integration,
     generation: Any,
-) -> None:
-    """Write one framework's controls and statuses, and drop what Vanta dropped."""
+) -> bool:
+    """Write controls; report whether every returned control had a readable status."""
     seen_control_ids: list[str] = []
+    complete = True
 
     for sort_order, payload in enumerate(controls):
+        heartbeat(integration)
         external_id = _text(payload.get("id"))
         if not external_id:
+            complete = False
             continue
 
         detail = detail_cache.get(external_id)
         if detail is None:
             detail = client.control(external_id)
             detail_cache[external_id] = detail
+
+        if _text(detail.get("status")).upper() not in VANTA_STATUS_MAP:
+            complete = False
 
         control = _upsert_control(catalog, payload, external_id, sort_order)
         seen_control_ids.append(control.id)
@@ -202,13 +389,13 @@ def _sync_framework_controls(
     # empty list, and pruning against it would delete the whole framework and
     # record the run as a success.
     if not seen_control_ids:
-        return
+        return False
 
     # Deleting is the destructive half, and the loop above has just spent a
     # request per control getting here, so the connection is re-checked before
     # it runs rather than trusted from whenever this framework started.
     if _superseded(integration, generation):
-        return
+        return False
 
     missing = Control.objects.filter(catalog=catalog).exclude(id__in=seen_control_ids)
 
@@ -235,6 +422,7 @@ def _sync_framework_controls(
     # the total would report a handful of controls as dozens.
     _total, by_model = missing.exclude(id__in=overridden).delete()
     summary.controls_removed += by_model.get("controls.Control", 0)
+    return complete
 
 
 def _upsert_catalog(integration: Integration, framework: dict[str, Any], framework_id: str) -> ControlCatalog:

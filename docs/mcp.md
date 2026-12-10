@@ -53,9 +53,17 @@ Some writes stay with a person in sbomify, because they publish, attest or admin
 - approving VEX submissions, advisory changes and access requests;
 - workspace administration: control statuses and evidence, catalog changes and plugin settings.
 
-Some tools that are offered still need an admin-tier scope (`workspace:manage`) and an owner or admin
-role: supplier writes, creating or editing a contact profile, and the CRA wizard writes, starting an
-assessment included.
+Some tools that are offered still need an admin-tier scope and an owner or admin role: supplier
+writes and creating or editing a contact profile need `workspace:manage`. The CRA wizard tools need
+`cra_assessment:read` to read an assessment, and `cra_assessment:manage` as well to write one,
+starting an assessment included.
+
+A detailed `list_vulnerabilities` row carries the arguments `get_fix_prompt` takes, under the same
+names: `component_id`, `advisory`, `package`, `version`, `ecosystem`, `purl` and `sbom_id`. `id`
+still holds the advisory as well. A row has a `purl` only when the scanner reported one. OSV reports
+a package by ecosystem, name and version, so for its findings the agent leaves `purl` out. If the
+advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
+package is what does not match.
 
 ### Signing in instead of using a token
 
@@ -68,14 +76,29 @@ signs the person in through the Keycloak realm. An OAuth session reads whatever 
 lets them read and writes nothing. Writes still need a personal access token. The person must have
 signed in to sbomify in the browser once, so their account exists.
 
-The realm needs three things. The development bootstrap (`bin/keycloak-bootstrap.sh`) sets them; a
-production realm needs an operator to set them:
+The realm needs three things:
 
 | What | Why |
 | --- | --- |
 | A client scope `mcp`, with an audience mapper adding `<APP_BASE_URL>/mcp` to the access token | `/mcp` accepts only a token whose `aud` names it, so a token issued to the web app is refused |
 | `mcp` as a realm optional client scope | A client registered on the fly may only ask for the realm's default scopes |
 | A client registration policy that admits the clients to allow | Claude Code registers with an `http://localhost:<port>/callback` redirect |
+
+`bin/keycloak-mcp-realm.sh` sets all three, and running it again changes nothing. The development
+bootstrap runs it. On any other realm, an operator runs it once per realm, and again whenever
+`APP_BASE_URL` changes. It needs kcadm, so run it in the Keycloak container:
+
+```bash
+docker exec -i -e KEYCLOAK_REALM=sbomify -e APP_BASE_URL=https://app.example.com \
+  -e KC_ADMIN_USERNAME=admin -e KC_ADMIN_PASSWORD='...' \
+  <keycloak container> sh -s < bin/keycloak-mcp-realm.sh
+```
+
+`APP_BASE_URL` must be the backend's own value. `MCP_TRUSTED_HOSTS` (default `localhost,127.0.0.1`)
+lists the redirect hosts allowed to register; a hosted client with an `https` callback needs its
+host added. Without the script, `/.well-known/openid-configuration` lists no `mcp` in
+`scopes_supported`, and registration fails with "Policy 'Trusted Hosts' rejected request". With it,
+a client asking for the `mcp` scope that `/mcp` advertises registers and signs in.
 
 The kind stack under `deploy/local` has its own realm bootstrap, which sets none of these up yet, so
 MCP OAuth does not work there. Use a personal access token on that stack.
@@ -149,6 +172,10 @@ body was not read. A client that speaks MCP OAuth starts its sign-in from this 4
 **408 on a tool call**: the request body took longer than 30 seconds to arrive, or 300 seconds from a
 caller that may upload. A request holds one of the worker's slots while its body arrives, so the
 server stops waiting.
+
+**"Extra inputs are not permitted" from a tool**: the call passed an argument the tool does not take,
+such as `query` where `search_licenses` takes `search`. Each tool's input schema sets
+`additionalProperties: false` and lists the arguments it accepts.
 
 ## Deployment notes
 

@@ -24,7 +24,7 @@ from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL, ROLE_GUEST
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.object_store import StorageClient
-from sbomify.apps.core.posthog_service import capture_for_request
+from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
@@ -390,11 +390,8 @@ class AccessRequestView(View):
         # event only ships if the create/update transaction committed.
         if request_state_changed:
             transaction.on_commit(
-                lambda: capture_for_request(
-                    request,
-                    "document:access_requested",
-                    {"requires_nda": requires_nda},
-                    workspace_key=workspace_key,
+                lambda: capture_for_workspace(
+                    workspace_key, "document:access_requested", {"requires_nda": requires_nda}
                 )
             )
 
@@ -593,11 +590,8 @@ class NDASigningView(View):
                                 # to sign an NDA before joining.
                                 invitation_role = joined_role
                                 transaction.on_commit(
-                                    lambda: capture_for_request(
-                                        request,
-                                        "team:member_invitation_accepted",
-                                        {"role": invitation_role},
-                                        workspace_key=workspace_key,
+                                    lambda: capture_for_workspace(
+                                        workspace_key, "team:member_invitation_accepted", {"role": invitation_role}
                                     )
                                 )
 
@@ -625,9 +619,7 @@ class NDASigningView(View):
                                 # AccessRequest; counting them would inflate the funnel.
                                 if was_pending and inviter_id:
                                     transaction.on_commit(
-                                        lambda: capture_for_request(
-                                            request, "document:access_approved", workspace_key=workspace_key
-                                        )
+                                        lambda: capture_for_workspace(workspace_key, "document:access_approved")
                                     )
 
                                 # Invalidate cache after transaction commits
@@ -1272,9 +1264,7 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             # the event only ships if the approval transaction commits. In
             # autocommit mode (current prod) this fires immediately; if the
             # view ever runs under ``ATOMIC_REQUESTS`` it stays correct.
-            transaction.on_commit(
-                lambda: capture_for_request(request, "document:access_approved", workspace_key=workspace_key)
-            )
+            transaction.on_commit(lambda: capture_for_workspace(workspace_key, "document:access_approved"))
 
             notify_access_approved(access_request)
 
@@ -1287,9 +1277,7 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         elif action == "reject":
             # Mirror the approve branch above: defer via ``on_commit`` so the
             # event only ships if the reject transaction committed.
-            transaction.on_commit(
-                lambda: capture_for_request(request, "document:access_denied", workspace_key=workspace_key)
-            )
+            transaction.on_commit(lambda: capture_for_workspace(workspace_key, "document:access_denied"))
 
             notify_access_rejected(access_request)
 

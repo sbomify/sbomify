@@ -67,7 +67,16 @@ def warm_url_resolver() -> None:
 
 @pytest.fixture(autouse=True)
 def freeze_all_time() -> Generator[None, None, None]:
-    with freeze_time("2020-01-01 00:00:00"):
+    """Freeze the wall clock, but leave asyncio's clock running.
+
+    Playwright's sync client runs on an asyncio loop in the test thread, and
+    some of its timeouts are timers on that loop: wait_for_load_state,
+    expect_response, expect_navigation and wait_for_url among them. asyncio
+    reads time.monotonic, which freezegun also freezes, so those timers never
+    fall due and a wait that should fail after 30 s blocks until the CI job is
+    cancelled. real_asyncio gives the loop the real clock back.
+    """
+    with freeze_time("2020-01-01 00:00:00", real_asyncio=True):
         yield
 
 

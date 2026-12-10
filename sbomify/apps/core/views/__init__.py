@@ -34,7 +34,7 @@ from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.core.adapters import OIDC_ID_TOKEN_SESSION_KEY
 from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock
 from sbomify.apps.core.authz import ADMINISTER, can
-from sbomify.apps.core.posthog_service import capture_for_request
+from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.core.views.artifact_upload import ArtifactUploadView as ArtifactUploadView
@@ -309,12 +309,7 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
 
     captured_team_key = team.key
     transaction.on_commit(
-        lambda: capture_for_request(
-            request,
-            "team:member_invitation_accepted",
-            {"role": role},
-            workspace_key=captured_team_key,
-        )
+        lambda: capture_for_workspace(captured_team_key, "team:member_invitation_accepted", {"role": role})
     )
 
     return redirect("core:dashboard")

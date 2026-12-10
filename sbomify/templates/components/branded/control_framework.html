@@ -1,0 +1,84 @@
+{% comment %}
+One published framework on the trust center: a header naming it, and a grid of
+category cards under it.
+
+A reviewer skimming the page should see controls without opening anything, so
+each category card lists its first three completed controls with a check and
+folds the rest behind a "Show N more" row at the foot of the card. A real framework is
+a few hundred controls across a few dozen categories: the first controls are
+the evidence, the count says how deep it goes.
+
+No frame of its own. The cards are the surfaces, so the framework sits directly
+on the page under its header rather than inside a panel inside a panel. When a
+workspace publishes several frameworks, the page shows one at a time behind a
+tab strip; this component only draws the one it is given.
+
+The counts are of completed controls only. The service never carries the total
+or anything that did not pass, so a number here cannot say how many are left.
+
+Cards align to the top of their row, so opening one card's "Show N more" grows
+that card alone rather than stretching its neighbours into empty space.
+{% endcomment %}
+<c-vars framework class />
+<div class="flex flex-col gap-4{% if class %} {{ class }}{% endif %}"
+     {{ attrs }}>
+    <div class="flex items-center gap-3 [flex-wrap:wrap] text-xs text-text-muted">
+        <c-branded.badge tone="success">
+        <i class="fas fa-circle-check" aria-hidden="true"></i>
+        {{ framework.passing_count }} control{{ framework.passing_count|pluralize }} passing</c-branded.badge>
+        {% if framework.catalog.is_synced %}
+            <c-branded.badge>
+            {% if framework.catalog.is_monitored %}
+                Monitored via
+            {% else %}
+                Synced from
+            {% endif %}
+            {{ framework.catalog.source_label }}</c-branded.badge>
+        {% endif %}
+        {% if framework.catalog.verified_at %}
+            <span>Verified {{ framework.catalog.verified_at|date:"j M Y" }}</span>
+        {% endif %}
+    </div>
+    <ul class="grid list-none items-start gap-4 px-0 my-0 [grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr))]">
+        {% for category in framework.categories %}
+            <li class="flex flex-col rounded-xl border border-solid border-border bg-surface overflow-clip">
+                <div class="flex flex-col gap-3 px-5 pt-[1rem] pb-[1rem]">
+                    <div class="flex items-baseline justify-between gap-3">
+                        <h3 class="min-w-0 text-sm! font-semibold! leading-5! text-text my-0! [overflow-wrap:anywhere]">
+                            {{ category.name }}
+                        </h3>
+                        <span class="shrink-0 text-xs text-text-muted whitespace-nowrap">{{ category.controls|length }} passing</span>
+                    </div>
+                    <ul class="flex list-none flex-col gap-2 px-0 my-0">
+                        {% for control in category.controls|slice:":3" %}
+                            <li class="flex items-start gap-2 text-sm text-text-secondary">
+                                <i class="fas fa-circle-check shrink-0 mt-[0.2rem] text-success"
+                                   aria-hidden="true"></i>
+                                <span class="min-w-0 [overflow-wrap:anywhere]">{{ control.title }}</span>
+                            </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+                {% if category.controls|length > 3 %}
+                    <details class="group/more">
+                        <summary class="flex min-h-[2.5rem] cursor-pointer items-center justify-between gap-2 border-t border-solid border-border px-5 py-2 text-sm font-medium text-text-secondary hover:text-text hover:bg-[color-mix(in_oklab,var(--color-text-muted)_6%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+                            <span class="group-open/more:hidden">Show {{ category.controls|length|add:"-3" }} more</span>
+                            <span class="hidden group-open/more:inline">Show less</span>
+                            <i class="fas fa-chevron-down text-xs transition-transform duration-150 group-open/more:rotate-180"
+                               aria-hidden="true"></i>
+                        </summary>
+                        <ul class="flex list-none flex-col gap-2 px-5 mb-[0px] mt-[0px] pt-[0.5rem] pb-[1rem]">
+                            {% for control in category.controls|slice:"3:" %}
+                                <li class="flex items-start gap-2 text-sm text-text-secondary">
+                                    <i class="fas fa-circle-check shrink-0 mt-[0.2rem] text-success"
+                                       aria-hidden="true"></i>
+                                    <span class="min-w-0 [overflow-wrap:anywhere]">{{ control.title }}</span>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </details>
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+</div>

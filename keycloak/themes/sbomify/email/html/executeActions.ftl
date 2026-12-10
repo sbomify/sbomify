@@ -10,9 +10,7 @@
         <#if requiredActions?seq_contains("CONFIGURE_TOTP")><li>Configure two-factor authentication</li></#if>
     </ul>
     <p>Click the button below to complete these actions.</p>
-    <p style="text-align: center;">
-        <a href="${link}" class="button">Finish setup</a>
-    </p>
+    <@layout.button href=link>Finish setup</@layout.button>
     <p class="text-secondary">If you cannot click the button above, copy and paste this link into your browser:</p>
     <p class="text-secondary" style="word-break: break-all;">${link}</p>
     <div class="expiry-notice">

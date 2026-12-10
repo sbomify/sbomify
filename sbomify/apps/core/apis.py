@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -330,6 +330,15 @@ def _private_items_allowed(team: Workspace) -> bool:
     return team.can_be_private()
 
 
+TEA_SUBSCRIPTION_CREATE_REFUSED = "Subscribe to a component on a TEA server to create a TEA subscription."
+TEA_SUBSCRIPTION_TYPE_FIXED = "A TEA subscription keeps its type, and other components can't become one."
+
+
+def _type_change_refused(current: str, new: str) -> bool:
+    """A subscription carries remote state no other type has, so neither side of that change is allowed."""
+    return current != new and Component.ComponentType.TEA_SUBSCRIPTION in (current, new)
+
+
 def _gated_visibility_allowed(team: Workspace) -> bool:
     """Check if gated visibility is allowed for the team (Business or Enterprise plans)."""
     return team.can_be_private()  # Same restriction as private items
@@ -378,15 +387,16 @@ def _build_item_base(
     }
 
 
-def _visible_custom_metadata(request: HttpRequest, item: Any) -> dict[str, str]:
-    """Custom metadata is for signed-in readers only.
+def _visible_custom_metadata(request: HttpRequest, item: Any, read_action: str) -> dict[str, str]:
+    """Custom metadata is internal to the workspace that owns the item.
 
     The endpoints serving a public product or component answer anonymous
-    callers too; those get an empty object. Any authenticated caller who can
-    read the item, by session or by a valid access token, gets the pairs.
+    callers, guests and members of other workspaces too; those get an empty
+    object. Only a caller holding ``read_action`` on the item, by session or by
+    a valid access token, gets the pairs.
     """
     user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated:
+    if user is None or not user.is_authenticated or not can(request, read_action, item).allowed:
         return {}
     # jsonb hands keys back in its own storage order; sort for a stable response.
     return dict(sorted((item.custom_metadata or {}).items()))
@@ -463,7 +473,7 @@ def _build_product_response(
     response["release_date"] = product.release_date.isoformat() if product.release_date else None
     response["end_of_support"] = product.end_of_support.isoformat() if product.end_of_support else None
     response["end_of_life"] = product.end_of_life.isoformat() if product.end_of_life else None
-    response["custom_metadata"] = _visible_custom_metadata(request, product)
+    response["custom_metadata"] = _visible_custom_metadata(request, product, "product:read")
     return response
 
 
@@ -488,7 +498,7 @@ def _build_component_response(
         component.document_count if hasattr(component, "document_count") else component.document_set.count()
     )
     response["metadata"] = component.metadata
-    response["custom_metadata"] = _visible_custom_metadata(request, component)
+    response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal")
     response["component_type"] = component.component_type
     response["component_type_display"] = component.get_component_type_display()
     response["is_global"] = getattr(component, "is_global", False)
@@ -1826,6 +1836,9 @@ def create_component(request: HttpRequest, payload: ComponentCreateSchema) -> An
                     "error_code": ErrorCode.FORBIDDEN,
                 }
 
+            if payload.component_type == Component.ComponentType.TEA_SUBSCRIPTION:  # type: ignore[comparison-overlap]
+                return 400, {"detail": TEA_SUBSCRIPTION_CREATE_REFUSED, "error_code": ErrorCode.INVALID_DATA}
+
             if payload.is_global and payload.component_type != Component.ComponentType.DOCUMENT:  # type: ignore[comparison-overlap]
                 return 400, {
                     "detail": "Only document components can be marked as workspace-wide",
@@ -2020,6 +2033,9 @@ def update_component(request: HttpRequest, component_id: str, payload: Component
 
     try:
         with transaction.atomic():
+            if _type_change_refused(component.component_type, payload.component_type):
+                return 400, {"detail": TEA_SUBSCRIPTION_TYPE_FIXED, "error_code": ErrorCode.INVALID_DATA}
+
             # Evaluate final state after this update to enforce document-only constraint for globals
             if payload.is_global and payload.component_type != Component.ComponentType.DOCUMENT:  # type: ignore[comparison-overlap]
                 return 400, {
@@ -2146,6 +2162,9 @@ def patch_component(request: HttpRequest, component_id: str, payload: ComponentP
             update_data = payload.model_dump(exclude_unset=True)
             new_component_type = update_data.get("component_type", component.component_type)
             new_is_global = update_data.get("is_global", component.is_global)
+
+            if _type_change_refused(component.component_type, new_component_type):
+                return 400, {"detail": TEA_SUBSCRIPTION_TYPE_FIXED, "error_code": ErrorCode.INVALID_DATA}
 
             if new_is_global and new_component_type != Component.ComponentType.DOCUMENT:
                 return 400, {
@@ -2438,7 +2457,7 @@ def get_component_metadata(request: Any, component_id: str) -> Any:
         "end_of_support": component.end_of_support,
         "end_of_life": component.end_of_life,
         "vcs_url": component.vcs_url or None,
-        "custom_metadata": _visible_custom_metadata(request, component),
+        "custom_metadata": _visible_custom_metadata(request, component, "component:read_internal"),
     }
 
     comp_meta = ComponentMetaData.model_validate(response_data)
@@ -2703,7 +2722,7 @@ def list_component_releases(
         reads_internal = _release_internal_readers(request)
         for release in paginated_releases:
             # Count artifacts for this release
-            artifact_count = release.artifacts.count()
+            artifact_count = _listed_artifacts(release).count()
 
             # Check if release has SBOMs for download capability
             has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
@@ -3091,7 +3110,7 @@ def list_all_releases(
         for release in paginated_releases:
             try:
                 # Count artifacts for this release
-                artifact_count = release.artifacts.count()
+                artifact_count = _listed_artifacts(release).count()
 
                 # Check if release has SBOMs for download capability
                 has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
@@ -3204,6 +3223,11 @@ def _release_edges(release: Release) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
+    """A release's SBOMs and documents. A remote pin has no shape here; the TEA subscriptions API serves it."""
+    return release.artifacts.filter(remote_artifact__isnull=True)
+
+
 def _build_release_response(request: HttpRequest, release: Release, include_artifacts: bool = False) -> dict[str, Any]:
     """Build a standardized response for releases."""
     from sbomify.apps.core.models import Component
@@ -3219,7 +3243,7 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     # as the component panel: public and gated are listable, private is not.
     # Every derived field below (count, capability flags, rows) comes from this
     # one queryset so none of them can disagree about what the release holds.
-    artifacts_qs = release.artifacts.all()
+    artifacts_qs = _listed_artifacts(release)
     if not has_crud_permissions:
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
         artifacts_qs = artifacts_qs.filter(
@@ -4284,7 +4308,7 @@ def list_release_artifacts(
 
     if mode == "existing":
         # Return artifacts that are already in this release
-        existing_artifacts_queryset = ReleaseArtifact.objects.filter(release=release)
+        existing_artifacts_queryset = _listed_artifacts(release)
         if not can_manage:
             listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
             existing_artifacts_queryset = existing_artifacts_queryset.filter(
@@ -4524,9 +4548,9 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
 
     # Handle SBOM
     if payload.sbom_id:
-        try:
-            from sbomify.apps.sboms.models import SBOM
+        from sbomify.apps.sboms.models import SBOM
 
+        try:
             sbom = SBOM.objects.get(pk=payload.sbom_id)
             if str(sbom.component.team_id) != str(release.product.team_id):
                 return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
@@ -4562,6 +4586,8 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
                 "replaced": result["replaced"],
                 "replaced_artifact_name": (result.get("replaced_info") or {}).get("replaced_sbom"),
             }
+        except SBOM.DoesNotExist:
+            return 404, {"detail": "SBOM not found", "error_code": ErrorCode.NOT_FOUND}
         except Exception:
             log.exception("Error processing SBOM")
             return 500, {"detail": "Error processing SBOM", "error_code": ErrorCode.INTERNAL_ERROR}
@@ -4574,9 +4600,9 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
 
     # Handle Document
     if payload.document_id:
-        try:
-            from sbomify.apps.documents.models import Document
+        from sbomify.apps.documents.models import Document
 
+        try:
             document = Document.objects.get(pk=payload.document_id)
             if str(document.component.team_id) != str(release.product.team_id):
                 return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
@@ -4611,6 +4637,8 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
                 "replaced": result["replaced"],
                 "replaced_artifact_name": (result.get("replaced_info") or {}).get("replaced_document"),
             }
+        except Document.DoesNotExist:
+            return 404, {"detail": "Document not found", "error_code": ErrorCode.NOT_FOUND}
         except Exception:
             log.exception("Error processing document")
             return 500, {"detail": "Error processing document", "error_code": ErrorCode.INTERNAL_ERROR}

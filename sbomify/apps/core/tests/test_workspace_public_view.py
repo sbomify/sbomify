@@ -697,7 +697,7 @@ def test_workspace_public_stat_labels_agree_with_their_counts():
         made_public_at=timezone.now(),
     )
 
-    assert _stat_labels(_visit(team)) == ["Advisory", "Product", "Compliance artifact", "Latest advisory"]
+    assert _stat_labels(_visit(team)) == ["Product", "Compliance artifact", "Advisory", "Latest advisory"]
 
 
 @pytest.mark.django_db
@@ -717,12 +717,81 @@ def test_workspace_public_stat_labels_stay_plural_above_one():
 
 
 @pytest.mark.django_db
-def test_workspace_public_stat_labels_use_the_plural_for_zero():
-    """Zero takes the plural, so "0 Advisories" still reads correctly.
+def test_workspace_public_stat_labels_leave_out_what_is_zero():
+    """ "0 Advisories" and "Not yet" read as statistics about an absence, so they are left out.
 
-    The workspace has no advisories and no global components, and the one
-    product the fixture creates holds the singular end of the same strip.
+    The workspace has no advisories and no global components; the one product
+    the fixture creates is the only figure with something to count.
     """
     labels = _stat_labels(_visit(_public_workspace("Empty Workspace")))
 
-    assert labels == ["Advisories", "Product", "Compliance artifacts", "Latest advisory"]
+    assert labels == ["Product"]
+
+
+@pytest.mark.django_db
+def test_workspace_public_has_no_stat_strip_when_there_is_nothing_to_count():
+    team = Workspace.objects.create(name="Bare Workspace", is_public=True)
+
+    assert _stat_labels(_visit(team)) == []
+
+
+def _product_with_assessments(mocker, assessments: list[dict]) -> Workspace:
+    team = Workspace.objects.create(name="Assurance Workspace", is_public=True)
+    product = Product.objects.create(name="Assured Product", team=team, is_public=True)
+    component = Component.objects.create(name="Assured Component", team=team, visibility=Component.Visibility.PUBLIC)
+    ProductComponent.objects.create(product=product, component=component)
+    mocker.patch(
+        "sbomify.apps.plugins.public_assessment_utils.passing_assessments_to_dict",
+        return_value=assessments,
+    )
+    return team
+
+
+def _has_assurance_column(team: Workspace) -> bool:
+    content = Client().get(reverse("core:workspace_public", kwargs={"workspace_key": team.key})).content.decode()
+    return re.search(r"<th[^>]*>\s*Assurance\s*</th>", content) is not None
+
+
+@pytest.mark.django_db
+def test_workspace_public_hides_the_assurance_column_when_no_product_has_a_badge(mocker):
+    """A column of dashes on every row reads as broken, not as a status."""
+    assert not _has_assurance_column(_product_with_assessments(mocker, []))
+
+
+@pytest.mark.django_db
+def test_workspace_public_shows_the_assurance_column_when_a_product_has_a_badge(mocker):
+    team = _product_with_assessments(mocker, [{"display_name": "NTIA", "category": "compliance"}])
+
+    assert _has_assurance_column(team)
+
+
+@pytest.mark.django_db
+def test_workspace_public_assurance_column_ignores_security_scans(mocker):
+    """A security scan never shows a badge, so it must not reveal itself by adding the column."""
+    team = _product_with_assessments(mocker, [{"display_name": "OSV", "category": "security"}])
+
+    assert not _has_assurance_column(team)
+
+
+@pytest.mark.django_db
+def test_workspace_public_artifact_card_describes_its_document():
+    """Each card says what its document is, not one stock line repeated on every card."""
+    team = _public_workspace("Described Workspace")
+    component = Component.objects.create(
+        name="Access Control Policy",
+        team=team,
+        visibility=Component.Visibility.PUBLIC,
+        is_global=True,
+        component_type=Component.ComponentType.DOCUMENT,
+    )
+    Document.objects.create(
+        name="access.pdf",
+        version="1",
+        component=component,
+        description="Who gets access to production and how it is reviewed.",
+    )
+
+    section = _visit(team).split('id="compliance"', 1)[1].split("</section>", 1)[0]
+
+    assert "Who gets access to production and how it is reviewed." in section
+    assert "Organization-level artifact" not in section

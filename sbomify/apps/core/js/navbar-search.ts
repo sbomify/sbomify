@@ -26,6 +26,7 @@ interface NavbarSearch {
   sections: SearchSection[];
   suggestions: SpotlightResult[];
   activeIndex: number;
+  unreported: boolean;
   readonly results: SearchOption[];
   readonly activeId: string | null;
   readonly announcement: string;
@@ -55,7 +56,8 @@ export function navbarSearch(): AlpineComponent<NavbarSearch> {
     sections: [],
     suggestions: [],
     activeIndex: -1,
-    shortcutLabel: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl',
+    unreported: false,
+    shortcutLabel: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : '^',
     timer: undefined,
     request: undefined,
     revision: 0,
@@ -76,7 +78,9 @@ export function navbarSearch(): AlpineComponent<NavbarSearch> {
       if (this.status === 'loading') return 'Searching...';
       if (this.status === 'error') return 'Search is unavailable right now.';
       if (this.status === 'expired') return 'Your session has expired. Sign in again.';
-      return `${this.results.length} ${this.results.length === 1 ? 'result' : 'results'}.`;
+      if (this.unreported && !this.results.length) return 'No component reports this vulnerability.';
+      const count = `${this.results.length} ${this.results.length === 1 ? 'result' : 'results'}.`;
+      return this.unreported ? `${count} No component's latest scan reports this vulnerability.` : count;
     },
 
     update(value, composing = false) {
@@ -153,6 +157,7 @@ export function navbarSearch(): AlpineComponent<NavbarSearch> {
       this.status = 'loading';
       this.activeIndex = -1;
       this.sections = [];
+      this.unreported = false;
       try {
         const url = new URL(this.$root.dataset.searchUrl!, window.location.origin);
         url.search = new URLSearchParams({ q: this.query, limit: '10' }).toString();
@@ -166,10 +171,11 @@ export function navbarSearch(): AlpineComponent<NavbarSearch> {
           return;
         }
         if (!response.ok) throw new Error('Search failed');
-        const data: { results?: SpotlightResult[] } = await response.json();
+        const data: { results?: SpotlightResult[]; unreported_vulnerability?: boolean } = await response.json();
         if (revision !== this.revision) return;
 
         this.setResults(data.results ?? []);
+        this.unreported = data.unreported_vulnerability === true;
         this.status = 'ready';
       } catch {
         if (revision === this.revision) this.status = 'error';

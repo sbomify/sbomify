@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from django.db import IntegrityError, transaction
-
 from django.utils import timezone
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
@@ -26,6 +25,9 @@ class FakeVantaClient:
         self._controls = controls
         self._details = details
         self.detail_calls: list[str] = []
+        # Unset means the framework detail could not be read, which is also
+        # what every test written before linking existed expects.
+        self.requirements: dict[str, list[dict] | None] = {}
 
     def frameworks(self):
         return iter(self._frameworks)
@@ -36,6 +38,9 @@ class FakeVantaClient:
     def control(self, control_id: str) -> dict[str, Any]:
         self.detail_calls.append(control_id)
         return self._details.get(control_id, {})
+
+    def framework_requirements(self, framework_id: str) -> list[dict] | None:
+        return self.requirements.get(framework_id)
 
 
 @pytest.fixture
@@ -57,6 +62,102 @@ ISO = {"id": "fw_iso", "displayName": "ISO 27001", "shorthandName": "ISO 27001"}
 
 def _control(vanta_id: str, code: str, name: str, domain: str) -> dict[str, Any]:
     return {"id": vanta_id, "externalId": code, "name": name, "description": f"{name} description", "domains": [domain]}
+
+
+class TestPublicMonitoringRefresh:
+    @pytest.mark.parametrize("outcome", ["no_frameworks", "no_controls", "partial", "missing_id", "complete"])
+    def test_only_a_framework_with_a_complete_refresh_is_monitored(
+        self, connected_vanta, install_client, outcome
+    ) -> None:
+        from sbomify.apps.controls.services.public_service import get_public_controls_list
+        from sbomify.apps.integrations.services.sync import run_sync
+
+        controls = {
+            "fw_soc2": [_control("c1", "CC1.1", "Control environment", "Security")],
+            "fw_iso": [_control("c2", "A.1", "ISO control", "Security")],
+        }
+        details = {"c1": {"status": "COMPLETED"}, "c2": {"status": "COMPLETED"}}
+        install_client([SOC2, ISO], controls, details)
+        assert run_sync(connected_vanta).ok
+        ControlCatalog.objects.filter(team=connected_vanta.team).update(is_published=True)
+        before = get_public_controls_list(connected_vanta.team).value
+        assert before and all(framework["catalog"]["is_monitored"] for framework in before)
+        first_sync = connected_vanta.last_sync_at
+
+        # ISO is fully refreshed while SOC 2 returns no data or only part of a
+        # readable response. ISO's success must not renew SOC 2's claim.
+        frameworks = [SOC2, ISO]
+        if outcome == "no_frameworks":
+            frameworks = []
+        elif outcome == "no_controls":
+            controls["fw_soc2"] = []
+        elif outcome == "partial":
+            controls["fw_soc2"].append(_control("unreadable", "CC1.2", "Unreadable", "Security"))
+        elif outcome == "missing_id":
+            controls["fw_soc2"].append({"name": "No identity"})
+        install_client(frameworks, controls, details)
+        assert run_sync(connected_vanta).ok
+        assert connected_vanta.last_sync_at > first_sync
+
+        after = get_public_controls_list(connected_vanta.team).value
+        assert after
+        by_name = {framework["catalog"]["name"]: framework for framework in after}
+        soc2 = by_name["SOC 2 Type II"]
+        assert soc2["passing_count"] == 1
+        assert soc2["catalog"]["is_monitored"] is (outcome == "complete")
+        assert by_name["ISO 27001"]["catalog"]["is_monitored"] is (outcome != "no_frameworks")
+
+
+class _RawResponse:
+    def __init__(self, payload: object) -> None:
+        self.status_code = 200
+        self._payload = payload
+
+    def json(self) -> object:
+        return self._payload
+
+
+class TestAMalformedControlsListThroughTheRealClient:
+    """The client drops list entries that are not objects; the sync must still notice them."""
+
+    def test_a_null_entry_does_not_renew_the_monitored_claim(
+        self, connected_vanta, monkeypatch, vanta_credentials, vanta_sleeps
+    ) -> None:
+        from sbomify.apps.controls.services.public_service import get_public_controls_list
+        from sbomify.apps.integrations.providers import vanta as vanta_module
+        from sbomify.apps.integrations.services.sync import run_sync
+
+        def page(items: list[object]) -> dict:
+            return {"results": {"data": items, "pageInfo": {"hasNextPage": False}}}
+
+        soc2_controls: list[object] = [_control("c1", "CC1.1", "Control environment", "Security")]
+
+        def fake_request(method, url, **kwargs):
+            path = url.split("api.vanta.example", 1)[1]
+            if path == "/v1/frameworks":
+                return _RawResponse(page([SOC2]))
+            if path == "/v1/frameworks/fw_soc2/controls":
+                return _RawResponse(page(soc2_controls))
+            if path == "/v1/controls/c1":
+                return _RawResponse({"id": "c1", "status": "COMPLETED"})
+            return _RawResponse({})
+
+        monkeypatch.setattr(vanta_module, "request_with_retry", fake_request)
+        monkeypatch.setattr(vanta_sync, "access_token", lambda integration, provider: "vat_token")
+
+        assert run_sync(connected_vanta).ok
+        ControlCatalog.objects.filter(team=connected_vanta.team).update(is_published=True)
+        assert get_public_controls_list(connected_vanta.team).value[0]["catalog"]["is_monitored"] is True
+
+        # Exactly the shape from review: one readable control and a null. The
+        # client keeps c1, whose status reads fine, so only the dropped entry
+        # says the list was not whole.
+        soc2_controls[:] = [{"id": "c1"}, None]
+
+        assert run_sync(connected_vanta).ok
+        framework = get_public_controls_list(connected_vanta.team).value[0]
+        assert framework["catalog"]["is_monitored"] is False
+        assert framework["passing_count"] == 1
 
 
 class TestFirstSync:
@@ -796,3 +897,153 @@ class TestARecreatedControlDoesNotInheritTheOldOne:
         assert old.external_id == "c_old"
         new = Control.objects.get(catalog__source=ControlCatalog.Source.VANTA, external_id="c_new")
         assert new.pk != old.pk
+
+
+def _builtin(team, name: str, codes: list[str]) -> ControlCatalog:
+    """The workspace's own copy of a framework, as activating a built-in one leaves it."""
+    catalog = ControlCatalog.objects.create(team=team, name=name, version="2024", source=ControlCatalog.Source.BUILTIN)
+    for order, code in enumerate(codes):
+        Control.objects.create(catalog=catalog, group="Security", control_id=code, title=code, sort_order=order)
+    return catalog
+
+
+def _requirement(code: str | None, *control_ids: str) -> dict[str, Any]:
+    return {"id": f"req_{code}", "name": code or "", "shorthand": code, "controlIds": list(control_ids)}
+
+
+class TestLinkingToTheWorkspacesOwnFramework:
+    """A synced framework is linked to the built-in copy of the same framework."""
+
+    @pytest.fixture
+    def soc2_account(self, install_client):
+        fake = install_client(
+            [SOC2],
+            {
+                "fw_soc2": [
+                    _control("v_access", "ACC-1", "Access reviews", "Access"),
+                    _control("v_mfa", "ACC-2", "MFA enforced", "Access"),
+                    _control("v_policy", "POL-1", "Security policy", "Governance"),
+                ]
+            },
+            {"v_access": {"status": "COMPLETED"}, "v_mfa": {"status": "IN_PROGRESS"}, "v_policy": {}},
+        )
+        fake.requirements["fw_soc2"] = [
+            _requirement("CC6.1", "v_access", "v_mfa"),
+            _requirement("CC6.2", "v_access"),
+            _requirement("CC1.1", "v_policy"),
+            _requirement("CC9.9", "v_policy"),
+        ]
+        return fake
+
+    def _links(self, team) -> set[tuple[str, str]]:
+        from sbomify.apps.controls.models import ControlMapping
+
+        return set(
+            ControlMapping.objects.filter(source_control__catalog__team=team, notes=vanta_sync.LINK_NOTE).values_list(
+                "source_control__external_id", "target_control__control_id"
+            )
+        )
+
+    def test_vanta_controls_are_linked_to_the_requirements_they_cover(self, connected_vanta, soc2_account) -> None:
+        _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2", "CC6.3"])
+
+        result = sync(connected_vanta)
+
+        assert self._links(connected_vanta.team) == {
+            ("v_access", "CC6.1"),
+            ("v_mfa", "CC6.1"),
+            ("v_access", "CC6.2"),
+            ("v_policy", "CC1.1"),
+        }
+        # Three of the workspace's controls are covered; CC6.3 is not, and
+        # CC9.9 is not in the workspace's catalogue at all.
+        assert result.value["controls_linked"] == 3
+
+    def test_linking_writes_no_status_into_the_workspaces_framework(self, connected_vanta, soc2_account) -> None:
+        builtin = _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2"])
+
+        sync(connected_vanta)
+
+        assert not ControlStatus.objects.filter(control__catalog=builtin).exists()
+
+    def test_nothing_is_linked_without_a_matching_framework(self, connected_vanta, soc2_account) -> None:
+        _builtin(connected_vanta.team, "NIST SP 800-53", ["AC-1", "AC-2", "AC-3"])
+
+        result = sync(connected_vanta)
+
+        assert self._links(connected_vanta.team) == set()
+        assert result.value["controls_linked"] == 0
+
+    def test_a_coincidental_overlap_is_not_a_match(self, connected_vanta, install_client) -> None:
+        """Short codes like "1.1" collide between unrelated frameworks."""
+        fake = install_client([SOC2], {"fw_soc2": [_control("v1", "X-1", "One", "General")]}, {})
+        fake.requirements["fw_soc2"] = [_requirement(f"{n}.1", "v1") for n in range(1, 11)]
+        _builtin(connected_vanta.team, "CIS Controls v8", ["1.1", "2.1", "99.1"])
+
+        sync(connected_vanta)
+
+        assert self._links(connected_vanta.team) == set()
+
+    def test_iso_annex_codes_match_with_or_without_the_prefix(self, connected_vanta, install_client) -> None:
+        fake = install_client([ISO], {"fw_iso": [_control("v_iso", "ISO-1", "Policies", "Governance")]}, {})
+        fake.requirements["fw_iso"] = [_requirement(code, "v_iso") for code in ("5.1", "5.2", "5.3")]
+        _builtin(connected_vanta.team, "ISO 27001:2022", ["A.5.1", "A.5.2", "A.5.3", "A.5.4"])
+
+        sync(connected_vanta)
+
+        assert self._links(connected_vanta.team) == {("v_iso", "A.5.1"), ("v_iso", "A.5.2"), ("v_iso", "A.5.3")}
+
+    def test_a_resync_replaces_links_vanta_no_longer_makes(self, connected_vanta, soc2_account) -> None:
+        _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2"])
+        sync(connected_vanta)
+
+        soc2_account.requirements["fw_soc2"] = [
+            _requirement("CC6.1", "v_access"),
+            _requirement("CC6.2", "v_access"),
+            _requirement("CC1.1", "v_policy"),
+        ]
+        sync(connected_vanta)
+
+        assert ("v_mfa", "CC6.1") not in self._links(connected_vanta.team)
+        assert ("v_access", "CC6.1") in self._links(connected_vanta.team)
+
+    def test_an_unreadable_answer_keeps_the_last_links(self, connected_vanta, soc2_account) -> None:
+        _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2"])
+        sync(connected_vanta)
+        before = self._links(connected_vanta.team)
+
+        for unreadable in (None, [], [_requirement(None, "v_access")]):
+            soc2_account.requirements["fw_soc2"] = unreadable
+            result = sync(connected_vanta)
+
+            assert self._links(connected_vanta.team) == before
+            assert result.value["controls_linked"] == 3
+
+    def test_a_mapping_made_by_hand_survives_a_sync(self, connected_vanta, soc2_account) -> None:
+        from sbomify.apps.controls.models import ControlMapping
+
+        builtin = _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2", "CC6.3"])
+        sync(connected_vanta)
+        source = Control.objects.get(catalog__source=ControlCatalog.Source.VANTA, external_id="v_policy")
+        ControlMapping.objects.create(
+            source_control=source,
+            target_control=builtin.controls.get(control_id="CC6.3"),
+            relation_type=ControlMapping.RelationType.PARTIAL,
+            notes="Our auditor's call",
+        )
+
+        soc2_account.requirements["fw_soc2"] = [_requirement("CC6.1", "v_access"), _requirement("CC6.2", "v_access")]
+        soc2_account.requirements["fw_soc2"].append(_requirement("CC1.1", "v_access"))
+        sync(connected_vanta)
+
+        assert ControlMapping.objects.filter(notes="Our auditor's call").exists()
+
+    def test_the_integrations_card_says_what_is_linked(self, connected_vanta, soc2_account) -> None:
+        from sbomify.apps.integrations.services import connections
+
+        _builtin(connected_vanta.team, "SOC 2 Type II", ["CC1.1", "CC6.1", "CC6.2", "CC6.3"])
+        sync(connected_vanta)
+
+        card = connections.provider_cards(connected_vanta.team)[0]
+
+        assert card["catalogs"][0]["linked_to"] == {"name": "SOC 2 Type II", "linked": 3, "total": 4}
