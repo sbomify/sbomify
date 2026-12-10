@@ -18,11 +18,34 @@ is kept. The design decisions are in [ADR-010](ADR/0010-append-only-audit-log.md
 
 The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:
 the workspace itself, members, invitations, parties, API tokens, products,
-components, the links between them, artifacts, documents, releases, trusted
-publishers, advisories and integrations. An update is recorded only when a
-watched field changes, so housekeeping writes such as a token's last-used time
-are not. Fields whose value is a secret or long free text (an integration's
-credentials, a product's description) are recorded by name only.
+components, the links between them, artifacts, documents, releases, the
+supersession links between releases, trusted publishers, advisories and
+integrations. An update is recorded only when a watched field changes, so
+housekeeping writes such as a token's last-used time are not. Fields whose value
+is a secret or long free text (an integration's credentials, a product's
+description, the reason given for a supersession) are recorded by name only.
+
+### Release lifecycle
+
+| Action | When | Example `metadata` |
+| --- | --- | --- |
+| `release.updated` | A release is withdrawn, archived or reactivated | `{"changes": {"withdrawn_at": {"from": null, "to": "2026-12-09T10:00:00+00:00"}, "withdrawn_reason": {"from": "", "to": "compromised"}}}` |
+| `release.updated` | A successor on the same line takes over, or is removed again | `{"changes": {"superseded_at": {"from": null, "to": "2026-12-09T10:00:00+00:00"}}}` |
+| `release.updated` | The release's own end of support or end of life is declared | `{"changes": {"end_of_life": {"from": null, "to": "2027-06-30"}}}` |
+| `release_supersession.created` | Someone names a release's successor: on the new release, in its edit dialog, or as a `supersededBy` CLE event | `{"fields": {"from_release_id": "…", "to_release_id": "…", "successor_label": "1.0.1", "drop_in": true, "effective": "…"}}` |
+| `release_supersession.updated` | The link is removed (`withdrawn_at`), its date moves with the successor's release date (`effective`), or a successor named before it existed is created (`to_release_id`) | `{"changes": {"withdrawn_at": {"from": null, "to": "…"}}}` |
+
+A successor outside sbomify, or in another product, has no `to_release_id`: the
+link names it by `successor_label` alone.
+
+sbomify does not infer supersession. Each link names the person who declared
+it, or the owner of the token that did, and sbomify refuses a link with no one
+behind it. A scheduled job can retire a release when a date passes or a product
+reaches end of life, but it cannot link two releases. The log skips that job's
+changes, as it skips all background work.
+
+The log does not repeat a product's dates on each release that inherits them.
+The product's `product.updated` event holds them.
 
 A request that changes state and records nothing more specific, or that
 fails, becomes a `request.*` event. It is filed under the workspace its URL or
@@ -131,6 +154,10 @@ SIEM collectors.
 - A new model people change in a workspace: add a `Tracked` entry. Put fields
   whose value is safe to show in `fields` and secrets or long text in
   `redacted`.
+- A tracked row written with `QuerySet.update()` or `bulk_update()` sends no
+  signals, so nothing is recorded. Pass each row to
+  `sbomify.apps.audit.signals.record_update(row, before)`, with `before` the
+  stored values of the fields the write set, or write it with `save()`.
 - A notable event that is not a model change: call
   `sbomify.apps.audit.recorder.record(action, workspace=..., target=...)`.
 - Never write to `audit_events` any other way, and never add a migration that

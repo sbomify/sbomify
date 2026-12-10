@@ -27,6 +27,7 @@ from libtea.models import (
     CLESupportDefinition as TeaCLESupportDefinition,
 )
 
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.core.models import Product, Release, ReleaseSupersession
 from sbomify.apps.core.services.release_lifecycle import (
     after_lifecycle_change,
@@ -536,6 +537,10 @@ def create_release_cle_event(
     being monitored. A ``withdrawn`` event naming a ``supersededBy`` event
     withdraws its edge.
 
+    sbomify never infers an edge, so one is written only with ``actor_id``:
+    the person who asserted it, or the user of the token or pipeline that did.
+    A scheduled job has nobody to name and is refused.
+
     Once the event commits, Dependency-Track is brought in line with the
     product's releases. ``queue_reconcile=False`` leaves that to a caller that
     writes several events in one go.
@@ -543,6 +548,8 @@ def create_release_cle_event(
     is_supersession = event_type == CLEEventType.SUPERSEDED_BY
     if drop_in and not is_supersession:
         return ServiceResult.failure("drop_in applies to supersededBy events only", status_code=400)
+    if is_supersession and actor_id is None:
+        return ServiceResult.failure("Only a person, a token or a pipeline can declare a successor.", status_code=400)
 
     # A withdrawn event, or a later support date, can bring a release back.
     with transaction.atomic(), enforce_release_limit(release.product.team_id, protect=release.pk):
@@ -620,7 +627,11 @@ def create_release_cle_event(
                 cle_event__release=release, cle_event__event_id=withdrawn_event_id
             )
             successors = list(Release.objects.filter(predecessor_edges__in=live))
-            if live.update(withdrawn_at=timezone.now()):
+            # One edge at most: the event's own.
+            if edge := live.first():
+                edge.withdrawn_at = timezone.now()
+                ReleaseSupersession.objects.filter(pk=edge.pk).update(withdrawn_at=edge.withdrawn_at)
+                record_update(edge, {"withdrawn_at": None})
                 audit("withdraw_supersession", release, actor_id, event_id=event.event_id)
                 broadcast_releases_updated(product, [release, *successors])
         recompute_release_lifecycle(product)

@@ -21,7 +21,7 @@ from sbomify.apps.core.models import Release, ReleaseSupersession
 from sbomify.apps.core.schemas import ReleaseResponseSchema
 from sbomify.apps.core.services.cle import create_cle_event, create_release_cle_event
 from sbomify.apps.core.services.release_lifecycle import remove_supersession, set_release_state
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, release_manager
 from sbomify.apps.sboms.models import Product
 from sbomify.apps.teams.models import Member, Workspace
 
@@ -48,7 +48,12 @@ def _edges(predecessor: Release) -> list[ReleaseSupersession]:
 
 def _supersede(predecessor: Release, successor: Release) -> None:
     result = create_release_cle_event(
-        predecessor, "supersededBy", PAST, superseded_by_version=successor.version, drop_in=True
+        predecessor,
+        "supersededBy",
+        PAST,
+        superseded_by_version=successor.version,
+        drop_in=True,
+        actor_id=release_manager(),
     )
     assert result.ok, result.error
 
@@ -124,18 +129,42 @@ class TestCreateWithSupersedes:
         assert response.status_code == 400, response.content
         assert not Release.objects.filter(product=sample_product, name="1.0.1").exists()
 
+    @pytest.mark.parametrize("prefix", ["v1", "v2"])
     def test_a_release_from_another_product_is_refused(
-        self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product
+        self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product, prefix: str
     ) -> None:
         elsewhere = Product.objects.create(team_id=sample_product.team_id, name="another product")
         foreign = _release(elsewhere, "1.0.0")
         response = self._create(
-            authenticated_api_client, sample_product, name="1.0.1", supersedes=[{"release_id": foreign.pk}]
+            authenticated_api_client, sample_product, prefix, name="1.0.1", supersedes=[{"release_id": foreign.pk}]
         )
         assert response.status_code == 400, response.content
         assert "another product" in response.json()["detail"]
         assert not Release.objects.filter(product=sample_product, name="1.0.1").exists()
         assert _edges(foreign) == []
+
+    def test_a_successor_named_from_another_product_stays_a_label(
+        self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product
+    ) -> None:
+        # A CLE event names its successor by version, and only the product's own releases answer to it.
+        client, token = authenticated_api_client
+        elsewhere = Product.objects.create(team_id=sample_product.team_id, name="another product")
+        _release(elsewhere, "2.0.0")
+        old = _release(sample_product, "1.0.0")
+        for successor in ("2.0.0", "3.0.0"):
+            response = client.post(
+                f"/api/v1/releases/{old.pk}/cle/events",
+                data={"event_type": "supersededBy", "effective": PAST.isoformat(), "superseded_by_version": successor},
+                content_type="application/json",
+                **get_api_headers(token),
+            )
+            assert response.status_code == 201, response.content
+
+        # Nor does a release of that version made in the other product later pick the edge up.
+        assert self._create(authenticated_api_client, elsewhere, name="3.0.0", version="3.0.0").status_code == 201
+
+        labels = {(edge.successor_label, edge.to_release_id) for edge in _edges(old)}
+        assert labels == {("2.0.0", None), ("3.0.0", None)}
 
     def test_latest_cannot_be_superseded(
         self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product
@@ -196,7 +225,9 @@ class TestCreateWithSupersedes:
     ) -> None:
         old = _release(sample_product, "1.2.3", **_on(datetime(2024, 12, 1, tzinfo=dt_timezone.utc)))
         # CI named the successor before it existed, so the edge was stored unlinked.
-        early = create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True)
+        early = create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True, actor_id=release_manager()
+        )
         assert early.ok
         assert [edge.to_release_id for edge in _edges(old)] == [None]
 
@@ -221,7 +252,9 @@ class TestCreateWithSupersedes:
         # 1.2.3 came out now and CI named 1.2.4 before it existed. A 1.2.4 dated before 1.2.3 cannot
         # take over its line, whether the edge is declared on create or was declared early.
         old = _release(sample_product, "1.2.3")
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True).ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True, actor_id=release_manager()
+        ).ok
 
         response = self._create(
             authenticated_api_client,
@@ -253,7 +286,9 @@ class TestCreateWithSupersedes:
         self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product
     ) -> None:
         old = _release(sample_product, "1.2.3")
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="1.2.4").ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="1.2.4", actor_id=release_manager()
+        ).ok
 
         response = self._create(
             authenticated_api_client, sample_product, name="1.2.4", version="1.2.4", supersedes=[{"version": "1.2.3"}]
@@ -271,7 +306,9 @@ class TestCreateWithSupersedes:
         client, token = authenticated_api_client
         old = _release(sample_product, "1.2.3", **_on(datetime(2024, 12, 1, tzinfo=dt_timezone.utc)))
         new = _release(sample_product, "1.2.4", **_on(PAST))
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True).ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True, actor_id=release_manager()
+        ).ok
 
         through_cle = client.post(
             f"/api/v1/releases/{old.pk}/cle/events",
@@ -300,7 +337,9 @@ class TestCreateWithSupersedes:
     ) -> None:
         old = _release(sample_product, "1.2.3")
         # CI named the successor before it existed, on a date the release does not carry.
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True).ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="1.2.4", drop_in=True, actor_id=release_manager()
+        ).ok
 
         response = self._create(
             authenticated_api_client, sample_product, name="1.2.4", version="1.2.4", supersedes=[{"version": "1.2.3"}]
@@ -553,7 +592,9 @@ class TestWhereAReleaseStands:
         product = Product.objects.create(team=team_with_business_plan, name="Gateway")
         old, new, major = _release(product, "1.0.0"), _release(product, "1.0.1"), _release(product, "2.0.0")
         _supersede(old, new)
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="2.0.0").ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="2.0.0", actor_id=release_manager()
+        ).ok
 
         content = authenticated_web_client.get(reverse("core:release_details", args=[product.id, old.id])).content
         page = content.decode()
@@ -573,8 +614,12 @@ class TestWhereAReleaseStands:
     ) -> None:
         product = Product.objects.create(team=team_with_business_plan, name="Gateway")
         release = _release(product, "1.0.0")
-        assert create_release_cle_event(release, "supersededBy", PAST, superseded_by_version="1.0.1", drop_in=True).ok
-        assert create_release_cle_event(release, "supersededBy", PAST, superseded_by_version="2.0.0").ok
+        assert create_release_cle_event(
+            release, "supersededBy", PAST, superseded_by_version="1.0.1", drop_in=True, actor_id=release_manager()
+        ).ok
+        assert create_release_cle_event(
+            release, "supersededBy", PAST, superseded_by_version="2.0.0", actor_id=release_manager()
+        ).ok
 
         page = authenticated_web_client.get(reverse("core:release_details", args=[product.id, release.id])).content
         page = page.decode()
@@ -796,7 +841,9 @@ class TestChoosingTheLine:
         stale = Release.objects.get(pk=old.pk)
         Release.objects.filter(pk=old.pk).update(released_at=datetime(2025, 9, 1, tzinfo=dt_timezone.utc))
 
-        result = create_release_cle_event(stale, "supersededBy", PAST, superseded_by_version="2.0", drop_in=True)
+        result = create_release_cle_event(
+            stale, "supersededBy", PAST, superseded_by_version="2.0", drop_in=True, actor_id=release_manager()
+        )
 
         assert result.status_code == 400, result.error
         assert "released after" in (result.error or "")
@@ -807,7 +854,9 @@ class TestChoosingTheLine:
         _release(sample_product, "2.0", **_on(datetime(2025, 6, 1, tzinfo=dt_timezone.utc)))
         Release.objects.filter(pk=old.pk).delete()
 
-        result = create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="2.0", drop_in=True)
+        result = create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="2.0", drop_in=True, actor_id=release_manager()
+        )
 
         assert (result.error, result.status_code) == ("Release no longer exists", 404)
 
@@ -1069,7 +1118,9 @@ class TestRemoveLink:
         product = Product.objects.create(team=team_with_business_plan, name="Gateway")
         old, new = _release(product, "1.0.0"), _release(product, "R&D build")
         _supersede(old, new)
-        assert create_release_cle_event(old, "supersededBy", PAST, superseded_by_version="R&D fork").ok
+        assert create_release_cle_event(
+            old, "supersededBy", PAST, superseded_by_version="R&D fork", actor_id=release_manager()
+        ).ok
 
         page = authenticated_web_client.get(reverse("core:release_details", args=[product.id, old.id])).content.decode()
 
@@ -1269,6 +1320,27 @@ class TestEditingWhatAReleaseReplaces:
         assert "released after" in response.json()["detail"]
         assert Release.objects.get(pk=new.pk).name == "2.0"
         assert _edges(newer) == []
+
+    @pytest.mark.parametrize("prefix", ["v1", "v2"])
+    def test_an_edit_cannot_name_a_release_of_another_product(
+        self, authenticated_api_client: tuple[Client, AccessToken], sample_product: Product, prefix: str
+    ) -> None:
+        client, token = authenticated_api_client
+        elsewhere = Product.objects.create(team_id=sample_product.team_id, name="another product")
+        foreign = _release(elsewhere, "1.9.5", **_on(PAST))
+        new = _release(sample_product, "2.0", **_on(self.LATER))
+
+        response = client.patch(
+            f"/api/{prefix}/releases/{new.pk}",
+            data={"name": "2.0 LTS", "supersedes": [{"release_id": foreign.pk}]},
+            content_type="application/json",
+            **get_api_headers(token),
+        )
+
+        assert response.status_code == 400, response.content
+        assert "another product" in response.json()["detail"]
+        assert Release.objects.get(pk=new.pk).name == "2.0"
+        assert _edges(foreign) == []
 
     def test_the_dialog_is_given_what_each_release_replaces(
         self, authenticated_web_client: Client, team_with_business_plan: Workspace
