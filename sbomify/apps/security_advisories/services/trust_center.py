@@ -203,7 +203,9 @@ def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
     re-derived, so an advisory and a component cannot disagree about who is
     inside the NDA.
     """
-    from sbomify.apps.core.authz import can
+    from django.http import HttpRequest
+
+    from sbomify.apps.core.authz import can, scope_permits
     from sbomify.apps.core.models import Product
     from sbomify.apps.core.services.access_control import _check_gated_access
     from sbomify.apps.sboms.models import Component
@@ -211,11 +213,26 @@ def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
     user = getattr(request, "user", None)
     is_authenticated = user is not None and bool(user.is_authenticated)
 
+    # A credential bound to one workspace (an API token's workspace pin, or a
+    # Trust Center session's host) reads any other workspace as the public does,
+    # the same rule check_component_access applies to a gated component.
+    bound_elsewhere = any(
+        bound is not None and bound.pk != team.pk
+        for bound in (getattr(request, "token_team", None), getattr(request, "trust_center_scope_team", None))
+    )
+    token = getattr(request, "access_token_record", None)
+    token_may_read_gated = token is None or any(
+        scope_permits(token.scopes, action) for action in ("component:access", "advisory:read")
+    )
+
     has_gated_grant = False
     is_insider = False
-    if user is not None and is_authenticated:
-        has_gated_grant, _needs_nda = _check_gated_access(user, team)
-        is_insider = can(user, "product:read", team).allowed
+    if user is not None and is_authenticated and not bound_elsewhere:
+        if token_may_read_gated:
+            has_gated_grant, _needs_nda = _check_gated_access(user, team)
+        # The request, not the bare user, so can() applies the token's scopes
+        # and workspace pin.
+        is_insider = can(request if isinstance(request, HttpRequest) else user, "product:read", team).allowed
 
     if is_insider:
         products = Product.objects.filter(team=team)
@@ -858,19 +875,27 @@ def list_public_advisories(
     scope = resolve_viewer_scope(request, team)
 
     queryset = _readable_queryset(team)
+    # The search narrows only what the reader may read. ``hidden`` counts every
+    # restricted advisory whatever was typed, or the count would answer "does a
+    # restricted advisory mention X?" one search at a time.
+    matching: set[Any] | None = None
     if search := (search or "").strip():
-        queryset = queryset.filter(
-            Q(title__icontains=search) | Q(tracking_id__icontains=search) | Q(vulnerabilities__cve_id__icontains=search)
-        ).distinct()
+        matching = set(
+            queryset.filter(
+                Q(title__icontains=search)
+                | Q(tracking_id__icontains=search)
+                | Q(vulnerabilities__cve_id__icontains=search)
+            ).values_list("pk", flat=True)
+        )
 
     visible: list[dict[str, Any]] = []
     hidden = 0
     for advisory in queryset:
         product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
-        if scope.may_read(advisory.visibility, product_ids):
-            visible.append(_public_projection(advisory, scope))
-        else:
+        if not scope.may_read(advisory.visibility, product_ids):
             hidden += 1
+        elif matching is None or advisory.pk in matching:
+            visible.append(_public_projection(advisory, scope))
 
     total = len(visible)
     if limit is not None:
