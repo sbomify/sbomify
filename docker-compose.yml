@@ -81,8 +81,12 @@ services:
       POSTGRES_USER: ${DATABASE_USER:-sbomify}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-sbomify}
       POSTGRES_DB: ${DATABASE_NAME:-sbomify}
+    # Loopback only, like Caddy's BIND_IP: Docker-published ports bypass host
+    # firewalls such as ufw, and the containers reach the database over the
+    # compose network, not this port. It is here for host tools (psql, a
+    # local runserver, the test suite).
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - sbomify_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -104,8 +108,10 @@ services:
     image: ${REDIS_IMAGE:-valkey/valkey:9-alpine}
     logging: *default-logging
     restart: ${REDIS_RESTART_POLICY:-always}
+    # Loopback only: the server has no password, and it holds the cache, the
+    # task queue and the WebSocket channel layer.
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     volumes:
       - sbomify_valkey_data:/data
     healthcheck:
@@ -116,7 +122,9 @@ services:
       retries: 5
 
   sbomify-backend:
-    image: ${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}
+    # bin/deploy.sh sets SBOMIFY_IMAGE_REF to the image@digest it verified, so
+    # every app service runs exactly that image rather than re-resolving the tag.
+    image: ${SBOMIFY_IMAGE_REF:-${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}}
     logging: *default-logging
     build:
       context: ${BUILD_CONTEXT:-.}
@@ -187,7 +195,7 @@ services:
     stop_grace_period: 10s
 
   sbomify-migrations:
-    image: ${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}
+    image: ${SBOMIFY_IMAGE_REF:-${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}}
     logging: *default-logging
     build:
       context: ${BUILD_CONTEXT:-.}
@@ -204,7 +212,7 @@ services:
         condition: service_healthy
 
   sbomify-worker:
-    image: ${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}
+    image: ${SBOMIFY_IMAGE_REF:-${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}}
     logging: *default-logging
     build:
       context: ${BUILD_CONTEXT:-.}
@@ -237,7 +245,7 @@ services:
     stop_grace_period: 30s
 
   sbomify-scheduler:
-    image: ${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}
+    image: ${SBOMIFY_IMAGE_REF:-${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}:${SBOMIFY_TAG:-latest}}
     logging: *default-logging
     build:
       context: ${BUILD_CONTEXT:-.}

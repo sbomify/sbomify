@@ -61,8 +61,10 @@ APP_BASE_URL=https://your-domain.com
 # Generate secrets (run these commands and paste the output below):
 # openssl rand -base64 32
 # openssl rand -base64 32
+# openssl rand -hex 32
 SECRET_KEY=PASTE_GENERATED_SECRET_HERE
 SIGNED_URL_SALT=PASTE_GENERATED_SALT_HERE
+DATABASE_PASSWORD=PASTE_GENERATED_DB_PASSWORD_HERE
 
 # Keycloak (setup externally first)
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -103,9 +105,22 @@ docker compose ps
 
 The deploy script:
 
-1. Pulls and verifies the image signature
-2. Deploys all services
-3. Cleans up unused resources
+1. Refuses to run without `SECRET_KEY` and a `DATABASE_PASSWORD` other than `sbomify`
+2. Pulls `SBOMIFY_IMAGE:SBOMIFY_TAG` (from `override.env`) and verifies its signature
+3. Deploys all services on that exact image, pinned by digest
+4. Cleans up unused resources
+
+The app refuses to start with a `SECRET_KEY` published in this repository
+unless `DEBUG=True`.
+
+PostgreSQL and Valkey are published on `127.0.0.1` only (`POSTGRES_BIND_IP`,
+`REDIS_BIND_IP`), since Docker-published ports bypass host firewalls such as
+ufw. Valkey has no password, so keep it off untrusted networks.
+
+> **Upgrading a stack created with the old `sbomify` database password:**
+> Postgres keeps the password it was initialised with. Change it first with
+> `docker compose --env-file ./override.env exec sbomify-db psql -U sbomify -c "ALTER USER sbomify PASSWORD '<new>'"`,
+> then set the same value as `DATABASE_PASSWORD` in `override.env`.
 
 > **Production:** Use a reverse proxy (nginx/Caddy) for SSL termination. App runs on port 8000.
 
@@ -156,6 +171,8 @@ APP_BASE_URL=https://your-domain.com
 SECRET_KEY=your-generated-secret-key
 # Generate with: openssl rand -base64 32
 SIGNED_URL_SALT=your-generated-salt
+# Password of the bundled PostgreSQL. Generate with: openssl rand -hex 32
+DATABASE_PASSWORD=your-generated-db-password
 
 # Keycloak
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -556,7 +573,8 @@ cosign verify-attestation \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   "ghcr.io/sbomify/sbomify@${DIGEST}"
 
-# Deploy
-docker compose --env-file ./override.env up -d --force-recreate --remove-orphans
+# Deploy the image verified above, by digest
+SBOMIFY_IMAGE_REF="ghcr.io/sbomify/sbomify@${DIGEST}" SBOMIFY_PULL_POLICY=missing \
+  docker compose --env-file ./override.env up -d --force-recreate --remove-orphans
 docker system prune -f
 ```
