@@ -90,6 +90,11 @@ def pin(release: Release, remote_artifact: TeaRemoteArtifact, *, allow_replaceme
         raise ValidationError("The latest release follows upstream by itself.")
     with transaction.atomic():
         Release.objects.select_for_update().get(pk=release.pk)
+        # A check prunes superseded revisions no release pins. Locking the
+        # revision waits out a prune in progress, and one it removed is refused
+        # here rather than failing the insert.
+        if not TeaRemoteArtifact.objects.select_for_update().filter(pk=remote_artifact.pk).exists():
+            raise NotFoundError("That artifact revision is no longer available.")
         existing = ReleaseArtifact.objects.filter(release=release, remote_artifact=remote_artifact).first()
         if existing is not None:
             return existing

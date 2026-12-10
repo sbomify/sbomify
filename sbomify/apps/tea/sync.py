@@ -330,10 +330,15 @@ def _prune_and_cap(subscription: TeaSubscription) -> None:
     A revision the server rewrote in place is superseded by the row for its new
     content; unpinned, nothing reads it. Events past the newest ``MAX_EVENTS``
     are dropped. Raising here rolls the whole check back.
+
+    Pins are made outside the subscription lock, so a revision can be pinned
+    while this runs. The candidates are row-locked first: a pin's foreign-key
+    check needs a share lock on the revision, so a pin committing now waits for
+    this check, and one that committed before is seen by the delete, which
+    re-tests for pins. Without that re-test the cascade from
+    ``ReleaseArtifact.remote_artifact`` would delete a pin made in between.
     """
-    TeaRemoteArtifact.objects.filter(
-        release__subscription=subscription, state=State.CHANGED, pins__isnull=True
-    ).delete()
+    _prune_unpinned_revisions(subscription)
     stale_events = list(
         TeaSubscriptionEvent.objects.filter(subscription=subscription)
         .order_by("-created_at", "-id")
@@ -353,6 +358,29 @@ def _prune_and_cap(subscription: TeaSubscription) -> None:
             f"This server has listed more than {MAX_STORED_ARTIFACTS:,} artifacts over time. "
             "sbomify keeps at most that many.",
         )
+
+
+def _prune_unpinned_revisions(subscription: TeaSubscription) -> None:
+    """Delete the subscription's superseded revisions that no release pins."""
+    candidates = _lock_unpinned_revisions(subscription)
+    if candidates:
+        # Re-tested under the lock: a pin that committed since the select keeps its revision.
+        TeaRemoteArtifact.objects.filter(id__in=candidates).filter(_unpinned()).delete()
+
+
+def _unpinned() -> Q:
+    """Revisions no release pins."""
+    return ~Q(Exists(ReleaseArtifact.objects.filter(remote_artifact_id=OuterRef("pk"))))
+
+
+def _lock_unpinned_revisions(subscription: TeaSubscription) -> list[str]:
+    """Lock and list the subscription's superseded revisions that no release pins."""
+    return list(
+        TeaRemoteArtifact.objects.select_for_update(of=("self",))
+        .filter(release__subscription=subscription, state=State.CHANGED)
+        .filter(_unpinned())
+        .values_list("id", flat=True)
+    )
 
 
 def _repaint_pinning_releases(subscription: TeaSubscription) -> None:

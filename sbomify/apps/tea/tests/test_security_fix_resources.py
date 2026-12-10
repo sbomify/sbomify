@@ -6,10 +6,12 @@ import socket
 from unittest.mock import MagicMock
 
 import pytest
+from django.db import transaction
 from libtea.exceptions import TeaDiscoveryError
 
-from sbomify.apps.core.domain.exceptions import ValidationError
-from sbomify.apps.tea import sync
+from sbomify.apps.core.domain.exceptions import NotFoundError, ValidationError
+from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+from sbomify.apps.tea import pins, sync
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription, TeaSubscriptionEvent
 from sbomify.apps.tea.services import remote
 from sbomify.apps.tea.tests.fakes import FakeServer, artifact
@@ -123,3 +125,66 @@ class TestStoredRowsAreBounded:
 
         assert checked.status == TeaSubscription.Status.ERROR
         assert TeaRemoteRelease.objects.filter(subscription=subscription).count() <= 3
+
+
+@pytest.mark.django_db
+class TestPruningKeepsPins:
+    @pytest.fixture
+    def revisions(self, sample_team, make_subscription):
+        subscription = make_subscription(sample_team)
+        remote_release = TeaRemoteRelease.objects.create(subscription=subscription, uuid="r-1", version="1.0")
+
+        def revision(version: int, state: str) -> TeaRemoteArtifact:
+            return TeaRemoteArtifact.objects.create(
+                release=remote_release,
+                uuid="a-1",
+                version=version,
+                name="lib.cdx.json",
+                state=state,
+                snapshot={},
+                snapshot_fingerprint=f"fp{version}",
+            )
+
+        product = Product.objects.create(name="p", team=sample_team)
+        product.components.add(subscription.component)
+        release = Release.objects.create(product=product, name="2.0")
+        return subscription, revision, release
+
+    def test_a_pin_made_after_the_candidates_are_locked_keeps_its_revision(self, revisions, monkeypatch):
+        subscription, revision, release = revisions
+        superseded = revision(1, TeaRemoteArtifact.State.CHANGED)
+        revision(2, TeaRemoteArtifact.State.CURRENT)
+        lock = sync._lock_unpinned_revisions
+
+        def pinned_meanwhile(sub):
+            candidates = lock(sub)
+            # A pin that commits between the select and the delete.
+            ReleaseArtifact.objects.create(release=release, remote_artifact=superseded)
+            return candidates
+
+        monkeypatch.setattr(sync, "_lock_unpinned_revisions", pinned_meanwhile)
+        with transaction.atomic():
+            sync._prune_unpinned_revisions(subscription)
+
+        assert TeaRemoteArtifact.objects.filter(pk=superseded.pk).exists()
+        assert ReleaseArtifact.objects.filter(release=release, remote_artifact=superseded).exists()
+
+    def test_unpinned_superseded_revisions_are_still_pruned(self, revisions):
+        subscription, revision, release = revisions
+        superseded = revision(1, TeaRemoteArtifact.State.CHANGED)
+        current = revision(2, TeaRemoteArtifact.State.CURRENT)
+
+        with transaction.atomic():
+            sync._prune_unpinned_revisions(subscription)
+
+        assert not TeaRemoteArtifact.objects.filter(pk=superseded.pk).exists()
+        assert TeaRemoteArtifact.objects.filter(pk=current.pk).exists()
+
+    def test_pinning_a_pruned_revision_is_refused(self, revisions):
+        subscription, revision, release = revisions
+        superseded = revision(1, TeaRemoteArtifact.State.CHANGED)
+        TeaRemoteArtifact.objects.filter(pk=superseded.pk).delete()
+
+        with pytest.raises(NotFoundError):
+            pins.pin(release, superseded)
+        assert not ReleaseArtifact.objects.filter(release=release).exists()
