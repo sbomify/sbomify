@@ -7,7 +7,6 @@ from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.shortcuts import render
 from django.views import View
 
-from sbomify.apps.core.authz import ADMINISTER
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.url_utils import (
@@ -19,12 +18,10 @@ from sbomify.apps.core.url_utils import (
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.services.trust_center_badges import public_certification_badges
-from sbomify.apps.plugins.models import TeamPluginSettings
-from sbomify.apps.plugins.services.access import plugins_within_plan
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.security_advisories.services.trust_center import public_advisory_summary
 from sbomify.apps.teams.branding import build_branding_context
-from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.models import Workspace
 
 
 def fetch_public_team(request: HttpRequest, workspace_key: str | None) -> tuple[int, Workspace | dict[str, Any]]:
@@ -200,24 +197,6 @@ class WorkspacePublicView(View):
         # Add custom domain context for URL generation in templates
         is_custom_domain = getattr(request, "is_custom_domain", False)
 
-        # Check if authenticated user is a workspace admin/owner
-        is_workspace_admin = (
-            request.user.is_authenticated
-            and Member.objects.filter(user=request.user, team=team, role__in=ADMINISTER).exists()
-        )
-
-        # Check if any vulnerability scanning plugin is enabled
-        has_vulnerability_plugin = False
-        if is_workspace_admin:
-            try:
-                plugin_settings = TeamPluginSettings.objects.get(team=team)
-                # What the plan actually runs, not what the workspace has on file: a
-                # plugin it no longer includes stays stored so it resumes on upgrade.
-                running = set(plugins_within_plan(team, plugin_settings.enabled_plugins or []))
-                has_vulnerability_plugin = bool(running & {"osv", "dependency-track"})
-            except TeamPluginSettings.DoesNotExist:
-                pass
-
         # Fetch public compliance controls for all active catalogs
         controls_summary = None
         controls_summary_list: list[dict[str, Any]] = []
@@ -269,8 +248,6 @@ class WorkspacePublicView(View):
                 ),
                 "is_custom_domain": is_custom_domain,
                 "custom_domain": team.custom_domain if is_custom_domain else None,
-                "is_workspace_admin": is_workspace_admin,
-                "has_vulnerability_plugin": has_vulnerability_plugin,
                 "controls_summary": controls_summary,
                 "controls_summary_list": controls_summary_list,
             },

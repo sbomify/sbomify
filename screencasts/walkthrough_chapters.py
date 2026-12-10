@@ -386,9 +386,7 @@ def pied_piper_scanned(
 
     # Turn OSV on for the workspace. The scans below are seeded directly, but
     # the enabled-plugin list is what several surfaces read to decide whether
-    # to show security state at all — with it unset the trust center renders an
-    # admin nag ("Enable vulnerability scanning…") over a page that is visibly
-    # full of scan results.
+    # to show security state at all.
     TeamPluginSettings.objects.update_or_create(team=team, defaults={"enabled_plugins": ["osv"]})
 
     # A workspace-wide compliance artifact. The trust center counts public
