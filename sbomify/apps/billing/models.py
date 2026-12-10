@@ -45,6 +45,15 @@ class BillingPlan(models.Model):
     max_users = models.IntegerField(
         null=True, blank=True, help_text="Maximum number of users/members allowed in a team. Leave blank for unlimited."
     )
+    max_active_releases = models.IntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+        help_text=(
+            "Maximum number of releases sbomify keeps monitoring. Over it, a new release archives the oldest one "
+            "a newer release replaces. Leave blank for unlimited."
+        ),
+    )
     stripe_product_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     stripe_price_monthly_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     stripe_price_annual_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)

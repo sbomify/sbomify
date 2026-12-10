@@ -116,6 +116,9 @@ class BillingPlanAdmin(_BillingPlanAdminBase):
         elif obj.key == "enterprise":
             limits.append("Components: Unlimited")
 
+        if obj.max_active_releases is not None:
+            limits.append(f"Active releases: {obj.max_active_releases}")
+
         return " | ".join(limits) if limits else "Unlimited"
 
     fieldsets = (
@@ -132,6 +135,7 @@ class BillingPlanAdmin(_BillingPlanAdminBase):
                     "max_users",
                     "max_products",
                     "max_components",
+                    "max_active_releases",
                 ),
                 "description": "Set limits for this plan. Leave blank or set to None for unlimited. "
                 "Note: For Enterprise plans, typically all limits should be None (unlimited).",

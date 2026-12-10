@@ -39,6 +39,7 @@ from sbomify.apps.core.services.release_lifecycle import (
     recompute_release_lifecycle,
     resolve_successor,
 )
+from sbomify.apps.core.services.release_limit import enforce_release_limit
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.sboms.models import (
     BaseCLEEvent,
@@ -327,26 +328,28 @@ def create_cle_event(
     dates apply to every release without its own, so Dependency-Track is
     brought in line once the event commits.
     """
-    result: ServiceResult[ProductCLEEvent] = create_cle_event_generic(
-        entity=product,
-        entity_fk_field="product",
-        event_model=ProductCLEEvent,
-        support_def_model=ProductCLESupportDefinition,
-        event_type=event_type,
-        effective=effective,
-        entity_label="product",
-        recompute_fn=recompute_lifecycle_dates,
-        version=version,
-        versions=versions,
-        support_id=support_id,
-        license=license,
-        superseded_by_version=superseded_by_version,
-        identifiers=identifiers,
-        withdrawn_event_id=withdrawn_event_id,
-        reason=reason,
-        description=description,
-        references=references,
-    )
+    # A withdrawn event, or a later support date, can bring the product's releases back.
+    with transaction.atomic(), enforce_release_limit(product.team_id):
+        result: ServiceResult[ProductCLEEvent] = create_cle_event_generic(
+            entity=product,
+            entity_fk_field="product",
+            event_model=ProductCLEEvent,
+            support_def_model=ProductCLESupportDefinition,
+            event_type=event_type,
+            effective=effective,
+            entity_label="product",
+            recompute_fn=recompute_lifecycle_dates,
+            version=version,
+            versions=versions,
+            support_id=support_id,
+            license=license,
+            superseded_by_version=superseded_by_version,
+            identifiers=identifiers,
+            withdrawn_event_id=withdrawn_event_id,
+            reason=reason,
+            description=description,
+            references=references,
+        )
     if result.ok:
         after_lifecycle_change(product.pk)
     return result
@@ -541,7 +544,8 @@ def create_release_cle_event(
     if drop_in and not is_supersession:
         return ServiceResult.failure("drop_in applies to supersededBy events only", status_code=400)
 
-    with transaction.atomic():
+    # A withdrawn event, or a later support date, can bring a release back.
+    with transaction.atomic(), enforce_release_limit(release.product.team_id, protect=release.pk):
         product = Product.objects.select_for_update().filter(pk=release.product_id).first()
         if product is None:
             return ServiceResult.failure("Release no longer exists", status_code=404)

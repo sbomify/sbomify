@@ -14,6 +14,7 @@ from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.services.plan_selection import usage_over
 from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_end, invalidate_subscription_cache
+from sbomify.apps.core.services.release_limit import over_release_limit
 from sbomify.apps.notifications.schemas import NotificationSchema
 from sbomify.apps.teams.models import Workspace
 from sbomify.logging import getLogger
@@ -149,6 +150,29 @@ def check_downgrade_limit_exceeded(team: Workspace) -> NotificationSchema | None
     return None
 
 
+def check_release_limit_exceeded(team: Workspace) -> NotificationSchema | None:
+    """The workspace is over its plan's active release limit, because every active release is the newest of its line.
+
+    sbomify archives only a release that a newer one replaces, so nothing was
+    archived and the release went through anyway.
+    """
+    over = over_release_limit(team.pk)
+    if over is None:
+        return None
+    count, limit = over
+    return NotificationSchema(
+        id=f"release_limit_exceeded_{team.key}",
+        type="release_limit_exceeded",
+        message=(
+            f"This workspace has {count} active releases, over its plan's limit of {limit}. "
+            "Archive releases you no longer ship, or choose a plan with a higher limit."
+        ),
+        severity="warning",
+        created_at=datetime.now(timezone.utc).isoformat(),
+        action_url=reverse("billing:select_plan", kwargs={"workspace_key": team.key}),
+    )
+
+
 def check_community_upgrade(team: Workspace) -> NotificationSchema | None:
     """Check if community plan user should upgrade to paid plan"""
     # Show upgrade notification if billing_plan is None or "community"
@@ -221,6 +245,7 @@ def get_notifications(request: HttpRequest) -> list[NotificationSchema]:
                     check_billing_info_missing,
                     check_payment_status,
                     check_downgrade_limit_exceeded,
+                    check_release_limit_exceeded,
                 ]:
                     if notification := check(team):
                         notifications.append(notification)

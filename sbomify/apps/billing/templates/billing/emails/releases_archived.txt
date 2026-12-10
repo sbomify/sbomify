@@ -1,0 +1,14 @@
+Hi {{ user_name }},
+
+{{ team_name }} reached its plan's limit of {{ limit }} active release{{ limit|pluralize }}. To make room, sbomify archived {% if releases|length == 1 %}the oldest release that a newer release replaces{% else %}the oldest releases that newer releases replace{% endif %}:
+{% for release in releases %}
+- {{ release.name }}: {{ base_url }}{{ release.path }}{% endfor %}
+
+sbomify no longer scans an archived release, but its page and its last results stay. Reactivate it from its page, or choose a plan with a higher limit.
+
+View plans: {{ upgrade_url }}
+
+Cheers,
+The sbomify Team
+
+Questions? We're here to help: {{ base_url }}/support/contact/

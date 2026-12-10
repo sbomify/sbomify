@@ -56,6 +56,15 @@ EMAILS: dict[str, tuple[dict[str, object], str | None]] = {
     "billing/emails/payment_succeeded": (BILLING, None),
     "billing/emails/subscription_cancelled": (BILLING, "Reactivate subscription"),
     "billing/emails/subscription_ended": (BILLING, "Renew subscription"),
+    "billing/emails/releases_archived": (
+        {
+            **BILLING,
+            "base_url": BASE_URL,
+            "limit": 10,
+            "releases": [{"name": "Example Product 1.0", "path": "/product/p/release/r/"}],
+        },
+        "View plans",
+    ),
     "billing/emails/test_template": ({"test_key": "synthetic"}, None),
     "billing/emails/trial_ending": ({**BILLING, "days_remaining": 3}, "Upgrade now"),
     "billing/emails/trial_expired": (BILLING, "Upgrade now"),
