@@ -41,8 +41,15 @@ def test_the_accent_repaints_a_plain_link_but_not_a_record_heading(
                 const element = document.querySelector(selector);
                 return element ? getComputedStyle(element).color : 'MISSING';
             };
+            // The page renders no plain link of its own, so the control adds
+            // one where any template could.
+            const plain = document.createElement('a');
+            plain.id = 'branding-control';
+            plain.href = '#';
+            plain.textContent = 'control';
+            document.querySelector('#products').append(plain);
             return {
-                plainLink: colour('#products a:not([data-button])'),
+                plainLink: colour('#branding-control'),
                 credential: colour('#certifications a'),
                 record: colour('#compliance a'),
             };

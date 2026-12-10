@@ -1,0 +1,19 @@
+{% comment %}
+One tab in a branded tab strip, for switching between views of the same
+section in place, such as the frameworks a trust center publishes.
+
+It looks like c-branded.nav-item, a 2px brand underline on the current one,
+because a reader should not have to learn a second way of saying "you are
+here". It is a button rather than a link because it changes what the section
+shows, not which page the reader is on.
+
+Which tab is selected is state only the browser knows, so the caller binds
+aria-selected (::aria-selected with Alpine) and the recipe keys off it. That
+keeps the look and the accessible state from ever disagreeing. The brand is a
+rule here, never text, same as nav-item.
+{% endcomment %}
+<c-vars class />
+<button type="button"
+        role="tab"
+        class="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium whitespace-nowrap bg-[transparent] border-0 border-b-2 border-solid border-transparent -mb-px cursor-pointer text-text-muted transition-colors duration-150 hover:text-text hover:border-[color-mix(in_oklab,var(--brand)_35%,transparent)] aria-selected:text-text aria-selected:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary{% if class %} {{ class }}{% endif %}"
+        {{ attrs }}>{{ slot }}</button>

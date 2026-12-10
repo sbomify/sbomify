@@ -129,9 +129,7 @@ def public_certification_badges(team: Workspace, request: HttpRequest) -> list[d
             "version": document.version,
             # The one thing the tile says that is not about the certification
             # itself: whether the reader can open the report straight away.
-            "note": (
-                "Report available on request" if document.component.visibility == Component.Visibility.GATED else ""
-            ),
+            "note": ("Request the report" if document.component.visibility == Component.Visibility.GATED else ""),
         }
 
     return [earned[key] for key in BADGE_CATALOGUE if key in earned]
