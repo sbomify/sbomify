@@ -156,9 +156,19 @@ def test_masthead_shares_the_track_the_nav_and_content_use(rendered: str) -> Non
     """One width and gutter, so the header, nav and page read as one column."""
     track = _classes(rendered, "div", 'data-probe="masthead"')
     assert "border-border" in track
-    assert not any("var(--brand)" in utility for utility in track)
     inner = rendered.split('data-probe="masthead"', 1)[1]
     assert "max-w-[1200px]" in inner[: inner.index(">", inner.index("<div")) + 1]
+
+
+def test_masthead_takes_only_a_faint_brand_tint(rendered: str) -> None:
+    """A tint behind neutral text, never a fill: a pale brand would wash out the title."""
+    track = _classes(rendered, "div", 'data-probe="masthead"')
+    branded = [utility for utility in track if "--brand" in utility]
+    assert branded, "the masthead carries the workspace tint"
+    assert all(utility.startswith("bg-[") for utility in branded)
+    assert not any(utility in ("bg-[var(--brand)]", "text-[var(--brand)]") for utility in track)
+    for percent in re.findall(r"var\(--brand\)_(\d+)%", " ".join(branded)):
+        assert int(percent) <= 16
 
 
 def test_back_link_is_muted_text_the_legacy_sheet_leaves_alone(rendered: str) -> None:

@@ -266,6 +266,7 @@ def advisory(projection: dict[str, Any], *, detail_limit: int | None = None) -> 
     if detail_limit is not None:
         vulnerabilities = projection.get("vulnerabilities") or []
         references = projection.get("references") or []
+        statuses = projection.get("statuses") or []
         data |= {
             "description": untrusted(str(projection.get("description") or ""), limit=8000),
             # Vulnerability rows are seeded from scanner and feed output, so
@@ -301,6 +302,32 @@ def advisory(projection: dict[str, Any], *, detail_limit: int | None = None) -> 
                 limit=detail_limit,
             )
             if references
+            else None,
+            # What each product, or each line of one, is told. No applies_to
+            # means the row covers the whole product.
+            "statuses": capped(
+                [
+                    compact(
+                        {
+                            "id": item.get("id"),
+                            "product": untrusted(str(item.get("product") or ""), limit=256),
+                            "product_id": item.get("product_id"),
+                            "applies_to": untrusted(str(item.get("applies_to") or ""), limit=100),
+                            "vulnerability": untrusted(str(item.get("vulnerability") or ""), limit=256),
+                            "status": item.get("status"),
+                            "justification": item.get("justification"),
+                            "introduced_version": untrusted(str(item.get("introduced_version") or ""), limit=100),
+                            "fixed_version": untrusted(str(item.get("fixed_version") or ""), limit=100),
+                            "recommended_version": untrusted(str(item.get("recommended_version") or ""), limit=100),
+                            "action_statement": untrusted(str(item.get("action_statement") or ""), limit=2000),
+                        }
+                    )
+                    for item in statuses[:detail_limit]
+                ],
+                total=len(statuses),
+                limit=detail_limit,
+            )
+            if statuses
             else None,
         }
     return compact(data)

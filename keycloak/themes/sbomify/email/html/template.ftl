@@ -80,22 +80,30 @@
             text-decoration: underline;
         }
 
-        /* The app's primary button on the light theme. Clients that drop the
-           gradient keep the solid fill underneath. */
-        a.button {
-            display: inline-block;
-            padding: 12px 24px;
-            background-color: #25293f; /* --color-primary-fill */
-            background-image: linear-gradient(135deg, #25293f 0%, #1a1d2e 100%); /* --color-primary-fill, -end */
-            border: 0.5px solid #25293f; /* --color-primary */
-            border-radius: 8px; /* --radius-lg */
-            color: #ffffff;
-            text-decoration: none;
-            margin-top: 16px;
-            margin-bottom: 16px;
-            font-weight: 500;
-            font-size: 15px;
-            text-align: center;
+        <#--
+            Gmail's iOS app inverts every colour in dark mode and leaves background
+            images alone, so a one-colour gradient keeps the navy and two black
+            blend layers turn the inverted text light again. `u + .body` matches
+            only in Gmail. base.html.j2 in the app explains it in full.
+        -->
+        u + .body .logo-cell,
+        u + .body .tagline-cell,
+        u + .body .button-cell {
+            background-image: linear-gradient(#25293f, #25293f); /* --color-navy */
+        }
+
+        u + .body .gmail-blend-screen,
+        u + .body .gmail-blend-difference {
+            display: block;
+            background-color: #000;
+        }
+
+        u + .body .gmail-blend-screen {
+            mix-blend-mode: screen;
+        }
+
+        u + .body .gmail-blend-difference {
+            mix-blend-mode: difference;
         }
 
         .text-secondary {
@@ -145,13 +153,17 @@
                 padding: 20px 24px;
             }
 
+            .button-table {
+                width: 100%;
+            }
+
             a.button {
                 display: block;
             }
         }
     </style>
 </head>
-<body>
+<body class="body">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#eef0f4" class="email-wrapper">
 <tr>
 <td align="center" class="email-wrapper-cell">
@@ -159,13 +171,13 @@
 <tr>
 <#-- PNG, not SVG: Gmail, Outlook and Yahoo do not render SVG in mail. The file is
      flattened onto the same navy as this cell, since Outlook gets alpha wrong. -->
-<td align="center" bgcolor="#25293f" style="background-color: #25293f; padding: 24px; color: #ffffff">
+<td align="center" bgcolor="#25293f" style="background-color: #25293f; padding: 24px; color: #ffffff" class="logo-cell">
 <img src="${url.resourcesUrl}/img/sbomify-white-email.png" alt="sbomify" height="40" width="214" border="0" style="color: #ffffff; font-weight: 600; font-size: 20px">
 </td>
 </tr>
 <tr>
-<td align="center" bgcolor="#25293f" style="background-color: #25293f; color: #d3d4d9; padding: 0 24px 20px 24px; font-size: 14px">
-The Security Artifact Hub
+<td align="center" bgcolor="#25293f" style="background-color: #25293f; color: #d3d4d9; padding: 0 24px 20px 24px; font-size: 14px" class="tagline-cell">
+<span class="gmail-blend-screen"><span class="gmail-blend-difference">The Security Artifact Hub</span></span>
 </td>
 </tr>
 <tr>
@@ -189,4 +201,17 @@ Cheers,<br>
 </table>
 </body>
 </html>
+</#macro>
+
+<#-- The call to action every email shares, the same markup as the app's
+     core/emails/button.html.j2, which explains it. Write a button through this,
+     never as a bare a.button. -->
+<#macro button href>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" class="button-table" style="margin: 32px auto">
+<tr>
+<td align="center" bgcolor="#25293f" class="button-cell" style="background-color: #25293f; border-radius: 8px">
+<a href="${href}" class="button" style="display: inline-block; padding: 13px 24px; border-radius: 8px; color: #ffffff; font-size: 15px; font-weight: 500; text-decoration: none"><span class="gmail-blend-screen"><span class="gmail-blend-difference"><#nested></span></span></a>
+</td>
+</tr>
+</table>
 </#macro>

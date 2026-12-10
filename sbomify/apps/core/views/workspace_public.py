@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.shortcuts import render
 from django.views import View
 
-from sbomify.apps.core.authz import ADMINISTER
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.url_utils import (
@@ -19,12 +18,10 @@ from sbomify.apps.core.url_utils import (
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.services.trust_center_badges import public_certification_badges
-from sbomify.apps.plugins.models import TeamPluginSettings
-from sbomify.apps.plugins.services.access import plugins_within_plan
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.security_advisories.services.trust_center import public_advisory_summary
 from sbomify.apps.teams.branding import build_branding_context
-from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.models import Workspace
 
 
 def fetch_public_team(request: HttpRequest, workspace_key: str | None) -> tuple[int, Workspace | dict[str, Any]]:
@@ -150,6 +147,15 @@ def _list_public_global_components(team: Workspace, request: HttpRequest) -> lis
             team=team, visibility__in=(Component.Visibility.PUBLIC, Component.Visibility.GATED), is_global=True
         )
         .exclude(nda_only)
+        # What the newest document on the component says about itself, so a
+        # card can describe the artifact instead of repeating one stock line.
+        .annotate(
+            latest_description=Subquery(
+                workspace_documents.exclude(document_type=Document.DocumentType.NDA)
+                .order_by("-created_at")
+                .values("description")[:1]
+            )
+        )
         .order_by("name")
     )
     return [
@@ -157,6 +163,7 @@ def _list_public_global_components(team: Workspace, request: HttpRequest) -> lis
             "id": component.id,
             "name": component.name,
             "slug": get_component_public_slug(component, request),
+            "description": component.latest_description or "",
             "component_type": component.component_type,
             "component_type_display": component.get_component_type_display(),
             "visibility": component.visibility,
@@ -190,24 +197,6 @@ class WorkspacePublicView(View):
         # Add custom domain context for URL generation in templates
         is_custom_domain = getattr(request, "is_custom_domain", False)
 
-        # Check if authenticated user is a workspace admin/owner
-        is_workspace_admin = (
-            request.user.is_authenticated
-            and Member.objects.filter(user=request.user, team=team, role__in=ADMINISTER).exists()
-        )
-
-        # Check if any vulnerability scanning plugin is enabled
-        has_vulnerability_plugin = False
-        if is_workspace_admin:
-            try:
-                plugin_settings = TeamPluginSettings.objects.get(team=team)
-                # What the plan actually runs, not what the workspace has on file: a
-                # plugin it no longer includes stays stored so it resumes on upgrade.
-                running = set(plugins_within_plan(team, plugin_settings.enabled_plugins or []))
-                has_vulnerability_plugin = bool(running & {"osv", "dependency-track"})
-            except TeamPluginSettings.DoesNotExist:
-                pass
-
         # Fetch public compliance controls for all active catalogs
         controls_summary = None
         controls_summary_list: list[dict[str, Any]] = []
@@ -231,6 +220,10 @@ class WorkspacePublicView(View):
         # documents. Same for every visitor: a badge says the workspace holds
         # the certification, and the artifact behind it keeps its own gate.
         certifications = public_certification_badges(team, request)
+        certified_component_ids = {certification["component_id"] for certification in certifications}
+        compliance_artifacts = [
+            component for component in global_artifacts_data if component["id"] not in certified_component_ids
+        ]
 
         return render(
             request,
@@ -245,10 +238,16 @@ class WorkspacePublicView(View):
                 "global_components": global_artifacts_data,
                 "advisories": advisories,
                 "certifications": certifications,
+                "compliance_artifacts": compliance_artifacts,
+                "controls_passing": sum(framework["passing_count"] for framework in controls_summary_list),
+                # Security scans never render a badge, so they must not decide whether the column shows either.
+                "show_assurance": any(
+                    assessment.get("category") != "security"
+                    for product in products_data
+                    for assessment in product["passing_assessments"]
+                ),
                 "is_custom_domain": is_custom_domain,
                 "custom_domain": team.custom_domain if is_custom_domain else None,
-                "is_workspace_admin": is_workspace_admin,
-                "has_vulnerability_plugin": has_vulnerability_plugin,
                 "controls_summary": controls_summary,
                 "controls_summary_list": controls_summary_list,
             },

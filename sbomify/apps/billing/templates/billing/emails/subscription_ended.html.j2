@@ -7,7 +7,5 @@
         Your subscription for {{ team_name }} has ended and access to premium features
         has been deactivated. You can renew any time to pick up where you left off.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ upgrade_url }}" class="button">Renew subscription</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=upgrade_url label="Renew subscription" %}
 {% endblock %}

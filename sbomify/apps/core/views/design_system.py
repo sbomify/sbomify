@@ -355,15 +355,25 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "source_label": "Vanta",
                     "verified_at": date(2026, 12, 1),
                 },
-                "passing_count": 2,
+                "passing_count": 7,
                 "categories": [
                     {
                         "name": "Access control",
                         "controls": [
                             {"control_id": "CC6.1", "title": "Access is reviewed regularly"},
                             {"control_id": "CC6.2", "title": "System credentials are managed"},
+                            {"control_id": "CC6.3", "title": "Unique account authentication enforced"},
+                            {"control_id": "CC6.6", "title": "Remote access is encrypted"},
+                            {"control_id": "CC6.7", "title": "Portable media is encrypted"},
                         ],
-                    }
+                    },
+                    {
+                        "name": "Incident response",
+                        "controls": [
+                            {"control_id": "CC7.3", "title": "Incident response plan established"},
+                            {"control_id": "CC7.4", "title": "Incidents are reviewed after resolution"},
+                        ],
+                    },
                 ],
             },
             "vulnerability_demo": vulnerability_demo,
@@ -519,7 +529,7 @@ class DesignSystemView(LoginRequiredMixin, View):
                     "label": dict(Document.ComplianceSubcategory.choices)[key],
                     "summary": meta["summary"],
                     "image": badge_seal_url(key),
-                    "note": "Report available on request" if index == 0 else "",
+                    "note": "Request the report" if index == 0 else "",
                 }
                 for index, (key, meta) in enumerate(BADGE_CATALOGUE.items())
             ],
@@ -662,6 +672,13 @@ class DesignSystemView(LoginRequiredMixin, View):
                 "2b4ac46",
             ],
             "demo_folding_items_short": ["1.2.0", "From 1.3.0, fixed in 1.4.2"],
+            "demo_markdown_table": (
+                "Notes can carry a table:\n\n"
+                "| Line | Versions | Status |\n"
+                "| --- | --- | --- |\n"
+                "| Core 24 | From 6.8.0, fixed in 6.8.0-149.149 | **Fixed** |\n"
+                "| Core 22 | None | Not affected |"
+            ),
             "demo_key_values": {"owner": "platform-team", "cost-centre": "CC-1042", "tier": "critical"},
             # The version check: one product with a span and a pin, one with
             # pinned commits that fold, and one that is not affected at all.
