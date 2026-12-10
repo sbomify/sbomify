@@ -11,6 +11,7 @@ from ninja import Schema
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
+from sbomify.apps.core.url_utils import is_http_url
 from sbomify.apps.core.utils import set_values_if_not_empty
 from sbomify.apps.teams.schemas import ContactProfileSchema
 
@@ -394,6 +395,23 @@ def clean_vcs_url(value: Any) -> str | None:
     return url
 
 
+def clean_supplier_urls(supplier: SupplierSchema | None) -> SupplierSchema | None:
+    """``supplier`` with blank URLs dropped, refused if any other is not http(s).
+
+    The first URL is rendered as a link on the component page, so the rule is
+    the one ``clean_vcs_url`` applies. Run on input only: the same schema reads
+    stored metadata back, and a stored value must not fail that read.
+    """
+    if supplier is None or supplier.url is None:
+        return supplier
+    urls = [url.strip() for url in supplier.url if url and url.strip()]
+    for url in urls:
+        if not is_http_url(url):
+            raise ValueError("Supplier URL must be an http:// or https:// URL")
+    supplier.url = urls
+    return supplier
+
+
 class ComponentMetaData(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -589,6 +607,11 @@ class ComponentMetaDataUpdate(BaseModel):
     def validate_vcs_url(cls, v: Any) -> str | None:
         return clean_vcs_url(v)
 
+    @field_validator("supplier")
+    @classmethod
+    def validate_supplier_urls(cls, v: SupplierSchema | None) -> SupplierSchema | None:
+        return clean_supplier_urls(v)
+
     @field_validator("authors", mode="before")
     @classmethod
     def clean_authors_contacts(cls, v: Any) -> Any:
@@ -634,6 +657,11 @@ class ComponentMetaDataPatch(BaseModel):
     @classmethod
     def validate_vcs_url(cls, v: Any) -> str | None:
         return clean_vcs_url(v)
+
+    @field_validator("supplier")
+    @classmethod
+    def validate_supplier_urls(cls, v: SupplierSchema | None) -> SupplierSchema | None:
+        return clean_supplier_urls(v)
 
     @field_validator("authors", mode="before")
     @classmethod
