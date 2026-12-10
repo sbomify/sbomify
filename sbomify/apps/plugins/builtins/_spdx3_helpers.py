@@ -439,6 +439,32 @@ def _spdx_listed_license_tail(reference: str) -> str | None:
     return tail if tail and "/" not in tail else None
 
 
+#: Most licence elements one resolution may expand, and longest expression it
+#: may compose. Real compound licences are a handful of elements; a document
+#: whose sets share members level after level would otherwise expand into an
+#: expression twice as long per level.
+_MAX_LICENSE_NODES = 1_000
+_MAX_LICENSE_EXPRESSION_CHARS = 10_000
+
+
+class _LicenseWalkTooLarge(Exception):
+    """A licence resolution passed one of the limits above."""
+
+
+class _LicenseWalk:
+    """State shared by one resolution: resolved ids, and how much was expanded.
+
+    A result is cached only while no cycle has been met in this walk. A
+    cycle-free result does not depend on the ids above it, so reusing it is
+    exact; one computed after the cycle guard fired might.
+    """
+
+    def __init__(self) -> None:
+        self.memo: dict[str, str | None] = {}
+        self.nodes = 0
+        self.cyclic = False
+
+
 def resolve_spdx3_license_expression(
     target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str] = frozenset()
 ) -> str | None:
@@ -450,15 +476,41 @@ def resolve_spdx3_license_expression(
     licence-list id tail for a ``spdx.org/licenses/…`` reference that carries
     no element (the conventional way documents cite listed licences).
     NoAssertion/None singletons and anything unresolvable are ``None`` — a
-    reference to nothing must not score as a licence.
+    reference to nothing must not score as a licence. So is a licence whose
+    expansion passes ``_MAX_LICENSE_NODES`` or ``_MAX_LICENSE_EXPRESSION_CHARS``.
     """
+    try:
+        return _resolve_license(target, licenses, _seen, _LicenseWalk())
+    except _LicenseWalkTooLarge:
+        return None
+
+
+def _resolve_license(
+    target: Any, licenses: dict[str, dict[str, Any]], seen: frozenset[str], walk: _LicenseWalk
+) -> str | None:
+    if isinstance(target, str):
+        if target in walk.memo:
+            return walk.memo[target]
+        if target in seen:
+            walk.cyclic = True
+            return None  # a licence set citing itself must not recurse forever
+        result = _resolve_license_element(target, licenses, seen | {target}, walk)
+        if not walk.cyclic:
+            walk.memo[target] = result
+        return result
+    return _resolve_license_element(target, licenses, seen, walk)
+
+
+def _resolve_license_element(
+    target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str], walk: _LicenseWalk
+) -> str | None:
+    walk.nodes += 1
+    if walk.nodes > _MAX_LICENSE_NODES:
+        raise _LicenseWalkTooLarge
     element: dict[str, Any] | None
     if isinstance(target, dict):
         element = target
     elif isinstance(target, str):
-        if target in _seen:
-            return None  # a licence set citing itself must not recurse forever
-        _seen = _seen | {target}
         element = licenses.get(target)
     else:
         return None
@@ -473,7 +525,7 @@ def resolve_spdx3_license_expression(
         return None
 
     bare_type = _license_type_tail(elem_type) if isinstance(elem_type, str) else ""
-    compound = _resolve_compound_license(bare_type, element, licenses, _seen)
+    compound = _resolve_compound_license(bare_type, element, licenses, _seen, walk)
     if compound is not None:
         return compound
 
@@ -503,7 +555,11 @@ def _field(element: dict[str, Any], name: str) -> Any:
 
 
 def _resolve_compound_license(
-    bare_type: str, element: dict[str, Any], licenses: dict[str, dict[str, Any]], seen: frozenset[str]
+    bare_type: str,
+    element: dict[str, Any],
+    licenses: dict[str, dict[str, Any]],
+    seen: frozenset[str],
+    walk: _LicenseWalk,
 ) -> str | None:
     """Compose an SPDX expression from the ExpandedLicensing compound shapes.
 
@@ -512,9 +568,11 @@ def _resolve_compound_license(
     """
 
     def _operand(target: Any) -> str | None:
-        resolved = resolve_spdx3_license_expression(target, licenses, seen)
+        resolved = _resolve_license(target, licenses, seen, walk)
         if resolved is None:
             return None
+        if len(resolved) > _MAX_LICENSE_EXPRESSION_CHARS:
+            raise _LicenseWalkTooLarge
         if " AND " in resolved or " OR " in resolved:
             return f"({resolved})"
         return resolved
@@ -537,6 +595,8 @@ def _resolve_compound_license(
                 return None  # a set with an unresolvable member must not half-score
             operands.append(resolved)
         joiner = " AND " if bare_type.endswith("ConjunctiveLicenseSet") else " OR "
+        if sum(len(operand) + len(joiner) for operand in operands) > _MAX_LICENSE_EXPRESSION_CHARS:
+            raise _LicenseWalkTooLarge
         return joiner.join(operands)
 
     if bare_type.endswith("OrLaterOperator"):
