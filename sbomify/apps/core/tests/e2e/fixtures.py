@@ -8,6 +8,7 @@ from django.utils import timezone
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.teams.models import Workspace
 
+from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus
 from sbomify.apps.core.models import LATEST_RELEASE_NAME, Component, Product, Release
 from sbomify.apps.core.tests.e2e.factories import *  # noqa: F403
 from sbomify.apps.documents.models import Document
@@ -255,6 +256,49 @@ def trust_center_product(product_factory, component_factory, sbom_factory, docum
             compliance_subcategory=subcategory,
             document_filename=filename,
         )
+
+    # A company-wide policy that is not a certification, so the Compliance
+    # artifacts section has something the badges above do not already show.
+    policy = component_factory(
+        "Access Control Policy",
+        Component.ComponentType.DOCUMENT,
+        visibility=Component.Visibility.PUBLIC,
+        is_global=True,
+    )
+    document_factory(
+        policy,
+        name="access-control-policy.pdf",
+        version="2026",
+        document_type=Document.DocumentType.COMPLIANCE,
+        document_filename="access-control-policy.pdf",
+    )
+
+    # A published framework with a category deep enough to fold, so the page
+    # shows the control grid and its "Show N more".
+    catalog = ControlCatalog.objects.create(
+        team=team_with_business_plan,
+        name="SOC 2",
+        version="2017",
+        source=ControlCatalog.Source.BUILTIN,
+        is_active=True,
+        is_published=True,
+    )
+    for order, (group, control_id, title) in enumerate(
+        [
+            ("Access control", "CC6.1", "Unique account authentication enforced"),
+            ("Access control", "CC6.2", "Encryption key access restricted"),
+            ("Access control", "CC6.3", "Access reviews conducted"),
+            ("Access control", "CC6.6", "Remote access encrypted"),
+            ("Access control", "CC6.7", "Portable media encrypted"),
+            ("Incident response", "CC7.3", "Incident response plan established"),
+            ("Incident response", "CC7.4", "Incidents reviewed after resolution"),
+            ("Change management", "CC8.1", "Changes are peer reviewed"),
+        ]
+    ):
+        control = Control.objects.create(
+            catalog=catalog, group=group, control_id=control_id, title=title, sort_order=order
+        )
+        ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
 
     ProductIdentifier.objects.bulk_create(
         [

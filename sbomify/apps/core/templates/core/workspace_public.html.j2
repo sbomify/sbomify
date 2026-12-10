@@ -29,12 +29,34 @@
         Security advisories, software bills of materials, and compliance artifacts for everything we ship, published as we publish them.
     {% endif %}
     </c-slot>
-    <c-branded.stats>
-    <c-branded.stat label="Advisor{{ advisories.total|pluralize:'y,ies' }}">{{ advisories.total|intcomma }}</c-branded.stat>
-    <c-branded.stat label="Product{{ products|length|pluralize }}">{{ products|length|intcomma }}</c-branded.stat>
-    <c-branded.stat label="Compliance artifact{{ global_components|length|pluralize }}">{{ global_components|length|intcomma }}</c-branded.stat>
-    <c-branded.stat label="Latest advisory">{{ advisories.latest_display|default:"Not yet" }}</c-branded.stat>
-    </c-branded.stats>
+    {% comment %}
+    Only figures that say something. A zero or an empty "Not yet" reads as a
+    statistic about an absence, so each figure appears once there is
+    something to count. The compliance figure counts the same list the
+    Compliance artifacts section shows; certificates have their own figure.
+    {% endcomment %}
+    {% if certifications or controls_passing or products or compliance_artifacts or advisories.total %}
+        <c-branded.stats>
+        {% if certifications %}
+            <c-branded.stat label="Certification{{ certifications|length|pluralize }}">{{ certifications|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if controls_passing %}
+            <c-branded.stat label="Control{{ controls_passing|pluralize }} passing">{{ controls_passing|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if products %}
+            <c-branded.stat label="Product{{ products|length|pluralize }}">{{ products|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if compliance_artifacts %}
+            <c-branded.stat label="Compliance artifact{{ compliance_artifacts|length|pluralize }}">{{ compliance_artifacts|length|intcomma }}</c-branded.stat>
+        {% endif %}
+        {% if advisories.total %}
+            <c-branded.stat label="Advisor{{ advisories.total|pluralize:'y,ies' }}">{{ advisories.total|intcomma }}</c-branded.stat>
+            {% if advisories.latest_display %}
+                <c-branded.stat label="Latest advisory">{{ advisories.latest_display }}</c-branded.stat>
+            {% endif %}
+        {% endif %}
+        </c-branded.stats>
+    {% endif %}
     </c-branded.page-header>
     </c-branded.masthead>
 {% endblock %}
@@ -55,7 +77,7 @@
         {% if certifications %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="certifications">
                 <c-branded.section-header title="Certifications" subtitle="Audits, certifications and declared conformity. Open one for the document behind it." />
-                <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]">
+                <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))] sm:[grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]">
                     {% for certification in certifications %}
                         {% public_url 'core:component_details_public' component_id=certification.component_id component_slug=certification.component_slug as certification_url %}
                         <c-branded.credential label="{{ certification.label }}" summary="{{ certification.summary }}" image="{{ certification.image }}" href="{{ certification_url }}" note="{{ certification.note }}" />
@@ -67,7 +89,7 @@
         {% comment %}
         Second, under certifications, because the two answer the same question
         at different resolutions: a certificate says an auditor signed off, a
-        framework says how much of the programme behind it is in place.
+        framework lists the controls that are passing.
 
         Like certifications, the whole section disappears when there is nothing
         published rather than announcing an absence. A workspace publishes a
@@ -76,10 +98,33 @@
         {% endcomment %}
         {% if controls_summary_list %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="frameworks">
-                <c-branded.section-header title="Compliance frameworks" subtitle="The frameworks we work to, and how much of each one is in place." />
-                <div class="flex flex-col gap-4">
+                <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls in the frameworks we publish, grouped by category." />
+                {% comment %}
+                One framework at a time behind a tab strip, so a second framework
+                is one click away instead of a collapsed row below the first.
+                x-cloak keeps the later panels from flashing before Alpine starts.
+                {% endcomment %}
+                <div class="flex flex-col gap-4" x-data="{ active: 0 }">
+                    {# Scrolls sideways rather than clipping later tabs, like the trust center nav. #}
+                    <div class="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        <c-branded.nav class="min-w-max" role="tablist" aria-label="Frameworks" @keydown.right.prevent="active = (active + 1) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())" @keydown.left.prevent="active = (active + {{ controls_summary_list|length|add:'-1' }}) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())">
+                        {% for catalog_summary in controls_summary_list %}
+                            <c-branded.tab id="framework-tab-{{ forloop.counter0 }}" aria-controls="framework-panel-{{ forloop.counter0 }}" ::aria-selected="active === {{ forloop.counter0 }} ? 'true' : 'false'" ::tabindex="active === {{ forloop.counter0 }} ? 0 : -1" @click="active = {{ forloop.counter0 }}">
+                            {{ catalog_summary.catalog.name }}
+                            </c-branded.tab>
+                        {% endfor %}
+                        </c-branded.nav>
+                    </div>
                     {% for catalog_summary in controls_summary_list %}
-                        {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
+                        <div id="framework-panel-{{ forloop.counter0 }}"
+                             role="tabpanel"
+                             tabindex="0"
+                             class="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+                             aria-labelledby="framework-tab-{{ forloop.counter0 }}"
+                             x-show="active === {{ forloop.counter0 }}"
+                             {% if not forloop.first %}x-cloak{% endif %}>
+                            {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
+                        </div>
                     {% endfor %}
                 </div>
             </section>
@@ -100,13 +145,21 @@
                 {% endfor %}
                 </c-branded.surface>
             {% else %}
-                <c-feedback.empty-state icon="fas fa-shield-halved" icon_variant="neutral" title="No published advisories">
-                {% if advisories.hidden_count %}
-                    No security advisories are visible to you. New disclosures appear here as they are released.
-                {% else %}
-                    We have not published any security advisories. New disclosures appear here as they are released.
-                {% endif %}
-                </c-feedback.empty-state>
+                {% comment %}
+                One line, not an empty-state panel: "nothing to disclose" is a
+                fine answer for a trust center, and a large icon in the middle
+                of the page made it the loudest thing on it.
+                {% endcomment %}
+                <c-branded.surface class="flex items-center gap-3 text-sm text-text-secondary">
+                <i class="fas fa-shield-halved text-text-muted" aria-hidden="true"></i>
+                <p class="my-0">
+                    {% if advisories.hidden_count %}
+                        No security advisories are visible to you. New disclosures appear here as they are released.
+                    {% else %}
+                        No security advisories published. New disclosures appear here as they are released.
+                    {% endif %}
+                </p>
+                </c-branded.surface>
             {% endif %}
             {% include "core/components/trust_center/restricted_notice.html.j2" with hidden_count=advisories.hidden_count viewer_is_authenticated=advisories.viewer_is_authenticated viewer_has_gated_grant=advisories.viewer_has_gated_grant %}
         </section>
@@ -151,7 +204,9 @@
                 <c-tables.head>
                 <c-tables.header-cell scope="col" nowrap>Product</c-tables.header-cell>
                 <c-tables.header-cell scope="col" class="hidden md:table-cell">Components</c-tables.header-cell>
-                <c-tables.header-cell scope="col" class="hidden md:table-cell">Assurance</c-tables.header-cell>
+                {% if show_assurance %}
+                    <c-tables.header-cell scope="col" class="hidden md:table-cell">Assurance</c-tables.header-cell>
+                {% endif %}
                 <c-tables.header-cell scope="col">
                 <span class="sr-only">View</span>
                 </c-tables.header-cell>
@@ -172,17 +227,19 @@
                         <c-tables.cell class="hidden md:table-cell whitespace-nowrap">
                         {{ product.component_count|intcomma }} component{{ product.component_count|pluralize }}
                         </c-tables.cell>
-                        <c-tables.cell class="hidden md:table-cell">
-                        {% if product.passing_assessments %}
-                            <span class="inline-flex items-center gap-1">
-                                {% for assessment in product.passing_assessments %}
-                                    {% include 'plugins/components/public_assessment_icon.html.j2' with assessment=assessment %}
-                                {% endfor %}
-                            </span>
-                        {% else %}
-                            <span class="opacity-50">—</span>
+                        {% if show_assurance %}
+                            <c-tables.cell class="hidden md:table-cell">
+                            {% if product.passing_assessments %}
+                                <span class="inline-flex items-center gap-1">
+                                    {% for assessment in product.passing_assessments %}
+                                        {% include 'plugins/components/public_assessment_icon.html.j2' with assessment=assessment %}
+                                    {% endfor %}
+                                </span>
+                            {% else %}
+                                <span class="opacity-50">—</span>
+                            {% endif %}
+                            </c-tables.cell>
                         {% endif %}
-                        </c-tables.cell>
                         <c-tables.cell end>
                         <c-buttons.secondary size="sm" href="{% public_url 'core:product_details_public' product_id=product.id product_slug=product.slug %}" aria-label="View {{ product.name }}">View</c-buttons.secondary>
                         </c-tables.cell>
@@ -226,8 +283,11 @@
         Hidden when there is nothing to show, like Certifications above: an
         empty state here reads as an absence the workspace may simply not have
         filled yet.
+
+        A document already shown as a certification badge is left out, so the
+        same certificate does not appear twice on one page.
         {% endcomment %}
-        {% if global_components %}
+        {% if compliance_artifacts %}
             <section class="flex flex-col gap-4 scroll-mt-[4.5rem]" id="compliance">
                 <c-branded.section-header title="Compliance artifacts" subtitle="Organization-wide certifications, attestations and policy documents." />
                 {% comment %}
@@ -236,11 +296,11 @@
                 already stretches its link across the whole card.
                 {% endcomment %}
                 <div class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(18rem,1fr))]">
-                    {% for component in global_components %}
+                    {% for component in compliance_artifacts %}
                         <c-branded.surface flush>
                         <c-branded.list-row href="{% public_url 'core:component_details_public' component_id=component.id component_slug=component.slug %}">
                         <c-slot name="heading">{{ component.name }}</c-slot>
-                        <c-slot name="summary">Organization-level artifact, applicable across everything we ship.</c-slot>
+                        {% if component.description %}<c-slot name="summary">{{ component.description|truncatechars:140 }}</c-slot>{% endif %}
                         <c-slot name="side">
                         <c-branded.badge>{{ component.component_type_display }}</c-branded.badge>
                         </c-slot>

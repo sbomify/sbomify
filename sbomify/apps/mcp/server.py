@@ -79,7 +79,8 @@ with. `create_advisory` writes a draft only; a person publishes it in sbomify.
 ## Keeping an advisory up to date
 
 Edit a draft freely with `update_advisory`, `set_advisory_product_status`,
-`add_advisory_product` and `post_advisory_update`. A published advisory is what
+`add_advisory_product` and `post_advisory_update`. A product that ships several
+lines, such as OS lines, gets a status per line: name it with `applies_to`. A published advisory is what
 customers read, so a change to one is held for a person to approve: the result
 says `held_for_approval`, and `context` is where you tell the reviewer what you
 changed and why. `list_advisory_proposals` shows what was decided; a rejection

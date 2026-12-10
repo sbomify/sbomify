@@ -9,7 +9,8 @@ from django.urls import reverse
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.plan_features import PLAN_FEATURES, features_lost_moving_to
 from sbomify.apps.billing.stripe_client import LIVE_SUBSCRIPTION_STATUSES
-from sbomify.apps.core.models import Component, Product
+from sbomify.apps.core.models import Product
+from sbomify.apps.core.queries import get_team_asset_count
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.models import Workspace
 from sbomify.apps.teams.queries import get_team_user_counts
@@ -30,7 +31,7 @@ def _usage(workspace: Workspace) -> dict[str, int]:
         "users": users,
         "seats": seats,
         "products": Product.objects.filter(team=workspace).count(),
-        "components": Component.objects.filter(team=workspace).count(),
+        "components": get_team_asset_count(str(workspace.id), "component"),
     }
 
 

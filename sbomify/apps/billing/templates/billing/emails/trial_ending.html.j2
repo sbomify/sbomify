@@ -7,7 +7,5 @@
         Your trial for <strong>{{ team_name }}</strong> ends in <strong>{{ days_remaining }} day{{ days_remaining|pluralize }}</strong>.
         Upgrade to a paid plan to keep access to all features.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ upgrade_url }}" class="button">Upgrade now</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=upgrade_url label="Upgrade now" %}
 {% endblock %}

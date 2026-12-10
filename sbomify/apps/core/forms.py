@@ -151,7 +151,7 @@ class ProductCreateForm(forms.Form):
 class ComponentCreateForm(forms.Form):
     name = forms.CharField(max_length=255)
     component_type = forms.ChoiceField(
-        choices=[("bom", "BOM"), ("document", "Document")], initial="bom", required=False
+        choices=[("bom", "xBOM"), ("document", "Document")], initial="bom", required=False
     )
     is_global = forms.BooleanField(required=False)
 

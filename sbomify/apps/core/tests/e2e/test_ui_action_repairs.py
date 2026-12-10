@@ -239,6 +239,7 @@ def test_controls_navigation_and_product_overrides(
     control = Control.objects.create(catalog=catalog, control_id="AUD-1", title="Review access", group="Access")
     page.reload()
     table = page.locator(f"#controls-table-{catalog.pk}")
+    table.get_by_role("button", name="Show Audit framework", exact=True).click()
     table.get_by_role("button", name="Access (1)", exact=True).click()
     with page.expect_response(lambda response: response.request.method == "POST" and "/status" in response.url):
         table.get_by_label("Status for AUD-1", exact=True).select_option("compliant")
@@ -249,6 +250,7 @@ def test_controls_navigation_and_product_overrides(
     product = product_factory("Overrides product")
     page.goto(reverse("core:product_details", args=[product.pk]))
     page.get_by_role("tab", name="Compliance", exact=True).click()
+    table.get_by_role("button", name="Show Audit framework", exact=True).click()
     table.get_by_role("button", name="Access (1)", exact=True).click()
     expect(table).to_contain_text("Workspace default")
     expect(table.get_by_label("Status for AUD-1", exact=True)).to_have_value("compliant")
@@ -374,6 +376,7 @@ def test_controls_settings_snapshot(
     page.add_init_script(f"localStorage.setItem('sbomify-theme', '{theme}')")
     page.set_viewport_size({"width": width, "height": 1080})
     page.goto(reverse("workspaces:team_settings_tab", args=[team_with_business_plan.key, "controls"]))
+    page.get_by_role("button", name="Show Access controls", exact=True).click()
     page.get_by_role("button", name="Access (1)", exact=True).click()
     page.wait_for_load_state("networkidle")
     assert page.locator("body").evaluate("el => el.scrollWidth <= innerWidth")

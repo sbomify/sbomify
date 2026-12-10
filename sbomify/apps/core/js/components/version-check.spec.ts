@@ -15,9 +15,22 @@ describe('compareVersions', () => {
         expect(compareVersions('v26.7', '26.7.0')).toBe(0)
     })
 
-    test('puts a pre-release before its release and ignores build metadata', () => {
-        expect(compareVersions('1.0.0-rc1', '1.0.0')).toBe(-1)
+    test('ignores build metadata', () => {
         expect(compareVersions('1.0.0+build.5', '1.0.0')).toBe(0)
+    })
+
+    test('cannot order a suffix against the same version without one', () => {
+        // Semver puts 1.0.0-rc1 before 1.0.0; Debian puts 6.8.0-149 after 6.8.0.
+        expect(compareVersions('1.0.0-rc1', '1.0.0')).toBeNull()
+        expect(compareVersions('6.8.0', '6.8.0-140.140')).toBeNull()
+    })
+
+    test('orders suffixes segment by segment, numbers as numbers', () => {
+        expect(compareVersions('6.8.0-99.99', '6.8.0-149.149')).toBe(-1)
+        expect(compareVersions('6.8.0-150.150', '6.8.0-149.149')).toBe(1)
+        expect(compareVersions('1.0.0-rc1', '1.0.0-rc2')).toBe(-1)
+        expect(compareVersions('1.0.0-alpha', '1.0.0-alpha.1')).toBe(-1)
+        expect(compareVersions('6.8.0-149.149', '6.8.0-149.149')).toBe(0)
     })
 
     test('matches anything else only when it is the same string', () => {
@@ -47,6 +60,28 @@ describe('rangeMatch', () => {
 
     test('a span bounded by something it cannot order says so', () => {
         expect(rangeMatch(range({ fixed: 'abc1234' }), '1.0.0')).toBe('unknown')
+    })
+})
+
+describe('a kernel fixed in a distribution revision', () => {
+    const kernel = range({ introduced: '6.8.0', fixed: '6.8.0-149.149' })
+
+    test('an earlier revision is not read as unaffected', () => {
+        expect(rangeMatch(kernel, '6.8.0-140.140')).toBe('unknown')
+    })
+
+    test('the fix and later revisions are out', () => {
+        expect(rangeMatch(kernel, '6.8.0-149.149')).toBe('out')
+        expect(rangeMatch(kernel, '6.8.0-150.150')).toBe('out')
+        expect(rangeMatch(kernel, '6.8.1')).toBe('out')
+    })
+
+    test('a revision between the bounds is in', () => {
+        expect(rangeMatch(range({ introduced: '6.8.0-100.100', fixed: '6.8.0-149.149' }), '6.8.0-140.140')).toBe('in')
+    })
+
+    test('the bare version it came in with cannot be placed against a revision', () => {
+        expect(rangeMatch(kernel, '6.8.0')).toBe('unknown')
     })
 })
 

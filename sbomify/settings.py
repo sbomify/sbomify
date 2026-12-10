@@ -125,6 +125,15 @@ def _env_positive_float(value: str | None, default: float) -> float:
 # Request timing logging is disabled by default to avoid performance impact
 # Enable explicitly when needed for profiling (e.g., REQUEST_TIMING_LOGGING_ENABLED=true)
 REQUEST_TIMING_LOGGING_ENABLED = _env_bool(os.environ.get("REQUEST_TIMING_LOGGING_ENABLED"), default=False)
+
+# TEA subscriptions read servers a user names. Plain http and private or loopback
+# addresses are refused unless this is on, which is for local development only.
+# Link-local addresses, where cloud metadata services live, stay refused either way.
+TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS = _env_bool(
+    os.environ.get("TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS"), default=LOCAL_DEV
+)
+# The TEA servers the import wizard offers by name, as (domain, label).
+TEA_SUBSCRIPTION_SOURCES = (("library.sbomify.com", "sbomify library"), ("pypi.sbomify.com", "PyPI by sbomify"))
 PENDING_INVITATIONS_CACHE_TTL = int(os.environ.get("PENDING_INVITATIONS_CACHE_TTL", "60"))
 
 # Path of the django-health-check endpoint, e.g. "/UuPha8mu/". Caddy, the compose
@@ -286,6 +295,7 @@ INSTALLED_APPS = [
     "sbomify.apps.ops",
     "sbomify.apps.integrations",
     "sbomify.apps.mcp",
+    "sbomify.apps.audit",
 ]
 
 
@@ -343,6 +353,8 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.ApiVersionDeprecationMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Inside authentication, so the audit context can name who is acting.
+    "sbomify.apps.audit.middleware.AuditMiddleware",
     "sbomify.apps.core.middleware.TrustCenterSessionScopeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "sbomify.apps.core.middleware.HtmxMessagesMiddleware",
@@ -1095,9 +1107,11 @@ ACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomAccountAdapter"
 # Keycloak settings
 KEYCLOAK_SERVER_URL = os.environ.get("KEYCLOAK_SERVER_URL", "http://keycloak:8080/")
 # Browser-facing Keycloak URL, used where the app sends the browser to Keycloak
-# directly (logout) rather than via OIDC discovery. Only needs setting when the
-# app reaches Keycloak at an address the browser cannot, e.g. an in-cluster
-# Service name. Empty counts as unset so a blank Helm/Compose value falls back.
+# directly (logout) rather than via OIDC discovery, and as the issuer /mcp
+# expects in OAuth tokens, so it must be Keycloak's KC_HOSTNAME_URL. Only needs
+# setting when the app reaches Keycloak at an address the browser cannot, e.g.
+# an in-cluster Service name. Empty counts as unset so a blank Helm/Compose
+# value falls back.
 KEYCLOAK_PUBLIC_URL = os.environ.get("KEYCLOAK_PUBLIC_URL") or KEYCLOAK_SERVER_URL
 KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "sbomify")
 # The OIDC client's credentials, for Keycloak or any other provider.
@@ -1531,14 +1545,18 @@ ENTERPRISE_SALES_EMAIL = os.environ.get("ENTERPRISE_SALES_EMAIL", "hello@sbomify
 
 # PostHog analytics
 POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
-POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
+POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# Where PostHog's own links and toolbar open. Empty derives it from POSTHOG_HOST: the US app
+# for t.sbomify.com, the matching app for a PostHog Cloud host, and nothing for any other
+# host, where posthog-js falls back to api_host.
+POSTHOG_UI_HOST = os.environ.get("POSTHOG_UI_HOST", "")
 
 # Installation telemetry: the installation usage report goes to its own PostHog
 # project, never the user analytics one above. The key is a write-only project
 # key, hardcoded so every installation reports to the same place without a
 # self-hoster configuring anything. TELEMETRY_ENABLED=False turns it off.
 TELEMETRY_POSTHOG_API_KEY = "phc_tt6dpYfx2yVK876BTJCBP5Xd6uZ95mrxmEyHvyE2UGq5"
-TELEMETRY_POSTHOG_HOST = "https://us.i.posthog.com"
+TELEMETRY_POSTHOG_HOST = "https://t.sbomify.com"
 
 
 def telemetry_enabled(environ: Mapping[str, str]) -> bool:
@@ -1557,14 +1575,10 @@ TELEMETRY_ENABLED = telemetry_enabled(os.environ)
 # The redirect URI to register is /integrations/oauth/<provider>/callback on
 # whichever hostname the app is served from.
 
-VANTA_CLIENT_ID = os.environ.get("VANTA_CLIENT_ID", "")
-VANTA_CLIENT_SECRET = os.environ.get("VANTA_CLIENT_SECRET", "")
-
-# Vanta serves its API from one host for every region, but consent happens on
-# the customer's own regional app host: app.eu.vanta.com for EU accounts,
-# app.aus.vanta.com for AU. A deployment whose customers are not all in the US
-# overrides the authorize URL.
-VANTA_OAUTH_AUTHORIZE_URL = os.environ.get("VANTA_OAUTH_AUTHORIZE_URL", "https://app.vanta.com/oauth/authorize")
+# Vanta is the exception: its read API only answers an application the
+# customer creates in their own Vanta account, so each workspace pastes that
+# application's client id and secret and the deployment registers nothing.
+# One host serves the US, EU and AU regions.
 VANTA_OAUTH_TOKEN_URL = os.environ.get("VANTA_OAUTH_TOKEN_URL", "https://api.vanta.com/oauth/token")
 VANTA_API_BASE_URL = os.environ.get("VANTA_API_BASE_URL", "https://api.vanta.com")
 

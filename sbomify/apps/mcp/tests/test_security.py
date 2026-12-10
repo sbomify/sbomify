@@ -229,6 +229,17 @@ def test_untrusted_text_is_truncated():
     assert truncated.endswith("[truncated by sbomify]")
 
 
+def test_the_advisory_a_vulnerability_row_hands_on_is_bounded_like_its_id():
+    """A row names its advisory twice, as `id` and as the `advisory` get_fix_prompt
+    takes. Both are scanner output, so the second name is no wider a channel."""
+    from sbomify.apps.mcp.tools.risk import _present
+
+    shaped = _present({"id": "CVE-" + "9" * 5000})
+
+    assert shaped["advisory"] == shaped["id"]
+    assert shaped["advisory"].endswith("[truncated by sbomify]")
+
+
 def test_an_audit_detail_never_quotes_the_rejected_input(monkeypatch):
     """Pydantic quotes the value it refused, and from an upload that value is a slice of the artifact."""
     from unittest.mock import MagicMock

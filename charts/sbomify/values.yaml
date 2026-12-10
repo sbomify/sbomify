@@ -42,7 +42,9 @@ app:
   # Optional analytics.
   posthog:
     apiKey: ""
-    host: "https://us.i.posthog.com"
+    host: "https://t.sbomify.com"
+    # Empty derives the PostHog app host from `host`.
+    uiHost: ""
   # Free-form extra env applied to every sbomify workload (web/worker/scheduler/migrations).
   extraEnv: []
   #  - name: SENTRY_ENVIRONMENT

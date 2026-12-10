@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
@@ -16,6 +16,14 @@ from sbomify.apps.core.spotlight import ASSET_BASE_SCORE, SECTION_LABELS, search
 from sbomify.apps.core.utils import get_team_id_from_session
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 from sbomify.apps.teams.queries import get_member_role_by_key
+from sbomify.apps.vulnerability_scanning.services.vulnerability_search import (
+    looks_like_vulnerability_id,
+    releases_reporting,
+    reported_findings,
+    triage_decisions_on,
+)
+from sbomify.apps.vulnerability_scanning.utils import state_label
+from sbomify.apps.vulnerability_scanning.vex import SUPPRESSED_STATES
 
 
 class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
@@ -140,13 +148,16 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             workspace_key=workspace_key,
         )
 
+        entities = _entity_results(query, team_id, limit)
         return JsonResponse(
             {
                 "products": products_data,
                 "components": components_data,
-                "results": destinations
-                + _entity_results(query, team_id, limit)
-                + _asset_results(products_data, components_data),
+                "results": destinations + entities + _asset_results(products_data, components_data),
+                # A whole vulnerability id no latest scan reports. The palette
+                # says so in words, because an empty list reads as "not affected".
+                "unreported_vulnerability": looks_like_vulnerability_id(query)
+                and not any(row["section"] == "findings" for row in entities),
             }
         )
 
@@ -220,34 +231,24 @@ def _advisory_rows(query: str, team_id: Any, limit: int) -> Any:
     )
 
 
-def _finding_rows(query: str, team_id: Any, limit: int) -> Any:
-    """Open findings only: a resolved one is history, and leading with it
-    would answer "am I affected?" wrongly.
+def _finding_title(row: dict[str, Any]) -> str:
+    """``CVE · severity · Component``, or ``CVE · Not affected · Component`` once a VEX ruled it out.
 
-    Matched on the component's name as well as the advisory id. The row already
-    reads "CVE-x in component-y", so someone typing the component name and
-    getting nothing was being told that component has no open findings.
-
-    The section is "Affected components", and the lifecycle stays open while
-    the scanner keeps reporting an advisory whatever a VEX says, so a
-    not_affected ruling is taken out here. A few spare candidates are read so
-    the ones taken out do not empty the section.
+    The state takes the severity's place rather than trailing the name, where
+    a long component name would truncate it away.
     """
-    from sbomify.apps.plugins.models import VulnerabilityLifecycle
-    from sbomify.apps.teams.models import Workspace
-    from sbomify.apps.vulnerability_scanning.kpis import vex_suppressed_advisories
+    detail = (state_label(row["state"]) or "Decided") if row["suppressed"] else row["severity"]
+    return " · ".join(part for part in (row["advisory_id"], detail, row["component_name"]) if part)
 
-    candidates = list(
-        VulnerabilityLifecycle.objects.filter(component__team_id=team_id, resolved_at__isnull=True)
-        .filter(Q(advisory_id__icontains=query) | Q(component__name__icontains=query))
-        .select_related("component")
-        .order_by("advisory_id", "component__name")[: limit * 4]
-    )
-    if not candidates:
-        return []
-    workspace = Workspace.objects.filter(id=team_id).first()
-    suppressed = vex_suppressed_advisories(workspace, {row.component_id for row in candidates}) if workspace else set()
-    return [row for row in candidates if (str(row.component_id), row.advisory_id.lower()) not in suppressed][:limit]
+
+def _vulnerability_url(component_id: str, advisory_id: str, *, decided: bool) -> str:
+    """The component page's vulnerability panel, filtered to the id.
+
+    A VEX-decided finding is only listed under the panel's decided filter.
+    """
+    params = {"search": advisory_id, **({"status": "decided"} if decided else {})}
+    page = reverse("core:component_details", kwargs={"component_id": component_id})
+    return f"{page}?{urlencode(params)}#component-vulnerabilities"
 
 
 def _release_rows(query: str, team_id: Any, limit: int) -> Any:
@@ -314,10 +315,37 @@ ENTITY_SEARCHES: tuple[tuple[str, str, Any, Any], ...] = (
     (
         "findings",
         "fa-bug",
-        _finding_rows,
+        reported_findings,
         lambda row: (
-            f"{row.advisory_id}{f' · {row.severity}' if row.severity else ''} · {row.component.name}",
-            reverse("core:component_details", kwargs={"component_id": row.component_id}),
+            _finding_title(row),
+            _vulnerability_url(row["component_id"], row["advisory_id"], decided=row["suppressed"]),
+        ),
+    ),
+    (
+        "triage",
+        "fa-clipboard-check",
+        triage_decisions_on,
+        lambda row: (
+            f"{row['advisory_id']} · {state_label(row['state'])} · {row['component_name']}",
+            _vulnerability_url(row["component_id"], row["advisory_id"], decided=row["state"] in SUPPRESSED_STATES),
+        ),
+    ),
+    (
+        "releases",
+        "fa-tag",
+        releases_reporting,
+        lambda row: (
+            f"{row['release_name']} · {row['product_name']} · {row['advisory_id']}",
+            reverse("vulnerability_scanning:vulnerability_scans", args=[row["workspace_key"]])
+            + "?"
+            + urlencode(
+                {
+                    "product": row["product_id"],
+                    "release": row["release_id"],
+                    "search": row["advisory_id"],
+                    **({"status": "decided"} if row["suppressed"] else {}),
+                }
+            ),
         ),
     ),
     (

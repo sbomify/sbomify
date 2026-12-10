@@ -62,6 +62,7 @@ from sbomify.apps.security_advisories.services.advisories import (
     display_id,
     latest_edits,
     status_subject,
+    subject_name,
     version_range_label,
     worst_cvss,
     worst_severity,
@@ -810,6 +811,8 @@ def _public_statuses(advisory: SecurityAdvisory, scope: ViewerScope) -> list[dic
                     "id": status.id,
                     "vulnerability": vulnerability.cve_id or vulnerability.title,
                     "product": scope_label,
+                    "product_name": subject_name(status),
+                    "applies_to": status.applies_to,
                     "product_id": product.id if product else None,
                     # The version expressions the index shows, placeholders and
                     # all. This projection is what the page renders; the API

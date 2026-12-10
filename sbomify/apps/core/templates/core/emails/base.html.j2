@@ -111,22 +111,45 @@
                 margin-bottom: 8px;
             }
 
-            /* The app's primary button on the light theme: a navy fill under
-               white text. Clients that drop the gradient keep the solid fill. */
-            a.button {
-                display: inline-block;
-                padding: 12px 24px;
-                background-color: #25293f; /* --color-primary-fill */
-                background-image: linear-gradient(135deg, #25293f 0%, #1a1d2e 100%); /* --color-primary-fill, -end */
-                border: 0.5px solid #25293f; /* --color-primary */
-                border-radius: 8px; /* --radius-lg */
-                color: #ffffff;
-                text-decoration: none;
-                margin-top: 16px;
-                margin-bottom: 16px;
-                font-weight: 500;
-                font-size: 15px;
-                text-align: center;
+            {% comment %}
+            Gmail's iOS app has a dark mode of its own. It inverts every colour in
+            the message, ignores prefers-color-scheme and the color-scheme meta, and
+            leaves images and background images alone. Inverted, the navy header
+            turned lavender around a logo that stayed navy, and the button kept a
+            gradient fill while its white label went dark on it. The button itself
+            is core/emails/button.html.j2.
+
+            The rules below keep the navy. A one-colour gradient paints the fill
+            as an image, which Gmail does not invert. Gmail still inverts the text
+            on that fill, so the text sits in two black layers: `difference` turns
+            it light again, and `screen` drops the black out over the fill. Where
+            Gmail inverts nothing, the two layers cancel out.
+
+            `u + .body` matches only in Gmail, which puts <u></u> where the
+            doctype was and moves the body's class onto a div. Every rule hangs off
+            it, so no other client sees the black layers, and if Gmail ever drops
+            that markup the mail falls back to its plain inversion, which stays readable.
+            The gradient sits here rather than inline because Gmail on Android
+            ignores an inline gradient.
+{% endcomment %}
+            u + .body .logo-cell,
+            u + .body .tagline-cell,
+            u + .body .button-cell {
+                background-image: linear-gradient(#25293f, #25293f); /* --color-navy */
+            }
+
+            u + .body .gmail-blend-screen,
+            u + .body .gmail-blend-difference {
+                display: block;
+                background-color: #000;
+            }
+
+            u + .body .gmail-blend-screen {
+                mix-blend-mode: screen;
+            }
+
+            u + .body .gmail-blend-difference {
+                mix-blend-mode: difference;
             }
 
             .text-secondary {
@@ -229,7 +252,7 @@
             }
 </style>
 </head>
-<body>
+<body class="body">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#eef0f4" class="email-wrapper">
 <tr>
 <td align="center" class="email-wrapper-cell">
@@ -247,7 +270,7 @@ alpha compositing is the other thing Outlook gets wrong.
 </tr>
 <tr>
 <td align="center" bgcolor="#25293f" style="background-color: #25293f; color: #d3d4d9; padding: 0 24px 20px 24px; font-size: 14px" class="tagline-cell">
-The Security Artifact Hub
+<span class="gmail-blend-screen"><span class="gmail-blend-difference">The Security Artifact Hub</span></span>
 </td>
 </tr>
 <tr>

@@ -116,6 +116,56 @@ async def test_get_fix_prompt_returns_both_prompts(make_token, mcp_owner):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_a_row_is_the_arguments_get_fix_prompt_takes(make_token, mcp_owner):
+    """An agent hands get_fix_prompt a list_vulnerabilities row under the names the
+    tool takes. OSV reports a package with no purl, and the row adds none, so there
+    is nothing for the agent to fill in from the SBOM."""
+    _, bound, _ = mcp_owner
+
+    def seed():
+        component, sbom = _component(bound, "api")
+        finding = _finding("CVE-2022-42889", "org.apache.commons:commons-text", "1.9", ecosystem="Maven")
+        del finding["component"]["purl"]
+        _scan(sbom, [finding])
+        return component
+
+    component = await sync_to_async(seed)()
+    token = await sync_to_async(make_token)(AGENT)
+    async with mcp_http() as client:
+        tools = parse(await call(client, "tools/list", token=token.encoded_token))["result"]["tools"]
+    schema = next(tool for tool in tools if tool["name"] == "get_fix_prompt")["inputSchema"]
+    [row] = structured(await _call(token, "list_vulnerabilities", {"component_id": component.id}))["items"]
+
+    assert set(schema["required"]) <= row.keys()
+    assert "purl" not in row
+    arguments = {name: row[name] for name in schema["properties"] if name in row}
+    result = structured(await _call(token, "get_fix_prompt", arguments))
+
+    assert result["advisory"] == "CVE-2022-42889"
+    assert "Triage CVE-2022-42889" in result["triage_prompt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_a_purl_the_finding_does_not_have_names_the_mismatch(make_token, mcp_owner):
+    _, bound, _ = mcp_owner
+    component = await sync_to_async(_seed)(bound)
+    token = await sync_to_async(make_token)(AGENT)
+
+    refused = _refused(
+        await _call(
+            token,
+            "get_fix_prompt",
+            {"component_id": component.id, "advisory": "CVE-2026-1", "purl": "pkg:npm/underscore@4.17.15"},
+        )
+    )
+
+    assert "in the latest scan, but not in that package" in refused
+    assert "Refresh the page" not in refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_a_submission_waits_for_a_person_and_reads_as_the_agents(make_token, mcp_owner):
     from sbomify.apps.vulnerability_scanning.models import VexSubmission
 

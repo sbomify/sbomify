@@ -112,7 +112,7 @@ def _build_activation_funnel() -> list[ActivationStep]:
         ("Signed up", signed_up),
         ("Finished the wizard", statuses.filter(has_completed_wizard=True).count()),
         ("Created a component", statuses.filter(has_created_component=True).count()),
-        ("Uploaded a BOM", statuses.filter(has_uploaded_sbom=True).count()),
+        ("Uploaded an xBOM", statuses.filter(has_uploaded_sbom=True).count()),
     )
 
     return [

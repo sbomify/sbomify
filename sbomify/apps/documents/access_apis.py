@@ -14,7 +14,7 @@ from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL, ROLE_GUEST, can
 from sbomify.apps.core.models import User
 from sbomify.apps.core.object_store import StorageClient
-from sbomify.apps.core.posthog_service import capture_for_request
+from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
 from sbomify.apps.teams.models import Member, Workspace
@@ -219,12 +219,7 @@ def create_access_request(
             # when a duplicate API call returns an already-pending or approved record.
             if request_state_changed:
                 transaction.on_commit(
-                    lambda: capture_for_request(
-                        request,
-                        "document:access_requested",
-                        {"requires_nda": requires_nda},
-                        workspace_key=team_key,
-                    )
+                    lambda: capture_for_workspace(team_key, "document:access_requested", {"requires_nda": requires_nda})
                 )
 
             # Only send notification if NDA is not required (request is complete)
