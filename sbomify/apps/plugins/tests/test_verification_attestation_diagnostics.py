@@ -222,8 +222,7 @@ def _cyclonedx_with_dependency_vcs(tmp_path: Path) -> tuple[Path, str]:
 class TestItSaysWhereTheRepositoryCameFrom:
     """``_extract_vcs_info`` falls back to the first component carrying a VCS
     reference, which for a Python SBOM is typically an upstream OSS project.
-    Naming it unqualified told the reader to go and fix a workflow in a
-    repository they do not own."""
+    That repository is never asked; only the SBOM's own one is."""
 
     def _finding_for(self, sbom_file: Path, sha256: str):
         plugin = SBOMVerificationPlugin()
@@ -237,12 +236,25 @@ class TestItSaysWhereTheRepositoryCameFrom:
             result = plugin.assess("sbom-1", sbom_file, context=SBOMContext(sha256_hash=sha256))
         return next(f for f in result.findings if f.id == "verification:github-attestation")
 
-    def test_a_dependency_repo_is_qualified(self, tmp_path: Path) -> None:
-        finding = self._finding_for(*_cyclonedx_with_dependency_vcs(tmp_path))
+    def test_a_dependency_repo_is_not_asked(self, tmp_path: Path) -> None:
+        """A package's repository cannot hold an attestation for this SBOM. Asking it made
+        the run retry for hours and end on a high "No attestation found" error."""
+        plugin = SBOMVerificationPlugin()
+        session = MagicMock()
 
+        with (
+            patch("sbomify.apps.plugins.builtins.verification.get_http_session", return_value=session),
+            patch.object(plugin, "_fetch_blob", return_value=None),
+        ):
+            sbom_file, sha256 = _cyclonedx_with_dependency_vcs(tmp_path)
+            result = plugin.assess("sbom-1", sbom_file, context=SBOMContext(sha256_hash=sha256))
+        finding = next(f for f in result.findings if f.id == "verification:github-attestation")
+
+        assert session.get.call_count == 0
+        # Nothing is wrong with the SBOM, so this is a note, not something to review.
+        assert (finding.status, finding.severity) == ("info", "info")
+        assert finding.metadata["reason"] == "vcs_from_package"
         assert "psf/requests" in finding.description
-        assert "from a package reference" in finding.description
-        assert finding.metadata["vcs_source"] == "component"
 
     def test_the_documents_own_repo_is_not_qualified(self, sbom) -> None:
         """The common case must stay direct — hedging it would make every
@@ -255,12 +267,9 @@ class TestItSaysWhereTheRepositoryCameFrom:
 
 
 class TestTheRetryMessageIsQualifiedToo:
-    """The 404 path is the one users actually reach.
-
-    It becomes the run's error after the retry budget is spent, so leaving it
-    unqualified meant the dominant message still told a reader to go and fix a
-    workflow in a dependency's repository — the exact harm the qualifier was
-    added for, on the path that matters most.
+    """The 404 path is the one users actually reach, and it becomes the run's
+    error after the retry budget is spent. Only the SBOM's own repository gets
+    there, so its message names that repository plainly.
     """
 
     def _raise_404_for(self, sbom_file: Path, sha256: str) -> str:
@@ -275,12 +284,6 @@ class TestTheRetryMessageIsQualifiedToo:
         ):
             plugin.assess("sbom-1", sbom_file, context=SBOMContext(sha256_hash=sha256))
         return str(excinfo.value)
-
-    def test_a_dependency_repo_is_qualified(self, tmp_path: Path) -> None:
-        message = self._raise_404_for(*_cyclonedx_with_dependency_vcs(tmp_path))
-
-        assert "psf/requests" in message
-        assert "from a package reference" in message
 
     def test_the_documents_own_repo_is_not(self, sbom) -> None:
         message = self._raise_404_for(*sbom)
@@ -315,3 +318,108 @@ class TestEveryFormatReportsItsSource:
 
         assert info is not None
         assert info["source"] == "document"
+
+
+def _spdx_with_the_subject_last(*, document_describes: bool) -> dict:
+    """The order syft writes: dependencies first, the described package last."""
+    doc: dict = {
+        "spdxVersion": "SPDX-2.3",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "packages": [
+            {
+                "SPDXID": "SPDXRef-Package-python-requests",
+                "name": "requests",
+                "downloadLocation": "NOASSERTION",
+                "externalRefs": [
+                    {
+                        "referenceCategory": "OTHER",
+                        "referenceType": "vcs",
+                        "referenceLocator": "git+https://github.com/psf/requests",
+                    }
+                ],
+            },
+            {
+                "SPDXID": "SPDXRef-DocumentRoot-Image-widget",
+                "name": "widget",
+                "downloadLocation": "NOASSERTION",
+                "externalRefs": [
+                    {
+                        "referenceCategory": "OTHER",
+                        "referenceType": "vcs",
+                        "referenceLocator": f"git+https://github.com/{ORG}/{REPO}@7da37e7fcc14d31248c38912920ebe09f2e952b1",
+                    }
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "spdxElementId": "SPDXRef-DOCUMENT",
+                "relatedSpdxElement": "SPDXRef-DocumentRoot-Image-widget",
+                "relationshipType": "DESCRIBES",
+            }
+        ],
+    }
+    if document_describes:
+        doc["documentDescribes"] = ["SPDXRef-DocumentRoot-Image-widget"]
+    return doc
+
+
+class TestAnSpdxSubjectIsTheDescribedPackage:
+    """SPDX names its subject with DESCRIBES, not by listing it first.
+
+    syft writes the described package last, after every dependency, so reading
+    ``packages[0]`` asked a dependency's repository for the attestation of the
+    SBOM itself. GitHub answered 404 every time, and the run failed after its
+    retries although the subject's own repository held a valid attestation.
+    """
+
+    @pytest.mark.parametrize("document_describes", [True, False])
+    def test_the_described_package_names_the_repository(self, document_describes: bool) -> None:
+        info = SBOMVerificationPlugin()._extract_vcs_info(
+            _spdx_with_the_subject_last(document_describes=document_describes)
+        )
+
+        assert info == {"org": ORG, "repo": REPO, "source": "document"}
+
+    def test_the_lookup_goes_to_the_subjects_repository(self, tmp_path: Path) -> None:
+        import hashlib
+
+        raw = json.dumps(_spdx_with_the_subject_last(document_describes=True)).encode()
+        path = tmp_path / "sbom.spdx.json"
+        path.write_bytes(raw)
+        plugin = SBOMVerificationPlugin()
+        session = MagicMock()
+        session.get.return_value = _response(404)
+
+        with (
+            patch("sbomify.apps.plugins.builtins.verification.get_http_session", return_value=session),
+            patch.object(plugin, "_fetch_blob", return_value=None),
+            pytest.raises(AttestationNotYetAvailableError),
+        ):
+            plugin.assess("sbom-1", path, context=SBOMContext(sha256_hash=hashlib.sha256(raw).hexdigest()))
+
+        assert session.get.call_args.args[0].startswith(f"https://api.github.com/repos/{ORG}/{REPO}/attestations/")
+
+    @pytest.mark.parametrize("document_describes", [True, False])
+    def test_a_subject_with_no_github_reference_names_no_repository(self, document_describes: bool) -> None:
+        # packages[0] is a dependency, and its repository never attests this SBOM.
+        doc = _spdx_with_the_subject_last(document_describes=document_describes)
+        doc["packages"][1]["externalRefs"] = []
+
+        assert SBOMVerificationPlugin()._extract_vcs_info(doc) is None
+
+    @pytest.mark.parametrize("field", ["documentDescribes", "relationships"])
+    def test_a_null_subject_field_is_read_as_absent(self, field: str) -> None:
+        doc = _spdx_with_the_subject_last(document_describes=True)
+        doc[field] = None
+
+        assert SBOMVerificationPlugin()._extract_vcs_info(doc) == {"org": ORG, "repo": REPO, "source": "document"}
+
+    def test_a_describes_relationship_with_no_target_names_no_subject(self) -> None:
+        doc = _spdx_with_the_subject_last(document_describes=False)
+        del doc["packages"][0]["SPDXID"]
+        doc["relationships"] = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES"}]
+
+        info = SBOMVerificationPlugin()._extract_vcs_info(doc)
+
+        assert info == {"org": "psf", "repo": "requests", "source": "package"}

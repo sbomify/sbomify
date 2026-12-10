@@ -7,6 +7,11 @@
  * delete leaves for `leaveTo`, since the page is about something that no longer
  * exists. A resync, sent when the socket reconnects, refreshes too.
  *
+ * Something inside the region can ask for the same refresh a resync gets by
+ * dispatching a bubbling `live-region:resync` event. That is for content that
+ * knows it may never hear its message: a panel showing a background job polls
+ * this way, so a worker that dies without broadcasting cannot strand it.
+ *
  * A refresh never lands under the reader's hands: while a field inside the
  * region has focus, as during an inline edit, it waits until focus leaves.
  * A focused button does not count, or a click would hold refreshes back
@@ -64,6 +69,7 @@ export function liveRegion(options: LiveRegionOptions) {
                     if (this.due && !editingWithin(this.$el)) this.fire();
                 }, 0);
             });
+            this.$el.addEventListener('live-region:resync', () => this.receive({ type: 'resync' }));
             window.addEventListener('ws:message', (event: Event) => {
                 this.receive((event as CustomEvent<LiveMessage>).detail ?? {});
             });

@@ -20,8 +20,8 @@ def strict_markdown(text: object) -> SafeString:
     """A note rendered from Markdown to HTML.
 
     Uses the trust center's strict renderer: the note is HTML-escaped first, so
-    only the markup that renderer adds (headings, lists, bold, italic, code and
-    links with safe schemes) ever reaches the page.
+    only the markup that renderer adds (headings, lists, tables, bold, italic, code
+    and links with safe schemes) ever reaches the page.
 
     Text that is already a SafeString was escaped by the template that built
     it, a quoted cotton attribute such as description="{{ advisory.description }}".

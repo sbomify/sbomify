@@ -54,9 +54,15 @@ For more information, see [sbomify.com](https://sbomify.com).
 
 ### Transparency Exchange API (TEA)
 
-- Implements the [Transparency Exchange API](https://github.com/CycloneDX/transparency-exchange-api/) v0.3.0-beta.2
+- Implements the [Transparency Exchange API](https://github.com/CycloneDX/transparency-exchange-api/) 1.0.0 at `/tea/v1.0.0/`
 - Standardized SBOM discovery via `.well-known/tea` endpoints
 - Enables automated discovery and retrieval of SBOMs across the supply chain
+
+### MCP server (AI agents)
+
+- Query your workspace from AI agents over the [Model Context Protocol](https://modelcontextprotocol.io), served at `/mcp`
+- Authenticated with scoped personal access tokens: the tools an agent is offered follow its token's scopes
+- See [docs/mcp.md](docs/mcp.md) for connecting a client, the settings, and troubleshooting
 
 ## Architecture Decision Records (ADRs)
 

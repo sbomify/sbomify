@@ -88,6 +88,7 @@ class AdvisoryStatusSchema(Schema):
     label: str = Field(description="The product, and the vulnerability when the advisory has several.")
     product: str
     product_id: str | None = Field(None, description="The sbomify product, when the row names one.")
+    applies_to: str = Field("", description="The line of the product the row covers. Blank for the whole product.")
     vulnerability: str
     vulnerability_id: str
     status: str = Field(description="exploitable, not_affected, false_positive, in_triage or resolved.")
@@ -97,6 +98,7 @@ class AdvisoryStatusSchema(Schema):
     action_statement: str = ""
     recommended_version: str = ""
     recommended_release_id: str | None = None
+    introduced_version: str = Field("", description="The first affected version, when it was recorded.")
     fixed_version: str = Field("", description="The first version carrying the fix.")
     fixed_release_id: str | None = None
     affected_versions: list[str] = Field(default_factory=list)
@@ -178,7 +180,9 @@ class ProductStatusUpdateSchema(Schema):
     ``fixed_version`` or ``fixed_release_id`` records the first version carrying
     the fix, which is what the trust center and CSAF list as fixed. Unless a
     recommendation is sent too, it also becomes what users are told to upgrade
-    to. Send an empty string or null to clear one.
+    to. ``introduced_version`` is where the bug came in: with a fix, the
+    affected range is from it up to the fix; alone, it and every later version.
+    Send an empty string or null to clear one.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -192,6 +196,15 @@ class ProductStatusUpdateSchema(Schema):
     action_statement: str | None = Field(None, description="What users should do. Shown to readers.")
     recommended_version: str | None = None
     recommended_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
+    applies_to: str | None = Field(
+        None,
+        max_length=100,
+        description="The line of the product this row covers, such as an OS line. Blank for the whole product. "
+        "Each line has its own status.",
+    )
+    introduced_version: str | None = Field(
+        None, description="The first affected version, so versions before it read as not affected."
+    )
     fixed_version: str | None = None
     fixed_release_id: str | None = Field(None, description="A release of this product. Not the floating latest.")
     context: str = Field(
@@ -201,10 +214,12 @@ class ProductStatusUpdateSchema(Schema):
 
 
 class AddAdvisoryProductSchema(ProductStatusUpdateSchema):
-    """Name another product on an advisory, or more of its affected releases.
+    """Name another product or line on an advisory, or more of its affected releases.
 
-    The status fields apply to the new product's rows. Without them it starts
-    under investigation, which a resolved advisory refuses.
+    The status fields apply to the new rows. Without them they start under
+    investigation, which a resolved advisory refuses. ``applies_to`` names a
+    line of the product, so a product already on the advisory can gain a line
+    with a status of its own.
     """
 
     product_id: str
@@ -229,8 +244,8 @@ class AdvisoryUpdateSchema(Schema):
     )
     note: str = Field(
         "",
-        description="Markdown. Headings, lists, bold, italic, code spans and http(s) or mailto links are rendered; "
-        "raw HTML is shown as text.",
+        description="Markdown. Headings, lists, tables, bold, italic, code spans and http(s) or mailto links "
+        "are rendered; raw HTML is shown as text.",
     )
     context: str = Field(
         "",
@@ -320,6 +335,7 @@ class PublicAdvisoryStatusSchema(Schema):
     vulnerability: str
     product: str
     product_id: str | None = None
+    applies_to: str = Field("", description="The line of the product the row covers. Blank for the whole product.")
     status: str
     justification: str = ""
     impact_statement: str = ""

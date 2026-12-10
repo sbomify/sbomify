@@ -18,6 +18,7 @@ let left: string[]
 let focusInside: boolean
 let focusedIsField: boolean
 let focusout: (() => void) | null
+let poke: (() => void) | null
 let wsListener: ((event: Event) => void) | null
 
 function region(overrides: Partial<Parameters<typeof liveRegion>[0]> = {}) {
@@ -33,8 +34,9 @@ function region(overrides: Partial<Parameters<typeof liveRegion>[0]> = {}) {
         {
             $el: {
                 contains: () => focusInside,
-                addEventListener: (_: string, fn: () => void) => {
-                    focusout = fn
+                addEventListener: (type: string, fn: () => void) => {
+                    if (type === 'focusout') focusout = fn
+                    if (type === 'live-region:resync') poke = fn
                 },
                 dispatchEvent: (event: { type: string }) => {
                     if (event.type === 'live-refresh') fired += 1
@@ -63,6 +65,7 @@ describe('a live region', () => {
         focusInside = false
         focusedIsField = true
         focusout = null
+        poke = null
         wsListener = null
         globals.setTimeout = (fn: () => void, delay: number) => {
             timers.push({ fn, delay })
@@ -115,6 +118,23 @@ describe('a live region', () => {
         runTimers()
 
         expect(fired).toBe(1)
+    })
+
+    test('content inside it can ask for a resync', () => {
+        region()
+        poke?.()
+        runTimers()
+
+        expect(fired).toBe(1)
+    })
+
+    test('an asked-for resync still waits while the reader is editing', () => {
+        region()
+        focusInside = true
+        poke?.()
+        runTimers()
+
+        expect(fired).toBe(0)
     })
 
     test('leaves the page when its subject is deleted', () => {

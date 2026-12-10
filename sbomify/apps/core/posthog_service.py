@@ -44,7 +44,7 @@ def _get_client() -> Any:
         try:
             from posthog import Posthog
 
-            default_host = "https://us.i.posthog.com"
+            default_host = "https://t.sbomify.com"
             host: str = getattr(settings, "POSTHOG_HOST", default_host).strip().rstrip("/")
             if host and not host.startswith(("https://", "http://")):
                 host = f"https://{host}"
@@ -376,6 +376,20 @@ def capture_for_request(
     if not distinct_id or distinct_id == "anonymous":
         return
     capture(distinct_id, event, properties or {}, groups=groups, request=request)
+
+
+def capture_for_workspace(workspace_key: str | None, event: str, properties: dict[str, Any] | None = None) -> None:
+    """Capture a workspace's own event, sent without the person who triggered it.
+
+    For events someone outside the workspace causes, such as an invitee joining or a
+    trust center visitor asking for access. They have rarely accepted analytics
+    cookies, so the consent gate in ``capture_for_request`` dropped nearly all of
+    these. Like ``onboarding:wizard_completed``, the event goes out under the
+    workspace key with no request: no session id, and the caller passes no email,
+    user id, IP or other person data in ``properties``.
+    """
+    if workspace_key:
+        capture(workspace_key, event, properties or {}, groups={"workspace": workspace_key})
 
 
 def capture(

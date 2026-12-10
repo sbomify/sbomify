@@ -91,8 +91,9 @@ _SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 def applicable_vulnerabilities(advisory: Any, product: Any) -> list[Any]:
     """The advisory's vulnerabilities that affect this product, known exploited and most severe first.
 
-    A vulnerability applies unless the product's own status, or failing that
-    the advisory's portfolio-wide one, says not affected or false positive.
+    A vulnerability applies unless the product's own statuses, or failing that
+    the advisory's portfolio-wide one, say not affected or false positive. A
+    product with several lines is in scope when any line is.
     With no status at all it applies: the advisory names the product, and an
     unrecorded status is no reason to skip a reporting duty. Fixed still
     applies, since the final report falls due after the fix.
@@ -113,10 +114,10 @@ def _applicable(vulnerabilities: list[Any], advisory_product: Any) -> list[Any]:
 
     def applies(vulnerability: Any) -> bool:
         statuses = list(vulnerability.product_statuses.all())
-        status = next((s for s in statuses if s.advisory_product_id == advisory_product.pk), None) or next(
-            (s for s in statuses if s.advisory_product_id is None and s.advisory_component_id is None), None
-        )
-        return status is None or status.status not in AdvisoryProductStatus.SUPPRESSING_STATES
+        own = [s for s in statuses if s.advisory_product_id == advisory_product.pk] or [
+            s for s in statuses if s.advisory_product_id is None and s.advisory_component_id is None
+        ]
+        return not own or any(s.status not in AdvisoryProductStatus.SUPPRESSING_STATES for s in own)
 
     exploited = AdvisoryVulnerability.ExploitationStatus.KNOWN_EXPLOITED
     found = [v for v in vulnerabilities if applies(v)]

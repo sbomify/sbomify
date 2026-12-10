@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from django.utils import timezone
 from playwright.sync_api import Page, expect
@@ -86,6 +88,55 @@ def test_empty_advisory_search_can_clear_filters(authenticated_page: Page, advis
     expect(search).to_have_value("")
     expect(panel).to_be_hidden()
     expect(page.get_by_role("table", name="Security advisories")).to_be_visible()
+
+
+@pytest.fixture
+def eight_pages_of_advisories(team_with_business_plan):  # noqa: F811
+    """Seventy-five drafts: eight pages at ten a page, so the pager can skip
+    pages on both sides of the current one."""
+    return [
+        SecurityAdvisory.objects.create(team=team_with_business_plan, title=f"Advisory {i:02d} in Acme Gateway")
+        for i in range(75)
+    ]
+
+
+@pytest.mark.django_db
+def test_the_pager_numbers_its_pages(authenticated_page: Page, eight_pages_of_advisories: list) -> None:
+    """Each page in the window is a numbered button, and a gap on each side of
+    the window shows its own ellipsis."""
+    page = authenticated_page
+    page.set_viewport_size({"width": 1280, "height": 1080})
+    warnings: list[str] = []
+    page.on("console", lambda message: warnings.append(message.text))
+    page.goto("/security-advisories/")
+    pager = page.get_by_role("navigation", name="Pagination")
+
+    for number in ("2", "3", "4"):
+        pager.get_by_role("button", name=number, exact=True).click()
+
+    expect(pager.get_by_role("button", name="4", exact=True)).to_have_attribute("data-active", "true")
+    numbered = pager.get_by_role("button").filter(has_text=re.compile(r"^\d+$"))
+    expect(numbered).to_have_text(["1", "3", "4", "5", "8"])
+    expect(pager.get_by_text("...", exact=True)).to_have_count(2)
+    expect(page.get_by_text("Showing 31 to 40 of 75 entries")).to_be_visible()
+    assert not [text for text in warnings if "x-for" in text]
+
+
+@pytest.mark.django_db
+def test_a_phone_gets_the_compact_pager(authenticated_page: Page, eight_pages_of_advisories: list) -> None:
+    """Seven pages and two arrows are wider than a phone, so the numbered
+    window gives way to the compact pager and Next stays on screen."""
+    page = authenticated_page
+    page.set_viewport_size({"width": 375, "height": 900})
+    page.goto("/security-advisories/")
+
+    expect(page.get_by_role("navigation", name="Pagination")).to_be_hidden()
+    next_page = page.get_by_role("button", name="Next page", exact=True)
+    next_page.click()
+    expect(page.get_by_text("Page 2 / 8", exact=True)).to_be_visible()
+    bounds = next_page.bounding_box()
+    assert bounds is not None
+    assert bounds["x"] + bounds["width"] <= 375
 
 
 @pytest.mark.django_db

@@ -8,6 +8,14 @@ ADMIN_USER="${KC_BOOTSTRAP_ADMIN_USERNAME}"
 ADMIN_PASS="${KC_BOOTSTRAP_ADMIN_PASSWORD}"
 CLIENT_SECRET="${KEYCLOAK_CLIENT_SECRET}"
 APP_BASE_URL="${APP_BASE_URL:-http://127.0.0.1:8000}"
+# The same normalization the backend applies (normalize_base_url): no trailing
+# slash, and https for a bare host. The MCP audience below must match the
+# backend's URL character for character.
+APP_BASE_URL="${APP_BASE_URL%/}"
+case "$APP_BASE_URL" in
+  http://*|https://*) ;;
+  *) APP_BASE_URL="https://$APP_BASE_URL" ;;
+esac
 
 # Wait for Keycloak REST API to be ready
 until /opt/keycloak/bin/kcadm.sh config credentials --server "$KC_URL" --realm master --user "$ADMIN_USER" --password "$ADMIN_PASS"; do
@@ -138,6 +146,14 @@ if [ "$KEYCLOAK_DEV_MODE" = "true" ]; then
     DEV_USER_ID=$(/opt/keycloak/bin/kcadm.sh get users -r "$REALM" -q "username=$DEV_USER" --fields id --format csv --noquotes | head -n1)
     /opt/keycloak/bin/kcadm.sh update "users/$DEV_USER_ID" -r "$REALM" -s emailVerified=true
   done
+fi
+
+# MCP clients sign in with OAuth (sbomify/apps/mcp/oauth.py). The realm setup lives in
+# its own script so an operator can run the same steps on any realm (docs/mcp.md). It
+# reuses the kcadm login above. Development only: a production realm's registration
+# policy is an operator's decision.
+if [ "$KEYCLOAK_DEV_MODE" = "true" ]; then
+  KEYCLOAK_REALM="$REALM" APP_BASE_URL="$APP_BASE_URL" KC_ADMIN_USERNAME="" /bin/sh /keycloak-mcp-realm.sh
 fi
 
 echo "Keycloak client secret for $CLIENT_ID: $CLIENT_SECRET"

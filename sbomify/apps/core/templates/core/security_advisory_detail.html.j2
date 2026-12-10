@@ -103,7 +103,7 @@
             {% if advisory.advisory_type != 'workspace_notice' or advisory.statuses %}
                 <section class="flex flex-col gap-3 mb-10"
                          aria-labelledby="productStatusesHeading"
-                         x-data="{ open: false, rows: [], products: [], row: {}, form: {}, init() { this.rows = window.parseJsonScript('advisory-statuses') || []; this.products = window.parseJsonScript('advisory-product-options') || []; }, releasesFor(productId) { const product = this.products.find(p => p.id === productId); return product ? product.releases : []; }, edit(index) { this.row = this.rows[index]; this.form = { status: this.row.status, justification: this.row.justification, response: this.row.response, fixed_version: this.row.fixed_version, fixed_release_id: this.row.fixed_release_id || '', action_statement: this.row.action_statement, impact_statement: this.row.impact_statement }; this.open = true; }, pickRelease() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release) this.form.fixed_version = release.label; }, typeVersion() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release && release.label !== this.form.fixed_version.trim()) this.form.fixed_release_id = ''; } }">
+                         x-data="{ open: false, rows: [], products: [], row: {}, form: {}, init() { this.rows = window.parseJsonScript('advisory-statuses') || []; this.products = window.parseJsonScript('advisory-product-options') || []; }, releasesFor(productId) { const product = this.products.find(p => p.id === productId); return product ? product.releases : []; }, edit(index) { this.row = this.rows[index]; this.form = { applies_to: this.row.applies_to, status: this.row.status, justification: this.row.justification, response: this.row.response, introduced_version: this.row.introduced_version, fixed_version: this.row.fixed_version, fixed_release_id: this.row.fixed_release_id || '', action_statement: this.row.action_statement, impact_statement: this.row.impact_statement }; this.open = true; }, pickRelease() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release) this.form.fixed_version = release.label; }, typeVersion() { const release = this.releasesFor(this.row.product_id).find(r => r.id === this.form.fixed_release_id); if (release && release.label !== this.form.fixed_version.trim()) this.form.fixed_release_id = ''; } }">
                     {{ advisory.statuses|json_script:"advisory-statuses" }}
                     {{ product_options|json_script:"advisory-product-options" }}
                     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -123,7 +123,7 @@
                         <c-tables.head>
                         <c-tables.header-cell scope="col">Product</c-tables.header-cell>
                         <c-tables.header-cell scope="col">Status</c-tables.header-cell>
-                        <c-tables.header-cell scope="col">Fixed in</c-tables.header-cell>
+                        <c-tables.header-cell scope="col">Affected versions</c-tables.header-cell>
                         <c-tables.header-cell scope="col">What users should do</c-tables.header-cell>
                         {% if can_edit_statuses %}<c-tables.actions-cell as="th" label="Edit" />{% endif %}
                         </c-tables.head>
@@ -137,7 +137,13 @@
                                     <div class="text-xs text-text-muted mt-1">{{ row.justification_label }}</div>
                                 {% endif %}
                                 </c-tables.cell>
-                                <c-tables.cell><span class="font-mono text-xs">{{ row.fixed_version|default:row.recommended_version|default:"—" }}</span></c-tables.cell>
+                                <c-tables.cell>
+                                {% for label in row.version_labels %}
+                                    <span class="block font-mono text-xs">{{ label }}</span>
+                                {% empty %}
+                                    <span class="font-mono text-xs">—</span>
+                                {% endfor %}
+                                </c-tables.cell>
                                 <c-tables.cell muted>{{ row.action_statement|default:"—" }}</c-tables.cell>
                                 {% if can_edit_statuses %}
                                     <c-tables.actions-cell>
@@ -164,6 +170,11 @@
                             <input type="hidden" name="status_id" :value="row.id" />
                             <div class="space-y-4">
                                 <p class="text-sm font-medium text-text m-0" x-text="row.label"></p>
+                                <div x-show="row.advisory_product_id">
+                                    <c-forms.field label="Applies to" for="productStatusAppliesTo" hint="Leave blank when one status covers the whole product.">
+                                    <c-forms.input id="productStatusAppliesTo" name="applies_to" placeholder="Ubuntu Core 22" x-model="form.applies_to" ::disabled="!row.advisory_product_id" />
+                                    </c-forms.field>
+                                </div>
                                 <c-forms.field label="Status" for="productStatusValue">
                                 <c-forms.select id="productStatusValue" name="status" :options="product_status_options" x-model="form.status" />
                                 </c-forms.field>
@@ -176,6 +187,9 @@
                                     </c-forms.field>
                                 </div>
                                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <c-forms.field label="Affected from version" for="productStatusIntroducedVersion">
+                                    <c-forms.input id="productStatusIntroducedVersion" name="introduced_version" placeholder="1.0.0" x-model="form.introduced_version" />
+                                    </c-forms.field>
                                     <c-forms.field label="Fixed in version" for="productStatusFixedVersion">
                                     <c-forms.input id="productStatusFixedVersion" name="fixed_version" placeholder="1.4.3" x-model="form.fixed_version" @input="typeVersion()" />
                                     </c-forms.field>
@@ -599,9 +613,9 @@
         {% comment %}Add a product the advisory missed, or more of its affected releases. The chosen product's releases arrive over HTMX, so the page does not carry every release in the workspace. A product already on the advisory only gains releases here: its status belongs to its row, so the status choice is switched off for it. Not teleported, because HTMX wires the select when the page loads and a teleported copy would not be.{% endcomment %}
         {% if can_edit_statuses and advisory.advisory_type != 'workspace_notice' %}
             <div class="contents"
-                 x-data="{ open: false, productId: '', listed: [], init() { this.listed = window.parseJsonScript('advisory-listed-products') || []; }, get isListed() { return this.listed.includes(this.productId); } }"
+                 x-data="{ open: false, productId: '', appliesTo: '', status: 'in_triage', lines: {}, init() { this.lines = window.parseJsonScript('advisory-product-lines') || {}; }, get isListed() { return (this.lines[this.productId] || []).includes(this.appliesTo.trim().toLowerCase()); }, get needsLine() { const lines = this.lines[this.productId] || []; return !this.appliesTo.trim() && lines.length > 0 && !lines.includes(''); } }"
                  @open-add-advisory-product-modal.window="open = true">
-                {{ advisory_product_ids|json_script:"advisory-listed-products" }}
+                {{ advisory_product_lines|json_script:"advisory-product-lines" }}
                 <c-modal id="addAdvisoryProductModal" title="Add product" icon="fas fa-cube" teleport="false">
                 <form id="addAdvisoryProductForm"
                       method="post"
@@ -616,17 +630,43 @@
                         </c-forms.select>
                         </c-forms.field>
                         <div id="addProductReleases"></div>
-                        <div x-show="!isListed">
+                        <c-forms.field label="Applies to" for="addProductAppliesTo" hint="Leave blank when one status covers the whole product.">
+                        <c-forms.input id="addProductAppliesTo" name="applies_to" placeholder="Ubuntu Core 22" x-model="appliesTo" />
+                        </c-forms.field>
+                        {% comment %}A disabled fieldset posts none of its fields, so a line already listed sends only its releases.{% endcomment %}
+                        <fieldset class="space-y-4"
+                                  x-show="!isListed && !needsLine"
+                                  :disabled="isListed || needsLine">
                             <c-forms.field label="Status" for="addProductStatus" hint="A resolved advisory needs a status that is not open.">
-                            <c-forms.select id="addProductStatus" name="status" :options="product_status_options" selected="in_triage" ::disabled="isListed" />
+                            <c-forms.select id="addProductStatus" name="status" :options="product_status_options" selected="in_triage" x-model="status" />
                             </c-forms.field>
-                        </div>
+                            <div x-show="status === 'not_affected'">
+                                <c-forms.field label="Why it is not affected" for="addProductJustification">
+                                <c-forms.select id="addProductJustification" name="justification" ::disabled="status !== 'not_affected'">
+                                <option value="">Not set</option>
+                                {% for option in justification_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+                                </c-forms.select>
+                                </c-forms.field>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <c-forms.field label="Affected from version" for="addProductIntroducedVersion">
+                                <c-forms.input id="addProductIntroducedVersion" name="introduced_version" placeholder="1.0.0" />
+                                </c-forms.field>
+                                <c-forms.field label="Fixed in version" for="addProductFixedVersion">
+                                <c-forms.input id="addProductFixedVersion" name="fixed_version" placeholder="1.4.3" />
+                                </c-forms.field>
+                            </div>
+                            <c-forms.field label="What users should do" for="addProductAction" hint="Shown on your Trust Center.">
+                            <c-forms.textarea id="addProductAction" name="action_statement" rows="2" placeholder="Upgrade to 1.4.3." />
+                            </c-forms.field>
+                        </fieldset>
                         <c-forms.hint x-show="isListed">Already on this advisory. This adds the releases you tick. Change its status from its row.</c-forms.hint>
+                        <c-forms.hint x-show="needsLine">This product has a status per line. Name the line in Applies to.</c-forms.hint>
                     </div>
                 </form>
                 <c-slot name="footer">
                 <c-buttons.ghost @click="open = false">Cancel</c-buttons.ghost>
-                <c-buttons.primary type="submit" form="addAdvisoryProductForm">
+                <c-buttons.primary type="submit" form="addAdvisoryProductForm" ::disabled="needsLine">
                 <i class="fas fa-plus mr-2"></i>Add product
                 </c-buttons.primary>
                 </c-slot>
@@ -703,4 +743,5 @@
     {% endif %}
     </c-layout.frame>
 {% endblock %}
-{% block scripts %}{% endblock %}
+{% block scripts %}
+{% endblock %}
