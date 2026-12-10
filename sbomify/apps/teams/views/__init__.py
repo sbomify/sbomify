@@ -236,7 +236,7 @@ def invite(request: HttpRequest, workspace_key: str) -> HttpResponseForbidden | 
         # under a lock at the point the invitation is written, in invite_member.
         from sbomify.apps.teams.utils import can_add_user_to_team
 
-        can_add, error_message = can_add_user_to_team(team)
+        can_add, error_message = can_add_user_to_team(team, report=True)
 
         if not can_add:
             # Add form error instead of redirecting

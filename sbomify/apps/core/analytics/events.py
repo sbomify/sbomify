@@ -711,6 +711,29 @@ BILLING_CHECKOUT_COMPLETED = _register(
     )
 )
 
+BILLING_PLAN_LIMIT_REACHED = _register(
+    EventSpec(
+        name="billing:plan_limit_reached",
+        description=(
+            "A plan limit refused an action: creating or transferring in a product or component, "
+            "inviting a member, or a member joining."
+        ),
+        distinct_id_kind="workspace",
+        properties={
+            "resource": "What ran out: 'product', 'component' or 'user'.",
+            "plan": "Billing plan key of the workspace.",
+            "limit_plan": "Key of the plan whose limit refused it; a scheduled downgrade's plan when that applies.",
+            "scheduled_downgrade": "Whether the limit came from a scheduled downgrade rather than the current plan.",
+            "limit": "The limit that was reached.",
+            "usage": "How many of the resource the workspace had when it was refused.",
+        },
+        pii_notes=(
+            "Sent under the workspace key with no request, so no session id or person data. "
+            "Do not add the user who was refused or the invitee's email."
+        ),
+    )
+)
+
 BILLING_ENTERPRISE_CONTACT_SUBMITTED = _register(
     EventSpec(
         name="billing:enterprise_contact_submitted",
