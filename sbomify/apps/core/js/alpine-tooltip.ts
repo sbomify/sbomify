@@ -7,8 +7,9 @@
  *   <button x-tooltip="msg">Hover me</button>
  * </div>
  *
- * Usage (standalone with string literals - no x-data required):
- * <button x-tooltip="'Tooltip text'">Hover me</button>
+ * Usage (string literals). Alpine ignores any directive outside an x-data
+ * scope, so an element with no such ancestor opens its own:
+ * <button x-data x-tooltip="'Tooltip text'">Hover me</button>
  * <button x-tooltip.top="'Top tooltip'">Hover me</button>
  * <button x-tooltip.bottom="'Bottom tooltip'">Hover me</button>
  * <button x-tooltip.left="'Left tooltip'">Hover me</button>
