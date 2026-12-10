@@ -79,6 +79,22 @@ def _first_framework(result: ServiceResult[list[dict[str, Any]]]) -> ServiceResu
     return ServiceResult.success(result.value[0])
 
 
+def _stale_assessment_catalog_ids(product: Product) -> set[str]:
+    """OSCAL catalogue ids of this product's assessments that a scope change made stale.
+
+    A stale assessment keeps its findings, and so its mirrored control
+    statuses, as evidence (ADR-004), but the product is no longer claimed to
+    be in scope, so nothing it answered is published.
+    """
+    from sbomify.apps.compliance.models import CRAAssessment
+
+    return set(
+        CRAAssessment.objects.filter(product=product, status=CRAAssessment.WizardStatus.STALE).values_list(
+            "oscal_assessment_result__catalog_id", flat=True
+        )
+    )
+
+
 # Match the scheduler cadence plus its allowance for a worker lease and queue wait.
 PUBLIC_MONITORING_MAX_AGE = SYNC_INTERVAL + SYNC_SLACK
 
@@ -99,8 +115,11 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
         ).values_list("provider", "last_sync_summary", "last_sync_at")
     }
     catalogs = _published_catalogs(team)
+    stale = _stale_assessment_catalog_ids(product) if product is not None else set()
     frameworks: list[dict[str, Any]] = []
     for catalog in catalogs:
+        if catalog.is_assessment_owned and catalog.external_id in stale:
+            continue
         detail = get_controls_detail(catalog, product=product)
         categories = []
         for category in detail.value or []:

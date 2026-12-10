@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from django.db import transaction
 from trestle.oscal.assessment_results import AssessmentResults, ImportAp, Result
 from trestle.oscal.catalog import Catalog
 from trestle.oscal.common import (
@@ -166,6 +167,12 @@ def create_assessment_result(
         for control in controls
     ]
     OSCALFinding.objects.bulk_create(findings)
+
+    from sbomify.apps.controls.services.cra_sync import broadcast_controls_updated, ensure_cra_control_catalog
+
+    # The workspace Controls tab lists each product's progress, so a new
+    # assessment adds a row there.
+    broadcast_controls_updated(ensure_cra_control_catalog(team, catalog), product)
     return ar
 
 
@@ -176,6 +183,7 @@ def update_finding(
     justification: str = "",
     *,
     actor: Any = None,
+    mirror: bool = True,
 ) -> OSCALFinding:
     """Update a finding's status, notes, and justification.
 
@@ -188,6 +196,10 @@ def update_finding(
     existing call sites (tests, migration helpers) that don't carry a
     user context continue to work; production callers from the API
     layer pass ``request.user``.
+
+    ``mirror=False`` skips writing the answer to its CRA control status. Only
+    for a caller saving several findings in one transaction, which must then
+    pass them all to ``sync_cra_findings`` before that transaction commits.
     """
     # Coerce to strings to guard against None from upstream callers
     notes = str(notes) if notes else ""
@@ -224,7 +236,16 @@ def update_finding(
     finding.status = status
     finding.notes = notes
     finding.justification = justification
-    finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+    from sbomify.apps.controls.services.cra_sync import sync_cra_finding
+
+    # One transaction for the answer and its control-status mirror: the
+    # finding row's write lock then serialises concurrent saves end to end,
+    # so a slower save cannot mirror a stale answer over a newer one, and a
+    # failed mirror rolls the answer back instead of leaving the two apart.
+    with transaction.atomic():
+        finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+        if mirror:
+            sync_cra_finding(finding, actor)
 
     from sbomify.apps.compliance.audit import log_finding_update
 

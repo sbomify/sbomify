@@ -34,6 +34,7 @@ from sbomify.apps.controls.services.automation_service import (
 )
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    broadcast_catalogs_changed,
     delete_catalog,
     get_active_catalogs,
     get_all_catalogs,
@@ -293,6 +294,7 @@ def update_catalog(request: HttpRequest, catalog_id: str, payload: CatalogPatchS
 
     catalog.is_active = payload.is_active
     catalog.save(update_fields=["is_active", "updated_at"])
+    broadcast_catalogs_changed(catalog)
 
     return 200, CatalogSchema(
         id=catalog.id,
@@ -306,7 +308,7 @@ def update_catalog(request: HttpRequest, catalog_id: str, payload: CatalogPatchS
 
 @router.delete(
     "/catalogs/{catalog_id}/",
-    response={204: None, 403: ErrorResponse, 404: ErrorResponse},
+    response={204: None, 403: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
     summary="Delete a catalog and all its controls/statuses",
 )
@@ -470,7 +472,7 @@ def list_controls(request: HttpRequest, catalog_id: str, product_id: str | None 
 
 @router.put(
     "/controls/{control_id}/status/",
-    response={200: ControlStatusSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse},
+    response={200: ControlStatusSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
     summary="Upsert a control status",
 )
