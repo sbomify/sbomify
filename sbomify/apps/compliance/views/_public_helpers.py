@@ -291,13 +291,25 @@ def inline_markup(text: str) -> str:
     # Bare URLs by stash slot, so a link whose text holds one shows it as text
     # rather than nesting one anchor inside another.
     autolinks: dict[str, str] = {}
+    # Every slot's source text. A slot that lands in an attribute value (an
+    # image's alt or src, a link's href) is put back as this plain text, never
+    # as its stored markup: that markup's quotes would close the attribute.
+    plain: dict[str, str] = {}
 
-    def _put(value: str) -> str:
+    def _put(value: str, source: str) -> str:
         stash.append(value)
-        return f"\x00{len(stash) - 1}\x00"
+        slot = f"\x00{len(stash) - 1}\x00"
+        plain[slot] = source
+        return slot
+
+    def _as_text(value: str) -> str:
+        """``value`` with every stash slot replaced by its plain source text."""
+        if "\x00" not in value:
+            return value
+        return re.sub(r"\x00\d+\x00", lambda m: plain.get(m.group(0), ""), value)
 
     # Stash code spans first so their contents are not re-parsed.
-    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>"), text)
+    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>", m.group(0)), text)
 
     # Bare URLs. One that is a link or image target ``](url)``, opens link
     # text ``[url``, or sits inside a word or path is left for the passes
@@ -306,7 +318,7 @@ def inline_markup(text: str) -> str:
         url = _trim_autolink(m.group(0))
         trailing = m.group(0)[len(url) :]
         href = html.escape(sanitize_url(html.unescape(url)), quote=True)
-        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>')
+        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>', url)
         autolinks[slot] = url
         return slot + trailing
 
@@ -324,8 +336,8 @@ def inline_markup(text: str) -> str:
     # could pass raw markdown), and an attribute-context attacker
     # could otherwise break out via a literal ``"`` or ``>``.
     def _safe_image(m: re.Match[str]) -> str:
-        alt = html.escape(m.group(1), quote=True)
-        url = _safe_image_url(m.group(2))
+        alt = html.escape(_as_text(m.group(1)), quote=True)
+        url = _safe_image_url(_as_text(m.group(2)))
         if url is None:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
@@ -345,7 +357,7 @@ def inline_markup(text: str) -> str:
         for slot, url in autolinks.items():
             label = label.replace(slot, url)
         link_text = html.escape(html.unescape(label), quote=True)
-        url = html.escape(sanitize_url(html.unescape(m.group(2))), quote=True)
+        url = html.escape(sanitize_url(html.unescape(_as_text(m.group(2)))), quote=True)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _safe_link, text)
