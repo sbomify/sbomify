@@ -97,8 +97,12 @@ class Command(BaseCommand):
         if dry_run:
             summary = f"dry run: {count} results would be offloaded ({kept} current kept) in {elapsed}"
         else:
-            missed = last_progress.demotable - count
-            summary = f"done: {count} results offloaded ({kept} current kept, {missed} changed underneath) in {elapsed}"
+            failed = last_progress.failed
+            missed = last_progress.demotable - count - failed
+            summary = (
+                f"done: {count} results offloaded ({kept} current kept, {missed} changed underneath, "
+                f"{failed} failed to store and left for the next pass) in {elapsed}"
+            )
         self.stdout.write(self.style.SUCCESS(summary))
 
     def _log(self, message: str) -> None:
