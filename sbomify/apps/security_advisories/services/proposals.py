@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.review_queue import locked, record_decision
 from sbomify.apps.security_advisories.models import (
     AdvisoryProductStatus,
     AdvisoryProposal,
@@ -65,6 +66,8 @@ STATUS_FIELD_LABELS: dict[str, str] = {
     "action_statement": "What users should do",
     "recommended_version": "Recommended version",
     "recommended_release_id": "Recommended release",
+    "applies_to": "Applies to",
+    "introduced_version": "Affected from",
     "fixed_version": "Fixed in",
     "fixed_release_id": "Fixed in release",
 }
@@ -217,6 +220,10 @@ def _status_link(advisory: SecurityAdvisory, payload: dict[str, Any]) -> tuple[l
         rows = rows.filter(advisory_product=link)
         if vulnerability_id := payload.get("vulnerability_id"):
             rows = rows.filter(vulnerability_id=vulnerability_id)
+        if payload.get("applies_to") is not None:
+            rows = advisory_service.on_line(rows, payload["applies_to"])
+        elif problem := advisory_service.line_choice_problem(link, list(rows)):
+            raise _Invalid(problem, 409)
     found = list(rows.order_by("created_at"))
     if not found:
         raise _Invalid("Product status not found", 404)
@@ -307,6 +314,10 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
             if payload.get("status_id")
             else (f"product:{payload.get('product_id')}:{payload.get('vulnerability_id') or ''}")
         )
+        # Keyed on the line the rows resolve to, so a blank selector and none,
+        # which pick the same whole-product rows, are one change.
+        if not payload.get("status_id") and (line := rows[0].applies_to.lower()):
+            target += f":{line}"
         return target, {"subject": subject, **_status_baseline(rows, changes)}
 
     if kind == Kind.ADD_PRODUCT:
@@ -318,8 +329,17 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
         release_ids = list(dict.fromkeys(payload.get("release_ids") or []))
         if Release.objects.filter(id__in=release_ids, product=product).count() != len(release_ids):
             raise _Invalid("Release not found", 404)
-        listed = advisory.products.filter(product=product).exists()
-        return f"add:{product.id}", {"product": product.name, "listed": listed}
+        line = str((payload.get("changes") or {}).get("applies_to") or "").strip()
+        if problem := advisory_service.missing_line_problem(advisory.products.filter(product=product).first(), line):
+            raise _Invalid(problem, 409)
+        listed = advisory_service.on_line(
+            AdvisoryProductStatus.objects.filter(vulnerability__advisory=advisory, advisory_product__product=product),
+            line,
+        ).exists()
+        # Keyed on the line too: two lines of one product are two changes, and
+        # one must not supersede the other while both wait for a person.
+        target = f"add:{product.id}" + (f":{line.lower()}" if line else "")
+        return target, {"product": f"{product.name} ({line})" if line else product.name, "listed": listed}
 
     raise _Invalid("Unknown change.")
 
@@ -424,6 +444,7 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
             payload.get("product_id", ""),
             changes=changes,
             vulnerability_id=payload.get("vulnerability_id") or None,
+            applies_to=payload.get("applies_to"),
             via=via,
         )
     if proposal.kind == Kind.ADD_PRODUCT:
@@ -446,10 +467,12 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
 def _locked_pending(team: Any, advisory_id: str, proposal_id: str) -> AdvisoryProposal | ServiceResult[Any]:
     advisory = find_advisory(team, advisory_id)
     proposal = (
-        AdvisoryProposal.objects.select_for_update(of=("self",))
-        .filter(team=team, advisory=advisory, pk=proposal_id)
-        .select_related("submitted_by", "submitted_token")
-        .first()
+        locked(
+            AdvisoryProposal.objects.filter(team=team, advisory=advisory).select_related(
+                "submitted_by", "submitted_token"
+            ),
+            proposal_id,
+        )
         if advisory is not None
         else None
     )
@@ -498,12 +521,14 @@ def approve_proposal(
     if not applied.ok:
         return ServiceResult.failure(applied.error or "Change not applied.", status_code=applied.status_code or 400)
 
-    proposal.status = AdvisoryProposal.Status.APPROVED
-    proposal.decided_by = user
-    proposal.decided_at = timezone.now()
-    proposal.decision_note = (decision_note or "").strip()
     proposal.revised = revised
-    proposal.save(update_fields=["payload", "status", "decided_by", "decided_at", "decision_note", "revised"])
+    record_decision(
+        proposal,
+        AdvisoryProposal.Status.APPROVED,
+        user=user,
+        note=(decision_note or "").strip(),
+        also=["payload", "revised"],
+    )
     advisory_service._announce(team, proposal.advisory_id, "proposal_decided")
     return ServiceResult.success(proposal)
 
@@ -529,12 +554,8 @@ def reject_proposal(
     if isinstance(found, ServiceResult):
         return found
     proposal = found
-    proposal.status = AdvisoryProposal.Status.REJECTED
-    proposal.decided_by = user
-    proposal.decided_at = timezone.now()
-    proposal.decision_note = note
     proposal.rejection_reason = reason
-    proposal.save(update_fields=["status", "decided_by", "decided_at", "decision_note", "rejection_reason"])
+    record_decision(proposal, AdvisoryProposal.Status.REJECTED, user=user, note=note, also=["rejection_reason"])
     advisory_service._announce(team, proposal.advisory_id, "proposal_decided")
     return ServiceResult.success(proposal)
 

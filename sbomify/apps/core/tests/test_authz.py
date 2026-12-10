@@ -675,3 +675,51 @@ class TestTheOperatorCanReachWhatItMayDo:
 )
 def test_scope_label_names_the_preset_a_token_was_made_with(scopes, label):
     assert authz.scope_label(scopes) == label
+
+
+@pytest.mark.django_db
+class TestPersonCan:
+    """A review decision needs the role and a person behind it, never an AI agent token.
+
+    An agent token belongs to a person whose role passes, so the role check
+    alone would let the agent approve its own work.
+    """
+
+    def _request(self, user, scopes=None, *, token: bool = True) -> HttpRequest:
+        from sbomify.apps.access_tokens.models import AccessToken
+        from sbomify.apps.access_tokens.utils import create_personal_access_token
+
+        req = HttpRequest()
+        req.user = user
+        req.session = {}
+        if token:
+            req.access_token_record = AccessToken.objects.create(
+                user=user, encoded_token=create_personal_access_token(user), description="t", scopes=scopes
+            )
+        return req
+
+    def test_a_session_whose_role_passes_may_decide(self, workspace):
+        team, _ = workspace
+        owner = _user("person-can-session")
+        _member(team, owner, "owner")
+        assert authz.person_can(self._request(owner, token=False), "advisory:manage", team) is True
+
+    def test_an_agent_token_may_not_decide_even_where_its_scope_and_role_pass(self, workspace):
+        team, _ = workspace
+        owner = _user("person-can-agent")
+        _member(team, owner, "owner")
+        req = self._request(owner, authz.SCOPE_PRESETS["agent"])
+        assert can(req, "advisory:manage", team).allowed is True
+        assert authz.person_can(req, "advisory:manage", team) is False
+
+    def test_a_full_token_whose_role_passes_may_decide(self, workspace):
+        team, _ = workspace
+        owner = _user("person-can-full")
+        _member(team, owner, "owner")
+        assert authz.person_can(self._request(owner, None), "advisory:manage", team) is True
+
+    def test_a_role_that_fails_may_not_decide(self, workspace):
+        team, _ = workspace
+        operator = _user("person-can-operator")
+        _member(team, operator, "operator")
+        assert authz.person_can(self._request(operator, token=False), "advisory:publish", team) is False

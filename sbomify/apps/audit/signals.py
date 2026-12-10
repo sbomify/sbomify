@@ -142,6 +142,13 @@ TRACKED: tuple[Tracked, ...] = (
         fields=("name", "component_type", "visibility", "gating_mode", "contact_profile_id"),
     ),
     Tracked(
+        "tea.TeaSubscription",
+        "tea_subscription",
+        workspace=_via_component,
+        label=lambda s: str(s.api_base_url),
+        fields=("api_base_url", "remote_component_uuid"),
+    ),
+    Tracked(
         "sboms.ProductComponent",
         "product_component",
         workspace=_via_product,

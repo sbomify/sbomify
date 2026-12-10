@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -313,17 +314,59 @@ class TestTheFrameworksListStaysCompact:
         content = _page(team).decode()
         return content.split('id="frameworks"', 1)[1].split("</section>", 1)[0]
 
-    def test_everything_starts_closed_and_opens_one_level_at_a_time(self, public_team) -> None:
+    def test_frameworks_are_tabs_and_only_the_first_panel_shows_at_first(self, public_team) -> None:
+        """A second framework is one click away, not a collapsed row below the first."""
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+        second = _framework(public_team, source=ControlCatalog.Source.BUILTIN)
+        second.name = "ISO 27001"
+        second.save()
+
+        section = self._section(public_team)
+
+        assert 'role="tablist"' in section
+        assert section.count('role="tab"') == 2
+        assert section.count('role="tabpanel"') == 2
+        panels = section.split('role="tabpanel"')[1:]
+        assert "x-cloak" not in panels[0].split(">", 1)[0]
+        assert "x-cloak" in panels[1].split(">", 1)[0]
+
+    def test_the_tab_strip_scrolls_and_panels_take_focus(self, public_team) -> None:
+        """Later tabs stay reachable on a phone, and Tab lands in the chosen framework."""
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
         section = self._section(public_team)
 
-        assert "<details" in section
-        assert " open" not in section.split("<details", 1)[1].split(">", 1)[0]
-        # Frameworks share one group and a framework's categories share another,
-        # so the browser keeps one of each open.
-        assert 'name="trust-center-frameworks"' in section
-        assert 'name="trust-center-frameworks-soc-2-type-ii"' in section
+        strip = section.split('role="tablist"', 1)[0].rsplit("<div", 1)[1]
+        assert "overflow-x-auto" in strip
+        panel = section.split('role="tabpanel"', 1)[1].split(">", 1)[0]
+        assert 'tabindex="0"' in panel
+        # The card minimum never exceeds the column, so a 320px screen gets one fitting column.
+        assert "minmax(min(17rem,100%),1fr)" in section
+
+    def test_category_names_are_headings_and_counts_are_labelled(self, public_team) -> None:
+        _framework(public_team, source=ControlCatalog.Source.VANTA)
+
+        section = " ".join(self._section(public_team).split())
+
+        assert re.search(r"<h3[^>]*> Security </h3>", section)
+        assert "1 passing" in strip_tags(section)
+
+    def test_a_category_shows_three_controls_and_folds_the_rest(self, public_team) -> None:
+        catalog = _framework(public_team, source=ControlCatalog.Source.BUILTIN)
+        for index in range(2, 7):
+            control = Control.objects.create(
+                catalog=catalog, group="Security", control_id=f"CC2.{index}", title=f"Passing {index}", sort_order=index
+            )
+            ControlStatus.objects.create(control=control, product=None, status=ControlStatus.Status.COMPLIANT)
+
+        section = self._section(public_team)
+
+        preview, folded = section.split('class="group/more"', 1)
+        assert "Control environment" in preview
+        assert "Passing 3" in preview
+        assert "Passing 4" not in preview
+        assert "Show 3 more" in folded
+        assert "Passing 6" in folded
 
     def test_a_monitored_framework_says_when_it_was_last_verified(self, public_team) -> None:
         catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
@@ -338,12 +381,12 @@ class TestTheFrameworksListStaysCompact:
         assert "Monitored via Vanta" in section
         assert f"Verified {timezone.now():%-d %b %Y}" in section
 
-    def test_it_states_no_counts(self, public_team) -> None:
-        """Completed controls only, and no number that invites a question about the rest."""
+    def test_it_counts_only_the_passing_controls(self, public_team) -> None:
+        """The count is of completed controls, so it cannot say how many are left."""
         _framework(public_team, source=ControlCatalog.Source.VANTA)
 
-        text = strip_tags(self._section(public_team))
+        text = " ".join(strip_tags(self._section(public_team)).split())
 
-        assert "passing" not in text
-        assert "(1)" not in text
-
+        assert "1 control passing" in text
+        assert "of 2" not in text
+        assert "1 Control passing" in " ".join(strip_tags(_page(public_team).decode()).split())

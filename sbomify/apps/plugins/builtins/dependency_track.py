@@ -803,13 +803,14 @@ class DependencyTrackPlugin(AssessmentPlugin):
 
         # Store the raw response bytes so the artifact is byte-for-byte what
         # Dependency Track produced — sbomify never rewrites security artifacts.
-        metadata_component = (doc.get("metadata") or {}).get("component") or {}
         with transaction.atomic():
             filename = upload_sbom_file(s3, raw)
             vex = SBOMModel.objects.create(
                 component=component,
                 bom_type=SBOMModel.BomType.VEX.value,
-                name=metadata_component.get("name") or f"{component.name}-vex",
+                # The export names the DT project, which sbomify prefixes with its
+                # environment and workspace key; the VEX reads as the SBOM it covers.
+                name=version_row.sbom.name or component.name,
                 version=sbom_version,
                 format="cyclonedx",
                 format_version=str(doc.get("specVersion") or ""),

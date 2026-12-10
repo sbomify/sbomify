@@ -182,6 +182,16 @@ def _advisories_context(request: HttpRequest) -> dict[str, Any]:
     }
 
 
+def _product_lines(advisory: dict[str, Any]) -> dict[str, list[str]]:
+    """Each sbomify product on the advisory with the lines its rows name, lower-cased, blank for the whole product."""
+    lines: dict[str, list[str]] = {product["id"]: [] for product in advisory["products"] if product["id"]}
+    for row in advisory["statuses"]:
+        named = lines.get(row["product_id"] or "")
+        if named is not None and (line := row["applies_to"].lower()) not in named:
+            named.append(line)
+    return lines
+
+
 class SecurityAdvisoriesDashboardView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         context = _advisories_context(request)
@@ -374,7 +384,9 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                     else []
                 ),
                 "product_choices": (product_choices(team).value or []) if can_write else [],
-                "advisory_product_ids": [p["id"] for p in advisory["products"] if p["id"]],
+                # Each listed product's lines, lower-cased, so the add dialog can
+                # tell a new line from one that only gains releases.
+                "advisory_product_lines": _product_lines(advisory),
                 "product_status_options": PRODUCT_STATUS_OPTIONS,
                 "justification_options": JUSTIFICATION_OPTIONS,
                 "response_options": RESPONSE_OPTIONS,
@@ -455,17 +467,21 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 first_error = next(iter(form.errors.values()))[0]
                 messages.error(request, f"Product not added: {first_error}")
                 return redirect("core:security_advisory_detail", advisory_id=advisory_id)
-            status = form.cleaned_data.get("status")
+            # The status fields the dialog posted, as the product_status intent
+            # reads them. A line already listed posts none, only releases.
+            changes = {field: request.POST.get(field, "") for field in PRODUCT_STATUS_FIELDS if field in request.POST}
             result = add_advisory_product(
                 team,
                 cast(User, request.user),
                 advisory_id,
                 product=form.cleaned_data["product"],
                 affected_releases=list(form.cleaned_data.get("affected_releases") or []),
-                changes={"status": status} if status else {},
+                changes=changes,
             )
             if result.ok:
-                messages.success(request, f'Added "{form.cleaned_data["product"].name}".')
+                name = form.cleaned_data["product"].name
+                line = changes.get("applies_to", "").strip()
+                messages.success(request, f'Added "{name} ({line})".' if line else f'Added "{name}".')
             elif result.status_code == 404:
                 raise Http404("Advisory not found")
             else:

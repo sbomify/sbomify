@@ -124,7 +124,8 @@ class TestTriageVexSync:
         vex = SBOM.objects.filter(component=component, bom_type=SBOM.BomType.VEX.value).first()
         assert vex is not None
         assert vex.source == "dependency-track"
-        assert vex.name == "demo-app"
+        # Named after the SBOM it applies to, not the DT project the export names.
+        assert vex.name == sbom.name
         # Stored under the version of the SBOM the DT project holds, so it
         # applies to that version's scans and to no other.
         assert vex.version == sbom.version

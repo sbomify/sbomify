@@ -18,6 +18,7 @@ BASE_DIR = Path(settings.BASE_DIR)
 TOKENS = BASE_DIR / "sbomify" / "assets" / "css" / "tailwind.src.css"
 LAYOUTS = [
     BASE_DIR / "sbomify" / "apps" / "core" / "templates" / "core" / "emails" / "base.html.j2",
+    BASE_DIR / "sbomify" / "apps" / "core" / "templates" / "core" / "emails" / "button.html.j2",
     BASE_DIR / "keycloak" / "themes" / "sbomify" / "email" / "html" / "template.ftl",
 ]
 

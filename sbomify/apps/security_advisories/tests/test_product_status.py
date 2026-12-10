@@ -266,6 +266,112 @@ class TestUpdatingOneRow:
         )
 
 
+class TestTheLowerBound:
+    """Where the bug came in. Without it, a fix alone reads as "every earlier version is affected"."""
+
+    @staticmethod
+    def _own(row: AdvisoryProductStatus) -> list[tuple[str, str, str]]:
+        return [(r.introduced, r.fixed, r.last_affected) for r in row.version_ranges.order_by("created_at")]
+
+    def test_introduced_alone_is_an_open_range(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0"}).ok
+
+        assert self._own(row) == [("6.8.0", "", "")]
+        assert str(row.version_ranges.get()) == "[6.8.0, *)"
+
+    def test_introduced_then_fixed_is_one_range(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0"})
+
+        assert update_product_status(team, user, drafted.id, row.id, changes={"fixed_version": "6.8.0-149.149"}).ok
+
+        row.refresh_from_db()
+        assert self._own(row) == [("6.8.0", "6.8.0-149.149", "")]
+        assert str(row.version_ranges.get()) == "[6.8.0, 6.8.0-149.149)"
+        assert row.recommended_version == "6.8.0-149.149"
+
+    def test_both_bounds_in_one_write(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.0.0", "fixed_version": "1.4.3"}
+        ).ok
+
+        assert self._own(row) == [("1.0.0", "1.4.3", "")]
+
+    def test_clearing_introduced_keeps_the_fix(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.0.0", "fixed_version": "1.4.3"}
+        )
+
+        assert update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": ""}).ok
+
+        assert self._own(row) == [("", "1.4.3", "")]
+
+    def test_clearing_both_deletes_the_own_range(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.0.0", "fixed_version": "1.4.3"}
+        )
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "", "fixed_version": ""}
+        ).ok
+
+        assert self._own(row) == []
+
+    def test_the_release_pins_are_left_alone(self, team, user, drafted, action):
+        row = _row(drafted, action)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "v26.8.0", "fixed_version": "v26.10.1"}
+        ).ok
+
+        assert self._own(row) == [("v26.9.0", "", "v26.9.0"), ("v26.8.0", "v26.10.1", "")]
+
+    def test_an_unchanged_lower_bound_saves_nothing(
+        self, team, user, drafted, app, django_capture_on_commit_callbacks
+    ):
+        row = _row(drafted, app)
+        update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "1.0.0"})
+        publish(drafted, visibility=SecurityAdvisory.Visibility.PUBLIC)
+        drafted.refresh_from_db()
+        before = (drafted.csaf_revision, row.version_ranges.get().updated_at)
+        events = AdvisoryEvent.objects.filter(advisory=drafted).count()
+
+        with django_capture_on_commit_callbacks(execute=True):
+            assert update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "1.0.0"}).ok
+
+        drafted.refresh_from_db()
+        assert (drafted.csaf_revision, row.version_ranges.get().updated_at) == before
+        assert AdvisoryEvent.objects.filter(advisory=drafted).count() == events
+
+    def test_the_timeline_says_affected_from(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0"})
+
+        bodies = list(
+            AdvisoryEvent.objects.filter(advisory=drafted, event_type="field_change").values_list("body", flat=True)
+        )
+        assert bodies == ["sbomify: Affected from set to “6.8.0”."]
+
+    def test_the_projection_reads_the_range_in_words(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0", "fixed_version": "6.8.0-149.149"}
+        )
+
+        listed = {s["id"]: s for s in get_advisory(team, drafted.id).value["statuses"]}
+
+        assert listed[row.id]["introduced_version"] == "6.8.0"
+        assert listed[row.id]["fixed_version"] == "6.8.0-149.149"
+        assert listed[row.id]["version_labels"] == ["From 6.8.0, fixed in 6.8.0-149.149"]
+
+
 class TestTheAdvisoryIsCheckedAgainstItsRows:
     def test_resolving_with_open_rows_is_refused_and_names_them(self, team, user, drafted):
         result = post_update(team, user, drafted.id, kind="resolved")
@@ -523,6 +629,21 @@ class TestTheStatusEndpoints:
         assert listed[row.id]["status"] == "resolved"
         assert listed[row.id]["fixed_version"] == "v26.10.1"
         assert listed[row.id]["label"] == "sbomify Action"
+
+    def test_the_lower_bound_round_trips(self, owner_api, drafted, app):
+        client, headers = owner_api
+        row = _row(drafted, app)
+
+        response = client.patch(
+            _v2(drafted.id, f"/statuses/{row.id}"),
+            data={"introduced_version": "1.0.0", "fixed_version": "1.4.3"},
+            content_type="application/json",
+            **headers,
+        )
+
+        assert response.status_code == 200, response.content
+        listed = {s["id"]: s for s in response.json()["statuses"]}
+        assert (listed[row.id]["introduced_version"], listed[row.id]["fixed_version"]) == ("1.0.0", "1.4.3")
 
     def test_an_unknown_field_is_a_422(self, owner_api, drafted, action):
         client, headers = owner_api
@@ -979,3 +1100,68 @@ class TestTheReviewFindings:
         )
 
         assert response.status_code == 404
+
+
+class TestTheBoundsAreInOrder:
+    """A fix at or before the version the bug came in is an empty range: every reader reads not affected."""
+
+    @staticmethod
+    def _own(row: AdvisoryProductStatus) -> list[tuple[str, str]]:
+        return [(r.introduced, r.fixed) for r in row.version_ranges.filter(last_affected="")]
+
+    def test_a_fix_before_the_bug_came_in_is_refused(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        result = update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.4.3", "fixed_version": "1.0.0"}
+        )
+
+        assert result.status_code == 400
+        assert result.error == "The fixed version 1.0.0 must be later than the affected-from version 1.4.3."
+        assert self._own(row) == []
+
+    def test_a_fix_at_the_same_version_is_refused(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        result = update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.4", "fixed_version": "1.4.0"}
+        )
+
+        assert result.status_code == 400
+
+    def test_a_fix_sent_alone_is_checked_against_the_stored_bound(self, team, user, drafted, app):
+        row = _row(drafted, app)
+        update_product_status(team, user, drafted.id, row.id, changes={"introduced_version": "2.0.0"})
+
+        result = update_product_status(team, user, drafted.id, row.id, changes={"fixed_version": "1.9.10"})
+
+        assert result.status_code == 400
+        row.refresh_from_db()
+        assert (self._own(row), row.recommended_version) == ([("2.0.0", "")], "")
+
+    def test_numbers_compare_as_numbers(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "1.9", "fixed_version": "1.10"}
+        ).ok
+
+    def test_a_suffix_on_one_side_stays_unordered(self, team, user, drafted, app):
+        row = _row(drafted, app)
+
+        assert update_product_status(
+            team, user, drafted.id, row.id, changes={"introduced_version": "6.8.0-149.149", "fixed_version": "6.8.0"}
+        ).ok
+
+    def test_the_api_names_the_problem(self, owner_api, drafted, app):
+        client, headers = owner_api
+
+        response = client.patch(
+            _v2(drafted.id, f"/statuses/{_row(drafted, app).id}"),
+            data={"introduced_version": "1.4.3", "fixed_version": "1.0.0"},
+            content_type="application/json",
+            **headers,
+        )
+
+        assert response.status_code == 400, response.content
+        assert "must be later than the affected-from version" in response.content.decode()
