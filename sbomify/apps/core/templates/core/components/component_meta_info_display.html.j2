@@ -107,7 +107,7 @@
                                             <tr>
                                                 <td class="text-text-muted py-1">URL</td>
                                                 <td class="py-1">
-                                                    <a :href="metadata.supplier.url[0]"
+                                                    <a :href="/^https?:\/\//i.test(metadata.supplier.url[0]) ? metadata.supplier.url[0] : null"
                                                        target="_blank"
                                                        rel="noopener noreferrer"
                                                        class="text-primary hover:underline no-underline">
