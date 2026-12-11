@@ -105,7 +105,7 @@ docker compose ps
 
 The deploy script:
 
-1. Refuses to run without `SECRET_KEY` and a `DATABASE_PASSWORD` other than `sbomify`
+1. Refuses to run unless `SECRET_KEY` and `DATABASE_PASSWORD` are set to generated values: not empty, not a development default or one of the placeholders above, and written out in full rather than as a `$` reference to another variable
 2. Pulls `SBOMIFY_IMAGE:SBOMIFY_TAG` (from `override.env`) and verifies its signature
 3. Deploys all services on that exact image, pinned by digest
 4. Cleans up unused resources
