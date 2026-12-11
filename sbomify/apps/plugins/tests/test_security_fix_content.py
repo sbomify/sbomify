@@ -162,6 +162,37 @@ def test_an_oversized_root_expression_is_refused() -> None:
     assert resolve_spdx3_license_expression("E", licenses) is None
 
 
+def _or_later_chain(depth: int) -> dict[str, dict[str, Any]]:
+    licenses: dict[str, dict[str, Any]] = {
+        f"P{i}": {
+            "type": "expandedlicensing_OrLaterOperator",
+            "spdxId": f"P{i}",
+            "expandedlicensing_subjectLicense": f"P{i + 1}",
+        }
+        for i in range(depth)
+    }
+    licenses[f"P{depth}"] = {"type": "expandedlicensing_ListedLicense", "spdxId": f"P{depth}", "name": "MIT"}
+    return licenses
+
+
+def test_a_deep_licence_chain_is_refused_not_a_recursion_error() -> None:
+    # Flat in the JSON and under the node limit, but deep enough to exhaust
+    # Python's stack if every level were followed.
+    assert resolve_spdx3_license_expression("P0", _or_later_chain(900)) is None
+
+
+def test_deeply_nested_inline_licences_are_refused_too() -> None:
+    element: dict[str, Any] = {"type": "expandedlicensing_ListedLicense", "name": "MIT"}
+    for _ in range(900):
+        element = {"type": "expandedlicensing_OrLaterOperator", "expandedlicensing_subjectLicense": element}
+    assert resolve_spdx3_license_expression(element, {}) is None
+
+
+def test_a_shallow_licence_chain_still_resolves() -> None:
+    assert resolve_spdx3_license_expression("P0", _or_later_chain(1)) == "MIT+"
+    assert resolve_spdx3_license_expression("P0", _or_later_chain(20)) is not None
+
+
 def test_vulnerability_rows_keep_only_http_references() -> None:
     findings = [
         {
