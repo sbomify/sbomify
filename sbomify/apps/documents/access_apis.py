@@ -403,6 +403,16 @@ def sign_nda(request: HttpRequest, team_key: str, request_id: str, payload: NDAS
 
         # Create NDA signature
         with transaction.atomic():
+            # A signature on a rejected or revoked request would still let an existing guest
+            # through gated access, so refuse it before it is written. Workspace first, then
+            # the request, the order every moderation path locks them in.
+            Workspace.objects.select_for_update().filter(pk=team.pk).exists()
+            status = (
+                AccessRequest.objects.select_for_update().values_list("status", flat=True).get(pk=access_request.pk)
+            )
+            if status in (AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED):
+                return 400, {"detail": "Access request was declined"}
+
             nda_signature = NDASignature.objects.create(
                 access_request=access_request,
                 nda_document=company_nda,

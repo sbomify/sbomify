@@ -563,6 +563,14 @@ class NDASigningView(View):
 
             # Wrap NDA signing and related operations in a transaction
             with transaction.atomic():
+                # A signature on a rejected or revoked request would still let an existing
+                # guest through gated access, so refuse it before it is written. Workspace
+                # first, then the request, the order every moderation path locks them in.
+                Workspace.objects.select_for_update().filter(pk=team.pk).exists()
+                if _request_is_decided_against(access_request):
+                    messages.error(request, "Your access request was declined. Ask the workspace admin to review it.")
+                    return redirect("core:workspace_public", workspace_key=workspace_key)
+
                 # A signature for an earlier NDA version stays untouched: each
                 # row is the record of one acceptance, and signing the current
                 # version adds to that history rather than rewriting it.
