@@ -13,6 +13,7 @@ import json
 
 import pytest
 from django.test import Client
+from django.urls import reverse
 
 from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.builtins.osv import OSVPlugin
@@ -265,3 +266,30 @@ class TestPublicComponentSecurityRuns:
         assert {r["category"] for r in data["latest_runs"]} == {"security", "compliance"}
         assert data["all_runs_total"] == 2
         assert {p["name"] for p in badge["plugins"]} == {"osv", "ntia-minimum-elements-2021"}
+
+
+class TestPublicComponentRunFindings:
+    """The findings fragment follows the assessments API: no security scans without read_internal."""
+
+    @staticmethod
+    def _findings(client: Client, sbom: SBOM, category: str):  # type: ignore[no-untyped-def]
+        run = AssessmentRun.objects.get(sbom=sbom, category=category)
+        return client.get(reverse("plugins:assessment_run_findings", args=[run.id]), HTTP_HX_REQUEST="true")
+
+    def test_user_from_another_workspace_gets_no_security_findings(self, public_sbom_with_runs, guest_user):
+        from sbomify.apps.teams.models import Workspace
+
+        sbom, _ = public_sbom_with_runs
+        Member.objects.create(user=guest_user, team=Workspace.objects.create(name="Elsewhere"), role="owner")
+        client = Client()
+        client.force_login(guest_user)
+
+        assert self._findings(client, sbom, "security").status_code == 404
+        assert self._findings(client, sbom, "compliance").status_code == 200
+
+    def test_workspace_member_still_gets_security_findings(self, public_sbom_with_runs):
+        sbom, member = public_sbom_with_runs
+        client = Client()
+        client.force_login(member.user)
+
+        assert self._findings(client, sbom, "security").status_code == 200
