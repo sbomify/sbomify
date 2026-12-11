@@ -37,19 +37,29 @@ SBOMIFY_TAG="${SBOMIFY_TAG:-latest}"
 
 # docker-compose.yml falls back to development values for these so the dev
 # overlay works without configuration. A deployment must not.
+#
+# The values are read from the file as written, while compose expands ${...}
+# and $VAR references in it. A reference could resolve to empty, and so to the
+# development fallback, after passing the checks here. Generated values never
+# contain "$", so require a literal value.
 DATABASE_PASSWORD_VALUE="$(env_value DATABASE_PASSWORD)"
 case "$DATABASE_PASSWORD_VALUE" in
-    "" | sbomify | PASTE_GENERATED_DB_PASSWORD_HERE | your-generated-db-password)
+    "" | sbomify | PASTE_GENERATED_DB_PASSWORD_HERE | your-generated-db-password | *'$'*)
         echo "✗ Set DATABASE_PASSWORD in $ENV_FILE to a generated value (openssl rand -hex 32)."
+        echo "  Use the value itself, not a \$ reference to another variable."
         echo "  An existing database keeps the password it was created with: change it first with"
         echo "  docker compose --env-file $ENV_FILE exec sbomify-db psql -U sbomify -c \"ALTER USER sbomify PASSWORD '<new>'\""
         exit 1
         ;;
 esac
-if [ -z "$(env_value SECRET_KEY)" ]; then
-    echo "✗ Set SECRET_KEY in $ENV_FILE to a generated value (openssl rand -base64 48)."
-    exit 1
-fi
+SECRET_KEY_VALUE="$(env_value SECRET_KEY)"
+case "$SECRET_KEY_VALUE" in
+    "" | django-insecure-* | PASTE_GENERATED_SECRET_HERE | your-generated-secret-key | *'$'*)
+        echo "✗ Set SECRET_KEY in $ENV_FILE to a generated value (openssl rand -base64 48)."
+        echo "  Use the value itself, not a \$ reference to another variable."
+        exit 1
+        ;;
+esac
 
 echo "=== Deploying sbomify ==="
 echo ""
