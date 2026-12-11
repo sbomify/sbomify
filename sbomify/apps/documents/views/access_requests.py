@@ -1132,6 +1132,10 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return redirect("documents:access_request_queue", workspace_key=workspace_key)
 
         with transaction.atomic():
+            # Workspace first, then the request: the order NDA acceptance takes them in
+            # (user_seat, then _request_is_decided_against). The join below locks the
+            # workspace row too, so taking them in the other order could deadlock.
+            Workspace.objects.select_for_update().filter(pk=team.pk).exists()
             # Lock the access request row to prevent race conditions
             try:
                 access_request = (
