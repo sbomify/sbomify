@@ -240,7 +240,7 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
 
     from sbomify.apps.teams.models import Invitation, Member
     from sbomify.apps.teams.queries import invitation_email
-    from sbomify.apps.teams.utils import get_user_teams, switch_active_workspace, user_seat
+    from sbomify.apps.teams.utils import get_user_teams, locked_invitation, switch_active_workspace, user_seat
 
     user = cast(User, request.user)
 
@@ -270,10 +270,9 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
         invitation.delete()
         return redirect("core:settings")
 
-    # Capture team and role before deleting invitation, because the invitation object
+    # Capture team before deleting invitation, because the invitation object
     # will be invalidated after deletion and its attributes will no longer be accessible.
     team = invitation.team
-    role = invitation.granted_role
 
     # The seat is counted and taken under one lock: checking capacity and then
     # creating the membership in separate statements let two acceptances both
@@ -290,6 +289,16 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
                 request, messages.ERROR, f"Cannot join {invitation.team.display_name}: {error_message}"
             )
             return redirect("core:settings")
+
+        # Read under the lock: the role it grants follows its issuer's current
+        # role, and demoting or removing the issuer, which takes the same lock,
+        # deletes it.
+        current_invitation = locked_invitation(invitation)
+        if current_invitation is None:
+            messages.add_message(request, messages.ERROR, "Invitation not found or has already been processed.")
+            return redirect("core:settings")
+        invitation = current_invitation
+        role = invitation.granted_role
 
         has_default_team = Member.objects.filter(user=user, is_default_team=True).exists()
         Member.objects.create(

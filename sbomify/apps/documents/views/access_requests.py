@@ -41,6 +41,7 @@ from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
 from sbomify.apps.teams.queries import invitation_email
 from sbomify.apps.teams.utils import (
     find_invitation_by_token,
+    locked_invitation,
     switch_active_workspace,
     update_user_teams_session,
     user_seat,
@@ -607,7 +608,14 @@ class NDASigningView(View):
                                     request, "Your access request was declined. Ask the workspace admin to review it."
                                 )
                                 return redirect("core:workspace_public", workspace_key=workspace_key)
-                            if can_add:
+                            # Read under the lock: the role it grants follows its issuer's current
+                            # role, and demoting or removing the issuer deletes it.
+                            current_invitation = locked_invitation(invitation) if can_add else None
+                            if can_add and current_invitation is None:
+                                messages.error(request, "This invitation is no longer valid.")
+                                return redirect("core:workspace_public", workspace_key=workspace_key)
+                            if current_invitation is not None:
+                                invitation = current_invitation
                                 has_default_team = Member.objects.filter(
                                     user=current_user, is_default_team=True
                                 ).exists()
