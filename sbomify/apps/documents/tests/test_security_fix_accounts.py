@@ -104,3 +104,48 @@ def test_approve_if_still_pending_refuses_a_stale_instance(team: Workspace) -> N
     assert _approve_if_still_pending(stale, None) is False
     stale.refresh_from_db()
     assert stale.status == AccessRequest.Status.REJECTED
+
+
+def _rejected_guest(team: Workspace) -> AccessRequest:
+    """A guest whose request an admin rejected: rejection leaves the guest row in place."""
+    user = get_user_model().objects.create_user(username="guest", email="guest@example.com", email_verified=True)
+    Member.objects.create(user=user, team=team, role="guest")
+    return AccessRequest.objects.create(team=team, user=user, status=AccessRequest.Status.REJECTED)
+
+
+def test_an_existing_guest_cannot_sign_a_rejected_request_back_into_gated_access(team: Workspace) -> None:
+    from sbomify.apps.core.services.access_control import _check_gated_access
+    from sbomify.apps.documents.access_models import NDASignature
+
+    access_request = _rejected_guest(team)
+    client = Client()
+    client.force_login(access_request.user)
+    with patch("sbomify.apps.documents.views.access_requests.StorageClient") as storage:
+        storage.return_value.get_document_data.return_value = NDA_CONTENT
+        client.post(
+            reverse("documents:sign_nda", kwargs={"workspace_key": team.key, "request_id": access_request.id}),
+            {"signed_name": "Guest", "consent": "on"},
+        )
+
+    assert not NDASignature.objects.filter(access_request=access_request).exists()
+    assert _check_gated_access(access_request.user, team)[0] is False
+
+
+def test_an_existing_guest_cannot_sign_a_rejected_request_through_the_api(team: Workspace) -> None:
+    from sbomify.apps.core.services.access_control import _check_gated_access
+    from sbomify.apps.documents.access_models import NDASignature
+
+    access_request = _rejected_guest(team)
+    client = Client()
+    client.force_login(access_request.user)
+    with patch("sbomify.apps.documents.access_apis.StorageClient") as storage:
+        storage.return_value.get_document_data.return_value = NDA_CONTENT
+        response = client.post(
+            reverse("api-1:sign_nda", kwargs={"team_key": team.key, "request_id": access_request.id}),
+            {"signed_name": "Guest", "consent": True},
+            content_type="application/json",
+        )
+
+    assert response.status_code == 400
+    assert not NDASignature.objects.filter(access_request=access_request).exists()
+    assert _check_gated_access(access_request.user, team)[0] is False
