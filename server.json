@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sbomify/sbomify",
+  "title": "sbomify",
+  "description": "Read and update the SBOMs, vulnerabilities, releases and compliance data in your sbomify workspace.",
+  "version": "26.12.0",
+  "websiteUrl": "https://sbomify.com",
+  "repository": {
+    "url": "https://github.com/sbomify/sbomify",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://app.sbomify.com/static/img/logo-circle.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://app.sbomify.com/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional. Leave it unset to sign in with OAuth, which only reads. Set it to use a personal access token, which can also write.",
+          "value": "Bearer {token}",
+          "isRequired": false,
+          "isSecret": true,
+          "variables": {
+            "token": {
+              "description": "A personal access token, from Settings, Access tokens.",
+              "isSecret": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

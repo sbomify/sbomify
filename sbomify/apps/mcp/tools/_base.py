@@ -108,18 +108,24 @@ def _title(name: str) -> str:
     return title[0].upper() + title[1:]
 
 
-def _annotations(*, title: str, writes: bool, idempotent: bool | None) -> ToolAnnotations:
+# Verbs of writes that only add: a new row, version, timeline entry or queued run.
+_ADDITIVE_VERBS = frozenset({"create", "add", "post", "upload", "tag", "link", "rerun", "generate", "start", "submit"})
+
+
+def _annotations(*, name: str, title: str, writes: bool, idempotent: bool | None) -> ToolAnnotations:
     """The behaviour hints a client reads before deciding whether to ask first.
 
     A client that knows a tool only reads can run it without interrupting the
     user, and one that knows a call is not repeatable will not silently retry a
     failed write. We already hold both facts and were publishing neither.
 
-    ``destructiveHint`` is False on every tool because the registry refuses any
-    destructive or outward-facing action at registration, so this is a claim
-    about the surface rather than about one tool. ``openWorldHint`` is False for
-    the same kind of reason: every tool reads or writes inside one workspace's
-    own data and none of them reaches an open-ended external service.
+    ``destructiveHint`` follows the spec: an update replaces the values it is
+    given and a withdrawal cancels, so only a write whose verb adds is False.
+    Read off the name like the title, so a new write with an unlisted verb is
+    destructive until someone says otherwise. Deletion is still refused at
+    registration. ``openWorldHint`` is False on every tool: each reads or
+    writes inside one workspace's own data and none reaches an open-ended
+    external service.
 
     The spec treats these as hints a client must not trust from an untrusted
     server, which is why enforcement stays where it was: the scope gate, can(),
@@ -128,7 +134,7 @@ def _annotations(*, title: str, writes: bool, idempotent: bool | None) -> ToolAn
     return ToolAnnotations(
         title=title,
         readOnlyHint=not writes,
-        destructiveHint=False,
+        destructiveHint=writes and name.split("_", 1)[0] not in _ADDITIVE_VERBS,
         openWorldHint=False,
         # Meaningful only for a write. Left unset rather than guessed where a
         # repeat's behaviour is not obvious from the view it delegates to.
@@ -279,7 +285,7 @@ def mcp_tool(
             name=name,
             title=title,
             description=inspect.getdoc(fn),
-            annotations=_annotations(title=title, writes=writes, idempotent=idempotent),
+            annotations=_annotations(name=name, title=title, writes=writes, idempotent=idempotent),
         )
         _refuse_unknown_arguments(mcp, name)
         # Return the wrapper, not the bare fn: if a tool is ever called by

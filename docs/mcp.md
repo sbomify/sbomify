@@ -42,6 +42,10 @@ its budget.
 No tool deletes anything. Destructive actions are refused at registration, so "delete our SBOMs" has
 nothing to call.
 
+Each tool tells the client whether it only reads. Writes that replace or cancel something, such as
+the `update_*` tools and `withdraw_vex_submission`, are marked destructive, so a client can ask you
+before it runs one.
+
 Some writes stay with a person in sbomify, because they publish, attest or administer:
 
 - publishing an advisory, and changing product or component visibility;
@@ -64,6 +68,20 @@ still holds the advisory as well. A row has a `purl` only when the scanner repor
 a package by ecosystem, name and version, so for its findings the agent leaves `purl` out. If the
 advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
+
+### Claude, VS Code and Cursor
+
+- **Claude**, on claude.ai or Claude Desktop: open Connectors, select Add, then Add custom
+  connector, and enter the `/mcp` URL. On Team and Enterprise plans an Owner adds it under
+  Organization settings, Connectors. To use a token, add the request header `Authorization` with
+  the value `Bearer YOUR_TOKEN`. Claude sends that header for everyone in your Claude organization,
+  so they all act as the token's owner: give it only the scopes they all need. Request headers are
+  in beta for some organizations only. Without one, Claude signs in instead, which needs the realm
+  set up as described below, with `claude.ai` among the trusted hosts.
+- **VS Code**: [install the hosted sbomify server](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522sbomify%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fapp.sbomify.com%252Fmcp%2522%257D).
+  To use a token, give the server in `mcp.json` the same `headers` as the snippet above. Without
+  them, VS Code signs in, which needs the realm set up as described below.
+- **Cursor** reads the snippet above from `~/.cursor/mcp.json`.
 
 ### Signing in instead of using a token
 
@@ -96,7 +114,8 @@ docker exec -i -e KEYCLOAK_REALM=sbomify -e APP_BASE_URL=https://app.example.com
 
 `APP_BASE_URL` must be the backend's own value. `MCP_TRUSTED_HOSTS` (default `localhost,127.0.0.1`)
 lists the redirect hosts allowed to register; a hosted client with an `https` callback needs its
-host added. Without the script, `/.well-known/openid-configuration` lists no `mcp` in
+host added. Claude's callback is `https://claude.ai/api/mcp/auth_callback`, so Claude needs
+`claude.ai`. Without the script, `/.well-known/openid-configuration` lists no `mcp` in
 `scopes_supported`, and registration fails with "Policy 'Trusted Hosts' rejected request". With it,
 a client asking for the `mcp` scope that `/mcp` advertises registers and signs in.
 
@@ -109,6 +128,7 @@ MCP OAuth does not work there. Use a personal access token on that stack.
 | --- | --- |
 | `APP_BASE_URL` | Its hostname is added to the MCP `Host` allow-list |
 | `MCP_ALLOWED_HOSTS` | Comma-separated extra hostnames (staging aliases, extra CNAMEs) |
+| `OPENAI_APPS_CHALLENGE` | The domain token from OpenAI's plugin dashboard, served at `/.well-known/openai-apps-challenge` (default empty: a 404) |
 | `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: `DATA_UPLOAD_MAX_MEMORY_SIZE`, 100 MB) |
 | `MCP_MAX_ARTIFACT_PARSE_BYTES` | Largest stored artifact `get_artifact_packages` will parse (default 25 MB). Parsing takes two to four times an SBOM's size in memory; a document built of so many small parts that it would take more than eight times this is refused too |
 | `MCP_MAX_RESPONSE_BYTES` | Ceiling on one tool's response (default 1 MB) |
@@ -184,3 +204,20 @@ such as `query` where `search_licenses` takes `search`. Each tool's input schema
 - **No Caddy configuration is needed.** The catch-all `reverse_proxy` already forwards `/mcp`.
 - MCP is served only on the canonical application hostname, not on custom tenant domains.
 - The `mcp` dependency is pinned `<2`; the v2 line renames the server class.
+- The server names `https://sbomify.com` and its logo when a client connects. It builds the logo's
+  URL from `APP_BASE_URL` and leaves the logo out when that is unset.
+
+## Registry listing
+
+`server.json` at the repository root lists the hosted endpoint in the
+[MCP Registry](https://registry.modelcontextprotocol.io), which other directories import.
+`.github/workflows/mcp-registry.yml` validates it on any pull request that changes it. A release tag
+publishes it once the repository variable `MCP_REGISTRY_PUBLISH` is `true`; until then the workflow
+skips the publish job. Set it only once the realm behind the listed endpoint passes the setup in
+"Signing in instead of using a token" with `claude.ai` trusted: the listing tells people with no
+token to sign in. The registry version is the tag without its `v`. The registry refuses changes
+to a published version, so a fix to the listing goes out with the next release.
+
+OpenAI's plugin directory, which ChatGPT and Codex share, checks that we own the host by fetching
+`/.well-known/openai-apps-challenge`. Put the token its dashboard issues in `OPENAI_APPS_CHALLENGE`.
+Trust Center domains never serve it.
