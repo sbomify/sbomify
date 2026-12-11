@@ -25,7 +25,7 @@ from sbomify.apps.core.models import Release, ReleaseSupersession
 from sbomify.apps.core.services import release_limit
 from sbomify.apps.core.services.cle import create_cle_event, create_release_cle_event
 from sbomify.apps.core.services.release_lifecycle import set_release_state, untracked_notice
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, release_manager
 from sbomify.apps.sboms.models import Product, ReleaseCLEEvent
 from sbomify.apps.teams.models import Member
 
@@ -40,7 +40,12 @@ def _release(product: Product, name: str, year: int) -> Release:
 def _new_line(old: Release, new: Release) -> None:
     """``new`` starts a line after ``old``: both stay active, and ``old`` is no longer the newest of its line."""
     result = create_release_cle_event(
-        old, "supersededBy", new.released_at, superseded_by_version=new.version, drop_in=False
+        old,
+        "supersededBy",
+        new.released_at,
+        superseded_by_version=new.version,
+        drop_in=False,
+        actor_id=release_manager(),
     )
     assert result.ok, result.error
 
@@ -215,7 +220,12 @@ class TestReactivation:
         _new_line(oldest, head)
         retired, replacement = _release(sample_product, "1.5", 2020), _release(sample_product, "1.6", 2021)
         replaced = create_release_cle_event(
-            retired, "supersededBy", replacement.released_at, superseded_by_version="1.6", drop_in=True
+            retired,
+            "supersededBy",
+            replacement.released_at,
+            superseded_by_version="1.6",
+            drop_in=True,
+            actor_id=release_manager(),
         )
         assert replaced.ok and replaced.value is not None
         _limit(sample_product, 3)
