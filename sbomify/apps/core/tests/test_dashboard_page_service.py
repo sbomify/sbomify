@@ -231,29 +231,6 @@ def test_overview_unassessed_and_summary_only_results(sample_team_with_owner_mem
     assert result.value["needs_attention_total"] == 0
 
 
-def test_overview_freshness_honours_component_override(sample_team_with_owner_member: Member) -> None:
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    workspace = sample_team_with_owner_member.team
-    workspace.sbom_freshness_days = 30
-    workspace.save(update_fields=["sbom_freshness_days"])
-    from sbomify.apps.core.models import Product
-
-    product = Product.objects.create(name="Evidence", team=workspace)
-    for name, override in (("stale", None), ("fresh", 90)):
-        component = Component.objects.create(name=name, team=workspace, sbom_freshness_days=override)
-        product.components.add(component)
-        sbom = SBOM.objects.create(name="s", component=component, format="cyclonedx")
-        SBOM.objects.filter(id=sbom.id).update(created_at=timezone.now() - timedelta(days=45))
-    cache.clear()
-
-    result = build_dashboard_context(workspace.id)
-    assert result.ok and result.value is not None
-    assert result.value["products"][0]["stale"] == 1
-
-
 def test_overview_kev_priority_keeps_suppressed_findings_out(
     sample_team_with_owner_member: Member, mocker: MockerFixture
 ) -> None:
@@ -316,11 +293,9 @@ def test_overview_and_inventory_agree_on_product_evidence(sample_team_with_owner
     workspace = sample_team_with_owner_member.team
     document = Component.objects.create(name="Document", team=workspace, component_type="document")
     missing = Component.objects.create(name="Missing SBOM", team=workspace)
-    no_policy = Component.objects.create(name="No policy", team=workspace)
-    configured = Component.objects.create(name="With policy", team=workspace, sbom_freshness_days=30)
-    for component in (no_policy, configured):
-        _make_scan(SBOM.objects.create(name="bom", component=component, format="cyclonedx"), [])
-    for name, assigned in (("Documents", [document]), ("Mixed", [document, missing, no_policy, configured])):
+    scanned = Component.objects.create(name="Scanned", team=workspace)
+    _make_scan(SBOM.objects.create(name="bom", component=scanned, format="cyclonedx"), [])
+    for name, assigned in (("Documents", [document]), ("Mixed", [document, missing, scanned])):
         Product.objects.create(name=name, team=workspace).components.add(*assigned)
     cache.clear()
 
@@ -328,18 +303,10 @@ def test_overview_and_inventory_agree_on_product_evidence(sample_team_with_owner
     assert dashboard is not None
     inventory = {row["id"]: row for row in build_inventory_snapshot(workspace, "products")["rows"]}
     for row in dashboard["products"]:
-        for field in (
-            "component_count",
-            "security_component_count",
-            "unassessed",
-            "stale",
-            "missing_sboms",
-            "no_policy",
-        ):
+        for field in ("component_count", "security_component_count", "unassessed", "missing_sboms"):
             assert row[field] == inventory[row["id"]][field], field
     assert dashboard["unassessed"] == 1
     mixed = next(row for row in dashboard["products"] if row["name"] == "Mixed")
-    assert mixed["no_policy"] == 1
     assert mixed["missing_sboms"] == 1
 
 
@@ -414,7 +381,8 @@ def test_patch_sla_joins_alias_history_without_resetting_at_upload(
     assert [product["past_sla"] for product in context["products"]] == [1, 1]
 
 
-def test_overview_evidence_distinguishes_missing_from_stale(sample_team_with_owner_member: Member) -> None:
+def test_overview_evidence_counts_missing_sboms_and_ignores_age(sample_team_with_owner_member: Member) -> None:
+    """Evidence is about presence. An old SBOM is still an SBOM."""
     from datetime import timedelta
 
     from django.utils import timezone
@@ -422,20 +390,18 @@ def test_overview_evidence_distinguishes_missing_from_stale(sample_team_with_own
     from sbomify.apps.core.models import Product
 
     workspace = sample_team_with_owner_member.team
-    workspace.sbom_freshness_days = 30
-    workspace.save(update_fields=["sbom_freshness_days"])
     product = Product.objects.create(name="Evidence", team=workspace)
     missing = Component.objects.create(name="missing", team=workspace)
-    stale = Component.objects.create(name="stale", team=workspace)
-    product.components.add(missing, stale)
-    sbom = SBOM.objects.create(name="old", component=stale, format="cyclonedx")
-    SBOM.objects.filter(pk=sbom.pk).update(created_at=timezone.now() - timedelta(days=45))
+    old = Component.objects.create(name="old", team=workspace)
+    product.components.add(missing, old)
+    sbom = SBOM.objects.create(name="old", component=old, format="cyclonedx")
+    SBOM.objects.filter(pk=sbom.pk).update(created_at=timezone.now() - timedelta(days=900))
     cache.clear()
 
     result = build_dashboard_context(workspace.id)
     assert result.ok and result.value is not None
     assert result.value["products"][0]["missing_sboms"] == 1
-    assert result.value["products"][0]["stale"] == 1
+    assert "stale" not in result.value["products"][0]
 
 
 def test_the_product_count_includes_the_products_below_the_cap(sample_team_with_owner_member: Member) -> None:

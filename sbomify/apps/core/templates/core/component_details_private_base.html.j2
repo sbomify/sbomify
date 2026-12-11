@@ -9,14 +9,14 @@
     {% url 'core:component_details_public' component.id as component_public_url %}
     {% url 'core:components_dashboard' as components_url %}
     {% comment %}The header follows edits made elsewhere, and leaves for the component list once the component is deleted.{% endcomment %}
-    {% comment %}The visibility state lives on the header because only its menu items read it. The freshness badge goes in the header's meta slot, beside the title.{% endcomment %}
+    {% comment %}The visibility state lives on the header because only its menu items read it. The stopped-uploads badge goes in the header's meta slot, beside the title.{% endcomment %}
     <c-layout.page-header title="{{ component.name }}" subtitle="{{ component.component_type_display }} Component" editable_item_type="{{ component.has_crud_permissions|yesno:'component,' }}" editable_item_id="{{ component.id }}" :copy_values="header_copy_values" id="component-header" x-data="{ ...publicSharing('{{ component_public_url|escapejs }}'), ...liveRegion({ refresh: ['component_updated', 'sbom_uploaded'], remove: ['component_deleted'], key: 'component_id', id: '{{ component.id|escapejs }}', leaveTo: '{{ components_url|escapejs }}' }), visibility: '{{ component.visibility|escapejs }}' }" hx-get="{{ request.get_full_path }}" hx-select="#component-header" hx-trigger="live-refresh" hx-swap="morph" hx-disinherit="*" @public-status-changed.window="if ($event.detail.itemId === '{{ component.id|escapejs }}') visibility = $event.detail.visibility">
-    {% comment %}Absent unless the workspace configures a window and the component has an SBOM, so an unconfigured workspace sees no badge.{% endcomment %}
-    {% if component.freshness.is_stale %}
+    {% comment %}Only on this private page: a question about the CI pipeline, not a claim about the SBOM. Absent unless a component a live release ships has gone far longer than its own upload cadence.{% endcomment %}
+    {% if stalled_uploads %}
         <c-slot name="meta">
-        <c-badges.danger title="SBOM is {{ component.freshness.expires_in_days|stringformat:'d'|cut:'-' }} days past the {{ component.freshness.window_days }}-day freshness window">
-        <i class="fas fa-hourglass-end mr-1" aria-hidden="true"></i>Stale
-        </c-badges.danger>
+        <c-badges.warning title="No SBOM upload in {{ stalled_uploads.quiet_days }} days. Uploads usually come {{ stalled_uploads.usual_days }} day{{ stalled_uploads.usual_days|pluralize }} apart. Check its CI pipeline.">
+        <i class="fas fa-circle-pause mr-1" aria-hidden="true"></i>Uploads stopped
+        </c-badges.warning>
         </c-slot>
     {% endif %}
     {# Visibility Toggle + meatball menu. The menu renders for every member (metadata is a read surface); write actions inside stay CRUD-gated. #}

@@ -15,6 +15,7 @@ from sbomify.apps.core.services.component_security import (
     build_component_vulnerabilities,
     viewer_rights,
 )
+from sbomify.apps.core.services.upload_cadence import stalled_uploads
 from sbomify.apps.core.views.component_vulnerabilities import component_vulnerability_list
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 from sbomify.apps.vulnerability_scanning.services.finding_browse import FindingQuery
@@ -136,6 +137,7 @@ class ComponentDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, V
             "gated_visibility_allowed": gated_visibility_allowed,
             "team_key": workspace_key,
             "vuln_summary": vulns.summary,
+            "stalled_uploads": stalled_uploads(component_id) if is_bom_component else None,
             **(
                 component_vulnerability_list(request, component_id, workspace_key, can_triage=rights.may_triage)
                 if is_bom_component

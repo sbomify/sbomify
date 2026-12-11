@@ -53,8 +53,8 @@ and scans at desktop and mobile widths plus the gallery's shared interactions.
   existing tab semantics and keyboard handling.
 - Overview and inventory share exposure bars and evidence presentation. Both bar
   sizes open the existing floating dropdown surface with a severity breakdown.
-- `feedback/status` owns the quiet dot-and-label treatment for evidence, freshness,
-  scan and visibility states.
+- `feedback/status` owns the quiet dot-and-label treatment for evidence, scan and
+  visibility states.
 - Inventory filters, rows, row actions and the footer compose the library. Five
   superseded page/table templates and three inline table controllers were removed.
 - The live gallery includes the composed inventory and its new component modifiers.
@@ -83,7 +83,7 @@ current user. Workspace permissions remain live, including admin access to Trust
 Center dialogs and owner-only workspace deletion.
 
 Patch targets save to the existing workspace policy and invalidate the dashboard
-cache after commit. Their refresh leaves unsaved name/freshness edits intact.
+cache after commit. Their refresh leaves an unsaved name edit intact.
 Prototype-only notification preferences and workspace-leaving controls are not
 presented as working settings. Account identity remains managed by the identity
 provider; account deletion keeps the existing confirmation and grace period.
