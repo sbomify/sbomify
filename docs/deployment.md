@@ -117,10 +117,10 @@ PostgreSQL and Valkey are published on `127.0.0.1` only (`POSTGRES_BIND_IP`,
 `REDIS_BIND_IP`), since Docker-published ports bypass host firewalls such as
 ufw. Valkey has no password, so keep it off untrusted networks.
 
-> **Upgrading a stack created with the old `sbomify` database password:**
-> Postgres keeps the password it was initialised with. Change it first with
-> `docker compose --env-file ./override.env exec sbomify-db psql -U sbomify -c "ALTER USER sbomify PASSWORD '<new>'"`,
-> then set the same value as `DATABASE_PASSWORD` in `override.env`.
+**Upgrading a stack created with the old `sbomify` database password:**
+Postgres keeps the password it was initialised with. Change it first with
+`docker compose --env-file ./override.env exec sbomify-db psql -U sbomify -c "ALTER USER sbomify PASSWORD '<new>'"`,
+then set the same value as `DATABASE_PASSWORD` in `override.env`.
 
 > **Production:** Use a reverse proxy (nginx/Caddy) for SSL termination. App runs on port 8000.
 
