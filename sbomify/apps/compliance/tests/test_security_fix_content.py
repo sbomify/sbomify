@@ -38,6 +38,11 @@ def _attribute_names(rendered: str) -> list[set[str]]:
         "![`[x](https://a/ onerror=location=origin// )`](https://img.example/image.png)",
         "![`[x](https://a/ onerror=alert(1)//)` and more](https://img.example/i.png)",
         "![**`[x](https://a/ onfocus=alert(1) autofocus//)`**](https://img.example/i.png)",
+        # A literal slot marker in the source must not pull a stashed anchor
+        # into the image's alt attribute.
+        "https://y/onerror=alert(1)// ![`\x001\x00`](https://img.example/image.png)",
+        "https://y/onerror=alert(1)// ![\x000\x00](https://img.example/image.png)",
+        "`c` https://y/onerror=alert(1)// [x](https://a/\x001\x00)",
     ],
 )
 def test_autolink_in_attribute_does_not_break_out(payload: str) -> None:

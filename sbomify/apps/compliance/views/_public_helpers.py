@@ -308,6 +308,11 @@ def inline_markup(text: str) -> str:
             return value
         return re.sub(r"\x00\d+\x00", lambda m: plain.get(m.group(0), ""), value)
 
+    # NUL delimits stash slots, so input must not carry it: a code span or alt
+    # holding ``\x00N\x00`` would otherwise be restored as slot N's markup,
+    # inside an attribute value.
+    text = text.replace("\x00", "")
+
     # Stash code spans first so their contents are not re-parsed.
     text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>", m.group(0)), text)
 
