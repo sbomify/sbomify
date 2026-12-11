@@ -1,8 +1,65 @@
 #!/bin/bash
 set -euo pipefail
 
-SBOMIFY_IMAGE="${SBOMIFY_IMAGE:-sbomifyhub/sbomify}"
+ENV_FILE="./override.env"
+
+if [ ! -f "$ENV_FILE" ]; then
+    echo "✗ $ENV_FILE not found (see docs/deployment.md)"
+    exit 1
+fi
+
+# Value of a variable as docker compose will see it: the shell environment wins
+# over --env-file, and the last assignment in the file wins.
+env_value() {
+    local name="$1" line value
+    if [ -n "${!name+x}" ]; then
+        printf '%s' "${!name}"
+        return
+    fi
+    line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$ENV_FILE" | tail -n 1) || true
+    [ -n "$line" ] || return 0
+    value="${line#*=}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    case "$value" in
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *) value="${value%%[[:space:]]#*}"; value="${value%"${value##*[![:space:]]}"}" ;;
+    esac
+    printf '%s' "$value"
+}
+
+# Same image and defaults docker-compose.yml uses, so the image verified below
+# is the one that runs.
+SBOMIFY_IMAGE="$(env_value SBOMIFY_IMAGE)"
+SBOMIFY_IMAGE="${SBOMIFY_IMAGE:-ghcr.io/sbomify/sbomify}"
+SBOMIFY_TAG="$(env_value SBOMIFY_TAG)"
 SBOMIFY_TAG="${SBOMIFY_TAG:-latest}"
+
+# docker-compose.yml falls back to development values for these so the dev
+# overlay works without configuration. A deployment must not.
+#
+# The values are read from the file as written, while compose expands ${...}
+# and $VAR references in it. A reference could resolve to empty, and so to the
+# development fallback, after passing the checks here. Generated values never
+# contain "$", so require a literal value.
+DATABASE_PASSWORD_VALUE="$(env_value DATABASE_PASSWORD)"
+case "$DATABASE_PASSWORD_VALUE" in
+    "" | sbomify | PASTE_GENERATED_DB_PASSWORD_HERE | your-generated-db-password | *'$'*)
+        echo "✗ Set DATABASE_PASSWORD in $ENV_FILE to a generated value (openssl rand -hex 32)."
+        echo "  Use the value itself, not a \$ reference to another variable."
+        echo "  An existing database keeps the password it was created with: change it first with"
+        echo "  docker compose --env-file $ENV_FILE exec sbomify-db psql -U sbomify -c \"ALTER USER sbomify PASSWORD '<new>'\""
+        exit 1
+        ;;
+esac
+SECRET_KEY_VALUE="$(env_value SECRET_KEY)"
+case "$SECRET_KEY_VALUE" in
+    "" | django-insecure-* | PASTE_GENERATED_SECRET_HERE | your-generated-secret-key | *'$'*)
+        echo "✗ Set SECRET_KEY in $ENV_FILE to a generated value (openssl rand -base64 48)."
+        echo "  Use the value itself, not a \$ reference to another variable."
+        exit 1
+        ;;
+esac
 
 echo "=== Deploying sbomify ==="
 echo ""
@@ -13,6 +70,10 @@ docker pull -q "${SBOMIFY_IMAGE}:${SBOMIFY_TAG}" > /dev/null
 
 # Get digest
 DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${SBOMIFY_IMAGE}:${SBOMIFY_TAG}" | cut -d'@' -f2)
+if [ -z "$DIGEST" ]; then
+    echo "✗ Could not resolve the digest of ${SBOMIFY_IMAGE}:${SBOMIFY_TAG}"
+    exit 1
+fi
 
 # Verify with cosign if available
 if command -v cosign &> /dev/null; then
@@ -41,8 +102,13 @@ if command -v cosign &> /dev/null; then
     echo ""
 fi
 
+# Run the image pulled and verified above, by digest. Without this, compose
+# would resolve the tag again and could start a different image.
+export SBOMIFY_IMAGE_REF="${SBOMIFY_IMAGE}@${DIGEST}"
+export SBOMIFY_PULL_POLICY=missing
+
 # Deploy - Rolling update strategy for zero-downtime deployments
-echo "Deploying..."
+echo "Deploying ${SBOMIFY_IMAGE_REF}..."
 
 # 1. Ensure infrastructure is running (don't recreate Redis/DB - they're stateful)
 #    --no-recreate: Never kill Redis/DB even if their config changed

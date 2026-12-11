@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from channels.auth import AuthMiddleware
+from channels.db import database_sync_to_async
 from channels.sessions import CookieMiddleware, SessionMiddleware
 from django.contrib.auth.models import AnonymousUser
 
@@ -28,10 +29,25 @@ from sbomify.backend_outage import report_backend_outage
 AUTH_UNAVAILABLE_SCOPE_KEY = "auth_unavailable"
 
 
+@database_sync_to_async
+def _is_trust_center_session(scope: Any) -> bool:
+    """Was this session handed over to a Trust Center host?
+
+    Such a session reaches only that host's Trust Center routes over HTTP (see
+    ``core/services/trust_center_session.py``). No WebSocket route is one of
+    them, so on every socket it must be anonymous.
+    """
+    from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY
+
+    return bool(scope["session"].get(SESSION_HOST_KEY))
+
+
 class ResilientAuthMiddleware(AuthMiddleware):
     async def resolve_scope(self, scope: Any) -> None:
         try:
             await super().resolve_scope(scope)
+            if await _is_trust_center_session(scope):
+                scope["user"]._wrapped = AnonymousUser()
         except Exception as exc:
             # Only an unreachable backend is an outage, and the classifier decides
             # that, not the exception class: "connection already closed" arrives as

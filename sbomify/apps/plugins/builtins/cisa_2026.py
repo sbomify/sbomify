@@ -251,8 +251,15 @@ def _looks_versioned(value: str) -> bool:
     rides the name. The spec's convention is "name-version", and real
     documents also write "name (1.0.0)" and "name v1.2", so this looks for a
     version-shaped token rather than for one punctuation mark.
+
+    A version-number attempt starts only where a run of digits starts: tried at
+    every digit, a long run with no dot is rescanned from each one, which is
+    quadratic in the length of a name an uploaded SBOM sets.
     """
-    return bool(re.search(r"\d+\.\d+|[-\s(]v?\d+\b", value))
+    return bool(_VERSION_TOKEN_RE.search(value))
+
+
+_VERSION_TOKEN_RE = re.compile(r"(?<!\d)\d+\.\d+|[-\s(]v?\d+\b")
 
 
 def _normalise_algorithm(value: Any) -> str:

@@ -36,6 +36,7 @@ from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
 from sbomify.apps.mcp import oauth  # noqa: E402
 from sbomify.apps.mcp.auth import (  # noqa: E402
+    PRINCIPAL_STATE,
     MCPRateLimitedError,
     audit_invalid_request,
     audit_rejected,
@@ -223,6 +224,12 @@ class MCPRouter:
     that may upload (``_BodyCap``). A request holds its slot while its body
     arrives, so the body also has ``MCP_BODY_SECONDS`` to arrive in, or
     ``MCP_UPLOAD_BODY_SECONDS`` for a token that may upload, then a 408.
+
+    The slots are first come, first served, so one person could otherwise hold
+    every one of them with slow bodies. Once authenticated, a request counts
+    against its user's share: at most a quarter of the slots (and half of the
+    upload slots), at least one. Over that it gets a 429 before its body is
+    read. The share is per user, not per token, since a user can mint tokens.
     """
 
     def __init__(self, django_app: ASGIApp, mcp_app: ASGIApp) -> None:
@@ -230,12 +237,18 @@ class MCPRouter:
         self.mcp_app = mcp_app
         self.mcp_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_REQUESTS)
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
+        self.per_principal = max(1, settings.MCP_MAX_CONCURRENT_REQUESTS // 4)
+        self.uploads_per_principal = max(1, settings.MCP_MAX_CONCURRENT_UPLOADS // 2)
+        # In-flight counts by user. One event loop per process, so no lock.
+        self.in_flight: dict[str, int] = {}
+        self.uploads_in_flight: dict[str, int] = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         if path == MCP_PATH_PREFIX or path.startswith(f"{MCP_PATH_PREFIX}/"):
             wanted = [self.upload_slots, self.mcp_slots] if _may_carry_large_body(scope) else [self.mcp_slots]
             held: list[asyncio.Semaphore] = []
+            counted: list[tuple[dict[str, int], str]] = []
             # One finally gives back whatever was taken however the request
             # ends: a timeout, a client that hangs up mid-wait (a cancellation,
             # not a timeout), or a normal finish.
@@ -265,6 +278,20 @@ class MCPRouter:
                             challenge = oauth.www_authenticate(invalid=sent_one)
                             await _send_error(send, 401, str(refused), www_authenticate=challenge)
                         return
+                    principal = scope.get("state", {}).get(PRINCIPAL_STATE)
+                    user = getattr(principal, "user", None)
+                    owner = str(user.pk) if user is not None else ""
+                    shares = [(self.in_flight, self.per_principal)] if owner else []
+                    if owner and self.upload_slots in held:
+                        shares.append((self.uploads_in_flight, self.uploads_per_principal))
+                    if any(counts.get(owner, 0) >= limit for counts, limit in shares):
+                        await _send_error(
+                            send, 429, "Too many concurrent requests for this user. Retry in a moment.", retry_after=1
+                        )
+                        return
+                    for counts, _ in shares:
+                        counts[owner] = counts.get(owner, 0) + 1
+                        counted.append((counts, owner))
                     may_upload = await may_send_large_body(scope)
                     cap = mcp.settings.max_request_body_size if may_upload else settings.MCP_MAX_REQUEST_BYTES
                     if _states_large_body(scope) and not may_upload:
@@ -285,6 +312,11 @@ class MCPRouter:
                     elif not body.cut:
                         audit_rejected(scope, body.status, body.whole_answer, body.tail)
             finally:
+                for counts, owner in counted:
+                    if counts[owner] <= 1:
+                        del counts[owner]
+                    else:
+                        counts[owner] -= 1
                 for slot in held:
                     slot.release()
         else:

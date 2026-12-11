@@ -396,6 +396,27 @@ def user_seat(team: Workspace, *, is_joining_via_invite: bool = False) -> Iterat
         yield can_add_user_to_team(locked, is_joining_via_invite=is_joining_via_invite, cancel_due=cancel_due)
 
 
+def locked_invitation(invitation: Invitation) -> Invitation | None:
+    """Re-read ``invitation`` for acceptance, or None once it is gone.
+
+    Call inside the workspace lock (``user_seat``, or ``select_for_update`` on
+    the workspace row). The role an invitation grants depends on its issuer's
+    role at accept time, and demoting or removing the issuer deletes the
+    invitation (``teams.models._revoke_invitations_of_former_manager``). Both of
+    those take the workspace lock, so a copy read before it can still carry the
+    issuer's old grant and be applied after the issuer lost it. Read again
+    under the lock, the row is either gone or its ``granted_role`` is current
+    until the transaction commits. The row lock holds off the paths that delete
+    it without the workspace lock, such as deleting the issuer's account.
+    """
+    return (
+        Invitation.objects.select_for_update(of=("self",))
+        .select_related("team")
+        .filter(pk=invitation.pk, team_id=invitation.team_id)
+        .first()
+    )
+
+
 def _cancel_still_due(team: Workspace) -> bool:
     """Whether Stripe still holds the cancel ``team``'s stored limits record.
 

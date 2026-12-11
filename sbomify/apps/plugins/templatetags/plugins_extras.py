@@ -7,6 +7,7 @@ from typing import Any
 from django import template
 from django.utils.html import conditional_escape, format_html, format_html_join
 
+from sbomify.apps.core.url_utils import is_http_url
 from sbomify.apps.core.utils import humanize_token
 
 logger = logging.getLogger(__name__)
@@ -15,6 +16,10 @@ register = template.Library()
 
 # Number of packages to show before collapsing with "Show all" toggle
 VISIBLE_PACKAGE_COUNT = 5
+
+# Longest emphasis or link text, and longest link target, the patterns match.
+_SPAN = 200
+_URL = 2048
 
 # The CommonMark an advisory body arrives in. OSV serves GHSA's `details`
 # verbatim, so "### Impact", backticked package names and reference links all
@@ -31,17 +36,21 @@ _MARKDOWN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", re.IGNORECASE), ""),
     (re.compile(r"^\s{0,3}(?:[-*_]\s*){3,}$", re.MULTILINE), ""),  # thematic breaks
     (re.compile(r"^\s{0,3}(?:[-*+]|\d+[.)])\s+", re.MULTILINE), ""),  # list markers
-    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),  # images, kept as their alt text
-    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),  # links, kept as their text
-    (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"),  # bold
+    # Every inner run below is capped (_SPAN / _URL): an opener with no closer
+    # would otherwise scan to the end of the body from every start position,
+    # which is quadratic in the body's length (finding descriptions carry
+    # names from uploaded SBOMs).
+    (re.compile(rf"!\[([^\]]{{0,{_SPAN}}})\]\([^)]{{0,{_URL}}}\)"), r"\1"),  # images, kept as their alt text
+    (re.compile(rf"\[([^\]]{{1,{_SPAN}}})\]\([^)]{{0,{_URL}}}\)"), r"\1"),  # links, kept as their text
+    (re.compile(rf"\*\*(.{{1,{_SPAN}}}?)\*\*", re.DOTALL), r"\1"),  # bold
     # Underscore bold is guarded where asterisk bold is not: __init__ and
     # __reduce__ are the shape of a dunder, and an advisory about pickle or
     # prototype pollution is full of them. CommonMark would read those as
     # emphasis; a reader would not, and the identifier is what they came for.
-    (re.compile(r"(?<![\w_])__(?!\s)(?![a-z]+__(?![\w_]))(.+?)(?<!\s)__(?![\w_])", re.DOTALL), r"\1"),
+    (re.compile(rf"(?<![\w_])__(?!\s)(?![a-z]+__(?![\w_]))(.{{1,{_SPAN}}}?)(?<!\s)__(?![\w_])", re.DOTALL), r"\1"),
     # Italic, guarded against a doubled marker on either side so __proto__ does
     # not come out as _proto_ once the bold rule above has declined it.
-    (re.compile(r"(?<![\w*_])(\*|_)(?![\s*_])(.+?)(?<![\s*_])\1(?![\w*_])", re.DOTALL), r"\2"),
+    (re.compile(rf"(?<![\w*_])(\*|_)(?![\s*_])(.{{1,{_SPAN}}}?)(?<![\s*_])\1(?![\w*_])", re.DOTALL), r"\2"),
 )
 
 #: Lifted out before the patterns above run, and restored after.
@@ -316,7 +325,8 @@ def vulnerability_table_rows(findings: Any, triage: Any = None) -> list[dict[str
                 "euvd": bool(finding.get("euvd")),
                 "malicious": bool(finding.get("malicious")) or extracted[0]["malicious"],
                 "details": finding.get("description") or "",
-                "references": [ref for ref in references if isinstance(ref, str) and ref],
+                # Scanner data, rendered as links: only http(s) may reach an href.
+                "references": [ref for ref in references if is_http_url(ref)],
             }
         )
     return rows

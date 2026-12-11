@@ -9,7 +9,7 @@ from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
 
 
-def _run(sbom, summary):
+def _run(sbom, summary, category="security"):
     full_summary = {"total_findings": 0, "pass_count": 0, "fail_count": 0, "warning_count": 0, "error_count": 0}
     full_summary.update(summary)
     return AssessmentRun.objects.create(
@@ -17,13 +17,13 @@ def _run(sbom, summary):
         plugin_name="osv",
         plugin_version="1.0.0",
         plugin_config_hash="h",
-        category="security",
+        category=category,
         run_reason="on_upload",
         status="completed",
         result={
             "plugin_name": "osv",
             "plugin_version": "1.0.0",
-            "category": "security",
+            "category": category,
             "assessed_at": "2026-07-01T00:00:00Z",
             "summary": full_summary,
             "findings": [],
@@ -65,9 +65,9 @@ def test_assessments_not_leaked_for_private_sbom(sample_team_with_owner_member):
 
 @pytest.mark.django_db
 def test_assessments_visible_for_public_sbom(sample_team_with_owner_member):
-    """A public SBOM's assessments remain readable anonymously (badges/public pages)."""
+    """A public SBOM's non-security assessments remain readable anonymously (badges/public pages)."""
     sbom = _sbom(sample_team_with_owner_member.team, Component.Visibility.PUBLIC)
-    _run(sbom, {"total_findings": 3, "by_severity": {"high": 3}})
+    _run(sbom, {"total_findings": 3, "fail_count": 3}, category="compliance")
 
     resp = Client().get(f"/api/v1/plugins/assessments/{sbom.id}")
 

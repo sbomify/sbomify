@@ -562,6 +562,13 @@ def verify_item_access(
     if team_id is None:
         return False
 
+    # A session handed over to a workspace's Trust Center host reaches that
+    # workspace and nothing else (see core/services/trust_center_session.py),
+    # whatever the reader's roles elsewhere. Mirrors check_component_access.
+    scope_team = getattr(request, "trust_center_scope_team", None)
+    if scope_team is not None and team_id != scope_team.pk:
+        return False
+
     # Import here to avoid circular imports
     from sbomify.apps.teams.models import Member
 

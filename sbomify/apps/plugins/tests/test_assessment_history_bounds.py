@@ -30,6 +30,12 @@ from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason, RunSta
 from sbomify.apps.sboms.models import SBOM
 
 
+@pytest.fixture(autouse=True)
+def _caller_may_see_security_runs(monkeypatch):
+    """These tests stub the caller; the security-run visibility gate is tested in test_security_fix_plugins."""
+    monkeypatch.setattr("sbomify.apps.plugins.apis._may_see_security_runs", lambda request, sbom: True)
+
+
 def _result(plugin: str, finding_id: str) -> dict[str, Any]:
     """A result that passes ``AssessmentResultSchema``, so serialisation keeps it."""
     return {
