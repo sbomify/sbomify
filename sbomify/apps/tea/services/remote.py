@@ -13,14 +13,16 @@ import json
 import logging
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, TypeVar
 from urllib.parse import urljoin, urlsplit
 
+import certifi
 import pydantic
-import requests
+import urllib3
 from django.conf import settings
 from libtea import TeaClient
 from libtea._constants import USER_AGENT
@@ -73,8 +75,12 @@ class TeiMatch:
     product_release_uuids: list[str] = field(default_factory=list)
 
 
-def check_address(url: str) -> None:
-    """Refuse an address sbomify should not connect to on a user's behalf."""
+def check_address(url: str) -> str:
+    """Refuse an address sbomify should not connect to on a user's behalf.
+
+    Returns the first resolved address, every one of which passed, for a caller that
+    connects to it directly rather than resolving the name a second time.
+    """
     allow_private = settings.TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS
     parts = urlsplit(url)
     if parts.scheme != "https" and not (allow_private and parts.scheme == "http"):
@@ -92,11 +98,14 @@ def check_address(url: str) -> None:
         resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as exc:
         raise ExternalServiceError(f"No server answers at {host}.", service="tea") from exc
-    for *_, sockaddr in resolved:
-        address = ipaddress.ip_address(sockaddr[0])
+    addresses = [ipaddress.ip_address(sockaddr[0]) for *_, sockaddr in resolved]
+    for address in addresses:
         # Link-local covers the cloud metadata addresses, which stay refused in development too.
         if address.is_link_local or not (allow_private or is_public_address(address)):
             raise ValidationError("sbomify only connects to servers on the public internet.")
+    if not addresses:
+        raise ExternalServiceError(f"No server answers at {host}.", service="tea")
+    return str(addresses[0])
 
 
 def connect(server: str) -> RemoteServer:
@@ -123,21 +132,19 @@ def fetch_well_known(host: str, *, timeout: float, port: int | None = None) -> T
     """
     url = f"https://{host}:{port}/.well-known/tea" if port else f"https://{host}/.well-known/tea"
     for _hop in range(MAX_DISCOVERY_REDIRECTS + 1):
-        check_address(url)
+        address = check_address(url)
         try:
-            with requests.get(
-                url, stream=True, timeout=timeout, allow_redirects=False, headers={"user-agent": USER_AGENT}
-            ) as response:
-                if 300 <= response.status_code < 400:
+            with _open(url, address, timeout=timeout) as response:
+                if 300 <= response.status < 400:
                     location = response.headers.get("Location")
                     if not location:
                         raise TeaDiscoveryError(f"Discovery redirect without Location header from {url}")
                     url = urljoin(url, location)
                     continue
-                if response.status_code >= 400:
-                    raise TeaDiscoveryError(f"Failed to fetch {url}: HTTP {response.status_code}")
+                if response.status >= 400:
+                    raise TeaDiscoveryError(f"Failed to fetch {url}: HTTP {response.status}")
                 body = _read_capped(response, MAX_WELL_KNOWN_BYTES)
-        except requests.RequestException as exc:
+        except urllib3.exceptions.HTTPError as exc:
             raise TeaDiscoveryError(f"Failed to fetch {url}: {exc}") from exc
         try:
             return TeaWellKnown.model_validate(json.loads(body))
@@ -146,7 +153,46 @@ def fetch_well_known(host: str, *, timeout: float, port: int | None = None) -> T
     raise TeaDiscoveryError(f"Too many discovery redirects (max {MAX_DISCOVERY_REDIRECTS})")
 
 
-def _read_capped(response: requests.Response, cap: int) -> bytes:
+@contextmanager
+def _open(url: str, address: str, *, timeout: float) -> Iterator[urllib3.BaseHTTPResponse]:
+    """GET ``url`` over a connection to ``address``, the one check_address vetted.
+
+    Connecting to the name would resolve it again, and a server that answers the
+    check with a public address could answer the connection with an internal one.
+    The TLS handshake still names the host and checks its certificate.
+    """
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    path = parts.path or "/"
+    if parts.query:
+        path = f"{path}?{parts.query}"
+    pool: urllib3.HTTPConnectionPool
+    if parts.scheme == "https":
+        pool = urllib3.HTTPSConnectionPool(
+            address,
+            parts.port or 443,
+            server_hostname=host,
+            cert_reqs="CERT_REQUIRED",
+            ca_certs=certifi.where(),
+            timeout=timeout,
+        )
+    else:
+        pool = urllib3.HTTPConnectionPool(address, parts.port or 80, timeout=timeout)
+    with (
+        pool,
+        pool.urlopen(
+            "GET",
+            path,
+            headers={"Host": parts.netloc, "User-Agent": USER_AGENT},
+            redirect=False,
+            retries=False,
+            preload_content=False,
+        ) as response,
+    ):
+        yield response
+
+
+def _read_capped(response: urllib3.BaseHTTPResponse, cap: int) -> bytes:
     """The response body, refused once it is over ``cap`` bytes (stated or actually sent)."""
     try:
         stated = int(response.headers.get("Content-Length", "0"))
@@ -155,7 +201,7 @@ def _read_capped(response: requests.Response, cap: int) -> bytes:
     if stated > cap:
         raise TeaDiscoveryError(f"Discovery document over {cap} bytes")
     body = bytearray()
-    for chunk in response.iter_content(chunk_size=64 * 1024):
+    for chunk in response.stream(64 * 1024):
         body += chunk
         if len(body) > cap:
             raise TeaDiscoveryError(f"Discovery document over {cap} bytes")

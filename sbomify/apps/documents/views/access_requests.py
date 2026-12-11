@@ -92,7 +92,18 @@ ACTION_STATUS = {
 }
 
 
-def _approve_if_still_pending(access_request: AccessRequest, inviter_id: object) -> bool:
+def _request_is_decided_against(access_request: AccessRequest) -> bool:
+    """Lock the request row and say whether an administrator has rejected or revoked it.
+
+    Call inside the transaction that grants membership. The lock makes a concurrent reject
+    or revoke, which locks the same row and requires PENDING or APPROVED, wait for that
+    transaction and then see the outcome, so the two decisions cannot interleave.
+    """
+    status = AccessRequest.objects.select_for_update().values_list("status", flat=True).get(pk=access_request.pk)
+    return status in (AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED)
+
+
+def _approve_if_still_pending(access_request: AccessRequest, inviter_id: int | str | None) -> bool:
     """Approve the request only if it is PENDING in the database right now.
 
     The check and the write are one conditional UPDATE. A caller's instance may have been
@@ -589,6 +600,13 @@ class NDASigningView(View):
                         # Counted and taken under one lock, so an NDA signed at the same
                         # moment as another acceptance cannot take the same last seat twice.
                         with user_seat(team, is_joining_via_invite=True) as (can_add, error_message):
+                            # A REJECTED or REVOKED request is an admin's decision, and an invitation left
+                            # over from before it must not grant the membership that decision refused.
+                            if _request_is_decided_against(access_request):
+                                messages.error(
+                                    request, "Your access request was declined. Ask the workspace admin to review it."
+                                )
+                                return redirect("core:workspace_public", workspace_key=workspace_key)
                             if can_add:
                                 has_default_team = Member.objects.filter(
                                     user=current_user, is_default_team=True

@@ -63,6 +63,16 @@ def test_nda_step_does_not_approve_a_decided_request(team: Workspace, status: st
     assert _sign_with_leftover_invitation(team, status).status == status
 
 
+@pytest.mark.parametrize("status", [AccessRequest.Status.REVOKED, AccessRequest.Status.REJECTED])
+def test_nda_step_does_not_join_a_user_whose_request_was_decided(team: Workspace, status: str) -> None:
+    from sbomify.apps.core.services.access_control import _check_gated_access
+
+    access_request = _sign_with_leftover_invitation(team, status)
+
+    assert not Member.objects.filter(team=team, user=access_request.user).exists()
+    assert _check_gated_access(access_request.user, team) == (False, False)
+
+
 def test_nda_step_still_approves_a_pending_request(team: Workspace) -> None:
     assert _sign_with_leftover_invitation(team, AccessRequest.Status.PENDING).status == AccessRequest.Status.APPROVED
 
@@ -71,16 +81,17 @@ def test_a_rejection_committed_after_the_read_is_not_overwritten(team: Workspace
     """The view holds an AccessRequest read before joining; an admin's rejection since must win."""
     from sbomify.apps.documents.views import access_requests as views
 
-    real_update = views.update_user_teams_session
+    real_find = views.find_invitation_by_token
 
-    def reject_then_continue(request, user):  # type: ignore[no-untyped-def]
-        # Runs inside the acceptance, after the view read the request as PENDING.
-        AccessRequest.objects.filter(user=user, team=team).update(status=AccessRequest.Status.REJECTED)
-        return real_update(request, user)
+    def reject_then_continue(token, team):  # type: ignore[no-untyped-def]
+        # Runs after the view read the request as PENDING, before it takes the lock to join.
+        AccessRequest.objects.filter(team=team).update(status=AccessRequest.Status.REJECTED)
+        return real_find(token, team=team)
 
-    with patch.object(views, "update_user_teams_session", side_effect=reject_then_continue):
+    with patch.object(views, "find_invitation_by_token", side_effect=reject_then_continue):
         access_request = _sign_with_leftover_invitation(team, AccessRequest.Status.PENDING)
     assert access_request.status == AccessRequest.Status.REJECTED
+    assert not Member.objects.filter(team=team, user=access_request.user).exists()
 
 
 def test_approve_if_still_pending_refuses_a_stale_instance(team: Workspace) -> None:
