@@ -742,7 +742,10 @@ def _revoke_invitations_of_former_manager(instance: Member, **kwargs: Any) -> No
 models.signals.post_save.connect(
     _revoke_invitations_of_former_manager, sender=Member, dispatch_uid="teams_revoke_invitations_on_member_save"
 )
-models.signals.post_delete.connect(
+# pre_delete, not post_delete: when the issuing user is deleted, the collector
+# clears ``Invitation.invited_by`` (SET_NULL) before any post_delete fires, and
+# the invitations could no longer be found by issuer.
+models.signals.pre_delete.connect(
     _revoke_invitations_of_former_manager, sender=Member, dispatch_uid="teams_revoke_invitations_on_member_delete"
 )
 

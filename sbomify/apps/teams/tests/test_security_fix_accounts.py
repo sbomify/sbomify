@@ -48,6 +48,15 @@ class TestInvitationsFollowTheirIssuer:
 
         assert not Invitation.objects.filter(pk=invitation.pk).exists()
 
+    def test_deleting_the_issuing_user_withdraws_their_invitations(self, team, make_member):
+        admin = make_member("admin1", "admin")
+        admin_invite = Invitation.objects.create(team=team, email="a@example.com", role="admin", invited_by=admin.user)
+        owner_invite = Invitation.objects.create(team=team, email="o@example.com", role="owner", invited_by=admin.user)
+
+        admin.user.delete()
+
+        assert not Invitation.objects.filter(pk__in=[admin_invite.pk, owner_invite.pk]).exists()
+
     def test_demoting_an_admin_withdraws_their_invitations(self, team, make_member):
         owner = make_member("owner1", "owner")
         admin = make_member("admin1", "admin")
