@@ -317,9 +317,11 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
         subscription.lease_until = None
         subscription.save()
         TeaSubscriptionEvent.objects.bulk_create(recorder.events)
-        _prune_and_cap(subscription)
         # A latest release moves only when its pins differ from the head's current artifacts.
+        # Before pruning, so a rewritten revision the latest release auto-pinned is unpinned
+        # first and the prune can free its row instead of counting it against the cap.
         repoint_latest_pins(subscription)
+        _prune_and_cap(subscription)
         if recorder.events:
             _repaint_pinning_releases(subscription)
 
