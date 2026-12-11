@@ -256,6 +256,11 @@ def markdown_to_html(text: str) -> str:
     return "\n".join(result)
 
 
+# A stash slot written by ``inline_markup``. The input's own NUL bytes are
+# stripped first, so every match is one of its slots.
+_SLOT_RE = re.compile(r"\x00(\d+)\x00")
+
+
 def _trim_autolink(url: str) -> str:
     """Drop trailing punctuation a sentence put after a bare URL.
 
@@ -306,7 +311,7 @@ def inline_markup(text: str) -> str:
         """``value`` with every stash slot replaced by its plain source text."""
         if "\x00" not in value:
             return value
-        return re.sub(r"\x00\d+\x00", lambda m: plain.get(m.group(0), ""), value)
+        return _SLOT_RE.sub(lambda m: plain.get(m.group(0), ""), value)
 
     # NUL delimits stash slots, so input must not carry it: a code span or alt
     # holding ``\x00N\x00`` would otherwise be restored as slot N's markup,
@@ -363,9 +368,9 @@ def inline_markup(text: str) -> str:
     # string's ``&`` would otherwise reach the ``href`` as ``&amp;amp;`` and
     # the link would point somewhere else.
     def _safe_link(m: re.Match[str]) -> str:
-        label = m.group(1)
-        for slot, url in autolinks.items():
-            label = label.replace(slot, url)
+        # One pass over the label, not one per bare URL in the text: a loop
+        # over ``autolinks`` made a paragraph of N links cost N * N.
+        label = _SLOT_RE.sub(lambda s: autolinks.get(s.group(0), s.group(0)), m.group(1))
         link_text = html.escape(html.unescape(label), quote=True)
         url = html.escape(sanitize_url(html.unescape(_as_text(m.group(2)))), quote=True)
         # The href is stashed so the bold and italic passes cannot add tags
@@ -379,11 +384,16 @@ def inline_markup(text: str) -> str:
     # Italic: *text*
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
 
-    # Restore the stash now that the other inline passes have run. Newest
-    # first, so a code span inside link text is restored after its link.
-    for i in reversed(range(len(stash))):
-        text = text.replace(f"\x00{i}\x00", stash[i])
-    return text
+    # Restore the stash now that the other inline passes have run, in one
+    # substitution. Replacing slot by slot rescanned the whole paragraph once
+    # per slot, and every link now stashes its href, so a paragraph of N links
+    # cost N * N: about five seconds of a worker for 8,000 links. A stashed
+    # value can hold slots of its own, which are restored with it.
+    def _restore(m: re.Match[str]) -> str:
+        value = stash[int(m.group(1))]
+        return _SLOT_RE.sub(_restore, value) if "\x00" in value else value
+
+    return _SLOT_RE.sub(_restore, text)
 
 
 def get_document_content(product: Any, document_kind: str, *, fresh_only: bool = False) -> str | None:

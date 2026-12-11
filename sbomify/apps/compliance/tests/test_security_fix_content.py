@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -98,3 +99,42 @@ def test_linked_image_renders_the_image_inside_the_link() -> None:
 
     assert '<a href="https://d.example/"' in rendered
     assert '<img src="https://c.example/i.png" alt="s"' in rendered
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[l{i}](https://e.example/{i})",
+        # A bare URL as link text goes through the autolink lookup in the link pass.
+        "[https://e.example/{i}](https://f.example/{i}) https://g.example/{i}",
+    ],
+)
+def test_link_heavy_paragraph_renders_in_linear_time(line: str) -> None:
+    # Every link stashes its href. Restoring the stash slot by slot rescanned
+    # the paragraph once per slot, and the link pass looped over every bare URL
+    # once per link: 8,000 links took about five seconds. 20,000 would take
+    # over half a minute that way and takes a fraction of a second in one pass.
+    count = 20_000
+    paragraph = " ".join(line.format(i=i) for i in range(count))
+
+    started = time.perf_counter()
+    rendered = markdown_to_html(paragraph)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 3, f"{count} links took {elapsed:.1f}s"
+    assert "\x00" not in rendered
+    assert f'href="https://e.example/{count - 1}"' in rendered or f'href="https://f.example/{count - 1}"' in rendered
+
+
+def test_single_pass_restore_keeps_nested_slots() -> None:
+    # Slots inside link text, a linked image and a code span all come back.
+    rendered = markdown_to_html(
+        "[`c` and https://q.example/](https://d.example/) [![s](https://c.example/i.png)](https://e.example/) `k`"
+    )
+
+    assert "\x00" not in rendered
+    assert '<a href="https://d.example/"' in rendered
+    assert "<code>c</code> and https://q.example/</a>" in rendered
+    assert '<a href="https://e.example/" rel="nofollow ugc noopener noreferrer" class="text-primary hover:underline">' in rendered
+    assert '<img src="https://c.example/i.png" alt="s"' in rendered
+    assert rendered.endswith("<code>k</code></p>")
