@@ -445,6 +445,10 @@ def _spdx_listed_license_tail(reference: str) -> str | None:
 #: expression twice as long per level.
 _MAX_LICENSE_NODES = 1_000
 _MAX_LICENSE_EXPRESSION_CHARS = 10_000
+#: Deepest nesting one resolution may follow. Each level costs several Python
+#: frames, so a chain of a few hundred ``OrLaterOperator`` elements (flat in
+#: the JSON, well under the node limit) would otherwise raise RecursionError.
+_MAX_LICENSE_DEPTH = 32
 
 
 class _LicenseWalkTooLarge(Exception):
@@ -462,6 +466,7 @@ class _LicenseWalk:
     def __init__(self) -> None:
         self.memo: dict[str, str | None] = {}
         self.nodes = 0
+        self.depth = 0
         self.cyclic = False
 
     def count_node(self) -> None:
@@ -482,7 +487,8 @@ def resolve_spdx3_license_expression(
     no element (the conventional way documents cite listed licences).
     NoAssertion/None singletons and anything unresolvable are ``None`` — a
     reference to nothing must not score as a licence. So is a licence whose
-    expansion passes ``_MAX_LICENSE_NODES`` or ``_MAX_LICENSE_EXPRESSION_CHARS``.
+    expansion passes ``_MAX_LICENSE_NODES``, ``_MAX_LICENSE_EXPRESSION_CHARS``
+    or ``_MAX_LICENSE_DEPTH``.
     """
     try:
         result = _resolve_license(target, licenses, _seen, _LicenseWalk())
@@ -518,6 +524,18 @@ def _resolve_license_element(
     target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str], walk: _LicenseWalk
 ) -> str | None:
     walk.count_node()
+    if walk.depth >= _MAX_LICENSE_DEPTH:
+        raise _LicenseWalkTooLarge
+    walk.depth += 1
+    try:
+        return _resolve_license_body(target, licenses, _seen, walk)
+    finally:
+        walk.depth -= 1
+
+
+def _resolve_license_body(
+    target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str], walk: _LicenseWalk
+) -> str | None:
     element: dict[str, Any] | None
     if isinstance(target, dict):
         element = target
