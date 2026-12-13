@@ -78,8 +78,7 @@ class TestSearchDoesNotProbeRestrictedAdvisories:
         _gated_advisory(team, gated_product, "Heap overflow")
         _gated_advisory(team, gated_product, "Something else")
         projection_tables = {
-            model._meta.db_table
-            for model in (AdvisoryVulnerability, AdvisoryReference, AdvisoryEvent)
+            model._meta.db_table for model in (AdvisoryVulnerability, AdvisoryReference, AdvisoryEvent)
         }
 
         with CaptureQueriesContext(connection) as queries:
