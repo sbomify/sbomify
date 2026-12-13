@@ -14,7 +14,7 @@ import logging
 import re
 import socket
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, TypeVar
@@ -75,11 +75,11 @@ class TeiMatch:
     product_release_uuids: list[str] = field(default_factory=list)
 
 
-def check_address(url: str) -> str:
+def check_address(url: str) -> list[str]:
     """Refuse an address sbomify should not connect to on a user's behalf.
 
-    Returns the first resolved address, every one of which passed, for a caller that
-    connects to it directly rather than resolving the name a second time.
+    Returns the resolved addresses, every one of which passed, in resolver order, for a
+    caller that connects to them directly rather than resolving the name a second time.
     """
     allow_private = settings.TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS
     parts = urlsplit(url)
@@ -105,7 +105,7 @@ def check_address(url: str) -> str:
             raise ValidationError("sbomify only connects to servers on the public internet.")
     if not addresses:
         raise ExternalServiceError(f"No server answers at {host}.", service="tea")
-    return str(addresses[0])
+    return [str(address) for address in addresses]
 
 
 def connect(server: str) -> RemoteServer:
@@ -132,9 +132,9 @@ def fetch_well_known(host: str, *, timeout: float, port: int | None = None) -> T
     """
     url = f"https://{host}:{port}/.well-known/tea" if port else f"https://{host}/.well-known/tea"
     for _hop in range(MAX_DISCOVERY_REDIRECTS + 1):
-        address = check_address(url)
+        addresses = check_address(url)
         try:
-            with _open(url, address, timeout=timeout) as response:
+            with _open_first(url, addresses, timeout=timeout) as response:
                 if 300 <= response.status < 400:
                     location = response.headers.get("Location")
                     if not location:
@@ -151,6 +151,30 @@ def fetch_well_known(host: str, *, timeout: float, port: int | None = None) -> T
         except (ValueError, RecursionError, pydantic.ValidationError) as exc:
             raise TeaDiscoveryError(f"Invalid .well-known/tea document from {host}") from exc
     raise TeaDiscoveryError(f"Too many discovery redirects (max {MAX_DISCOVERY_REDIRECTS})")
+
+
+@contextmanager
+def _open_first(url: str, addresses: list[str], *, timeout: float) -> Iterator[urllib3.BaseHTTPResponse]:
+    """GET ``url`` from the first of ``addresses`` that accepts a connection.
+
+    A dual-stack name usually resolves IPv6 first, and a host or container
+    without an IPv6 route cannot reach it, so a failed connection moves on to
+    the next vetted address, as connecting by name would.
+    """
+    error: urllib3.exceptions.ConnectTimeoutError | None = None
+    for address in addresses:
+        stack = ExitStack()
+        try:
+            response = stack.enter_context(_open(url, address, timeout=timeout))
+        except urllib3.exceptions.ConnectTimeoutError as exc:
+            error = exc
+            continue
+        with stack:
+            yield response
+        return
+    if error is None:
+        raise TeaDiscoveryError(f"No address to connect to for {url}")
+    raise error
 
 
 @contextmanager

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock
 
 import pytest
+import urllib3
 from django.db import transaction
 from libtea.exceptions import TeaDiscoveryError
 
@@ -133,6 +134,54 @@ class TestWellKnownConnectsToTheCheckedAddress:
         assert kwargs["cert_reqs"] == "CERT_REQUIRED"
         assert pool.return_value.urlopen.call_args.kwargs["headers"]["Host"] == "tea.example.com"
 
+    def test_an_unreachable_first_address_falls_back_to_the_next(self, dns, mocker):
+        """A dual-stack name whose first answer has no route still discovers over the second."""
+        dns["tea.example.com"] = ["2606:2800:220:1:248:1893:25c8:1946", PUBLIC]
+        body = b'{"schemaVersion": 1, "endpoints": [{"url": "https://api.example.com/tea", "versions": ["1.0.0"]}]}'
+        tried = []
+
+        @contextmanager
+        def fake_open(url, address, *, timeout):
+            tried.append(address)
+            if ":" in address:
+                raise urllib3.exceptions.NewConnectionError(None, "Network is unreachable")
+            yield _response(chunks=[body])
+
+        mocker.patch.object(remote, "_open", side_effect=fake_open)
+
+        well_known = remote.fetch_well_known("tea.example.com", timeout=1)
+
+        assert tried == ["2606:2800:220:1:248:1893:25c8:1946", PUBLIC]
+        assert list(well_known.endpoints[0].versions) == ["1.0.0"]
+
+    def test_every_address_unreachable_is_a_discovery_error(self, dns, mocker):
+        dns["tea.example.com"] = [PUBLIC, "93.184.216.35"]
+
+        @contextmanager
+        def fake_open(url, address, *, timeout):
+            raise urllib3.exceptions.ConnectTimeoutError(None, "timed out")
+            yield
+
+        opened = mocker.patch.object(remote, "_open", side_effect=fake_open)
+
+        with pytest.raises(TeaDiscoveryError):
+            remote.fetch_well_known("tea.example.com", timeout=1)
+        assert opened.call_count == 2
+
+    def test_a_server_that_answered_is_not_asked_again_elsewhere(self, dns, mocker):
+        """Only a failed connection moves on; a refusal over TLS or HTTP is the server's answer."""
+        dns["tea.example.com"] = [PUBLIC, "93.184.216.35"]
+
+        @contextmanager
+        def fake_open(url, address, *, timeout):
+            raise urllib3.exceptions.SSLError("certificate verify failed")
+            yield
+
+        opened = mocker.patch.object(remote, "_open", side_effect=fake_open)
+
+        with pytest.raises(TeaDiscoveryError):
+            remote.fetch_well_known("tea.example.com", timeout=1)
+        assert opened.call_count == 1
 
 @pytest.mark.django_db
 class TestStoredRowsAreBounded:
