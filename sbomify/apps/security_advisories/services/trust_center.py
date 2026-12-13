@@ -913,7 +913,16 @@ def list_public_advisories(
         shown_ids = shown_ids[:limit]
     position = {pk: i for i, pk in enumerate(shown_ids)}
     loaded = sorted(_readable_queryset(team).filter(pk__in=shown_ids), key=lambda a: position[a.pk])
-    visible = [_public_projection(advisory, scope) for advisory in loaded]
+    # An advisory can be made gated between the pass above and this load, so
+    # what is projected is authorized again on the row as loaded.
+    visible = []
+    for advisory in loaded:
+        product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
+        if scope.may_read(advisory.visibility, product_ids):
+            visible.append(_public_projection(advisory, scope))
+        else:
+            hidden += 1
+            total -= 1
 
     return ServiceResult.success(
         {
