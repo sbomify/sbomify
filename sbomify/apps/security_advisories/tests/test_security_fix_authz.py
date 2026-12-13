@@ -5,12 +5,20 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from django.db import connection
 from django.http import HttpRequest
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.documents.access_models import AccessRequest
-from sbomify.apps.security_advisories.models import AdvisoryProduct, SecurityAdvisory
+from sbomify.apps.security_advisories.models import (
+    AdvisoryEvent,
+    AdvisoryProduct,
+    AdvisoryReference,
+    AdvisoryVulnerability,
+    SecurityAdvisory,
+)
 from sbomify.apps.security_advisories.services.trust_center import list_public_advisories, resolve_viewer_scope
 
 from .conftest import publish
@@ -64,6 +72,25 @@ class TestSearchDoesNotProbeRestrictedAdvisories:
 
         assert [a["pk"] for a in payload["advisories"]] == [wanted.id]
         assert payload["hidden_count"] == 0
+
+    def test_a_search_matching_nothing_loads_no_projection_data(self, team, gated_product, sample_user):
+        """Visibility is decided on a light query; the projection graph is loaded only for shown rows."""
+        _gated_advisory(team, gated_product, "Heap overflow")
+        _gated_advisory(team, gated_product, "Something else")
+        projection_tables = {
+            model._meta.db_table
+            for model in (AdvisoryVulnerability, AdvisoryReference, AdvisoryEvent)
+        }
+
+        with CaptureQueriesContext(connection) as queries:
+            payload = list_public_advisories(_request(sample_user), team, search="no such words").value or {}
+
+        assert payload["advisories"] == []
+        assert payload["hidden_count"] == 0
+        loaded = [
+            q["sql"] for q in queries.captured_queries if any(f'FROM "{t}"' in q["sql"] for t in projection_tables)
+        ]
+        assert loaded == []
 
 
 class TestBoundCredentialsReadOtherWorkspacesAsThePublic:
