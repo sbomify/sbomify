@@ -54,7 +54,7 @@ case "$DATABASE_PASSWORD_VALUE" in
 esac
 SECRET_KEY_VALUE="$(env_value SECRET_KEY)"
 case "$SECRET_KEY_VALUE" in
-    "" | django-insecure-* | PASTE_GENERATED_SECRET_HERE | your-generated-secret-key | *'$'*)
+    "" | django-insecure-* | PASTE_GENERATED_SECRET_HERE | your-generated-secret-key | change-me-in-production | *'$'*)
         echo "✗ Set SECRET_KEY in $ENV_FILE to a generated value (openssl rand -base64 48)."
         echo "  Use the value itself, not a \$ reference to another variable."
         exit 1
