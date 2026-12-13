@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from django.db import connection
@@ -19,6 +20,7 @@ from sbomify.apps.security_advisories.models import (
     AdvisoryVulnerability,
     SecurityAdvisory,
 )
+from sbomify.apps.security_advisories.services import trust_center
 from sbomify.apps.security_advisories.services.trust_center import list_public_advisories, resolve_viewer_scope
 
 from .conftest import publish
@@ -72,6 +74,24 @@ class TestSearchDoesNotProbeRestrictedAdvisories:
 
         assert [a["pk"] for a in payload["advisories"]] == [wanted.id]
         assert payload["hidden_count"] == 0
+
+    def test_an_advisory_gated_after_the_visibility_pass_is_not_projected(self, team, gated_product):
+        """The reload for the projection is authorized again, so a change in between cannot leak a gated row."""
+        advisory = SecurityAdvisory.objects.create(team=team, title="Was public")
+        AdvisoryProduct.objects.create(advisory=advisory, product=gated_product)
+        publish(advisory, visibility=SecurityAdvisory.Visibility.PUBLIC)
+        load = trust_center._readable_queryset
+
+        def gated_in_between(team_arg):
+            SecurityAdvisory.objects.filter(pk=advisory.pk).update(visibility=SecurityAdvisory.Visibility.GATED)
+            return load(team_arg)
+
+        with patch.object(trust_center, "_readable_queryset", side_effect=gated_in_between):
+            payload = list_public_advisories(_request(), team).value or {}
+
+        assert payload["advisories"] == []
+        assert payload["total"] == 0
+        assert payload["hidden_count"] == 1
 
     def test_a_search_matching_nothing_loads_no_projection_data(self, team, gated_product, sample_user):
         """Visibility is decided on a light query; the projection graph is loaded only for shown rows."""
