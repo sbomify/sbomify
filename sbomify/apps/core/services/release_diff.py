@@ -56,11 +56,11 @@ def _package_versions(release: Release) -> tuple[dict[str, set[str]], list[str]]
     versions: dict[str, set[str]] = defaultdict(set)
     unreadable: list[str] = []
     for sbom in _release_sboms(release):
-        payload = csv_exports._load_payload(sbom)
+        payload = csv_exports.load_payload(sbom)
         if payload is None:
             unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
             continue
-        for package in csv_exports._packages(payload, sbom.format):
+        for package in csv_exports.sbom_packages(payload, sbom.format):
             if package["name"]:
                 versions[package["name"]].add(package["version"] or "")
     return versions, sorted(unreadable)
@@ -188,7 +188,11 @@ def build_diff_page_context(
     product's sibling releases for the baseline selector."""
     from sbomify.apps.core.models import Release
 
-    releases = Release.objects.filter(product_id=product_id, product__team=team).select_related("product")
+    releases = list(
+        Release.objects.filter(product_id=product_id, product__team=team)
+        .select_related("product")
+        .order_by("-created_at")
+    )
     to_release = next((release for release in releases if release.id == release_id), None)
     from_release = next((release for release in releases if release.id == other_release_id), None)
     if to_release is None or from_release is None:
@@ -198,11 +202,7 @@ def build_diff_page_context(
     if not result.ok:
         return result
 
-    siblings = sorted(
-        (release for release in releases if release.id != release_id),
-        key=lambda release: release.created_at or 0,
-        reverse=True,
-    )
+    siblings = [release for release in releases if release.id != release_id]
     product = to_release.product
     return ServiceResult.success(
         {
