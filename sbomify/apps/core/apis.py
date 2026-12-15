@@ -6012,22 +6012,24 @@ def get_release_diff(
     introduced and resolved between two releases of one product."""
     from sbomify.apps.core.services import release_diff
 
-    team, err = _export_team(request)
-    if err:
-        return err
-
+    # Resolved from the releases, as the release endpoints are, and readable by the
+    # same identities they serve, CI bots included. Anyone who may not read either
+    # release gets the 404 a missing one gets.
     releases = {
         release.id: release
-        for release in Release.objects.filter(
-            id__in=[from_release_id, to_release_id], product__team=team
-        ).select_related("product")
+        for release in Release.objects.filter(id__in=[from_release_id, to_release_id]).select_related("product__team")
     }
     from_release = releases.get(from_release_id)
     to_release = releases.get(to_release_id)
-    if from_release is None or to_release is None:
+    if (
+        from_release is None
+        or to_release is None
+        or not can(request, "release:read", from_release.product)
+        or not can(request, "release:read", to_release.product)
+    ):
         return 404, ErrorResponse(detail="Release not found")
 
-    result = release_diff.diff_releases(team, from_release, to_release)
+    result = release_diff.diff_releases(to_release.product.team, from_release, to_release)
     if not result.ok:
         return result.status_code or 400, ErrorResponse(detail=result.error or "Diff failed")
     return result.value or {}

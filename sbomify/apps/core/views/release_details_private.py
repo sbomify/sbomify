@@ -42,13 +42,6 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
         # This page lists remote pins beside the SBOMs and documents the v1 count covers.
         release["artifacts_count"] += pin_count(release["id"])
 
-        from sbomify.apps.core.services.release_diff import sibling_releases_for
-
-        compare_options = [
-            {"value": reverse("core:release_diff", args=[other.product_id, release_id, other.id]), "label": other.name}
-            for other in sibling_releases_for(release_id)
-        ]
-
         # Page-header context per the design system contract: the copy chip and
         # breadcrumb trail are lists built here, and an empty editable type
         # renders the title read-only (the latest release cannot be renamed).
@@ -59,6 +52,15 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
 
         product = Product.objects.select_related("team").get(pk=release["product"]["id"])
         can_delete_release = bool(can(request, "release:delete", product)) and not release.get("is_latest")
+        # A public product's release opens for anyone signed in; the diff needs release:read.
+        compare_options: list[dict[str, str]] = []
+        if can(request, "release:read", product):
+            from sbomify.apps.core.services.release_diff import sibling_releases_for
+
+            compare_options = [
+                {"value": reverse("core:release_diff", args=[product.id, release_id, other.id]), "label": other.name}
+                for other in sibling_releases_for(release_id)
+            ]
         header_copy_values = [
             {"value": release["id"], "title": f"Release ID: {release['id']} (click to copy)"},
         ]

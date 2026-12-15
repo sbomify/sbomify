@@ -14,6 +14,16 @@
         {{ diff.unreadable_artifacts|length }} pinned artifact{{ diff.unreadable_artifacts|length|pluralize }} could not be read, so the changes below may be incomplete.
         </c-feedback.alert>
     {% endif %}
+    {% if diff.unscanned_components %}
+        <c-feedback.alert variant="warning" standing>
+        {{ diff.unscanned_components|join:", " }} {{ diff.unscanned_components|length|pluralize:"has,have" }} not been scanned in one of these releases yet, so the vulnerability changes may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
+    {% if diff.failed_scan_components %}
+        <c-feedback.alert variant="warning" standing>
+        The last scan of {{ diff.failed_scan_components|join:", " }} failed in one of these releases, so the vulnerability changes may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
     {% if diff.pending_artifacts %}
         <c-feedback.alert variant="info" standing>
         Findings for {{ diff.pending_artifacts|length }} artifact{{ diff.pending_artifacts|length|pluralize }} are still being indexed, so the vulnerability changes may be incomplete.
