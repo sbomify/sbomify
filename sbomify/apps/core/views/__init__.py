@@ -562,6 +562,10 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
             component.visibility = Component.Visibility.PUBLIC
         component.save()
 
+        from sbomify.apps.sboms.package_index import move_component_packages
+
+        move_component_packages(component.id, target_team.id)
+
         # Its projects leave the old workspace's Dependency-Track tree; its save queued the new one's.
         from sbomify.apps.vulnerability_scanning.services.dt_release_tree import queue_sync
 
