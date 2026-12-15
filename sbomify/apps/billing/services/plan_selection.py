@@ -11,6 +11,7 @@ from sbomify.apps.billing.plan_features import PLAN_FEATURES, features_lost_movi
 from sbomify.apps.billing.stripe_client import LIVE_SUBSCRIPTION_STATUSES
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.queries import get_team_asset_count
+from sbomify.apps.core.services.release_limit import active_release_count, release_limit
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.models import Workspace
 from sbomify.apps.teams.queries import get_team_user_counts
@@ -32,6 +33,7 @@ def _usage(workspace: Workspace) -> dict[str, int]:
         "seats": seats,
         "products": Product.objects.filter(team=workspace).count(),
         "components": get_team_asset_count(str(workspace.id), "component"),
+        "active_releases": active_release_count(workspace.id),
     }
 
 
@@ -44,6 +46,7 @@ def _exceeded(usage: dict[str, int], plan: BillingPlan) -> list[str]:
             ("seats", "members", plan.max_users),
             ("products", "products", plan.max_products),
             ("components", "components", plan.max_components),
+            ("active_releases", "active releases", plan.max_active_releases),
         )
         if limit is not None and usage[key] > limit
     ]
@@ -148,6 +151,7 @@ def build_plan_selection_context(
             "team_key": workspace.key,
             "team": workspace,
             "usage": usage,
+            "active_release_limit": release_limit(workspace.id),
             "annual_savings_percent": annual_savings_percent,
             "plan_selection_data": {
                 "currentPlan": current_plan,

@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact, ReleaseLink
 from sbomify.apps.core.services.release_links import aggregate_sbom_artifacts, linked_release_ids
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, release_manager, setup_authenticated_client_session
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import compute_release_aggregate_fingerprint
 from sbomify.apps.teams.models import Workspace
@@ -363,7 +363,9 @@ class TestReleasesSharingAnSbomHearWhenItsTrackingMoves:
 
         successor = Release.objects.create(product=app.product, name="v3", version="v3.0.0")
         with django_capture_on_commit_callbacks(execute=True):
-            assert declare_supersedes(successor, [SupersedesItem(release_id=app.pk, drop_in=True)]).ok
+            assert declare_supersedes(
+                successor, [SupersedesItem(release_id=app.pk, drop_in=True)], actor_id=release_manager()
+            ).ok
         ReleaseLink.objects.create(release=app, linked_release=toolchain)
         sent = mocker.patch(BROADCAST)
 

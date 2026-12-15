@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from ninja import Schema
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, ConfigDict, Field
 
 
 class CRAAssessmentSchema(Schema):
@@ -159,6 +159,8 @@ class SignatureResponseSchema(Schema):
 # The deadlines are counted from these times, so one without a zone is refused
 # rather than guessed: it cannot be compared with the deadlines at all.
 class CRAReportCreateSchema(Schema):
+    model_config = ConfigDict(extra="forbid")
+
     kind: str
     product_id: str
     aware_at: AwareDatetime
@@ -170,6 +172,8 @@ class CRAReportCreateSchema(Schema):
 class CRAReportUpdateSchema(Schema):
     """Only what is sent changes. A value sent empty is cleared."""
 
+    model_config = ConfigDict(extra="forbid")
+
     values: dict[str, Any] | None = None
     aware_at: AwareDatetime | None = None
     occurred_at: AwareDatetime | None = None
@@ -180,6 +184,8 @@ class CRAReportUpdateSchema(Schema):
 
 
 class CRAFilingCreateSchema(Schema):
+    model_config = ConfigDict(extra="forbid")
+
     stage: str
     srp_reference: str = Field("", max_length=100)
     filed_at: AwareDatetime | None = None

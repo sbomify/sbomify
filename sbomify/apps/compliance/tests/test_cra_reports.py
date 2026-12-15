@@ -718,6 +718,63 @@ class TestTimestamps:
         assert form.cleaned_data["filed_at"] == datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 
 
+def _assert_unknown_key_refused(response: Any, key: str) -> None:
+    assert response.status_code == 422, response.content
+    errors = [(e["type"], e["loc"][-1]) for e in response.json()["detail"]]
+    assert ("extra_forbidden", key) in errors, errors
+
+
+@pytest.mark.django_db
+class TestUnknownKeys:
+    """A mistyped key is refused, not dropped, so the caller never sees a save that saved nothing."""
+
+    def test_creating_with_a_mistyped_key_is_refused(self, team, owner, product, advisory):
+        client = _client_for(team, owner)
+
+        response = client.post(
+            "/api/v1/compliance/cra-reports",
+            data=json.dumps(
+                {
+                    "kind": "vulnerability",
+                    "product_id": product.id,
+                    "advisory_id": advisory.id,
+                    "aware_at": AWARE.isoformat(),
+                    "occured_at": AWARE.isoformat(),
+                }
+            ),
+            content_type="application/json",
+        )
+
+        _assert_unknown_key_refused(response, "occured_at")
+        assert not CRAReport.objects.exists()
+
+    def test_editing_with_a_mistyped_key_is_refused(self, team, owner, report):
+        client = _client_for(team, owner)
+        revision, values = report.revision, dict(report.srp_fields)
+
+        response = client.patch(
+            f"/api/v1/compliance/cra-reports/{report.pk}",
+            data=json.dumps({"revision": revision, "valuez": {"title": "typo"}}),
+            content_type="application/json",
+        )
+
+        _assert_unknown_key_refused(response, "valuez")
+        report.refresh_from_db()
+        assert (report.revision, report.srp_fields) == (revision, values)
+
+    def test_filing_with_a_mistyped_key_is_refused(self, team, owner, report):
+        client = _client_for(team, owner)
+
+        response = client.post(
+            f"/api/v1/compliance/cra-reports/{report.pk}/filings",
+            data=json.dumps({"stage": "early_warning", "srp_refrence": "SRP-9", "revision": report.revision}),
+            content_type="application/json",
+        )
+
+        _assert_unknown_key_refused(response, "srp_refrence")
+        assert not report.filings.exists()
+
+
 @pytest.mark.django_db
 class TestBell:
     def _request(self, team, user):
@@ -1214,6 +1271,22 @@ class TestFilingWhatWasCopied:
         current = report_service.record_filing(report, owner, stage=Stage.EARLY_WARNING, revision=report.revision)
         assert current.ok, current.error
         assert current.value.snapshot["srp_fields"]["general_information"] == "Edited by someone else."
+
+    def test_a_save_that_changes_nothing_keeps_the_copy_fileable(self, report, owner):
+        # The page form posts every field, so saving it unchanged must not move the revision.
+        copied = report.revision
+
+        saved = report_service.update_report(
+            report,
+            owner,
+            values={"title": report.srp_fields["title"]},
+            dates={"aware_at": report.aware_at},
+            revision=copied,
+        )
+
+        assert saved.ok, saved.error
+        filed = report_service.record_filing(report, owner, stage=Stage.EARLY_WARNING, revision=copied)
+        assert filed.ok, filed.error
 
     def test_the_page_files_only_the_revision_it_showed(self, team, owner, report):
         client = _client_for(team, owner)

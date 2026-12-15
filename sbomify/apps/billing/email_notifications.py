@@ -14,7 +14,7 @@ from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
-from .billing_helpers import mask_email
+from .billing_helpers import mask_email, notify_billing_managers
 
 logger = getLogger(__name__)
 
@@ -157,6 +157,22 @@ def notify_trial_expired(team: Workspace, member: Member) -> None:
     """Notify team owner that trial period has expired."""
     subject = "Your sbomify trial has expired"
     send_billing_email(team, member, subject, "trial_expired", {})
+
+
+def notify_releases_archived(team_id: int, archived: list[dict[str, str]], limit: int) -> None:
+    """Tell owners and admins which releases sbomify archived to keep the workspace within its plan.
+
+    ``archived`` holds each release's ``name`` and the ``path`` of its page.
+    """
+    team = Workspace.objects.filter(pk=team_id).first()
+    if team is None or not archived:
+        return
+    if len(archived) == 1:
+        subject = f"sbomify archived {archived[0]['name']} in {team.name}"
+    else:
+        subject = f"sbomify archived {len(archived)} releases in {team.name}"
+    context = {"releases": archived, "limit": limit}
+    notify_billing_managers(team, send_billing_email, subject, "releases_archived", context)
 
 
 def notify_subscription_ended(team: Workspace, member: Member) -> None:

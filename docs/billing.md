@@ -105,6 +105,8 @@ Products, components and seats are limited through one map and one count:
 
 Creating a product or component goes through `_check_billing_limits` in `core/apis.py`, which also applies suspension and scheduled-downgrade rules, and `_enforce_limit_under_lock` re-checks under a row lock. Adding a member goes through `teams.utils.user_seat`, which holds the row lock while `can_add_user_to_team` decides. An invitee who is accepting already holds a counted seat, so they may join when every seat is taken.
 
+Active releases are limited differently, because refusing a release would fail a CI pipeline. `BillingPlan.max_active_releases` is read straight from the plan, and empty means unlimited. Every write that can make a release active (create, reactivate, a lifecycle event or its withdrawal, a release edit) runs inside `enforce_release_limit` from `core/services/release_limit.py`. A write that takes the workspace over the limit archives the oldest active release that a newer release replaces, with `archived_reason = plan_limit`, and emails owners and admins. The newest release of each line, and `latest`, are never archived. When nothing can be archived, the write goes through over the limit and owners and admins see a banner. A write only archives what it added over the larger of the limit and the count before it, so a workspace already over a limit set later keeps its count.
+
 Limits are stored in `Workspace.billing_plan_limits` JSONField:
 
 - `max_products`, `max_components`, `max_users`
@@ -125,6 +127,7 @@ The `notifications.py` module provides billing alerts:
 - Missing payment information for Business plan
 - Payment failures (past_due, unpaid states)
 - Downgrade would exceed target plan limits
+- Active releases over the plan's limit
 - Community plan upgrade suggestions
 
 ## API Endpoints

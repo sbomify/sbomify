@@ -567,14 +567,13 @@ def test_workspace_public_og_image_fallback_when_brand_image_relative():
     assert og_image_url.startswith("http")
 
 
-# --- the "enable vulnerability scanning" admin prompt -------------------------
+# --- no internal copy on the Trust Center -----------------------------------
 #
-# It links into workspace settings, so it must only reach someone who can act on
-# it: a signed-in owner or admin *of the workspace being viewed*. The trust
-# centre is a public page, so every other viewer — anonymous, a signed-in
-# stranger, a guest, and an admin of some other workspace — must not see it.
+# The Trust Center is written for the workspace's customers. Setup hints aimed at
+# the workspace's own admins do not belong there, even when an admin is the one
+# looking at it.
 
-ADMIN_PROMPT = "Enable vulnerability scanning to show security status on your products"
+ADMIN_PROMPT = "Enable vulnerability scanning"
 
 
 def _public_workspace(name: str) -> Workspace:
@@ -601,71 +600,16 @@ def test_scanning_prompt_hidden_from_anonymous_visitors():
 
 
 @pytest.mark.django_db
-def test_scanning_prompt_shown_to_an_owner_of_the_workspace_viewed(sample_user):
-    team = _public_workspace("Owner Workspace")
-    Member.objects.create(team=team, user=sample_user, role="owner")
-    assert ADMIN_PROMPT in _visit(team, sample_user)
+@pytest.mark.parametrize("role", ["owner", "admin"])
+def test_scanning_prompt_hidden_from_admins_without_a_scanner(sample_user, role):
+    """An admin viewing their own Trust Center sees what their customers see."""
+    team = _public_workspace(f"{role.title()} Workspace")
+    Member.objects.create(team=team, user=sample_user, role=role)
 
+    html = _visit(team, sample_user)
 
-@pytest.mark.django_db
-def test_scanning_prompt_shown_to_an_admin_of_the_workspace_viewed(sample_user):
-    team = _public_workspace("Admin Workspace")
-    Member.objects.create(team=team, user=sample_user, role="admin")
-    assert ADMIN_PROMPT in _visit(team, sample_user)
-
-
-@pytest.mark.django_db
-def test_scanning_prompt_hidden_from_a_signed_in_non_member(sample_user):
-    """Being logged in is not the same as having anything to do with this workspace."""
-    assert ADMIN_PROMPT not in _visit(_public_workspace("Stranger Workspace"), sample_user)
-
-
-@pytest.mark.django_db
-def test_scanning_prompt_hidden_from_a_guest_member(sample_user):
-    """A guest cannot reach workspace settings, so the prompt would be a dead end."""
-    team = _public_workspace("Guest Workspace")
-    Member.objects.create(team=team, user=sample_user, role="guest")
-    assert ADMIN_PROMPT not in _visit(team, sample_user)
-
-
-@pytest.mark.django_db
-def test_scanning_prompt_hidden_when_admin_of_a_different_workspace(sample_user):
-    """The check is per-workspace, not "is this person an admin somewhere".
-
-    Owning workspace A must not surface A's settings link on B's trust centre.
-    """
-    own = _public_workspace("My Workspace")
-    Member.objects.create(team=own, user=sample_user, role="owner")
-    other = _public_workspace("Someone Elses Workspace")
-
-    assert ADMIN_PROMPT in _visit(own, sample_user)
-    assert ADMIN_PROMPT not in _visit(other, sample_user)
-
-
-@pytest.mark.django_db
-def test_scanning_prompt_hidden_once_a_scanner_is_enabled(sample_user):
-    from sbomify.apps.plugins.models import TeamPluginSettings
-
-    team = _public_workspace("Scanning Workspace")
-    Member.objects.create(team=team, user=sample_user, role="owner")
-    TeamPluginSettings.objects.create(team=team, enabled_plugins=["osv"])
-
-    assert ADMIN_PROMPT not in _visit(team, sample_user)
-
-
-@pytest.mark.django_db
-def test_scanning_prompt_shown_while_the_plan_pauses_the_only_scanner(sample_user, ensure_billing_plans):
-    """Dependency Track stays on file after a downgrade so it resumes on upgrade.
-    Community does not run it, so the workspace still has no scanner."""
-    from sbomify.apps.plugins.models import TeamPluginSettings
-
-    team = _public_workspace("Paused Scanner Workspace")
-    team.billing_plan = "community"
-    team.save(update_fields=["billing_plan"])
-    Member.objects.create(team=team, user=sample_user, role="owner")
-    TeamPluginSettings.objects.create(team=team, enabled_plugins=["dependency-track"])
-
-    assert ADMIN_PROMPT in _visit(team, sample_user)
+    assert ADMIN_PROMPT not in html
+    assert f'?next={reverse("plugins:plugins_page")}"' not in html
 
 
 @pytest.mark.django_db

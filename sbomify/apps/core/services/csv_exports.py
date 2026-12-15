@@ -95,7 +95,10 @@ def _spdx_supplier(value: Any) -> str:
 
 
 def _packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
-    """Normalise CycloneDX components / SPDX packages into one row shape."""
+    """Normalise CycloneDX components / SPDX packages into one row shape.
+
+    Name and version are always text: an artifact can carry a number there, and
+    the NOTICE sorts on both."""
     rows: list[dict[str, Any]] = []
     if sbom_format.lower() == "cyclonedx":
         for entry in payload.get("components") or []:
@@ -104,8 +107,8 @@ def _packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]
             supplier = entry.get("supplier")
             rows.append(
                 {
-                    "name": entry.get("name") or "",
-                    "version": entry.get("version") or "",
+                    "name": str(entry.get("name") or ""),
+                    "version": str(entry.get("version") or ""),
                     "supplier": (supplier or {}).get("name", "") if isinstance(supplier, dict) else "",
                     "licenses": _cyclonedx_licenses(entry),
                     "purl": entry.get("purl") or "",
@@ -126,8 +129,8 @@ def _packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]
                     break
             rows.append(
                 {
-                    "name": entry.get("name") or "",
-                    "version": entry.get("versionInfo") or "",
+                    "name": str(entry.get("name") or ""),
+                    "version": str(entry.get("versionInfo") or ""),
                     "supplier": _spdx_supplier(entry.get("supplier")),
                     "licenses": (
                         [declared] if isinstance(declared, str) and declared and declared != "NOASSERTION" else []

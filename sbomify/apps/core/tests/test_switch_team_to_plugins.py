@@ -1,10 +1,7 @@
-"""The Trust Center's scanning prompt must land on *this* workspace's plugins.
+"""Switching to a workspace by key and landing on its plugins page.
 
-``is_workspace_admin`` is computed against the workspace whose page is being
-viewed, not the one selected in the session, so an owner of two workspaces
-browsing A's public page while B is current sees the prompt. The Plugins page is
-scoped to the session's current workspace, so a bare link to it would have
-offered to enable scanning on B.
+The Plugins page is scoped to the session's current workspace, so a link that
+means a specific workspace's plugins has to switch to it first.
 """
 
 from __future__ import annotations
@@ -21,7 +18,7 @@ from sbomify.apps.teams.models import Member, Workspace
 
 @pytest.fixture
 def two_workspaces(sample_team_with_owner_member: Member) -> tuple[Workspace, Workspace, Client]:  # noqa: F811
-    """A user owning two public workspaces, with the *other* one selected."""
+    """A user owning two workspaces, with the *other* one selected."""
     user = sample_team_with_owner_member.user
     viewed = sample_team_with_owner_member.team
     viewed.is_public = True
@@ -41,38 +38,11 @@ def two_workspaces(sample_team_with_owner_member: Member) -> tuple[Workspace, Wo
 
 
 @pytest.mark.django_db
-def test_the_prompt_switches_workspace_before_landing_on_plugins(
+def test_switching_selects_the_requested_workspace(
     two_workspaces: tuple[Workspace, Workspace, Client],
 ) -> None:
-    viewed, selected, client = two_workspaces
-
-    response = client.get(reverse("core:workspace_public", kwargs={"workspace_key": viewed.key}))
-    html = response.content.decode()
-
-    assert response.status_code == 200
-    # The prompt only renders for an admin of the viewed workspace with no
-    # scanner enabled, which is this fixture.
-    assert "Enable vulnerability scanning" in html
-
-    switch = reverse("workspaces:switch_team", kwargs={"workspace_key": viewed.key})
-    plugins = reverse("plugins:plugins_page")
-    assert f'href="{switch}?next={plugins}"' in html
-
-    # The bare link is what would have taken them to the selected workspace's
-    # plugins instead of the viewed one's.
-    assert f'href="{plugins}"' not in html
-
-
-@pytest.mark.django_db
-def test_following_it_selects_the_viewed_workspace(
-    two_workspaces: tuple[Workspace, Workspace, Client],
-) -> None:
-    """Switching is what makes the destination correct, so exercise the hop.
-
-    Only the one redirect is asserted. Where the Plugins page sends an
-    unonboarded workspace next is a separate gate that the previous
-    ``Settings -> Plugins`` link met in the same way.
-    """
+    """Only the one redirect is asserted. Where the Plugins page sends an
+    unonboarded workspace next is a separate gate."""
     viewed, selected, client = two_workspaces
     assert client.session["current_workspace"]["key"] == selected.key
 
@@ -88,14 +58,8 @@ def test_following_it_selects_the_viewed_workspace(
 def test_switching_to_a_workspace_missing_from_a_stale_session(
     two_workspaces: tuple[Workspace, Workspace, Client],
 ) -> None:
-    """The prompt is rendered from a live membership check, the switch read a
-    session map written at login, and the two can disagree.
-
-    A membership granted since login is absent from ``user_teams``, and the
-    lookup was unguarded — so the link this PR adds could hand ``switch_team`` a
-    key it would ``KeyError`` on. Every previous caller built its link from that
-    same map and could not.
-    """
+    """The switch reads a session map written at login, so a membership
+    granted since then is absent from it and must not ``KeyError``."""
     viewed, _selected, client = two_workspaces
     session = client.session
     session["user_workspaces"] = {k: v for k, v in session["user_workspaces"].items() if k != viewed.key}

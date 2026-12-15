@@ -34,7 +34,7 @@ from sbomify.apps.core.services.release_lifecycle import (
     set_release_state,
     tracked_releases,
 )
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, release_manager
 from sbomify.apps.sboms.models import Product, ProductCLEEvent, ReleaseCLEEvent
 
 backfill = importlib.import_module("sbomify.apps.core.migrations.0035_backfill_release_lifecycle")
@@ -55,7 +55,12 @@ def _event(release: Release, event_type: str, effective: datetime = PAST, **fiel
 
 def _supersede(predecessor: Release, successor: str, *, drop_in: bool = True, effective: datetime = PAST):
     return create_release_cle_event(
-        predecessor, "supersededBy", effective, superseded_by_version=successor, drop_in=drop_in
+        predecessor,
+        "supersededBy",
+        effective,
+        superseded_by_version=successor,
+        drop_in=drop_in,
+        actor_id=release_manager(),
     )
 
 
@@ -707,7 +712,9 @@ class TestReleaseState:
         audit_logger.addHandler(caplog.handler)
         try:
             with django_capture_on_commit_callbacks(execute=True), transaction.atomic():
-                create_release_cle_event(release, "supersededBy", PAST, superseded_by_version="1.0.1", drop_in=True)
+                create_release_cle_event(
+                    release, "supersededBy", PAST, superseded_by_version="1.0.1", drop_in=True, actor_id=7
+                )
                 transaction.set_rollback(True)
         finally:
             audit_logger.removeHandler(caplog.handler)
@@ -1162,6 +1169,7 @@ class TestReleaseEdits:
             drop_in=True,
             version="1.9",
             versions=[{"version": "1.9"}],
+            actor_id=release_manager(),
         )
         assert declared.ok and declared.value is not None
         edge = _edge(declared.value)

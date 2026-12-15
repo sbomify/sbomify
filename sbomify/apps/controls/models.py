@@ -19,6 +19,10 @@ class ControlCatalog(models.Model):
         # ``ControlCatalog.source`` are the same string and a disconnect can
         # find what it published without a second table.
         VANTA = "vanta", "Vanta"
+        # Derived from the workspace's CRA assessments. The assessment wizard
+        # is where these answers are given, per product, and every finding it
+        # saves is mirrored here as that product's control status.
+        CRA = "cra", "CRA assessment"
 
     class Meta:
         db_table = "controls_catalog"
@@ -70,12 +74,22 @@ class ControlCatalog(models.Model):
     def is_integration_owned(self) -> bool:
         return self.source in INTEGRATION_SOURCES
 
+    @property
+    def is_assessment_owned(self) -> bool:
+        return self.source in ASSESSMENT_SOURCES
+
 
 # The sources an external system owns and rewrites on every sync. A catalogue
 # with one of these is not ours to edit: promoting one of its controls from a
 # plugin result would overwrite the answer the workspace's own compliance tool
 # gave, which is the one thing a synced catalogue is for.
 INTEGRATION_SOURCES: frozenset[str] = frozenset({ControlCatalog.Source.VANTA})
+
+# The sources another sbomify workflow owns. Their statuses are answers given
+# somewhere else in the product, so the Controls tab shows them read-only and
+# plugin results never promote them: an edit here would disagree with the
+# assessment it claims to describe until the next finding overwrote it.
+ASSESSMENT_SOURCES: frozenset[str] = frozenset({ControlCatalog.Source.CRA})
 
 
 class Control(models.Model):

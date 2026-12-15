@@ -23,6 +23,13 @@ _BUILTIN_CATALOGS: dict[str, str] = {
 }
 
 
+def broadcast_catalogs_changed(catalog: ControlCatalog) -> None:
+    """Tell open Controls tabs, once it commits, that a catalogue was added, removed, activated or deactivated."""
+    from sbomify.apps.teams.broadcasts import broadcast_on_commit
+
+    broadcast_on_commit(catalog.team.key, "controls_catalogs_changed", {"catalog_id": str(catalog.pk)})
+
+
 def activate_builtin_catalog(team: Workspace, catalog_name: str) -> ServiceResult[ControlCatalog]:
     """Activate a built-in catalog for a team. Idempotent."""
     # Whitelist: only allow known catalog filenames from the data directory
@@ -49,6 +56,7 @@ def activate_builtin_catalog(team: Workspace, catalog_name: str) -> ServiceResul
                 catalog.is_active = True
                 catalog.is_published = True
                 catalog.save(update_fields=["is_active", "is_published", "updated_at"])
+                broadcast_catalogs_changed(catalog)
             return ServiceResult.success(catalog)
 
         # Create controls from catalog data in bulk
@@ -69,6 +77,7 @@ def activate_builtin_catalog(team: Workspace, catalog_name: str) -> ServiceResul
                 sort_order += 1
 
         Control.objects.bulk_create(controls_to_create)
+        broadcast_catalogs_changed(catalog)
 
     logger.info("Activated catalog %s for team %s (%d controls)", catalog.name, team.key, len(controls_to_create))
     return ServiceResult.success(catalog)
@@ -192,6 +201,7 @@ def import_oscal_catalog(team: Workspace, oscal_json: dict[str, Any]) -> Service
                 raise ValueError("No controls found in the OSCAL catalog")
 
             Control.objects.bulk_create(controls_to_create)
+            broadcast_catalogs_changed(catalog)
     except ValueError as exc:
         return ServiceResult.failure(str(exc), status_code=400)
 
@@ -226,6 +236,7 @@ def deactivate_catalog(catalog_id: str, team: Workspace) -> ServiceResult[None]:
 
     catalog.is_active = False
     catalog.save(update_fields=["is_active", "updated_at"])
+    broadcast_catalogs_changed(catalog)
     return ServiceResult.success(None)
 
 
@@ -236,5 +247,20 @@ def delete_catalog(catalog_id: str, team: Workspace) -> ServiceResult[None]:
     except ControlCatalog.DoesNotExist:
         return ServiceResult.failure("Catalog not found", status_code=404)
 
-    catalog.delete()
+    # An assessment's catalogue mirrors its findings. Deleting it would take
+    # the mirrored statuses with it while the findings stay, and recreating it
+    # only brings the controls back, so the answers would read as unanswered
+    # until each was saved again. Deactivating it is how to hide it.
+    if catalog.is_assessment_owned:
+        return ServiceResult.failure(
+            "This framework is kept in step with your CRA assessments and can't be deleted. Deactivate it instead.",
+            status_code=409,
+        )
+
+    # Outside a transaction on_commit runs at once, so without this block the
+    # message would go out before the row is gone and a page would refetch a
+    # list that still has it.
+    with transaction.atomic():
+        broadcast_catalogs_changed(catalog)
+        catalog.delete()
     return ServiceResult.success(None)

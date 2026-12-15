@@ -1187,7 +1187,10 @@ def _save_step_3(
                 f"Invalid status '{status}'. Must be one of: {sorted(valid_statuses)}", status_code=400
             )
 
+    from sbomify.apps.controls.services.cra_sync import sync_cra_findings
+
     with transaction.atomic():
+        saved: list[OSCALFinding] = []
         for fd in findings_data:
             finding_id = fd.get("finding_id")
             if not finding_id:
@@ -1210,9 +1213,15 @@ def _save_step_3(
                     fd.get("notes", finding.notes),
                     fd.get("justification", finding.justification),
                     actor=user,
+                    mirror=False,
                 )
             except ValueError as e:
+                # The answers saved so far still commit, so they still mirror.
+                sync_cra_findings(saved, user)
                 return ServiceResult.failure(str(e), status_code=400)
+            saved.append(finding)
+        # Mirrored as one batch, inside the same transaction as the answers.
+        sync_cra_findings(saved, user)
 
         # Update vulnerability handling fields. Reject wrong-type
         # inputs with a controlled 400 — Step 1 already behaves this

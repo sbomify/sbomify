@@ -301,6 +301,9 @@ class Release(models.Model):
         COMPROMISED = "compromised", "Compromised"
         PUBLISHED_IN_ERROR = "published_in_error", "Published in error"
 
+    class ArchivedReason(models.TextChoices):
+        PLAN_LIMIT = "plan_limit", "Plan limit"
+
     class LifecycleState(models.TextChoices):
         ACTIVE = "active", "Active"
         WITHDRAWN = "withdrawn", "Withdrawn"
@@ -335,6 +338,13 @@ class Release(models.Model):
         help_text="Why the release was withdrawn",
     )
     archived_at = models.DateTimeField(null=True, blank=True, help_text="When the release was archived")
+    archived_reason = models.CharField(
+        max_length=30,
+        blank=True,
+        default="",
+        choices=ArchivedReason.choices,
+        help_text="Why sbomify archived the release; empty when a person did",
+    )
 
     def __str__(self) -> str:
         return f"{self.product.name} - {self.name}"

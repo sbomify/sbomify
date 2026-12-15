@@ -260,10 +260,12 @@ def update_report(
         for name, moment in dates.items():
             if name in _DATE_FIELDS:
                 setattr(report, name, moment)
-        report.save()
+        after = {**report.srp_fields, **{name: getattr(report, name) for name in _DATE_FIELDS}}
+        changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        # Saving bumps ``revision``, which would make a filing of the unchanged draft look stale.
+        if changed:
+            report.save()
 
-    after = {**report.srp_fields, **{name: getattr(report, name) for name in _DATE_FIELDS}}
-    changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
     if changed:
         log_cra_report_event(
             "cra.report.updated",

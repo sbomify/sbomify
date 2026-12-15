@@ -328,3 +328,78 @@ def test_a_workspace_with_no_live_subscription_changes_over_at_once(
 
     assert community["downgrade"] is True
     assert community["ends_subscription"] is False
+
+
+def _active_releases(workspace: Workspace, count: int) -> None:
+    from sbomify.apps.core.models import Product, Release
+
+    product = Product.objects.create(team=workspace, name=f"Product of {workspace.key}")
+    Release.get_or_create_latest_release(product)
+    for index in range(count):
+        Release.objects.create(product=product, name=f"1.{index}", version=f"1.{index}")
+
+
+@pytest.mark.django_db
+def test_active_releases_over_the_target_cap_block_the_downgrade(subscribed_workspace) -> None:
+    BillingPlan.objects.filter(key="community").update(max_active_releases=1)
+    _active_releases(subscribed_workspace, 2)
+
+    context = build_plan_selection_context(_request(), subscribed_workspace, {}).value
+    refused = check_downgrade(subscribed_workspace, BillingPlan.objects.get(key="community"))
+
+    assert _community(context) == {"exceeds": True, "resources": ["2 active releases (limit: 1)"]}
+    assert not refused.ok and refused.status_code == 409
+
+
+@pytest.mark.django_db
+def test_a_plan_with_no_release_limit_never_blocks_a_downgrade(subscribed_workspace) -> None:
+    _active_releases(subscribed_workspace, 5)
+
+    context = build_plan_selection_context(_request(), subscribed_workspace, {}).value
+
+    assert _community(context) == {"exceeds": False, "resources": []}
+
+
+@pytest.mark.django_db
+def test_the_usage_card_reads_active_releases_against_the_current_plan(subscribed_workspace) -> None:
+    BillingPlan.objects.filter(key="business").update(max_active_releases=5)
+    _active_releases(subscribed_workspace, 2)
+
+    context = build_plan_selection_context(_request(), subscribed_workspace, {}).value
+
+    assert (context["usage"]["active_releases"], context["active_release_limit"]) == (2, 5)
+
+
+@pytest.mark.django_db
+def test_the_billing_page_shows_active_releases_against_the_limit(subscribed_workspace, client) -> None:
+    from django.urls import reverse
+
+    BillingPlan.objects.filter(key="business").update(max_active_releases=5)
+    _active_releases(subscribed_workspace, 2)
+    owner = User.objects.create(username="owner-dg", email="owner-dg@example.com")
+    Member.objects.create(user=owner, team=subscribed_workspace, role="owner")
+    client.force_login(owner)
+
+    page = client.get(reverse("billing:select_plan", kwargs={"workspace_key": subscribed_workspace.key}))
+
+    assert page.status_code == 200
+    html = " ".join(page.content.decode().split())
+    assert "Active releases" in html
+    assert "of 5" in html
+
+
+@pytest.mark.django_db
+def test_owners_and_admins_are_told_when_the_workspace_is_over_its_release_limit(subscribed_workspace) -> None:
+    from sbomify.apps.billing.notifications import check_release_limit_exceeded
+
+    _active_releases(subscribed_workspace, 3)
+    assert check_release_limit_exceeded(subscribed_workspace) is None
+
+    BillingPlan.objects.filter(key="business").update(max_active_releases=3)
+    assert check_release_limit_exceeded(subscribed_workspace) is None
+
+    BillingPlan.objects.filter(key="business").update(max_active_releases=2)
+    notice = check_release_limit_exceeded(subscribed_workspace)
+
+    assert notice is not None and notice.severity == "warning"
+    assert notice.message.startswith("This workspace has 3 active releases, over its plan's limit of 2.")

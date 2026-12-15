@@ -6,6 +6,7 @@ from django.http import HttpRequest
 from django.urls import reverse
 
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
+from sbomify.apps.controls.services.cra_sync import answered_control_ids, product_summaries
 from sbomify.apps.controls.services.status_service import get_controls_detail
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product
@@ -37,6 +38,11 @@ def controls_table_context(
 ) -> dict[str, Any]:
     detail = get_controls_detail(catalog, product=product)
     categories = detail.value or []
+    if product is not None and catalog.is_assessment_owned:
+        answered = answered_control_ids(catalog, product)
+        for category in categories:
+            for control in category["controls"]:
+                control["is_answered"] = control["id"] in answered
     status_url = (
         reverse("controls:product_status_update", args=[catalog.team.key, product.pk])
         if product
@@ -47,11 +53,21 @@ def controls_table_context(
         "categories": categories,
         "total": sum(len(category["controls"]) for category in categories),
         "product": product,
-        "can_edit": can(request, "workspace:administer", catalog.team),
+        "can_edit": can(request, "workspace:administer", catalog.team) and not catalog.is_assessment_owned,
         "status_url": status_url,
         "bulk_url": reverse("controls:bulk_category_update", args=[catalog.team.key]),
         "statuses": ControlStatus.Status.choices,
     }
+
+
+def assessment_summary_context(catalog: ControlCatalog) -> dict[str, Any]:
+    """An assessment-owned catalogue has no workspace defaults, only product answers.
+
+    Rendering its workspace table would show every control as not implemented
+    whatever the assessments say, so the settings page lists each product's
+    progress instead, linking to where the answers live.
+    """
+    return {"catalog": catalog, "assessment_summary": product_summaries(catalog)}
 
 
 def build_controls_settings(request: HttpRequest, workspace_key: str) -> ServiceResult[dict[str, Any]]:
@@ -76,7 +92,11 @@ def build_controls_settings(request: HttpRequest, workspace_key: str) -> Service
         {
             "frameworks": frameworks,
             "active_controls_tables": [
-                controls_table_context(request, catalog) for catalog in catalogs if catalog.is_active
+                assessment_summary_context(catalog)
+                if catalog.is_assessment_owned
+                else controls_table_context(request, catalog)
+                for catalog in catalogs
+                if catalog.is_active
             ],
         }
     )

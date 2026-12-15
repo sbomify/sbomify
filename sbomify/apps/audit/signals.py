@@ -175,8 +175,32 @@ TRACKED: tuple[Tracked, ...] = (
         "release",
         workspace=_via_product,
         label=_name,
-        fields=("name", "version", "is_latest", "is_prerelease", "released_at", "product_id"),
+        fields=(
+            "name",
+            "version",
+            "is_latest",
+            "is_prerelease",
+            "released_at",
+            "product_id",
+            "withdrawn_at",
+            "withdrawn_reason",
+            "archived_at",
+            # Derived from the release's own CLE events and its edges. The
+            # effective_* columns add only the product's dates, which
+            # product.updated records.
+            "superseded_at",
+            "end_of_support",
+            "end_of_life",
+        ),
         redacted=("description",),
+    ),
+    Tracked(
+        "core.ReleaseSupersession",
+        "release_supersession",
+        workspace=lambda e: _via_product(e.from_release),
+        label=lambda e: f"{e.from_release.name} superseded by {e.successor_label}",
+        fields=("from_release_id", "to_release_id", "successor_label", "drop_in", "effective", "withdrawn_at"),
+        redacted=("reason",),
     ),
     Tracked(
         "oidc.OIDCBinding",
@@ -326,8 +350,12 @@ def on_post_save(sender: Any, instance: Any, created: bool = False, raw: bool = 
     # Unsaved attributes and F() expressions on the in-memory instance are
     # not the stored values. Labels must describe the persisted row too.
     persisted = type(instance)._base_manager.get(pk=instance.pk)
-    after = _values(persisted, tracked)
-    target = Target(tracked.name, str(instance.pk), _label_of(persisted, tracked))
+    _record_changes(tracked, workspace_id, persisted, before, _values(persisted, tracked))
+
+
+def _record_changes(
+    tracked: Tracked, workspace_id: int, instance: Any, before: dict[str, Any], after: dict[str, Any]
+) -> None:
     changes = {
         name: {"from": _json_safe(before[name]), "to": _json_safe(after[name])}
         for name in tracked.fields
@@ -339,7 +367,25 @@ def on_post_save(sender: Any, instance: Any, created: bool = False, raw: bool = 
     metadata: dict[str, Any] = {"changes": changes}
     if changed_redacted:
         metadata["changed"] = changed_redacted
+    target = Target(tracked.name, str(instance.pk), _label_of(instance, tracked))
     record(f"{tracked.name}.updated", workspace=workspace_id, target=target, metadata=metadata)
+
+
+def record_update(instance: Any, before: dict[str, Any]) -> None:
+    """Record a tracked row written with ``QuerySet.update()`` or ``bulk_update()``, which send no signals.
+
+    ``before`` holds the stored values of the fields the write set, and
+    ``instance`` the values it wrote.
+    """
+    tracked = tracked_for(instance)
+    if tracked is None:
+        return
+    after = _values(instance, tracked)
+    # Before ``_active``, which reads the workspace: most rows a bulk write touches change nothing watched.
+    if all(before[name] == after[name] for name in tracked.watched if name in before):
+        return
+    if (active := _active(instance)) is not None:
+        _record_changes(tracked, active[1], instance, before, after)
 
 
 def on_links_added(sender: Any, instance: Any, action: str, pk_set: Any, reverse: bool, **kwargs: Any) -> None:

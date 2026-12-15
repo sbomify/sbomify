@@ -103,6 +103,18 @@
                     </c-branded.surface>
                 </section>
             {% endif %}
+            {% comment %}
+            The same frameworks section as the workspace page, read through this
+            product's statuses: its own where it has them, the workspace's
+            otherwise. Frameworks answered per product, such as CRA, only ever
+            appear here.
+            {% endcomment %}
+            {% if controls_summary_list %}
+                <section class="flex flex-col gap-4" id="frameworks">
+                    <c-branded.section-header title="Compliance frameworks" subtitle="Completed controls for this product. Open a framework, then a category, to see its controls." />
+                    {% include "core/components/trust_center/framework_tabs.html.j2" %}
+                </section>
+            {% endif %}
         </div>
         {# ---- Sidebar ------------------------------------------------------- #}
         <aside class="flex flex-col gap-4">

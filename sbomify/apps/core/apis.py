@@ -45,6 +45,7 @@ from sbomify.apps.core.services.release_lifecycle import (
     supersession_links,
     undeclared_supersedes,
 )
+from sbomify.apps.core.services.release_limit import enforce_release_limit
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.url_utils import get_component_public_slug
@@ -3502,7 +3503,7 @@ def create_release(request: HttpRequest, payload: ReleaseCreateSchema) -> Any:
         }
 
     try:
-        with transaction.atomic():
+        with transaction.atomic(), enforce_release_limit(product.team_id):
             # The product lock comes first, as for every lifecycle writer: an edit holding it can be waiting
             # on this release's name, so taking it after the insert would deadlock against that edit.
             Product.objects.select_for_update().filter(pk=product.pk).first()
@@ -3735,7 +3736,8 @@ def update_release(request: HttpRequest, release_id: str, payload: ReleaseUpdate
         }
 
     try:
-        with transaction.atomic():
+        # A new date or name can bring back a release this one had replaced.
+        with transaction.atomic(), enforce_release_limit(release.product.team_id):
             changes: dict[str, Any] = {
                 "name": payload.name,
                 "version": payload.version or "",
@@ -3803,7 +3805,8 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
         }
 
     try:
-        with transaction.atomic():
+        # A new date, name or set of replaced releases can bring back a release.
+        with transaction.atomic(), enforce_release_limit(release.product.team_id):
             update_data = payload.model_dump(exclude_unset=True, exclude={"supersedes"})
 
             # Prevent renaming to "latest"
@@ -5988,9 +5991,11 @@ def export_notice(
         # would never notice it asked for something else.
         return 400, ErrorResponse(detail='Unknown format; expected "text" or "html".')
     if not result.ok:
-        return 403, ErrorResponse(detail=result.error or "Export failed")
+        return result.status_code or 400, ErrorResponse(detail=result.error or "Export failed")
     response = HttpResponse(result.value, content_type=content_type)
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    # The same workspace-scoped data as the CSV exports: keep it out of shared caches.
+    response["Cache-Control"] = "private, no-store"
     return response
 
 

@@ -171,6 +171,19 @@ class Command(BaseCommand):
                     "upgrade_url": f"{base_url}/billing/select-plan/acme-corp/",
                 },
             },
+            {
+                "subject": "sbomify archived Acme Router 1.0 in Acme Corp",
+                "template_html": "billing/emails/releases_archived.html.j2",
+                "template_txt": "billing/emails/releases_archived.txt",
+                "context": {
+                    **base_context,
+                    "user_name": "John Doe",
+                    "team_name": "Acme Corp",
+                    "upgrade_url": f"{base_url}/billing/select-plan/acme-corp/",
+                    "limit": 10,
+                    "releases": [{"name": "Acme Router 1.0", "path": "/product/acme-router/release/1-0/"}],
+                },
+            },
             # Document access emails
             {
                 "subject": "New Access Request",

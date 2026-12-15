@@ -3,23 +3,33 @@
 {# Expected assessment dict: display_name (str), category (str: attestation, compliance, license), #}
 {# plus optional standard_name/standard_version/completed_at for a citable tooltip. #}
 {# Security scans are never shown: a badge only a clean scan earns reveals a dirty one by its absence. #}
+{# Each icon opens its own x-data scope, since Alpine ignores x-tooltip outside one; the tooltip reads the aria-label. #}
 {% if assessment and assessment.category != 'security' %}
     {% with tooltip_text=assessment.standard_name|default:assessment.display_name %}
         {% if assessment.category == 'attestation' %}
             <span class="compliance-icon compliance-icon--attestation"
-                  x-tooltip="'{{ tooltip_text|escapejs }}{% if assessment.standard_version %} ({{ assessment.standard_version|escapejs }}){% endif %}: Attestation verified{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y"|escapejs }}{% endif %}'">
-                <i class="fas fa-certificate"></i>
+                  x-data
+                  role="img"
+                  aria-label="{{ tooltip_text }}{% if assessment.standard_version %} ({{ assessment.standard_version }}){% endif %}: Attestation verified{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y" }}{% endif %}"
+                  x-tooltip="$el.getAttribute('aria-label')">
+                <i class="fas fa-certificate" aria-hidden="true"></i>
             </span>
         {% elif assessment.category == 'license' %}
             <span class="compliance-icon compliance-icon--license"
-                  x-tooltip="'{{ tooltip_text|escapejs }}{% if assessment.standard_version %} ({{ assessment.standard_version|escapejs }}){% endif %}: {% if assessment.warning_count %}No failed checks{% else %}All checks passed{% endif %}{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y"|escapejs }}{% endif %}'">
-                <i class="fas fa-scale-balanced"></i>
+                  x-data
+                  role="img"
+                  aria-label="{{ tooltip_text }}{% if assessment.standard_version %} ({{ assessment.standard_version }}){% endif %}: {% if assessment.warning_count %}No failed checks{% else %}All checks passed{% endif %}{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y" }}{% endif %}"
+                  x-tooltip="$el.getAttribute('aria-label')">
+                <i class="fas fa-scale-balanced" aria-hidden="true"></i>
             </span>
         {% else %}
             {# Default: compliance or unknown category #}
             <span class="compliance-icon compliance-icon--compliance"
-                  x-tooltip="'{{ tooltip_text|escapejs }}{% if assessment.standard_version %} ({{ assessment.standard_version|escapejs }}){% endif %}: {% if assessment.warning_count %}No failed checks{% else %}All checks passed{% endif %}{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y"|escapejs }}{% endif %}'">
-                <i class="fas fa-check-circle"></i>
+                  x-data
+                  role="img"
+                  aria-label="{{ tooltip_text }}{% if assessment.standard_version %} ({{ assessment.standard_version }}){% endif %}: {% if assessment.warning_count %}No failed checks{% else %}All checks passed{% endif %}{% if assessment.completed_at %} {{ assessment.completed_at|date:"j M Y" }}{% endif %}"
+                  x-tooltip="$el.getAttribute('aria-label')">
+                <i class="fas fa-check-circle" aria-hidden="true"></i>
             </span>
         {% endif %}
     {% endwith %}

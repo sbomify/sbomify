@@ -72,7 +72,13 @@ so a status change swapped in by morph keeps the card where it was.
                     <c-tables.cell>{{ control.title }}</c-tables.cell>
                     {% if controls.product %}
                         <c-tables.cell nowrap>
-                        {% if control.is_product_specific %}
+                        {% if controls.catalog.is_assessment_owned %}
+                            {% if control.is_answered %}
+                                <c-badges.primary>From assessment</c-badges.primary>
+                            {% else %}
+                                <c-badges.secondary>Not answered</c-badges.secondary>
+                            {% endif %}
+                        {% elif control.is_product_specific %}
                             <c-badges.primary>Product override</c-badges.primary>
                         {% else %}
                             <c-badges.secondary>Workspace default</c-badges.secondary>

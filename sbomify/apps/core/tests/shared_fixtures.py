@@ -180,6 +180,13 @@ def team_with_enterprise_plan(sample_user: AbstractBaseUser) -> Generator[Worksp
         team.delete()
 
 
+def release_manager() -> int:
+    """Someone to name as the person who declared a supersession: sbomify writes no edge without one."""
+    from django.contrib.auth import get_user_model
+
+    return int(get_user_model().objects.get_or_create(username="release-manager")[0].pk)
+
+
 def register_plugin(name: str, category: str = "security") -> None:
     """Put ``name`` in the plugin registry, where every run's plugin is in production.
 
