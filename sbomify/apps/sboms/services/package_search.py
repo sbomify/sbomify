@@ -147,8 +147,15 @@ def _capped(entries: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     return entries[:LISTED_PER_VERSION], len(entries)
 
 
-def _items(rows: QuerySet[ArtifactPackage], identities: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The page's packages with every version found, and where each version ships."""
+def _items(
+    workspace_id: int, rows: QuerySet[ArtifactPackage], identities: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The page's packages with every version found, and where each version ships.
+
+    Releases and products are read from this workspace only. A release elsewhere
+    can still pin one of these SBOMs, after its component moved here, and its
+    names are that workspace's business.
+    """
     from sbomify.apps.core.models import ReleaseArtifact
     from sbomify.apps.sboms.models import ProductComponent
 
@@ -173,14 +180,14 @@ def _items(rows: QuerySet[ArtifactPackage], identities: Sequence[Mapping[str, An
         .values_list("id", flat=True)
     )
     products_of: dict[str, dict[str, str]] = {}
-    for link in ProductComponent.objects.filter(component_id__in=component_ids).values(
+    for link in ProductComponent.objects.filter(component_id__in=component_ids, product__team_id=workspace_id).values(
         "component_id", "product_id", "product__name"
     ):
         products_of.setdefault(link["component_id"], {})[link["product_id"]] = link["product__name"]
     releases_of: dict[str | None, list[dict[str, Any]]] = {}
-    for artifact in ReleaseArtifact.objects.filter(sbom_id__in=list(sboms), release__is_latest=False).select_related(
-        "release__product"
-    ):
+    for artifact in ReleaseArtifact.objects.filter(
+        sbom_id__in=list(sboms), release__is_latest=False, release__product__team_id=workspace_id
+    ).select_related("release__product"):
         release = artifact.release
         releases_of.setdefault(artifact.sbom_id, []).append(
             {
@@ -286,7 +293,7 @@ def search_packages(
                 "ecosystem": query.ecosystem,
                 "namespace": query.namespace,
             },
-            "items": _items(rows, chosen) if chosen else [],
+            "items": _items(workspace_id, rows, chosen) if chosen else [],
             "page": page,
             "page_size": page_size,
             "total": total,
