@@ -540,10 +540,7 @@ jobs:
         with:
           subject-name: ${{ steps.meta.outputs.github_image_id }}
           subject-digest: ${{ steps.build.outputs.digest }}
-          # GHCR has no OCI referrers API, so there is nowhere to push the
-          # attestation. It stays in GitHub's attestation store, where
-          # `gh attestation verify` reads it.
-          push-to-registry: false
+          push-to-registry: true
 
       - name: Attest Docker Hub image
         if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') }}
