@@ -62,12 +62,13 @@ def _snapshot(
     """
     from sbomify.apps.core.models import Component
     from sbomify.apps.core.services.security_snapshot import build_component_security_picture
+    from sbomify.apps.vulnerability_scanning import findings
 
     components = Component.objects.filter(team=team, component_type=Component.ComponentType.BOM)
     if component_ids is not None:
         components = components.filter(id__in=component_ids)
     names = dict(components.values_list("id", "name"))
-    return build_component_security_picture(
+    picture = build_component_security_picture(
         list(names),
         names,
         team.patch_sla_days or {},
@@ -75,6 +76,26 @@ def _snapshot(
         release_id=release_id,
         include_suppressed=include_suppressed,
     )
+    picture["findings"] = _fold(picture["findings"])
+    if unavailable := _unavailable(picture):
+        # The page queues a re-projection for these, so a workspace only an
+        # agent reads gets one too. It dedupes through the cache.
+        findings.request_reindex(unavailable)
+    return picture
+
+
+def _fold(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per vulnerability per package per component, as the page lists them.
+
+    A release can pin two SBOMs of one component, usually CycloneDX and SPDX of
+    one build, and the snapshot reports each finding once per SBOM. Open and
+    suppressed rows fold apart, like the page, and the snapshot's order stays.
+    """
+    from sbomify.apps.vulnerability_scanning.services.workspace_vulnerabilities import fold_occurrences
+
+    kept = {id(row) for row in fold_occurrences([row for row in rows if not row.get("suppressed")])}
+    kept |= {id(row) for row in fold_occurrences([row for row in rows if row.get("suppressed")])}
+    return [row for row in rows if id(row) in kept]
 
 
 def _release_snapshot(release_obj: Any, *, include_suppressed: bool = False) -> dict[str, Any]:
