@@ -26,7 +26,7 @@ from sbomify.apps.sboms.services.package_search import (
     search_packages,
 )
 from sbomify.apps.sboms.tests.package_fixtures import cyclonedx, upload
-from sbomify.apps.sboms.utils import SBOMDataError
+from sbomify.apps.sboms.utils import SBOMContentMissingError
 from sbomify.apps.teams.models import Workspace
 
 
@@ -89,6 +89,7 @@ def found(workspace: Workspace, text: str) -> dict[str, list[str]]:
             ),
         ),
         ("pkg:npm/left-pad", PackageQuery(name="left-pad", ecosystem="npm", namespace="", exact=True)),
+        ("PKG:npm/left-pad", PackageQuery(name="left-pad", ecosystem="npm", namespace="", exact=True)),
     ],
 )
 def test_parse(text, expected):
@@ -266,6 +267,24 @@ def test_versions_sort_naturally(artifacts, workspace):
 
 
 @pytest.mark.django_db
+def test_a_version_with_other_digits_still_sorts(artifacts, workspace):
+    """str.isdigit() accepts superscripts that int() refuses; one such version must not break the search."""
+    shipped(artifacts, workspace, "a", library("odd", "1\u00b2"), library("odd", "2.0"))
+
+    assert found(workspace, "odd") == {"odd": ["1\u00b2", "2.0"]}
+
+
+@pytest.mark.django_db
+def test_a_page_past_the_end_is_empty_not_an_error(artifacts, workspace):
+    shipped(artifacts, workspace, "a", log4j("2.14.1"))
+
+    result = search_packages(workspace.id, "log4j", page=10**20)
+
+    assert result.ok
+    assert result.value["items"] == []
+
+
+@pytest.mark.django_db
 def test_pages_by_package(artifacts, workspace):
     shipped(artifacts, workspace, "a", library("lib-a", "1"), library("lib-b", "1"), library("lib-c", "1"))
 
@@ -294,7 +313,7 @@ def test_not_searched_counts_pending_and_unreadable(artifacts, workspace, mocker
     mocker.patch.object(package_index, "enqueue_component_sync")
     shipped(artifacts, workspace, "read", log4j("2.14.1"))
     broken = Component.objects.create(name="broken", team=workspace)
-    upload(artifacts, broken, "1.0", SBOMDataError("gone"))
+    upload(artifacts, broken, "1.0", SBOMContentMissingError("gone"))
     sync_component_packages(broken.id)
     pending = Component.objects.create(name="pending", team=workspace)
     upload(artifacts, pending, "1.0", cyclonedx(log4j("2.14.1")))
@@ -381,7 +400,7 @@ def test_backfill_one_component(artifacts, workspace, mocker):
 def test_backfill_retries_unreadable_artifacts_when_asked(artifacts, workspace, mocker):
     mocker.patch.object(package_index, "enqueue_component_sync")
     component = Component.objects.create(name="payments", team=workspace)
-    sbom = upload(artifacts, component, "1.0", SBOMDataError("gone"))
+    sbom = upload(artifacts, component, "1.0", SBOMContentMissingError("gone"))
     backfill()
     artifacts.documents[sbom.id] = cyclonedx(log4j("2.14.1"))
 

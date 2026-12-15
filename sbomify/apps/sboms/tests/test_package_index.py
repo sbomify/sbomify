@@ -22,7 +22,7 @@ from sbomify.apps.sboms.models import SBOM, ArtifactPackage
 from sbomify.apps.sboms.package_index import package_identity, row_for, sync_component_packages
 from sbomify.apps.sboms.packages import DeclaredPackage
 from sbomify.apps.sboms.tests.package_fixtures import cyclonedx, upload
-from sbomify.apps.sboms.utils import SBOMDataError
+from sbomify.apps.sboms.utils import SBOMContentMissingError, SBOMDataError
 from sbomify.apps.teams.models import Member, Workspace
 
 LOG4J_214 = {
@@ -229,7 +229,7 @@ def test_only_sboms_are_indexed(artifacts, component):
 
 @pytest.mark.django_db
 def test_an_unreadable_artifact_is_marked_and_not_read_again(artifacts, component):
-    sbom = upload(artifacts, component, "1.0", SBOMDataError("the object is gone"))
+    sbom = upload(artifacts, component, "1.0", SBOMContentMissingError("the object is gone"))
 
     result = sync_component_packages(component.id)
     sync_component_packages(component.id)
@@ -237,6 +237,48 @@ def test_an_unreadable_artifact_is_marked_and_not_read_again(artifacts, componen
     assert state(sbom) is False
     assert result.unreadable == 1
     assert artifacts.reads[sbom.id] == 1
+
+
+@pytest.mark.django_db
+def test_a_read_that_may_heal_is_retried_not_marked(artifacts, component):
+    """A database or storage outage is not the artifact's fault; the rest of the component still gets read."""
+    flaky = upload(artifacts, component, "1.0", SBOMDataError("database connection temporarily unavailable"))
+    spdx = upload(artifacts, component, "1.0", SPDX_LEFT_PAD, format="spdx")
+
+    with pytest.raises(RuntimeError):
+        sync_component_packages(component.id)
+
+    assert state(flaky) is None, "left for the retry and the next catch-up"
+    assert indexed(spdx) == [("left-pad", "1.3.0")]
+
+
+@pytest.mark.django_db
+def test_a_nul_character_is_dropped(artifacts, component):
+    """PostgreSQL text cannot hold NUL, which JSON can; it must not stop the artifact being indexed."""
+    sbom = upload(artifacts, component, "1.0", cyclonedx({"name": "log4j\u0000-core", "version": "2.14.1\u0000"}))
+
+    sync_component_packages(component.id)
+
+    assert indexed(sbom) == [("log4j-core", "2.14.1")]
+
+
+@pytest.mark.django_db
+def test_rows_take_the_workspace_the_component_has_when_written(artifacts, component, monkeypatch):
+    """A transfer that commits while the document is being read must not strand the rows in the old workspace."""
+    other = Workspace.objects.create(name="Other")
+    sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
+    fetch = artifacts.fetch
+
+    def fetch_during_a_transfer(sbom_id: str):
+        result = fetch(sbom_id)
+        Component.objects.filter(pk=component.pk).update(team=other)
+        return result
+
+    monkeypatch.setattr(package_index, "get_sbom_data_bytes", fetch_during_a_transfer)
+
+    sync_component_packages(component.id)
+
+    assert set(ArtifactPackage.objects.filter(sbom=sbom).values_list("workspace_id", flat=True)) == {other.id}
 
 
 @pytest.mark.django_db

@@ -174,6 +174,48 @@ def test_spdx3_compound_licence_sets_are_not_composed():
     assert package.licenses == ("MIT",), "the set is skipped and the simple concluded licence read instead"
 
 
+def test_spdx3_licences_are_resolved_once_per_package_id(monkeypatch):
+    """Packages sharing one id share its relationships: resolving them once each made a crafted document quadratic."""
+    from sbomify.apps.plugins.builtins import _spdx3_helpers
+
+    calls = []
+    resolve = _spdx3_helpers.resolve_spdx3_license_expression
+    monkeypatch.setattr(
+        _spdx3_helpers,
+        "resolve_spdx3_license_expression",
+        lambda target, licensing: calls.append(target) or resolve(target, licensing),
+    )
+    payload = {
+        "@graph": [
+            *({"type": "software_Package", "spdxId": "urn:same", "name": f"p{n}"} for n in range(50)),
+            {
+                "type": "Relationship",
+                "from": "urn:same",
+                "relationshipType": "hasDeclaredLicense",
+                "to": [f"urn:nothing:{n}" for n in range(20)],
+            },
+        ]
+    }
+
+    packages = list(iter_declared_packages(payload, "spdx"))
+
+    assert len(packages) == 50
+    assert all(package.licenses == () for package in packages)
+    assert len(calls) == 20
+
+
+def test_legacy_spdx3_elements_are_read():
+    """An spdxVersion/elements document is accepted at upload and stored as it came."""
+    payload = {
+        "spdxVersion": "SPDX-3.0",
+        "elements": [
+            {"type": "software_Package", "spdxId": "urn:a", "name": "busybox", "software_packageVersion": "1.36"}
+        ],
+    }
+
+    assert _names(payload, "spdx") == ["busybox"]
+
+
 def test_a_malformed_entry_is_skipped():
     payload = {
         "components": ["a string where an object was expected", None, {"name": "real", "version": 3, "licenses": 5}]
