@@ -11,6 +11,7 @@ from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifac
 from sbomify.apps.core.services import csv_exports, release_diff
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.vulnerability_scanning.findings import sync_findings
 
 
 def _doc(packages: list[tuple[str, str]]) -> dict:
@@ -24,8 +25,11 @@ def _doc(packages: list[tuple[str, str]]) -> dict:
     }
 
 
-def _scan(sbom: SBOM, vulns: list[tuple[str, str]]) -> AssessmentRun:
-    return AssessmentRun.objects.create(
+def _scan(
+    sbom: SBOM, vulns: list[tuple[str, str]], *, release: Release | None = None, statements: list | None = None
+) -> AssessmentRun:
+    """A completed security run, projected into Finding rows the way scan completion does it."""
+    run = AssessmentRun.objects.create(
         sbom=sbom,
         plugin_name="osv",
         plugin_version="1",
@@ -40,6 +44,10 @@ def _scan(sbom: SBOM, vulns: list[tuple[str, str]]) -> AssessmentRun:
             ]
         },
     )
+    if release is not None:
+        run.releases.add(release)
+    sync_findings(run, statements=statements or [])
+    return run
 
 
 @pytest.fixture
@@ -171,3 +179,55 @@ class TestUnreadableArtifacts:
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
         diff = release_diff.diff_releases(team, old, new).value
         assert len(diff["unreadable_artifacts"]) == 2
+
+
+@pytest.mark.django_db
+class TestPerReleaseScans:
+    """Each release reads the scan that covers it, as its Vulnerabilities list does.
+
+    Two releases can pin one SBOM while each holds its own scan, annotated with
+    that release's VEX decisions. Reading the newest scan for both would show
+    one release's decisions in the other's diff.
+    """
+
+    def test_a_decision_made_in_one_release_shows_as_resolved(self, sample_team_with_owner_member, monkeypatch):
+        team = sample_team_with_owner_member.team
+        product = Product.objects.create(name="Prod", team=team)
+        component = Component.objects.create(name="app", team=team)
+        component.products.add(product)
+        sbom = SBOM.objects.create(
+            name="app",
+            version="2.0",
+            format="cyclonedx",
+            format_version="1.6",
+            sbom_filename="2.0.json",
+            component=component,
+        )
+        monkeypatch.setattr(
+            csv_exports,
+            "get_sbom_data_bytes",
+            lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(_doc([("requests", "1")])).encode()),
+        )
+        before = Release.objects.create(product=product, name="v2.0")
+        after = Release.objects.create(product=product, name="v2.0.1")
+        for release in (before, after):
+            ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        _scan(sbom, [("CVE-SHARED", "high")], release=before)
+        not_affected = {
+            "ids": {"cve-shared"},
+            "state": "not_affected",
+            "justification": "code_not_reachable",
+            "source": "vex-import",
+            "product_scoped": True,
+            "packages": set(),
+        }
+        _scan(sbom, [("CVE-SHARED", "high")], release=after, statements=[not_affected])
+
+        forward = release_diff.diff_releases(team, before, after).value["vulnerabilities"]
+        assert [v["id"] for v in forward["resolved"]] == ["CVE-SHARED"]
+        assert forward["introduced"] == []
+
+        backward = release_diff.diff_releases(team, after, before).value["vulnerabilities"]
+        assert [v["id"] for v in backward["introduced"]] == ["CVE-SHARED"]
+        assert backward["resolved"] == []
