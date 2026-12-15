@@ -26,7 +26,12 @@ def _doc(packages: list[tuple[str, str]]) -> dict:
 
 
 def _scan(
-    sbom: SBOM, vulns: list[tuple[str, str]], *, release: Release | None = None, statements: list | None = None
+    sbom: SBOM,
+    vulns: list[tuple[str, str]],
+    *,
+    release: Release | None = None,
+    statements: list | None = None,
+    project: bool = True,
 ) -> AssessmentRun:
     """A completed security run, projected into Finding rows the way scan completion does it."""
     run = AssessmentRun.objects.create(
@@ -38,15 +43,17 @@ def _scan(
         run_reason="on_upload",
         status="completed",
         result={
+            "summary": {"total_findings": len(vulns)},
             "findings": [
                 {"id": vuln_id, "severity": severity, "component": {"name": "requests", "version": "1"}}
                 for vuln_id, severity in vulns
-            ]
+            ],
         },
     )
     if release is not None:
         run.releases.add(release)
-    sync_findings(run, statements=statements or [])
+    if project:
+        sync_findings(run, statements=statements or [])
     return run
 
 
@@ -101,6 +108,15 @@ class TestDiffService:
         diff = release_diff.diff_releases(team, old, new).value
         assert [v["id"] for v in diff["vulnerabilities"]["introduced"]] == ["CVE-NEW"]
         assert [v["id"] for v in diff["vulnerabilities"]["resolved"]] == ["CVE-OLD"]
+
+    def test_findings_not_indexed_yet_are_reported_not_read_as_resolved(self, two_releases):
+        """A scan that reports totals but has no listed findings is named, not read as clean."""
+        team, _, old, _ = two_releases
+        sbom = old.artifacts.get().sbom
+        _scan(sbom, [("CVE-OLD", "high")], project=False)
+
+        diff = release_diff.diff_releases(team, old, old).value
+        assert diff["pending_artifacts"] == [sbom.id]
 
     def test_releases_of_different_products_are_refused(self, two_releases):
         team, _, old, _ = two_releases
