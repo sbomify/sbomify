@@ -137,8 +137,10 @@ def _read(sbom_id: str) -> list[ArtifactPackage] | None:
     """The rows of one stored artifact, or ``None`` when it cannot be read whole."""
     try:
         sbom, raw = get_sbom_data_bytes(sbom_id)
-    except (SBOMDataError, ClientError, BotoCoreError):
-        logger.warning("Could not read SBOM %s for the package index", sbom_id, exc_info=True)
+    except (SBOMDataError, ClientError, BotoCoreError) as exc:
+        # One line, not a traceback: a missing stored file is a known state the
+        # SBOM row now records, and a backfill meets it once per such artifact.
+        logger.warning("Could not read SBOM %s for the package index: %s", sbom_id, exc)
         return None
     if not raw or not within_parse_budget(raw, settings.SBOM_MAX_UPLOAD_SIZE):
         return None
