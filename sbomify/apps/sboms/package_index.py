@@ -56,6 +56,11 @@ class SyncResult:
     pruned: int = 0
 
 
+def fold_pypi_name(name: str) -> str:
+    """A PyPI name as PEP 503 compares it: each run of ``-``, ``_`` and ``.`` becomes one ``-``."""
+    return _PYPI_SEPARATORS.sub("-", name)
+
+
 def package_identity(purl: str, name: str) -> tuple[str, str, str]:
     """``(ecosystem, namespace, match_name)``, the lower-case key a search matches.
 
@@ -72,7 +77,7 @@ def package_identity(purl: str, name: str) -> tuple[str, str, str]:
             ecosystem = parts["type"].lower()
             match_name = parts["name"].lower()
             if ecosystem == "pypi":
-                match_name = _PYPI_SEPARATORS.sub("-", match_name)
+                match_name = fold_pypi_name(match_name)
             return ecosystem[:64], (parts["namespace"] or "").lower()[:255], match_name[:512]
     return "", "", name.lower()[:512]
 
