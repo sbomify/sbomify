@@ -40,13 +40,20 @@ NOT_AFFECTED = {
 }
 
 
-def _sbom(team, name: str = "risk-sbom", *, component: Component | None = None, version: str = "1.0.0") -> SBOM:
+def _sbom(
+    team,
+    name: str = "risk-sbom",
+    *,
+    component: Component | None = None,
+    version: str = "1.0.0",
+    sbom_format: str = "cyclonedx",
+) -> SBOM:
     component = component or Component.objects.create(name=f"{name}-component", team=team)
     return SBOM.objects.create(
         name=name,
         version=version,
-        format="cyclonedx",
-        format_version="1.6",
+        format=sbom_format,
+        format_version="1.6" if sbom_format == "cyclonedx" else "2.3",
         sbom_filename=f"{name}-{version}.json",
         component=component,
     )
@@ -187,7 +194,7 @@ def test_two_formats_of_one_build_in_a_release_count_once(mcp_owner):
     finding once, so the release report, the summary and the list must too."""
     _, bound, _ = mcp_owner
     cyclonedx = _sbom(bound, "twin-cdx")
-    spdx = _sbom(bound, "twin-spdx", component=cyclonedx.component)
+    spdx = _sbom(bound, "twin-spdx", component=cyclonedx.component, sbom_format="spdx")
     _scan(cyclonedx)
     _scan(spdx)
     product = Product.objects.create(name="Twin product", team=bound)
