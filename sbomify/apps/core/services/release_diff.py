@@ -2,9 +2,9 @@
 
 Derived on read from the stored artifacts, never persisted: component
 adds/removes/bumps from the pinned SBOMs' package lists, and the
-vulnerability delta from the stored scan results — alias-merged and
-VEX-resolved with the same helpers the dashboards use, so "introduced"
-and "resolved" mean exactly what the release pages show.
+vulnerability delta from the findings snapshot each release's
+Vulnerabilities list reads, so "introduced" and "resolved" mean exactly
+what the release pages show.
 """
 
 from __future__ import annotations
@@ -61,61 +61,42 @@ def _package_versions(release: Release) -> tuple[dict[str, set[str]], list[str]]
     return versions, sorted(unreadable)
 
 
-def _live_findings(team: Workspace, release: Release) -> dict[str, dict[str, Any]]:
-    """Alias-merged live findings for the release, keyed by advisory id.
+def _live_findings(team: Workspace, release: Release) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Open findings of the release keyed by advisory id, and the SBOMs whose findings are not listed yet.
 
-    VEX-suppressed findings are excluded on both sides, so a finding the
-    customer dispositioned between two releases reads as resolved — which is
-    what the posture actually did.
+    Read from the snapshot the release's Vulnerabilities list reads: each pinned
+    SBOM at the scan that covers this release, with this release's VEX decisions
+    applied. Two releases can pin one SBOM and still hold different decisions.
+    Suppressed findings are left out on both sides, so a finding dispositioned
+    between two releases reads as resolved, which is what the posture did.
     """
-    from sbomify.apps.plugins.models import AssessmentRun
-    from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
-    from sbomify.apps.vulnerability_scanning.utils import (
-        extract_finding_rows,
-        is_vulnerability,
-        merge_findings_by_alias,
-    )
-    from sbomify.apps.vulnerability_scanning.vex import load_vex_suppressions
+    from sbomify.apps.core.services.security_snapshot import build_component_security_picture
 
-    sboms = _release_sboms(release)
-    runs = (
-        AssessmentRun.objects.filter(
-            sbom_id__in=[sbom.id for sbom in sboms],
-            sbom__component__team=team,
-            category=AssessmentCategory.SECURITY.value,
-            status=RunStatus.COMPLETED.value,
-        )
-        .select_related("sbom")
-        .order_by("sbom_id", "plugin_name", "-created_at", "-id")
-        .distinct("sbom_id", "plugin_name")
+    overrides: dict[str, list[str]] = defaultdict(list)
+    names: dict[str, str] = {}
+    for sbom in _release_sboms(release):
+        overrides[sbom.component_id].append(sbom.id)
+        names[sbom.component_id] = sbom.component.name
+    picture = build_component_security_picture(
+        list(overrides),
+        names,
+        team.patch_sla_days or {},
+        sbom_overrides=dict(overrides),
+        release_id=release.id,
     )
 
-    by_sbom: dict[str, list[Any]] = defaultdict(list)
-    for run in runs:
-        by_sbom[run.sbom_id].append(run)
-
-    vex_cache: dict[Any, list[dict[str, Any]]] = {}
     findings: dict[str, dict[str, Any]] = {}
-    for sbom_id, sbom_runs in by_sbom.items():
-        merged = merge_findings_by_alias([run.result for run in sbom_runs])
-        merged["findings"] = [
-            finding
-            for finding in merged.get("findings") or []
-            if isinstance(finding, dict) and is_vulnerability(finding)
-        ]
-        statements = load_vex_suppressions(sbom_runs[0].sbom.component_id, sbom_runs[0].sbom.version, cache=vex_cache)
-        for row in extract_finding_rows(merged, statements):
-            if row.get("vex_suppressed"):
-                continue
-            finding_id = row.get("id") or ""
-            if finding_id and finding_id not in findings:
-                findings[finding_id] = {
-                    "id": finding_id,
-                    "severity": row.get("severity") or "",
-                    "package": row.get("package") or "",
-                    "version": row.get("version") or "",
-                }
-    return findings
+    for row in picture["findings"]:
+        finding_id = row.get("id") or ""
+        if finding_id and finding_id not in findings:
+            findings[finding_id] = {
+                "id": finding_id,
+                "severity": row.get("severity") or "",
+                "package": row.get("package") or "",
+                "version": row.get("version") or "",
+            }
+    unlisted = {sbom_id for sbom_ids in picture["summary_only_sboms"].values() for sbom_id in sbom_ids}
+    return findings, unlisted
 
 
 def _release_summary(release: Release) -> dict[str, Any]:
@@ -129,6 +110,8 @@ def _release_summary(release: Release) -> dict[str, Any]:
 
 def diff_releases(team: Workspace, from_release: Release, to_release: Release) -> ServiceResult[dict[str, Any]]:
     """The delta from ``from_release`` to ``to_release`` of one product."""
+    from sbomify.apps.vulnerability_scanning.findings import request_reindex
+
     if from_release.product.team_id != team.id or to_release.product.team_id != team.id:
         return ServiceResult.failure("Release not found", status_code=404)
     if from_release.product_id != to_release.product_id:
@@ -158,8 +141,12 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
         if old_packages[name] != new_packages[name]
     ]
 
-    old_findings = _live_findings(team, from_release)
-    new_findings = _live_findings(team, to_release)
+    old_findings, old_unlisted = _live_findings(team, from_release)
+    new_findings, new_unlisted = _live_findings(team, to_release)
+    # A scan whose findings were never indexed reports totals only. Read as
+    # empty, its findings would show as resolved or never introduced.
+    unlisted = old_unlisted | new_unlisted
+    pending = request_reindex(unlisted) if unlisted else set()
     introduced = [new_findings[fid] for fid in sorted(set(new_findings) - set(old_findings))]
     resolved = [old_findings[fid] for fid in sorted(set(old_findings) - set(new_findings))]
 
@@ -170,6 +157,7 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
             "components": {"added": added, "removed": removed, "changed": changed},
             "vulnerabilities": {"introduced": introduced, "resolved": resolved},
             "unreadable_artifacts": sorted(set(old_unreadable) | set(new_unreadable)),
+            "pending_artifacts": sorted(pending),
             "counts": {
                 "added": len(added),
                 "removed": len(removed),
