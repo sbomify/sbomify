@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import uuid
 from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
@@ -13,6 +15,15 @@ from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.spotlight import ASSET_BASE_SCORE, SECTION_LABELS, search_destinations
 from sbomify.apps.core.utils import get_team_id_from_session
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
+from sbomify.apps.teams.queries import get_member_role_by_key
+from sbomify.apps.vulnerability_scanning.services.vulnerability_search import (
+    looks_like_vulnerability_id,
+    releases_reporting,
+    reported_findings,
+    triage_decisions_on,
+)
+from sbomify.apps.vulnerability_scanning.utils import state_label
+from sbomify.apps.vulnerability_scanning.vex import SUPPRESSED_STATES
 
 
 class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
@@ -25,7 +36,7 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
     ``products``/``components`` are the legacy keys the older dropdown reads
     and cover assets only. ``results`` is the flat, ranked palette list and is
     a superset: it also carries navigation destinations, advisories, findings,
-    releases and documents. They are not interchangeable.
+    releases, documents and SBOMs. They are not interchangeable.
     """
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
@@ -65,14 +76,15 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         if not query or len(query) < 2:
             return JsonResponse({"products": [], "components": [], "results": []})
 
-        current_team = request.session.get("current_team") or {}
+        current_team = request.session.get("current_workspace") or {}
         destinations = search_destinations(
             query,
-            # ``or ""`` rather than a get() default: the session stores role=None for a
-            # workspace whose membership carries none, and a default only fires on a
-            # missing key. search_destinations is typed str.
-            role=current_team.get("role") or "",
-            team_key=current_team.get("key", ""),
+            # Live Member row, not the session cache: this picks which
+            # destinations are offered, so a stale role suggests links the user
+            # cannot open. ``or ""`` because a membership may carry no role and
+            # search_destinations is typed str.
+            role=get_member_role_by_key(request.user, current_team.get("key")) or "",
+            workspace_key=current_team.get("key", ""),
         )
 
         team_id = get_team_id_from_session(request)
@@ -81,10 +93,13 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             # palette's main job does not depend on having picked a workspace.
             return JsonResponse({"products": [], "components": [], "results": destinations})
 
-        product_search_filter = Q(name__icontains=query) | Q(description__icontains=query)
-        name_search_filter = Q(name__icontains=query)
+        id_filter = _id_filter(query)
+        product_search_filter = Q(name__icontains=query) | Q(description__icontains=query) | id_filter
+        name_search_filter = Q(name__icontains=query) | id_filter
 
-        products = Product.objects.filter(team_id=team_id).filter(product_search_filter).order_by("name")[:limit]
+        products = _id_matches_first(
+            Product.objects.filter(team_id=int(team_id)).filter(product_search_filter), id_filter, limit
+        )
         products_data = [
             {
                 "id": p.id,
@@ -95,7 +110,9 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             for p in products
         ]
 
-        components = Component.objects.filter(team_id=team_id).filter(name_search_filter).order_by("name")[:limit]
+        components = _id_matches_first(
+            Component.objects.filter(team_id=int(team_id)).filter(name_search_filter), id_filter, limit
+        )
         components_data = [
             {
                 "id": c.id,
@@ -107,13 +124,13 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             for c in components
         ]
 
-        # Empty team_key here means the session is missing the
+        # Empty workspace_key here means the session is missing the
         # ``current_team`` shape; ``capture_for_request`` will skip the
         # event entirely rather than mis-attribute it to a user PK (see
         # the empty-string branch in posthog_service.capture_for_request).
         # This is preferred over silently turning a workspace-scoped
         # event into a user-scoped one.
-        team_key = current_team.get("key", "")
+        workspace_key = current_team.get("key", "")
         result_count = len(products_data) + len(components_data)
         # NEVER include the raw ``query`` string in the event payload — it can
         # contain customer identifiers, internal component names, or secrets
@@ -128,18 +145,61 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
                 "result_count": result_count,
                 "destination_count": len(destinations),
             },
-            team_key=team_key,
+            workspace_key=workspace_key,
         )
 
+        entities = _entity_results(query, team_id, limit)
         return JsonResponse(
             {
                 "products": products_data,
                 "components": components_data,
-                "results": destinations
-                + _entity_results(query, team_id, limit)
-                + _asset_results(products_data, components_data),
+                "results": destinations + entities + _asset_results(products_data, components_data),
+                # A whole vulnerability id no latest scan reports. The palette
+                # says so in words, because an empty list reads as "not affected".
+                "unreported_vulnerability": looks_like_vulnerability_id(query)
+                and not any(row["section"] == "findings" for row in entities),
             }
         )
+
+
+# A path has a handful of segments; anything longer is not a link to a record.
+_MAX_ID_CANDIDATES = 8
+
+
+def _id_filter(query: str) -> Q:
+    """Match a pasted record ID or UUID, alone or inside a link.
+
+    IDs are what people copy out of a URL, an API response or a CI log, and
+    none of them appear in a name, so a name search answered "no results" for
+    the one string that identifies the record exactly. Exact match only: a
+    substring of a random token identifies nothing.
+
+    A pasted link is split into its path segments and each is tried as an ID,
+    so ``https://…/product/<id>/release/<id>/`` finds both the product and the
+    release. A segment like ``product`` is tried too and simply matches nothing.
+    """
+    candidates = [segment for segment in urlsplit(query).path.split("/") if segment][:_MAX_ID_CANDIDATES]
+    uuids = []
+    for candidate in candidates:
+        try:
+            uuids.append(uuid.UUID(candidate))
+        except ValueError:
+            pass
+    id_filter = Q(id__in=candidates)
+    if uuids:
+        id_filter |= Q(uuid__in=uuids)
+    return id_filter
+
+
+def _id_matches_first(queryset: Any, id_filter: Q, limit: int) -> list[Any]:
+    """Name-ordered matches, with an exact ID match leading.
+
+    The pasted ID is the user telling us exactly which record they want, so it
+    must not be cut off by ``limit`` behind a page of name matches.
+    """
+    exact = list(queryset.filter(id_filter)[:limit])
+    exclude = [row.pk for row in exact]
+    return exact + list(queryset.exclude(pk__in=exclude).order_by("name")[: limit - len(exact)])
 
 
 # ---------------------------------------------------------------------------
@@ -171,22 +231,24 @@ def _advisory_rows(query: str, team_id: Any, limit: int) -> Any:
     )
 
 
-def _finding_rows(query: str, team_id: Any, limit: int) -> Any:
-    """Open findings only: a resolved one is history, and leading with it
-    would answer "am I affected?" wrongly.
+def _finding_title(row: dict[str, Any]) -> str:
+    """``CVE · severity · Component``, or ``CVE · Not affected · Component`` once a VEX ruled it out.
 
-    Matched on the component's name as well as the advisory id. The row already
-    reads "CVE-x in component-y", so someone typing the component name and
-    getting nothing was being told that component has no open findings.
+    The state takes the severity's place rather than trailing the name, where
+    a long component name would truncate it away.
     """
-    from sbomify.apps.plugins.models import VulnerabilityLifecycle
+    detail = (state_label(row["state"]) or "Decided") if row["suppressed"] else row["severity"]
+    return " · ".join(part for part in (row["advisory_id"], detail, row["component_name"]) if part)
 
-    return (
-        VulnerabilityLifecycle.objects.filter(component__team_id=team_id, resolved_at__isnull=True)
-        .filter(Q(advisory_id__icontains=query) | Q(component__name__icontains=query))
-        .select_related("component")
-        .order_by("advisory_id", "component__name")[:limit]
-    )
+
+def _vulnerability_url(component_id: str, advisory_id: str, *, decided: bool) -> str:
+    """The component page's vulnerability panel, filtered to the id.
+
+    A VEX-decided finding is only listed under the panel's decided filter.
+    """
+    params = {"search": advisory_id, **({"status": "decided"} if decided else {})}
+    page = reverse("core:component_details", kwargs={"component_id": component_id})
+    return f"{page}?{urlencode(params)}#component-vulnerabilities"
 
 
 def _release_rows(query: str, team_id: Any, limit: int) -> Any:
@@ -194,8 +256,21 @@ def _release_rows(query: str, team_id: Any, limit: int) -> Any:
 
     return (
         Release.objects.filter(product__team_id=team_id)
-        .filter(Q(name__icontains=query) | Q(version__icontains=query))
+        .filter(Q(name__icontains=query) | Q(version__icontains=query) | _id_filter(query))
         .select_related("product")
+        .order_by("-created_at")[:limit]
+    )
+
+
+def _component_release_rows(query: str, team_id: Any, limit: int) -> Any:
+    """By ID only. A version string is already matched on product releases,
+    and repeating every component's matching version here would bury them."""
+    from sbomify.apps.core.models import ComponentRelease
+
+    return (
+        ComponentRelease.objects.filter(component__team_id=team_id)
+        .filter(_id_filter(query))
+        .select_related("component")
         .order_by("-created_at")[:limit]
     )
 
@@ -204,7 +279,21 @@ def _document_rows(query: str, team_id: Any, limit: int) -> Any:
     from sbomify.apps.documents.models import Document
 
     return (
-        Document.objects.filter(component__team_id=team_id, name__icontains=query)
+        Document.objects.filter(component__team_id=team_id)
+        .filter(Q(name__icontains=query) | _id_filter(query))
+        .select_related("component")
+        .order_by("-created_at")[:limit]
+    )
+
+
+def _sbom_rows(query: str, team_id: Any, limit: int) -> Any:
+    """By ID only. An SBOM is named after the package it describes, which is
+    usually the component's own name, so a name match would repeat the asset."""
+    from sbomify.apps.sboms.models import SBOM
+
+    return (
+        SBOM.objects.filter(component__team_id=team_id)
+        .filter(_id_filter(query))
         .select_related("component")
         .order_by("-created_at")[:limit]
     )
@@ -215,18 +304,48 @@ ENTITY_SEARCHES: tuple[tuple[str, str, Any, Any], ...] = (
         "advisories",
         "fa-shield-halved",
         _advisory_rows,
+        # Title first. The identifier is long enough to eat the row on its own,
+        # and leading with it meant the half that got truncated away was the
+        # readable one, which is the half someone scans for.
         lambda row: (
-            f"{row.tracking_id or row.id} · {row.title}",
+            f"{row.title} · {row.tracking_id or row.id}",
             reverse("core:security_advisory_detail", kwargs={"advisory_id": row.id}),
         ),
     ),
     (
         "findings",
         "fa-bug",
-        _finding_rows,
+        reported_findings,
         lambda row: (
-            f"{row.advisory_id}{f' · {row.severity}' if row.severity else ''} · {row.component.name}",
-            reverse("core:component_details", kwargs={"component_id": row.component_id}),
+            _finding_title(row),
+            _vulnerability_url(row["component_id"], row["advisory_id"], decided=row["suppressed"]),
+        ),
+    ),
+    (
+        "triage",
+        "fa-clipboard-check",
+        triage_decisions_on,
+        lambda row: (
+            f"{row['advisory_id']} · {state_label(row['state'])} · {row['component_name']}",
+            _vulnerability_url(row["component_id"], row["advisory_id"], decided=row["state"] in SUPPRESSED_STATES),
+        ),
+    ),
+    (
+        "releases",
+        "fa-tag",
+        releases_reporting,
+        lambda row: (
+            f"{row['release_name']} · {row['product_name']} · {row['advisory_id']}",
+            reverse("vulnerability_scanning:vulnerability_scans", args=[row["workspace_key"]])
+            + "?"
+            + urlencode(
+                {
+                    "product": row["product_id"],
+                    "release": row["release_id"],
+                    "search": row["advisory_id"],
+                    **({"status": "decided"} if row["suppressed"] else {}),
+                }
+            ),
         ),
     ),
     (
@@ -239,12 +358,33 @@ ENTITY_SEARCHES: tuple[tuple[str, str, Any, Any], ...] = (
         ),
     ),
     (
+        "releases",
+        "fa-tag",
+        _component_release_rows,
+        lambda row: (
+            f"{row.version or row.id} · {row.component.name}",
+            reverse("core:component_details", kwargs={"component_id": row.component_id}),
+        ),
+    ),
+    (
         "documents",
         "fa-file-lines",
         _document_rows,
         lambda row: (
             f"{row.name} · {row.component.name}",
             reverse("core:component_details", kwargs={"component_id": row.component_id}),
+        ),
+    ),
+    (
+        "artifacts",
+        "fa-file-code",
+        _sbom_rows,
+        lambda row: (
+            f"{row.name}{f' {row.version}' if row.version else ''} · {row.component.name}",
+            reverse(
+                "core:component_item",
+                kwargs={"component_id": row.component_id, "item_type": "sboms", "item_id": row.id},
+            ),
         ),
     ),
 )

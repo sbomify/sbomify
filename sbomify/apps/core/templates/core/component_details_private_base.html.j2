@@ -1,196 +1,178 @@
 {% extends "core/dashboard_base.htmx.j2" %}
+{% load humanize %}
 {% load widget_tweaks %}
 {% load static %}
 {% load django_vite %}
 {% load public_url_tags %}
 {% block title %}sbomify Component: {{ component.name }}{% endblock %}
 {% block content %}
-    <div class="space-y-6"
-         x-data="{ compMenu: false, visibility: '{{ component.visibility|escapejs }}' }"
-         @public-status-changed.window="if ($event.detail.itemId === '{{ component.id|escapejs }}') visibility = $event.detail.visibility">
-        {# Page Header - matches product page pattern #}
-        <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-            <div class="flex items-start gap-4">
-                <div class="tw-avatar tw-avatar-lg">
-                    <i class="fas fa-puzzle-piece"></i>
-                </div>
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-3 flex-wrap">
-                        <h1 class="text-2xl font-bold text-text">
-                            {% if component.has_crud_permissions %}
-                                {% include 'core/components/editable_single_field.html.j2' with item_type='component' item_id=component.id item_value=component.name %}
-                            {% else %}
-                                {{ component.name }}
-                            {% endif %}
-                        </h1>
-                        <div class="flex items-center gap-2 text-sm text-text-muted">
-                            {% include 'core/components/copyable_value.html.j2' with value=component.id title="Component ID: "|add:component.id|add:" (click to copy)" %}
-                        </div>
-                        {% comment %}Absent unless the workspace configures a window and the component has an SBOM, so an unconfigured workspace sees no badge.{% endcomment %}
-                        {% if component.freshness.is_stale %}
-                            <span class="tw-badge-secondary text-danger"
-                                  title="SBOM is {{ component.freshness.expires_in_days|stringformat:'d'|cut:'-' }} days past the {{ component.freshness.window_days }}-day freshness window">
-                                <i class="fas fa-hourglass-end mr-1" aria-hidden="true"></i>Stale
-                            </span>
-                        {% endif %}
-                    </div>
-                    {# Component Type Label #}
-                    <p class="text-text-muted text-sm m-0 mt-1">{{ component.component_type_display }} Component</p>
-                </div>
-            </div>
-            {# Visibility Toggle + meatball menu. The menu renders for every member (metadata is a read surface); write actions inside stay CRUD-gated. #}
-            {% if component.has_crud_permissions or component.component_type == 'bom' %}
-                <div class="flex-shrink-0 flex items-stretch gap-2">
-                    {% if component.has_crud_permissions %}
-                        {% url 'core:component_details_public' component.id as component_public_url %}
-                        {% include 'core/components/component_visibility_selector.html.j2' with component=component component_public_url=component_public_url company_nda_id=company_nda_id gated_visibility_allowed=gated_visibility_allowed team_key=team_key APP_BASE_URL=APP_BASE_URL %}
-                    {% endif %}
-                    {# Meatball menu — moves secondary surfaces off the page body (design review p8/p9): upload, metadata, CI/CD integration, trusted publishers all open from here. #}
-                    <div class="relative flex" @keydown.escape.window="compMenu = false">
-                        <button type="button"
-                                class="w-12 min-h-10 h-full rounded-lg border border-border bg-background text-text-muted hover:border-primary/40 hover:text-primary transition-colors flex items-center justify-center"
-                                @click="compMenu = !compMenu"
-                                :aria-expanded="compMenu"
-                                aria-haspopup="true"
-                                aria-label="More actions">
-                            <i class="fas fa-ellipsis-vertical" aria-hidden="true"></i>
-                        </button>
-                        <div x-show="compMenu"
-                             x-cloak
-                             x-transition
-                             @click.outside="compMenu = false"
-                             class="absolute right-0 top-full mt-2 w-60 bg-surface border border-border rounded-xl shadow-lg p-1.5 z-40"
-                             role="menu">
-                            {% if component.has_crud_permissions %}
-                                {% block meatball_artifacts %}
-                                    <div class="px-2.5 pt-1.5 pb-1 text-[10px] font-bold tracking-wider text-text-muted uppercase">Artifacts</div>
-                                    <button type="button"
-                                            role="menuitem"
-                                            class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                            @click="compMenu = false; $dispatch('open-upload')">
-                                        <i class="fas fa-upload w-4 text-text-muted" aria-hidden="true"></i>Upload artifact…
-                                    </button>
-                                    <hr class="my-1.5 border-border">
-                                {% endblock %}
-                            {% endif %}
-                            <div class="px-2.5 pt-1 pb-1 text-[10px] font-bold tracking-wider text-text-muted uppercase">Component</div>
-                            {% if component.component_type == 'bom' %}
-                                <button type="button"
-                                        role="menuitem"
-                                        class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                        @click="compMenu = false; $dispatch('open-metadata')">
-                                    <i class="fas fa-address-card w-4 text-text-muted" aria-hidden="true"></i>Metadata…
-                                </button>
-                            {% endif %}
-                            {% if component.has_crud_permissions %}
-                                {% if component.component_type == 'bom' %}
-                                    <button type="button"
-                                            role="menuitem"
-                                            class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                            @click="compMenu = false; $dispatch('open-cicd')">
-                                        <i class="fas fa-gears w-4 text-text-muted" aria-hidden="true"></i>CI/CD integration…
-                                    </button>
-                                {% endif %}
-                                <button type="button"
-                                        role="menuitem"
-                                        class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                        @click="compMenu = false; $dispatch('open-trusted-publishers')">
-                                    <i class="fas fa-shield-halved w-4 text-text-muted" aria-hidden="true"></i>Trusted publishers…
-                                </button>
-                                {# Public-only actions; visibility is reactive so these appear/disappear the moment it changes, no reload. #}
-                                <button type="button"
-                                        role="menuitem"
-                                        x-show="visibility === 'public' || visibility === 'gated'"
-                                        class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                        @click="compMenu = false; $dispatch('copy-url')">
-                                    <i class="fas fa-link w-4 text-text-muted" aria-hidden="true"></i>Copy public URL
-                                </button>
-                                <button type="button"
-                                        role="menuitem"
-                                        x-show="visibility === 'public' || visibility === 'gated'"
-                                        class="flex items-center gap-3 w-full px-2.5 py-2 rounded-lg text-sm font-semibold text-text hover:bg-background text-left"
-                                        @click="compMenu = false; $dispatch('copy-badge')">
-                                    <i class="fas fa-certificate w-4 text-text-muted" aria-hidden="true"></i>Copy badge
-                                </button>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
+    {% url 'core:component_details_public' component.id as component_public_url %}
+    {% url 'core:components_dashboard' as components_url %}
+    {% comment %}The header follows edits made elsewhere, and leaves for the component list once the component is deleted.{% endcomment %}
+    {% comment %}The visibility state lives on the header because only its menu items read it. The freshness badge goes in the header's meta slot, beside the title.{% endcomment %}
+    <c-layout.page-header title="{{ component.name }}" subtitle="{{ component.component_type_display }} Component" editable_item_type="{{ component.has_crud_permissions|yesno:'component,' }}" editable_item_id="{{ component.id }}" :copy_values="header_copy_values" id="component-header" x-data="{ ...publicSharing('{{ component_public_url|escapejs }}'), ...liveRegion({ refresh: ['component_updated', 'sbom_uploaded'], remove: ['component_deleted'], key: 'component_id', id: '{{ component.id|escapejs }}', leaveTo: '{{ components_url|escapejs }}' }), visibility: '{{ component.visibility|escapejs }}' }" hx-get="{{ request.get_full_path }}" hx-select="#component-header" hx-trigger="live-refresh" hx-swap="morph" hx-disinherit="*" @public-status-changed.window="if ($event.detail.itemId === '{{ component.id|escapejs }}') visibility = $event.detail.visibility">
+    {% comment %}Absent unless the workspace configures a window and the component has an SBOM, so an unconfigured workspace sees no badge.{% endcomment %}
+    {% if component.freshness.is_stale %}
+        <c-slot name="meta">
+        <c-badges.danger title="SBOM is {{ component.freshness.expires_in_days|stringformat:'d'|cut:'-' }} days past the {{ component.freshness.window_days }}-day freshness window">
+        <i class="fas fa-hourglass-end mr-1" aria-hidden="true"></i>Stale
+        </c-badges.danger>
+        </c-slot>
+    {% endif %}
+    {# Visibility Toggle + meatball menu. The menu renders for every member (metadata is a read surface); write actions inside stay CRUD-gated. #}
+    {% if component.has_crud_permissions or component.component_type == 'bom' %}
+        <div class="flex items-stretch gap-2">
+            {% comment %}ADMINISTER, not MANAGE: a member maintains a component but does
+            not decide the world can see it, so do not offer the control.{% endcomment %}
+            {% if can_administer %}
+                <c-forms.visibility-selector item_id="{{ component.id }}" visibility="{{ component.visibility }}" :gated_allowed="gated_visibility_allowed" />
             {% endif %}
-        </div>
-        {# Stats Badges #}
-        <div class="flex flex-wrap gap-2">
-            <div class="flex items-center gap-1.5 px-3 py-1.5 bg-surface border border-border rounded-md text-sm">
-                <i class="fas fa-{% if component.component_type == 'bom' %}file-code{% else %}file-alt{% endif %} text-primary text-xs"></i>
-                <span class="font-semibold text-text">
+            {# Meatball menu — moves secondary surfaces off the page body (design review p8/p9): upload, metadata, CI/CD integration, trusted publishers all open from here. #}
+            <c-actions-menu label="Component actions" stretch>
+            {% if component.has_crud_permissions %}
+                {% block meatball_artifacts %}
+                    <c-dropdowns.header>Artifacts</c-dropdowns.header>
+                    {% comment %}One item per type the uploader takes, each opening it with that type selected. A document component takes documents only.{% endcomment %}
                     {% if component.component_type == 'bom' %}
-                        {{ component.sbom_count|default:0 }}
+                        <c-dropdowns.item icon="fas fa-file-code" @click="$dispatch('open-upload', { bomType: 'sbom' })">Upload SBOM…</c-dropdowns.item>
+                        <c-dropdowns.item icon="fas fa-key" @click="$dispatch('open-upload', { bomType: 'cbom' })">Upload CBOM…</c-dropdowns.item>
+                        <c-dropdowns.item icon="fas fa-file-shield" @click="$dispatch('open-upload', { bomType: 'vex' })">Upload VEX…</c-dropdowns.item>
                     {% else %}
-                        {{ component.document_count|default:0 }}
+                        <c-dropdowns.item icon="fas fa-upload" @click="$dispatch('open-upload')">Upload document…</c-dropdowns.item>
                     {% endif %}
-                </span>
-                <span class="text-text-muted">
-                    {% if component.component_type == 'bom' %}
-                        BOMs
-                    {% else %}
-                        Documents
-                    {% endif %}
-                </span>
-            </div>
-            <div class="flex items-center gap-1.5 px-3 py-1.5 bg-surface border border-border rounded-md text-sm">
-                <span class="inline-flex items-center gap-1 {% if component.is_global %}text-primary{% else %}text-text-muted{% endif %}">
-                    <i class="fas fa-{% if component.is_global %}building{% else %}cube{% endif %} text-xs"></i>
-                    <span>
-                        {% if component.is_global %}
-                            Workspace-wide
-                        {% else %}
-                            Product-scoped
-                        {% endif %}
-                    </span>
-                </span>
-            </div>
-            {# Latest-scan vulnerability summary (design review / mock). #}
-            {% if vuln_summary.critical or vuln_summary.high or vuln_summary.medium or vuln_summary.low or vuln_summary.suppressed %}
-                <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm {% if vuln_summary.critical or vuln_summary.high %}bg-danger/10 border border-danger/20{% else %}bg-warning/10 border border-warning/20{% endif %}">
-                    <i class="fas fa-triangle-exclamation text-xs {% if vuln_summary.critical or vuln_summary.high %}text-danger{% else %}text-warning{% endif %}"></i>
-                    {% if vuln_summary.critical %}
-                        <span class="font-semibold text-danger">{{ vuln_summary.critical }} Critical</span>
-                    {% endif %}
-                    {% if vuln_summary.high %}
-                        {% if vuln_summary.critical %}<span class="text-text-muted">·</span>{% endif %}
-                        <span class="font-semibold text-severity-high">{{ vuln_summary.high }} High</span>
-                    {% endif %}
-                    {% if vuln_summary.medium %}
-                        {% if vuln_summary.critical or vuln_summary.high %}<span class="text-text-muted">·</span>{% endif %}
-                        <span class="font-semibold text-info">{{ vuln_summary.medium }} Medium</span>
-                    {% endif %}
-                    {% if vuln_summary.low %}
-                        {% if vuln_summary.critical or vuln_summary.high or vuln_summary.medium %}
-                            <span class="text-text-muted">·</span>
-                        {% endif %}
-                        <span class="font-semibold text-text-muted">{{ vuln_summary.low }} Low</span>
-                    {% endif %}
-                    {% comment %}Counts above exclude what VEX cleared, matching the Trust Center posture; the suppressed tally says so rather than letting the numbers silently shrink.{% endcomment %}
-                    {% if vuln_summary.suppressed %}
-                        <span class="text-text-muted">· {{ vuln_summary.suppressed }} suppressed</span>
-                    {% endif %}
-                    <span class="text-text-muted">· latest scan</span>
-                </div>
+                    <c-dropdowns.divider />
+                {% endblock %}
             {% endif %}
+            <c-dropdowns.header>Component</c-dropdowns.header>
+            {% if component.component_type == 'bom' %}
+                <c-dropdowns.item icon="fas fa-address-card" @click="$dispatch('open-metadata')">Metadata…</c-dropdowns.item>
+            {% endif %}
+            {% if component.has_crud_permissions %}
+                {% if component.component_type == 'bom' %}
+                    <c-dropdowns.item icon="fas fa-gears" @click="$dispatch('open-cicd')">CI/CD integration…</c-dropdowns.item>
+                {% endif %}
+                {% comment %}ADMINISTER: a trusted-publisher binding is a standing publish
+                grant to an external repo, so members must not be offered it.{% endcomment %}
+                {% if can_administer %}
+                    <c-dropdowns.item icon="fas fa-shield-halved" @click="$dispatch('open-trusted-publishers')">Trusted publishers…</c-dropdowns.item>
+                {% endif %}
+                {# Public-only actions; visibility is reactive so these appear/disappear the moment it changes, no reload. #}
+                <c-dropdowns.item icon="fas fa-link" x-show="visibility === 'public' || visibility === 'gated'" @click="copyToClipboard()">Copy public URL</c-dropdowns.item>
+                <c-dropdowns.item icon="fas fa-certificate" x-show="visibility === 'public' || visibility === 'gated'" @click="copyBadgeToClipboard()">Copy badge</c-dropdowns.item>
+            {% endif %}
+            </c-actions-menu>
         </div>
-        {% block header_after_meta %}{% endblock %}
-        {% block content_after_header %}{% endblock %}
-        {% block upload_section %}{% endblock %}
-        {% block table_section %}{% endblock %}
-        {# Danger Zone #}
-        {% if component.has_crud_permissions %}
-            <div>
-                {% include 'components/component_danger_zone.html.j2' with component_id=component.id component_name=component.name is_owner=is_owner %}
-            </div>
+    {% endif %}
+    </c-layout.page-header>
+    <c-layout.frame>
+    {# Stats Badges #}
+    <div class="flex flex-wrap gap-2">
+        <c-chips.metric-chip>
+        <i class="fas fa-{% if component.component_type == 'bom' %}file-code{% elif component.component_type == 'tea_subscription' %}satellite-dish{% else %}file-alt{% endif %} text-primary text-xs"
+           aria-hidden="true"></i>
+        <c-chips.metric.value>
+        {% if component.component_type == 'bom' %}
+            {{ component.sbom_count|default:0|intcomma }}
+        {% elif component.component_type == 'tea_subscription' %}
+            {{ subscription.releases|length|intcomma }}
+        {% else %}
+            {{ component.document_count|default:0|intcomma }}
+        {% endif %}
+        </c-chips.metric.value>
+        <c-chips.metric.label>
+        {% if component.component_type == 'bom' %}
+            xBOMs
+        {% elif component.component_type == 'tea_subscription' %}
+            Upstream releases
+        {% else %}
+            Documents
+        {% endif %}
+        </c-chips.metric.label>
+        </c-chips.metric-chip>
+        <c-chips.metric-chip>
+        <span class="inline-flex items-center gap-1 {% if component.is_global %}text-primary{% else %}text-text-muted{% endif %}">
+            <i class="fas fa-{% if component.is_global %}building{% else %}cube{% endif %} text-xs"></i>
+            <span>
+                {% if component.is_global %}
+                    Workspace-wide
+                {% else %}
+                    Product-scoped
+                {% endif %}
+            </span>
+        </span>
+        </c-chips.metric-chip>
+        {% comment %}
+        Latest-scan vulnerability summary, as two chips. The first says what is
+        open, in the severity it carries. What a VEX cleared goes in a neutral
+        chip of its own: inside the red one it read as one more alarming figure,
+        and "1 Critical · 2 High · 1 suppressed" left the reader asking whether
+        the critical was the one suppressed. Counts here exclude what VEX
+        cleared, matching the Trust Center posture; the suppressed chip says so
+        rather than letting the numbers silently shrink.
+        {% endcomment %}
+        {% if vuln_summary.critical or vuln_summary.high or vuln_summary.medium or vuln_summary.low %}
+            {% comment %}The accent is settled first: a prop written as an inline {% if %} is one djlint reformat away from arriving with newlines in it, and a padded value matches no branch in the component.{% endcomment %}
+            {% if vuln_summary.critical or vuln_summary.high %}
+                {% firstof "danger" as vuln_chip_accent %}
+            {% else %}
+                {% firstof "warning" as vuln_chip_accent %}
+            {% endif %}
+            <c-chips.metric-chip accent="{{ vuln_chip_accent }}" data-testid="vuln-open-chip">
+            <i class="fas fa-triangle-exclamation text-xs" aria-hidden="true"></i>
+            {% if vuln_summary.critical %}
+                <c-chips.metric.value>{{ vuln_summary.critical|intcomma }} Critical</c-chips.metric.value>
+            {% endif %}
+            {% if vuln_summary.high %}
+                {% if vuln_summary.critical %}<span class="text-text-muted">·</span>{% endif %}
+                <c-chips.metric.value>{{ vuln_summary.high|intcomma }} High</c-chips.metric.value>
+            {% endif %}
+            {% if vuln_summary.medium %}
+                {% if vuln_summary.critical or vuln_summary.high %}<span class="text-text-muted">·</span>{% endif %}
+                <c-chips.metric.value>{{ vuln_summary.medium|intcomma }} Medium</c-chips.metric.value>
+            {% endif %}
+            {% if vuln_summary.low %}
+                {% if vuln_summary.critical or vuln_summary.high or vuln_summary.medium %}
+                    <span class="text-text-muted">·</span>
+                {% endif %}
+                <c-chips.metric.value>{{ vuln_summary.low|intcomma }} Low</c-chips.metric.value>
+            {% endif %}
+            <c-chips.metric.label>open in latest scan</c-chips.metric.label>
+            </c-chips.metric-chip>
+        {% elif vuln_summary.suppressed %}
+            {# Everything the scan found was cleared by VEX: say that nothing is open, so the strip does not read as unscanned. #}
+            <c-chips.metric-chip accent="success" data-testid="vuln-open-chip">
+            <i class="fas fa-check text-xs" aria-hidden="true"></i>
+            <c-chips.metric.value>None open</c-chips.metric.value>
+            <c-chips.metric.label>in latest scan</c-chips.metric.label>
+            </c-chips.metric-chip>
+        {% endif %}
+        {% if vuln_summary.suppressed %}
+            {% comment %}"more" when an open chip sits beside it, so the two figures read as separate sets. Settled first for the same djlint reason as the accent.{% endcomment %}
+            {% if vuln_summary.critical or vuln_summary.high or vuln_summary.medium or vuln_summary.low %}
+                {% firstof "more suppressed by VEX" as vuln_suppressed_label %}
+            {% else %}
+                {% firstof "suppressed by VEX" as vuln_suppressed_label %}
+            {% endif %}
+            <c-chips.metric-chip data-testid="vuln-suppressed-chip" title="A VEX statement marks {{ vuln_summary.suppressed|pluralize:'this finding,these findings' }} as not affecting this component. Not included in the open count.">
+            <i class="fas fa-shield-halved text-xs text-text-muted"
+               aria-hidden="true"></i>
+            <c-chips.metric.value>{{ vuln_summary.suppressed|intcomma }}</c-chips.metric.value>
+            <c-chips.metric.label>{{ vuln_suppressed_label }}</c-chips.metric.label>
+            </c-chips.metric-chip>
         {% endif %}
     </div>
+    {% block header_after_meta %}{% endblock %}
+    {% block content_after_header %}{% endblock %}
+    {% block upload_section %}{% endblock %}
+    {% block table_section %}{% endblock %}
+    {# Danger Zone #}
+    {% if can_delete_component %}
+        <div>
+            {% include 'components/component_danger_zone.html.j2' with component_id=component.id component_name=component.name can_delete=can_delete_component %}
+        </div>
+    {% endif %}
+    </c-layout.frame>
 {% endblock %}
 {% block scripts %}
-    {% vite_asset 'sbomify/apps/core/js/main.ts' %}
     {% block scripts_additional %}{% endblock %}
 {% endblock %}

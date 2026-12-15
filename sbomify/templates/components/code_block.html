@@ -1,0 +1,28 @@
+{% comment %}
+A readable code sample with the library's shared clipboard action. The optional
+code_binding is a live Alpine expression; static samples still use the code
+prop so template indentation never becomes copied content. code_id lets another
+copy action address the same text. wrap is for long prompts and commands.
+
+Variants replace the surface recipe through variant_class and set --code-ink.
+The prompt variant joins card sections; the terminal variant uses invariant
+navy and light ink in either theme. Copy always reads the rendered code within
+this container, so changing a command never copies an earlier value.
+{% endcomment %}
+<c-vars code code_id code_binding language filename max_height copyable="true" copy_disabled="false" wrap variant_class class />
+<div class="relative min-w-0 overflow-hidden border border-solid {% if variant_class %}{{ variant_class }}{% else %}rounded-[0.625rem] border-border bg-[color-mix(in_oklab,var(--color-surface-hover)_25%,var(--color-surface))]{% endif %}{% if class %} {{ class }}{% endif %}"
+     data-copy-container
+     {{ attrs }}>
+    {% if filename %}
+        <div class="flex items-center justify-between gap-3 border-b border-solid border-border px-4 py-2.5">
+            <span class="font-mono text-xs text-text-muted">{{ filename }}</span>
+            {% if copyable != "false" %}<c-copy-button-icon copy_selector="code" copy_label="Copy code" ::disabled="{{ copy_disabled }}" />{% endif %}
+        </div>
+    {% elif copyable != "false" %}
+        <div class="absolute right-2 top-2 z-10"><c-copy-button-icon copy_selector="code" copy_label="Copy code" ::disabled="{{ copy_disabled }}" /></div>
+    {% endif %}
+    <div class="px-5 py-4 {% if max_height %}overflow-auto{% else %}overflow-x-auto{% endif %} [scrollbar-width:thin] [scrollbar-color:var(--color-border)_transparent]"
+         {% if max_height %}style="max-height: {{ max_height }}"{% endif %}>
+        <pre class="m-0 font-mono text-[0.78125rem] leading-[1.8] text-[color:var(--code-ink,var(--color-text-secondary))]{% if wrap %} whitespace-pre-wrap break-words{% endif %}{% if copyable != 'false' and not filename %} pr-8{% endif %}"><code class="font-mono{% if language %} language-{{ language }}{% endif %}"{% if code_id %} id="{{ code_id }}"{% endif %}{% if code_binding %} x-text="{{ code_binding }}"{% endif %}>{{ code }}</code></pre>
+    </div>
+</div>

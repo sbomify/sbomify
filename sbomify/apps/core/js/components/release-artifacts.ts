@@ -1,8 +1,11 @@
 import Alpine from 'alpinejs';
-import $axios, { formatDate as sharedFormatDate } from '../utils';
+import { artifactLink, type ArtifactRoutes } from './artifact-links';
+import { mediaTypeLabel } from './media-types';
+import $axios, { formatDate as sharedFormatDate, parseJsonScript } from '../utils';
 import { showError, showSuccess } from '../alerts';
 
 interface SBOMData {
+    bom_type?: string;
     id: string;
     name: string;
     format?: string;
@@ -19,6 +22,25 @@ interface DocumentData {
     version?: string;
     created_at?: string;
     component?: { id: string; name: string };
+}
+
+/** What has happened upstream to a pinned remote artifact, worst first, as the TEA subscriptions API reports it. */
+interface RemoteFinding {
+    key: string;
+    label: string;
+    tone: string;
+}
+
+/** A remote artifact a release pins, from the TEA subscriptions API. */
+interface RemotePin {
+    id: string;
+    name: string;
+    component_id: string;
+    component_name: string;
+    remote_release: string;
+    media_types: string[];
+    created_at: string;
+    finding_details: RemoteFinding[];
 }
 
 interface Artifact {
@@ -42,11 +64,14 @@ interface Artifact {
     download_url?: string;
     sbom?: SBOMData | null;
     document?: DocumentData | null;
+    remote_findings?: RemoteFinding[];
+    remote_release?: string;
+    media_types?: string[];
 }
 
 interface AvailableArtifact {
     id: string;
-    artifact_type: 'sbom' | 'document';
+    artifact_type: 'sbom' | 'document' | 'remote';
     name: string;
     version?: string;
     format?: string;
@@ -61,13 +86,30 @@ interface AvailableArtifact {
     };
 }
 
+interface ArtifactVulnerabilities {
+    total: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    // Closed by a VEX: never part of the counts above, shown beside them.
+    suppressed?: number;
+    scanned_nothing: boolean;
+    url: string;
+}
+
 interface ReleaseArtifactsParams {
+    routes: ArtifactRoutes;
     releaseId: string;
     productId: string;
     initialArtifacts?: Artifact[];
     canEdit?: boolean;
     isLatest?: boolean;
+    vulnerabilitiesScriptId?: string;
 }
+
+// Remote pins have their own routes, so the release artifact API keeps its shapes.
+const REMOTE_PINS = '/api/v1/tea-subscriptions/releases';
 
 function formatSbomDisplay(format?: string, version?: string): string {
     const normalizedFormat = format || 'unknown';
@@ -80,8 +122,10 @@ export function registerReleaseArtifacts() {
         releaseId,
         productId,
         initialArtifacts = [],
+        routes,
         canEdit = true,
-        isLatest = false
+        isLatest = false,
+        vulnerabilitiesScriptId = ''
     }: ReleaseArtifactsParams) => {
         return {
             artifacts: initialArtifacts as Artifact[],
@@ -97,6 +141,10 @@ export function registerReleaseArtifacts() {
             productId,
             canEdit,
             isLatest,
+            // Each SBOM's own scan counts, rendered by the server with the page.
+            vulnerabilities: (vulnerabilitiesScriptId
+                ? parseJsonScript<Record<string, ArtifactVulnerabilities | null>>(vulnerabilitiesScriptId)
+                : null) ?? {},
 
             // Main table filters
             search: '',
@@ -125,14 +173,24 @@ export function registerReleaseArtifacts() {
                 }
             },
 
+            /** The artifact's scan counts: undefined when it is not a scannable SBOM, null when never scanned. */
+            getArtifactVulnerabilities(artifact: Artifact): ArtifactVulnerabilities | null | undefined {
+                const sbomId = artifact.sbom_id || artifact.sbom?.id;
+                if (!sbomId || !(sbomId in this.vulnerabilities)) return undefined;
+                return this.vulnerabilities[sbomId];
+            },
+
             async loadArtifacts() {
                 this.isLoading = true;
                 try {
+                    // page_size=-1 returns every row. The table filters, sorts
+                    // and paginates client-side, so a server page would silently
+                    // hide artifacts and make the pager report wrong totals.
                     const response = await $axios.get(
-                        `/api/v1/releases/${this.releaseId}/artifacts?mode=existing`
+                        `/api/v1/releases/${this.releaseId}/artifacts?mode=existing&page_size=-1`
                     );
                     const artifactsData = Array.isArray(response.data) ? response.data : response.data.items || [];
-                    this.artifacts = artifactsData;
+                    this.artifacts = [...artifactsData, ...(await this.loadRemotePins())];
                 } catch (error) {
                     console.error('Failed to load artifacts:', error);
                     showError('Failed to load artifacts');
@@ -141,12 +199,42 @@ export function registerReleaseArtifacts() {
                 }
             },
 
+            /**
+             * Remote artifacts the release pins from TEA subscriptions. They live on their own
+             * routes so the release artifact API keeps its shapes; a workspace without
+             * subscriptions simply has none.
+             */
+            async loadRemotePins(): Promise<Artifact[]> {
+                try {
+                    const response = await $axios.get(`${REMOTE_PINS}/${this.releaseId}/pins`);
+                    return (response.data as RemotePin[]).map((pin) => ({
+                        id: pin.id,
+                        artifact_type: 'remote',
+                        artifact_name: pin.name,
+                        component_id: pin.component_id,
+                        component_name: pin.component_name,
+                        created_at: pin.created_at,
+                        remote_release: pin.remote_release,
+                        media_types: pin.media_types,
+                        remote_findings: pin.finding_details,
+                    }));
+                } catch {
+                    return [];
+                }
+            },
+
             async loadAvailableArtifacts() {
                 this.isLoadingAvailable = true;
                 try {
-                    const response = await $axios.get(`/api/v1/releases/${this.releaseId}/artifacts?mode=available`);
+                    const response = await $axios.get(`/api/v1/releases/${this.releaseId}/artifacts?mode=available&page_size=-1`);
                     const data = Array.isArray(response.data) ? response.data : response.data.items || [];
-                    this.availableArtifacts = data;
+                    let remote: AvailableArtifact[] = [];
+                    try {
+                        remote = (await $axios.get(`${REMOTE_PINS}/${this.releaseId}/pinnable`)).data;
+                    } catch {
+                        remote = [];
+                    }
+                    this.availableArtifacts = [...data, ...remote];
                 } catch (error) {
                     console.error('Failed to load available artifacts:', error);
                     showError('Failed to load available artifacts');
@@ -357,11 +445,22 @@ export function registerReleaseArtifacts() {
             },
 
             // Artifact data extraction methods
+            isRemote(artifact: Artifact): boolean {
+                return artifact.artifact_type === 'remote';
+            },
+
+            remoteFindings(artifact: Artifact): RemoteFinding[] {
+                return artifact.remote_findings || [];
+            },
+
             getArtifactType(artifact: Artifact): string {
+                if (artifact.artifact_type === 'remote') return 'remote';
                 if (artifact.sbom || artifact.artifact_type === 'sbom') {
-                    // A VEX is stored as an SBOM row with bom_type='vex'; badge it
-                    // as VEX so it doesn't read as a duplicate SBOM of the component.
-                    return artifact.bom_type === 'vex' ? 'vex' : 'sbom';
+                    // VEX, CBOM and HBOM are stored as SBOM rows with a bom_type;
+                    // badge them as themselves so they don't read as duplicate
+                    // SBOMs of the component.
+                    const bomType = artifact.bom_type || 'sbom';
+                    return bomType === 'sbom' ? 'sbom' : bomType;
                 }
                 if (artifact.document || artifact.artifact_type === 'document') return 'document';
                 return artifact.type || 'unknown';
@@ -409,6 +508,9 @@ export function registerReleaseArtifacts() {
                 if (artifact.artifact_type === 'document' && artifact.document_type) {
                     return artifact.document_type.charAt(0).toUpperCase() + artifact.document_type.slice(1);
                 }
+                if (artifact.artifact_type === 'remote') {
+                    return (artifact.media_types || []).filter(Boolean).map(mediaTypeLabel).join(', ') || 'Unknown';
+                }
                 return 'Unknown';
             },
 
@@ -429,41 +531,30 @@ export function registerReleaseArtifacts() {
             getArtifactVersion(artifact: Artifact): string | null {
                 if (artifact.sbom) return artifact.sbom.version || null;
                 if (artifact.document) return artifact.document.version || null;
-                return artifact.sbom_version || artifact.document_version || null;
+                return artifact.sbom_version || artifact.document_version || artifact.remote_release || null;
             },
 
             getArtifactUrl(artifact: Artifact): string {
-                const isPublicView = window.location.pathname.includes('/public/');
-                if (artifact.sbom) {
-                    const sbomId = artifact.sbom.id;
-                    const componentId = artifact.sbom.component?.id;
-                    if (!sbomId || !componentId) return '#';
-                    return isPublicView ? `/public/components/${componentId}/sboms/${sbomId}/` : `/components/${componentId}/sboms/${sbomId}/`;
-                }
+                // A remote artifact lives on another server; its subscription's page links there.
+                if (artifact.artifact_type === 'remote') return this.getComponentUrl(artifact);
                 if (artifact.document) {
-                    const documentId = artifact.document.id;
-                    const componentId = artifact.document.component?.id;
-                    if (!documentId || !componentId) return '#';
-                    return isPublicView ? `/public/component/${componentId}/document/${documentId}/` : `/component/${componentId}/document/${documentId}/`;
+                    return artifactLink(routes, 'document', artifact.document.component?.id, artifact.document.id);
                 }
-                // Handle flat API response
-                if (artifact.artifact_type === 'sbom' && artifact.sbom_id && artifact.component_id) {
-                    return isPublicView ? `/public/components/${artifact.component_id}/sboms/${artifact.sbom_id}/` : `/components/${artifact.component_id}/sboms/${artifact.sbom_id}/`;
+                if (artifact.sbom) {
+                    return artifactLink(routes, artifact.sbom.bom_type || artifact.bom_type || 'sbom',
+                        artifact.sbom.component?.id, artifact.sbom.id);
                 }
-                if (artifact.artifact_type === 'document' && artifact.document_id && artifact.component_id) {
-                    return isPublicView ? `/public/component/${artifact.component_id}/document/${artifact.document_id}/` : `/component/${artifact.component_id}/document/${artifact.document_id}/`;
-                }
-                return '#';
+                return artifactLink(routes, artifact.artifact_type === 'document' ? 'document' : artifact.bom_type || 'sbom',
+                    artifact.component_id, artifact.document_id || artifact.sbom_id);
             },
 
             getComponentUrl(artifact: Artifact): string {
-                const isPublicView = window.location.pathname.includes('/public/');
                 let componentId: string | undefined;
                 if (artifact.sbom?.component) componentId = artifact.sbom.component.id;
                 else if (artifact.document?.component) componentId = artifact.document.component.id;
                 else componentId = artifact.component_id;
                 if (!componentId) return '#';
-                return isPublicView ? `/public/component/${componentId}/` : `/component/${componentId}/`;
+                return routes.component.replace('__COMPONENT__', encodeURIComponent(componentId));
             },
 
             getTypeIcon(type?: string): string {
@@ -473,8 +564,14 @@ export function registerReleaseArtifacts() {
                         return 'fas fa-file-code';
                     case 'vex':
                         return 'fas fa-file-contract';
+                    case 'cbom':
+                        return 'fas fa-key';
+                    case 'hbom':
+                        return 'fas fa-microchip';
                     case 'document':
                         return 'fas fa-file-alt';
+                    case 'remote':
+                        return 'fas fa-satellite-dish';
                     default:
                         return 'fas fa-file';
                 }
@@ -484,6 +581,7 @@ export function registerReleaseArtifacts() {
                 const type = this.getArtifactType(artifact);
                 if (type === 'sbom') return 'bg-success/10 text-success';
                 if (type === 'vex') return 'bg-info/10 text-info';
+                if (type === 'cbom' || type === 'hbom') return 'bg-primary/10 text-primary';
                 if (type === 'document') return 'bg-warning/10 text-warning';
                 return 'bg-surface text-text-muted';
             },
@@ -492,6 +590,7 @@ export function registerReleaseArtifacts() {
                 const type = this.getArtifactType(artifact);
                 if (type === 'sbom') return 'bg-success/10 text-success border border-success/30';
                 if (type === 'vex') return 'bg-info/10 text-info border border-info/30';
+                if (type === 'cbom' || type === 'hbom') return 'bg-primary/10 text-primary border border-primary/30';
                 if (type === 'document') return 'bg-warning/10 text-warning border border-warning/30';
                 return 'bg-surface text-text-muted border border-border';
             },
@@ -499,24 +598,26 @@ export function registerReleaseArtifacts() {
             // Available artifact methods
             getAvailableArtifactType(artifact: AvailableArtifact): string {
                 if (artifact.artifact_type === 'sbom') {
-                    return artifact.bom_type === 'vex' ? 'vex' : 'sbom';
+                    // VEX, CBOM and HBOM are SBOM rows carrying a bom_type.
+                    // Report each as itself, exactly as getArtifactType does for
+                    // the collection above, so one artifact does not read as two
+                    // different types on the same page.
+                    const bomType = artifact.bom_type || 'sbom';
+                    return bomType === 'sbom' ? 'sbom' : bomType;
                 }
                 return artifact.artifact_type;
             },
 
             getAvailableTypeIcon(artifact: AvailableArtifact): string {
-                if (artifact.artifact_type === 'sbom') {
-                    return artifact.bom_type === 'vex' ? 'fas fa-file-contract' : 'fas fa-file-code';
-                }
-                if (artifact.artifact_type === 'document') return 'fas fa-file-alt';
-                return 'fas fa-file';
+                return this.getTypeIcon(this.getAvailableArtifactType(artifact));
             },
 
             getAvailableArtifactIconClass(artifact: AvailableArtifact): string {
-                if (artifact.artifact_type === 'sbom') {
-                    return artifact.bom_type === 'vex' ? 'bg-info/10 text-info' : 'bg-success/10 text-success';
-                }
-                if (artifact.artifact_type === 'document') return 'bg-warning/10 text-warning';
+                const type = this.getAvailableArtifactType(artifact);
+                if (type === 'sbom') return 'bg-success/10 text-success';
+                if (type === 'vex') return 'bg-info/10 text-info';
+                if (type === 'cbom' || type === 'hbom') return 'bg-primary/10 text-primary';
+                if (type === 'document') return 'bg-warning/10 text-warning';
                 return 'bg-surface text-text-muted';
             },
 
@@ -526,6 +627,9 @@ export function registerReleaseArtifacts() {
                 }
                 if (artifact.artifact_type === 'document' && artifact.document_type) {
                     return artifact.document_type.charAt(0).toUpperCase() + artifact.document_type.slice(1);
+                }
+                if (artifact.artifact_type === 'remote') {
+                    return (artifact.format || '').split(', ').filter(Boolean).map(mediaTypeLabel).join(', ') || 'Unknown';
                 }
                 return 'Unknown';
             },
@@ -543,16 +647,11 @@ export function registerReleaseArtifacts() {
             },
 
             getAvailableArtifactUrl(artifact: AvailableArtifact): string {
-                const componentId = artifact.component?.id;
-                if (!componentId) return '#';
-
-                if (artifact.artifact_type === 'sbom') {
-                    return `/components/${componentId}/sboms/${artifact.id}/`;
+                if (artifact.artifact_type === 'remote') {
+                    return routes.component.replace('__COMPONENT__', encodeURIComponent(artifact.component?.id || ''));
                 }
-                if (artifact.artifact_type === 'document') {
-                    return `/component/${componentId}/document/${artifact.id}/`;
-                }
-                return '#';
+                return artifactLink(routes, artifact.artifact_type === 'document' ? 'document' : artifact.bom_type || 'sbom',
+                    artifact.component?.id, artifact.id);
             },
 
             // Utility methods
@@ -675,6 +774,11 @@ export function registerReleaseArtifacts() {
                         if (!artifact) continue;
 
                         try {
+                            if (artifact.artifact_type === 'remote') {
+                                await $axios.post(`${REMOTE_PINS}/${this.releaseId}/pins`, { remote_artifact_id: artifactId });
+                                addedCount++;
+                                continue;
+                            }
                             let payload: { sbom_id: string } | { document_id: string };
                             if (artifact.artifact_type === 'sbom') {
                                 payload = { sbom_id: artifactId };
@@ -723,7 +827,10 @@ export function registerReleaseArtifacts() {
                 if (!this.deleteTarget) return;
 
                 try {
-                    await $axios.delete(`/api/v1/releases/${this.releaseId}/artifacts/${this.deleteTarget.id}`);
+                    const route = this.isRemote(this.deleteTarget)
+                        ? `${REMOTE_PINS}/${this.releaseId}/pins/${this.deleteTarget.id}`
+                        : `/api/v1/releases/${this.releaseId}/artifacts/${this.deleteTarget.id}`;
+                    await $axios.delete(route);
                     showSuccess('Artifact removed from release');
                     this.closeDeleteModal();
                     await this.loadArtifacts();

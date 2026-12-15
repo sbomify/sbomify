@@ -1,8 +1,13 @@
 {% extends "core/base.html.j2" %}
 {% load static %}
 {% block main %}
-    <!-- Login layout -->
-    <div class="bg-background min-h-screen flex items-center">
+    {% comment %}
+    id and <main> for the skip link core/base.html.j2 renders above this block.
+    Without a target it focuses nothing, which it has been doing on every page
+    that uses this shell.
+    {% endcomment %}
+    <main id="main-content"
+          class="bg-background min-h-screen flex items-center">
         <div class="container mx-auto px-4">
             <div class="flex justify-center">
                 <div class="w-full max-w-sm">
@@ -10,13 +15,11 @@
                         {% include "core/components/brand/logo.html.j2" with class="h-8 w-auto text-text" animate=True label="sbomify" %}
                     </div>
                     <div class="messages-container">{% include "core/components/messages.html.j2" %}</div>
-                    <div class="tw-card shadow-lg">
-                        <div class="p-6">
-                            {% block login_content %}{% endblock %}
-                        </div>
-                    </div>
+                    <c-cards.card>
+                    {% block login_content %}{% endblock %}
+                    </c-cards.card>
                 </div>
             </div>
         </div>
-    </div>
+    </main>
 {% endblock %}

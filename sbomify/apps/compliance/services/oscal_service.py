@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from django.db import transaction
 from trestle.oscal.assessment_results import AssessmentResults, ImportAp, Result
 from trestle.oscal.catalog import Catalog
 from trestle.oscal.common import (
@@ -34,7 +35,7 @@ from sbomify.apps.compliance.models import (
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import Product, User
-    from sbomify.apps.teams.models import Team
+    from sbomify.apps.teams.models import Workspace
 
 _CATALOG_PATH = Path(__file__).resolve().parent.parent / "oscal_data" / "cra-annex-i-catalog.json"
 
@@ -142,7 +143,7 @@ def ensure_cra_catalog() -> OSCALCatalog:
 
 def create_assessment_result(
     catalog: OSCALCatalog,
-    team: Team,
+    team: Workspace,
     product: Product,
     user: User,
 ) -> OSCALAssessmentResult:
@@ -166,6 +167,12 @@ def create_assessment_result(
         for control in controls
     ]
     OSCALFinding.objects.bulk_create(findings)
+
+    from sbomify.apps.controls.services.cra_sync import broadcast_controls_updated, ensure_cra_control_catalog
+
+    # The workspace Controls tab lists each product's progress, so a new
+    # assessment adds a row there.
+    broadcast_controls_updated(ensure_cra_control_catalog(team, catalog), product)
     return ar
 
 
@@ -176,6 +183,7 @@ def update_finding(
     justification: str = "",
     *,
     actor: Any = None,
+    mirror: bool = True,
 ) -> OSCALFinding:
     """Update a finding's status, notes, and justification.
 
@@ -188,6 +196,10 @@ def update_finding(
     existing call sites (tests, migration helpers) that don't carry a
     user context continue to work; production callers from the API
     layer pass ``request.user``.
+
+    ``mirror=False`` skips writing the answer to its CRA control status. Only
+    for a caller saving several findings in one transaction, which must then
+    pass them all to ``sync_cra_findings`` before that transaction commits.
     """
     # Coerce to strings to guard against None from upstream callers
     notes = str(notes) if notes else ""
@@ -224,7 +236,16 @@ def update_finding(
     finding.status = status
     finding.notes = notes
     finding.justification = justification
-    finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+    from sbomify.apps.controls.services.cra_sync import sync_cra_finding
+
+    # One transaction for the answer and its control-status mirror: the
+    # finding row's write lock then serialises concurrent saves end to end,
+    # so a slower save cannot mirror a stale answer over a newer one, and a
+    # failed mirror rolls the answer back instead of leaving the two apart.
+    with transaction.atomic():
+        finding.save(update_fields=["status", "notes", "justification", "updated_at"])
+        if mirror:
+            sync_cra_finding(finding, actor)
 
     from sbomify.apps.compliance.audit import log_finding_update
 
@@ -286,12 +307,10 @@ def get_annex_url(annex_reference: str) -> str:
     """
     if not annex_reference:
         return ""
-    for part, anchor in _CRA_ANNEX_ANCHORS.items():
-        if part in annex_reference:
-            url = f"{CRA_EURLEX_HTML}#{anchor}"
-            break
-    else:
-        url = f"{CRA_EURLEX_HTML}#anx_I"
+    # Exact match per comma-separated segment: "Part I" is a substring of "Part II".
+    segments = (segment.strip() for segment in annex_reference.split(","))
+    anchor = next((_CRA_ANNEX_ANCHORS[s] for s in segments if s in _CRA_ANNEX_ANCHORS), "anx_I")
+    url = f"{CRA_EURLEX_HTML}#{anchor}"
     return url if url.startswith("https://") else ""
 
 

@@ -1,0 +1,24 @@
+{% comment %}
+Content loading always uses skeletons. This base supplies one accessible status
+and a decorative body; loading-table, loading-list, loading-chart, loading-stats
+and loading-page compose it for their content. The default is a text/card body.
+Variants pass variant_class for their internal layout and fill the slot with
+skeletons. Parents own external spacing. message is announced, not drawn over
+the placeholder. Use c-feedback.spinner only for small action feedback.
+{% endcomment %}
+<c-vars message="Loading content..." variant_class="" class="" />
+<div class="min-w-0{% if class %} {{ class }}{% endif %}"
+     role="status"
+     data-content-loading
+     {{ attrs }}>
+    <span class="sr-only">{{ message }}</span>
+    <div aria-hidden="true"
+         class="{% if variant_class %}{{ variant_class }}{% else %}flex min-w-0 flex-col gap-5 px-5 py-5{% endif %}">
+        {% if slot %}
+            {{ slot }}
+        {% else %}
+            <c-feedback.skeleton type="title" />
+            <c-feedback.skeleton type="paragraph" />
+        {% endif %}
+    </div>
+</div>

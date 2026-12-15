@@ -1,0 +1,3 @@
+{% comment %}The button form of the shared pager control. Bind data-active and disabled on the real button; page-link owns every recipe.{% endcomment %}
+<c-vars nav label disabled class />
+<c-navigation.page-link button :nav="nav" label="{{ label }}" :disabled="disabled" class="{{ class }}" :attrs="attrs">{{ slot }}</c-navigation.page-link>

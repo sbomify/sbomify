@@ -1,0 +1,33 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}Releases archived{% endblock %}
+{% block content %}
+    <h1>
+        {% if releases|length == 1 %}
+            A release was archived
+        {% else %}
+            {{ releases|length }} releases were archived
+        {% endif %}
+    </h1>
+    <p>Hi {{ user_name }},</p>
+    <p>
+        <strong>{{ team_name }}</strong> reached its plan's limit of {{ limit }} active release{{ limit|pluralize }}.
+        To make room, sbomify archived
+        {% if releases|length == 1 %}
+            the oldest release that a newer release replaces:
+        {% else %}
+            the oldest releases that newer releases replace:
+        {% endif %}
+    </p>
+    <ul>
+        {% for release in releases %}
+            <li>
+                <a href="{{ base_url }}{{ release.path }}">{{ release.name }}</a>
+            </li>
+        {% endfor %}
+    </ul>
+    <p>
+        sbomify no longer scans an archived release, but its page and its last results stay.
+        Reactivate it from its page, or choose a plan with a higher limit.
+    </p>
+    {% include "core/emails/button.html.j2" with href=upgrade_url label="View plans" %}
+{% endblock %}

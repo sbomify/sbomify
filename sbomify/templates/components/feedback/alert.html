@@ -1,0 +1,62 @@
+{% comment %}
+An inline notice with a quiet, solid tint and neutral text. One accent property
+colours the surface, border and mark for all four variants. The message is the
+slot; title is a prop. A 24px line box centres the glyph without a manual offset.
+Titled notices align the mark with the heading; plain notices centre it beside
+the message, including when that message wraps.
+
+The named action slot holds a real button component in its own grid column.
+When the alert is narrow, it moves below the message with the same left edge.
+Dismissible notices reserve room for the shared icon button and keep the
+Alpine hook on the data-alert root.
+
+The named body slot replaces that paragraph for a notice that explains itself
+at length: several paragraphs, a preformatted scanner error, a refresh button.
+A block element inside the paragraph would be closed out of it by the parser,
+so the two are one branch and never both render.
+
+The named mark slot replaces the glyph, for the notice whose mark is not one:
+a scan still running takes the brand loader, which is an include and not a
+Font Awesome class. Also one branch, so an alert never carries two marks.
+
+The dismissible variant's left padding is pl-[1rem] rather than pl-4, which
+computes the same: the legacy static/css/utilities.css loaded by public pages
+sets `.pl-4` to 1.5rem with !important, so the two sides of the box stopped
+matching there. tables/cell.html has the long version.
+
+standing marks a notice that describes the page rather than something that just
+happened, such as a retired release's last scan. It renders as a note, since an
+alert is announced by screen readers every time the page loads.
+{% endcomment %}
+<c-vars variant="info" title icon dismissible standing class />
+<div class="@container/alert grid grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-x-3 gap-y-3 py-3.5 rounded-xl text-sm leading-6 border border-solid bg-[color-mix(in_oklab,var(--alert-accent)_6%,var(--color-surface))] border-[color-mix(in_oklab,var(--alert-accent)_20%,transparent)] text-text {% if dismissible %}relative pl-[1rem] pr-14{% else %}px-4{% endif %} {% if variant == 'success' %}[--alert-accent:var(--color-success)]{% elif variant == 'warning' %}[--alert-accent:var(--color-warning)]{% elif variant == 'danger' %}[--alert-accent:var(--color-danger)]{% else %}[--alert-accent:var(--color-primary)]{% endif %}{% if class %} {{ class }}{% endif %}"
+     role="{% if standing %}note{% else %}alert{% endif %}"
+     data-alert
+     {{ attrs }}>
+    <span class="flex items-center justify-center w-5 h-6 text-base leading-none text-[var(--alert-accent,currentColor)] {% if title or body %}self-start{% else %}self-center{% endif %}"
+          aria-hidden="true">
+        {% if mark %}
+            {{ mark }}
+        {% else %}
+            <i class="{% if icon %}{{ icon }}{% elif variant == 'success' %}fas fa-check-circle{% elif variant == 'warning' %}fas fa-exclamation-triangle{% elif variant == 'danger' %}fas fa-times-circle{% else %}fas fa-info-circle{% endif %}"></i>
+        {% endif %}
+    </span>
+    <div class="min-w-0 break-words{% if not title and not body %} self-center{% endif %}">
+        {% if title %}<p class="font-semibold leading-6 mt-0 mb-1">{{ title }}</p>{% endif %}
+        {% if body %}
+            {{ body }}
+        {% else %}
+            <p class="text-sm leading-6 m-0">{{ slot }}</p>
+        {% endif %}
+    </div>
+    {% if action %}
+        <div class="col-start-2 min-w-0 @min-[28rem]/alert:col-start-3 @min-[28rem]/alert:row-start-1 @min-[28rem]/alert:self-center">
+            {{ action }}
+        </div>
+    {% endif %}
+    {% if dismissible %}
+        <c-buttons.icon size="sm" label="Dismiss" class="absolute top-2 right-2.5" @click="$el.closest('[data-alert]')?.remove()">
+        <i class="fas fa-times" aria-hidden="true"></i>
+        </c-buttons.icon>
+    {% endif %}
+</div>

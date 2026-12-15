@@ -11,7 +11,7 @@
  * Saving deliberately marks the existing DoC ``CRAGeneratedDocument``
  * as stale rather than auto-regenerating; the operator confirms by
  * clicking "Generate Declaration of Conformity" afterwards. The
- * "Refresh Stale Documents" button picks the change up automatically.
+ * "Refresh stale documents" button picks the change up automatically.
  */
 import SignaturePad from 'signature_pad';
 
@@ -153,7 +153,7 @@ function craDocSignature() {
           this.signedAt = data.signed_at;
           this.isSigned = data.is_signed;
           showSuccess(
-            'Signature saved. Click "Generate Declaration of Conformity" to refresh the rendered DoC.',
+            'Signature saved. Regenerate the Declaration of Conformity to include it.',
           );
         } else {
           const err = (await resp.json().catch(() => ({}))) as ApiError;

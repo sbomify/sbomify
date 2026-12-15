@@ -11,7 +11,7 @@ Business-logic ORM calls (creating / deleting bindings, listing them
 for a component) live in ``sbomify.apps.oidc.services`` and the views
 are thin dispatch over ``ServiceResult[T]``. The one exception is the
 ``_component_or_error`` helper, which resolves a ``Component`` row
-directly so the permission check (``can(.., "component:manage", ..)``) can run
+directly so the permission check (``can(.., "component:manage_publishers", ..)``) can run
 before any service call — keeping permission checks in the view
 layer matches the rest of the codebase.
 """
@@ -27,7 +27,7 @@ from django.shortcuts import render
 from django.views import View
 
 from sbomify.apps.core.authz import can
-from sbomify.apps.core.htmx import htmx_error_response, htmx_success_response
+from sbomify.apps.core.htmx import HtmxFragmentMixin, htmx_error_response, htmx_success_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.oidc.forms import OIDCBindingForm
@@ -72,13 +72,13 @@ class _TrustedPublishersBase(GuestAccessBlockedMixin, LoginRequiredMixin, View):
 
     def _component_or_error(self, request: HttpRequest, component_id: str) -> Component | None:
         component = Component.objects.filter(pk=component_id).select_related("team").first()
-        if component is None or not can(request, "component:manage", component):
+        if component is None or not can(request, "component:manage_publishers", component):
             self._error = htmx_error_response("Component not found or insufficient permissions.")
             return None
         return component
 
 
-class TrustedPublishersView(_TrustedPublishersBase):
+class TrustedPublishersView(HtmxFragmentMixin, _TrustedPublishersBase):
     """GET: render the section partial. POST: create a binding."""
 
     def get(self, request: HttpRequest, component_id: str) -> HttpResponse:

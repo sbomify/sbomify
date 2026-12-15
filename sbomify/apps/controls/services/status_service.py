@@ -9,9 +9,11 @@ from sbomify.apps.core.services.results import ServiceResult
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import Product, User
-    from sbomify.apps.teams.models import Team
+    from sbomify.apps.teams.models import Workspace
 
 _VALID_STATUSES = {choice[0] for choice in ControlStatus.Status.choices}
+
+_ASSESSMENT_OWNED_ERROR = "This control is set by the product's CRA assessment. Change it there."
 
 # Fallback icons for known group names
 _GROUP_ICONS: dict[str, str] = {
@@ -117,6 +119,11 @@ _GROUP_ICONS: dict[str, str] = {
     "Log and Monitor All Access to System Components and Cardholder Data": "fa-clipboard-list",
     "Test Security of Systems and Networks Regularly": "fa-vial",
     "Support Information Security with Organizational Policies and Programs": "fa-file-shield",
+    # EU CRA Annex I
+    "Security by Design": "fa-compass-drafting",
+    "Availability & Resilience": "fa-server",
+    "Monitoring & Logging": "fa-clipboard-list",
+    "Vulnerability Handling": "fa-bug",
 }
 
 
@@ -133,6 +140,9 @@ def upsert_status(
             f"Invalid status '{status}'. Must be one of: {', '.join(sorted(_VALID_STATUSES))}",
             status_code=400,
         )
+
+    if control.catalog.is_assessment_owned:
+        return ServiceResult.failure(_ASSESSMENT_OWNED_ERROR, status_code=409)
 
     # Capture old status before the upsert
     old_status = ""
@@ -165,7 +175,9 @@ def upsert_status(
     return ServiceResult.success(control_status)
 
 
-def bulk_update_statuses(updates: list[dict[str, Any]], user: User, team: Team | None = None) -> ServiceResult[int]:
+def bulk_update_statuses(
+    updates: list[dict[str, Any]], user: User, team: Workspace | None = None
+) -> ServiceResult[int]:
     """Atomically update multiple control statuses.
 
     Each dict must have: control_id (str), status (str).
@@ -190,9 +202,11 @@ def bulk_update_statuses(updates: list[dict[str, Any]], user: User, team: Team |
                     filter_kwargs: dict[str, Any] = {"id": update["control_id"]}
                     if team:
                         filter_kwargs["catalog__team"] = team
-                    control = Control.objects.get(**filter_kwargs)
+                    control = Control.objects.select_related("catalog").get(**filter_kwargs)
                 except Control.DoesNotExist:
                     raise ValueError(f"Control '{update['control_id']}' not found")
+                if control.catalog.is_assessment_owned:
+                    raise ValueError(_ASSESSMENT_OWNED_ERROR)
 
                 product = None
                 product_id = update.get("product_id")
@@ -243,8 +257,20 @@ def bulk_update_statuses(updates: list[dict[str, Any]], user: User, team: Team |
     return ServiceResult.success(count)
 
 
+def category_label(name: str) -> str:
+    """How a category name reads on a page.
+
+    Vanta names its domains like ``IDENTIFICATION_&_AUTHENTICATION``. Underscores
+    become spaces and an all-caps name becomes sentence case, so both the trust
+    center and the Controls tab read "Identification & authentication". Names
+    already written for people, such as the built-in catalogues', pass through.
+    """
+    label = name.replace("_", " ")
+    return label.capitalize() if label.isupper() else label
+
+
 def get_controls_summary(
-    team: Team, product: Product | None = None, catalog: ControlCatalog | None = None
+    team: Workspace, product: Product | None = None, catalog: ControlCatalog | None = None
 ) -> ServiceResult[dict[str, Any]]:
     """Calculate compliance summary for a team's active catalog.
 
@@ -317,6 +343,7 @@ def get_controls_detail(catalog: ControlCatalog, product: Product | None = None)
         result.append(
             {
                 "name": group_name,
+                "label": category_label(group_name),
                 "icon": _GROUP_ICONS.get(group_name, "fa-circle"),
                 "controls": group_controls,
                 "total": cat_total,

@@ -17,6 +17,64 @@ logger = getLogger(__name__)
 
 
 @dramatiq.actor(queue_name="default", max_retries=3)
+def cleanup_stripe_for_deleted_workspace(
+    subscription_id: str | None,
+    customer_id: str | None,
+    workspace_key: str,
+) -> None:
+    """Cancel a deleted workspace's subscription and remove its Stripe customer.
+
+    Runs here rather than in the request that deleted the workspace: the row is
+    already gone by then, so a slow or failing Stripe call could only hold a web
+    worker open, and a proxy timing the request out would leave the subscription
+    live with nothing left to retry it.
+
+    A permanent failure logs CRITICAL and stops, because retrying cannot help
+    and the subscription needs a person. Anything else is left to raise so
+    dramatiq retries it.
+    """
+    from sbomify.apps.core.services.account_deletion import cleanup_stripe_for_workspace
+
+    # raise_retryable: an outage must come back here, not stop at one CRITICAL.
+    if cleanup_stripe_for_workspace(subscription_id, customer_id, raise_retryable=True):
+        return
+    logger.critical(
+        "Stripe cleanup failed for deleted workspace %s; its subscription may still bill",
+        workspace_key,
+    )
+
+
+@dramatiq.actor(queue_name="default", max_retries=3)
+def deliver_billing_email(
+    team_id: int,
+    member_id: int,
+    subject: str,
+    template_name: str,
+    extra_context: dict[str, Any],
+) -> None:
+    """Render and send one billing email off the request that triggered it.
+
+    Stripe asks for a webhook to be answered before slow work, and an SMTP
+    round trip per recipient is the slowest thing these handlers do. Only
+    delivery moves here: the database work that decides the webhook's 200 or
+    5xx still runs inline, so that contract is unchanged.
+    """
+    from sbomify.apps.billing.email_notifications import render_and_send_billing_email
+    from sbomify.apps.teams.models import Member, Workspace
+
+    team = Workspace.objects.filter(pk=team_id).first()
+    # Scoped to the workspace, so mismatched ids cannot address the right person
+    # with another workspace's name and billing links in the body.
+    member = Member.objects.filter(pk=member_id, team_id=team_id).select_related("user").first()
+    if team is None or member is None:
+        # The workspace or the membership went away between queueing and now.
+        logger.info("Skipping billing email %s: the workspace or member no longer exists", template_name)
+        return
+
+    render_and_send_billing_email(team, member, subject, template_name, extra_context)
+
+
+@dramatiq.actor(queue_name="default", max_retries=3)
 def send_enterprise_inquiry_email(
     form_data: dict[str, Any],
     user_email: str | None = None,
@@ -187,7 +245,7 @@ def sync_active_subscriptions_task() -> None:
     the ``team_context`` context processor on every authenticated page load.
     """
     from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
-    from sbomify.apps.teams.models import Team
+    from sbomify.apps.teams.models import Workspace
 
     record_task_breadcrumb("sync_active_subscriptions_task", "start")
     if not is_billing_enabled():
@@ -196,7 +254,7 @@ def sync_active_subscriptions_task() -> None:
 
     # JSON path lookup (portable across SQLite/Postgres, unlike has_key) — also
     # naturally excludes a null subscription id.
-    teams_with_subscriptions = Team.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
+    teams_with_subscriptions = Workspace.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
 
     synced = 0
     errors = 0
@@ -224,8 +282,15 @@ def check_stale_trials_task() -> None:
     This is a defensive measure - normally trial expiration is handled by
     Stripe webhooks, but this catches cases where webhooks were missed.
     """
-    from sbomify.apps.billing.stripe_client import StripeClient, StripeError
-    from sbomify.apps.teams.models import Team
+    from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription
+    from sbomify.apps.billing.stripe_client import (
+        TERMINAL_SUBSCRIPTION_STATUSES,
+        StripeClient,
+        StripeError,
+        StripeResourceMissingError,
+    )
+    from sbomify.apps.billing.stripe_sync import reconcile_missing_subscription
+    from sbomify.apps.teams.models import Workspace
 
     record_task_breadcrumb("check_stale_trials_task", "start")
     if not is_billing_enabled():
@@ -236,11 +301,11 @@ def check_stale_trials_task() -> None:
     now_timestamp = int(timezone.now().timestamp())
 
     # Find teams with stale trials
-    teams_with_subscriptions = Team.objects.exclude(billing_plan_limits__isnull=True).filter(
+    teams_with_subscriptions = Workspace.objects.exclude(billing_plan_limits__isnull=True).filter(
         billing_plan_limits__has_key="stripe_subscription_id"
     )
 
-    stale_teams: list[Team] = []
+    stale_teams: list[Workspace] = []
     for team in teams_with_subscriptions:
         limits: dict[str, Any] = team.billing_plan_limits or {}
         # Check if it looks like a trial that should have ended
@@ -257,6 +322,7 @@ def check_stale_trials_task() -> None:
 
     synced_count = 0
     error_count = 0
+    missing_count = 0
 
     for team in stale_teams:
         limits = team.billing_plan_limits or {}
@@ -296,6 +362,38 @@ def check_stale_trials_task() -> None:
                 )
                 synced_count += 1
 
+            if stripe_status in TERMINAL_SUBSCRIPTION_STATUSES:
+                downgrade_ended_subscription(team.pk, subscription_id)
+
+        except StripeResourceMissingError:
+            # The stored id refers to nothing at Stripe, and re-asking gets the
+            # same answer on every sweep — which is what made one broken
+            # reference a permanent daily error line per workspace.
+            #
+            # Settled through the same reconciliation the subscription sync
+            # already uses, rather than a marker that only silences this sweep.
+            # It re-reads the row under select_for_update, so a checkout landing
+            # during the Stripe round trip is not reverted by a stale copy, and
+            # it clears stripe_subscription_id — which both sweeps select on, so
+            # the workspace drops out of them without anything having to
+            # remember why, and re-enters on its own once a new subscription is
+            # stored.
+            #
+            # The id is deliberately not in the message: the workspace key
+            # locates the row, and a billing identifier in log aggregation buys
+            # nothing. CodeQL flags it too.
+            # Reported from what actually happened. Reconciliation no-ops when
+            # the workspace's subscription changed during the Stripe round
+            # trip, and announcing "marked canceled and cleared" for that would
+            # describe a write that did not occur — and count it, so the sweep
+            # summary would overstate how many workspaces it settled.
+            if reconcile_missing_subscription(team, subscription_id):
+                logger.warning(
+                    "Workspace %s referenced a subscription that no longer exists at Stripe; "
+                    "marked canceled and cleared the dangling reference",
+                    team.key,
+                )
+                missing_count += 1
         except StripeError as e:
             logger.error("Failed to sync team %s: %s", team.key, e)
             error_count += 1
@@ -303,4 +401,9 @@ def check_stale_trials_task() -> None:
             logger.exception("Unexpected error syncing team %s: %s", team.key, e)
             error_count += 1
 
-    logger.info("Stale trials check complete: synced=%d, errors=%d", synced_count, error_count)
+    logger.info(
+        "Stale trials check complete: synced=%d, errors=%d, missing_subscriptions=%d",
+        synced_count,
+        error_count,
+        missing_count,
+    )

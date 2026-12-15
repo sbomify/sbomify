@@ -1,8 +1,12 @@
 import axios, { AxiosHeaders, AxiosInstance } from "axios";
 import { getCsrfToken } from './csrf';
 
+// No baseURL on purpose: the app is server-driven and same-origin (ADR-001),
+// so every call resolves against the page's own origin. A build-time absolute
+// base (the old VITE_API_BASE_URL) baked the builder's host into the bundle,
+// which sent every API call in the e2e environment to the chromium
+// container's own loopback and made pages "fail to load" locally only.
 const $axios = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -44,6 +48,19 @@ export function isEmpty(obj: unknown | string | number | object | null | undefin
  * Parse JSON from a script tag by ID. Returns null if not found, empty, or invalid.
  * Use with Django's json_script filter: {{ data|json_script:"my-id" }}
  */
+/**
+ * Whether a value is an http(s) URL with a host and no credentials.
+ * Mirrors clean_vcs_url on the server so the form rejects what the API would.
+ */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 export function parseJsonScript<T = unknown>(elementId: string): T | null {
   const scriptEl = document.getElementById(elementId);
   if (!scriptEl?.textContent || scriptEl.textContent === 'null') {

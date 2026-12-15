@@ -1,7 +1,7 @@
 {% extends "core/base.html.j2" %}
 {% block title %}404 - Not Found{% endblock %}
 {% block main %}
-    <main class="flex w-full h-full">
+    <main id="main-content" class="flex w-full h-full">
         <div class="container mx-auto px-4 flex flex-col">
             <div class="min-h-screen flex items-center justify-center">
                 <div class="w-full max-w-md">
@@ -9,7 +9,7 @@
                         <h1 class="text-8xl font-bold text-text">404</h1>
                         <p class="text-2xl font-semibold text-text mt-4">Page not found.</p>
                         <p class="text-lg text-text-muted mt-3 mb-6">The page you are looking for might have been removed.</p>
-                        <a href="/" class="tw-btn-primary text-lg px-6 py-3">Return to website</a>
+                        <c-buttons.primary href="/" size="lg">Return to website</c-buttons.primary>
                     </div>
                 </div>
             </div>

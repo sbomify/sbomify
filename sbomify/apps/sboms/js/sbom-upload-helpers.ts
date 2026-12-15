@@ -2,17 +2,25 @@ export const MAX_UPLOAD_SIZE = 100 * 1024 * 1024;
 export const ALLOWED_MIME_TYPES = ['application/json', 'text/xml', 'application/xml'];
 export const ALLOWED_EXTENSIONS = ['.json', '.spdx', '.cdx', '.xml'];
 
-export type UploadBomType = 'sbom' | 'vex'
+import type { UploadBomType } from '../../core/js/components/upload-dialog'
+
+export type { UploadBomType }
 
 export function bomTypeLabel(bomType: UploadBomType): string {
-    return bomType === 'vex' ? 'VEX' : 'SBOM'
+    if (bomType === 'vex') return 'VEX'
+    if (bomType === 'cbom') return 'CBOM'
+    return 'SBOM'
 }
 
-export function buildUploadEndpoint(componentId: string, bomType: UploadBomType): string {
+export function buildUploadEndpoint(componentId: string, bomType: UploadBomType, review: boolean = false): string {
     // The default SBOM case must omit bom_type: the server's CBOM
     // auto-detection only runs when the caller leaves it unset.
     const base = `/api/v1/sboms/upload-file/${componentId}`
-    return bomType === 'sbom' ? base : `${base}?bom_type=${encodeURIComponent(bomType)}`
+    if (bomType === 'sbom') return base
+    // Only a VEX can wait for approval: it is the one artifact that changes
+    // which findings everyone sees as open.
+    const query = `bom_type=${encodeURIComponent(bomType)}${bomType === 'vex' && review ? '&review=true' : ''}`
+    return `${base}?${query}`
 }
 
 export function validateUploadFile(file: File, bomType: UploadBomType): string | null {
@@ -26,21 +34,25 @@ export function validateUploadFile(file: File, bomType: UploadBomType): string |
     const hasValidExtension = ALLOWED_EXTENSIONS.includes(fileExtension);
 
     if (!hasValidType && !hasValidExtension) {
-        const allowed = bomType === 'vex' ? '.json, .cdx, .xml' : '.json, .spdx, .cdx'
+        const allowed = bomType === 'vex' ? '.json, .cdx, .xml' : bomType === 'cbom' ? '.json, .cdx' : '.json, .spdx, .cdx'
         return `Please select a valid ${bomTypeLabel(bomType)} file (${allowed})`
     }
 
-    // XML is only meaningful for CycloneDX VEX; SBOM uploads are JSON formats.
-    // Catch by extension AND by MIME (a .cdx file the browser tags as XML).
+    // XML is only meaningful for CycloneDX VEX; SBOM and CBOM uploads are
+    // JSON formats. Catch by extension AND by MIME (a .cdx file the browser
+    // tags as XML).
     const isXml = fileExtension === '.xml' || file.type === 'application/xml' || file.type === 'text/xml'
-    if (bomType === 'sbom' && isXml) {
-        return 'XML uploads are supported for VEX only; SBOMs must be CycloneDX or SPDX JSON'
+    if (bomType !== 'vex' && isXml) {
+        return `XML uploads are supported for VEX only; a ${bomTypeLabel(bomType)} must be JSON`
     }
 
     // Catch both bare ".spdx" and the common ".spdx.json" naming. The server
     // inspects the content either way; this just fails obvious cases early.
     if (bomType === 'vex' && /\.spdx(\.|$)/.test(file.name.toLowerCase())) {
         return 'SPDX files are SBOM-only; a VEX must be CycloneDX, OpenVEX, or CSAF (.json, .cdx, .xml)'
+    }
+    if (bomType === 'cbom' && /\.spdx(\.|$)/.test(file.name.toLowerCase())) {
+        return 'A CBOM must be a CycloneDX JSON document (.json, .cdx)'
     }
 
     return null

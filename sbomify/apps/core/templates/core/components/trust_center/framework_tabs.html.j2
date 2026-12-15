@@ -1,0 +1,29 @@
+{% comment %}
+The trust center's published frameworks, one at a time behind a tab strip,
+so a second framework is one click away instead of a collapsed row below
+the first. The workspace page and the public product page both render it.
+x-cloak keeps the later panels from flashing before Alpine starts.
+{% endcomment %}
+<div class="flex flex-col gap-4" x-data="{ active: 0 }">
+    {# Scrolls sideways rather than clipping later tabs, like the trust center nav. #}
+    <div class="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <c-branded.nav class="min-w-max" role="tablist" aria-label="Frameworks" @keydown.right.prevent="active = (active + 1) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())" @keydown.left.prevent="active = (active + {{ controls_summary_list|length|add:'-1' }}) % {{ controls_summary_list|length }}; $nextTick(() => $el.querySelectorAll('[role=tab]')[active].focus())">
+        {% for catalog_summary in controls_summary_list %}
+            <c-branded.tab id="framework-tab-{{ forloop.counter0 }}" aria-controls="framework-panel-{{ forloop.counter0 }}" ::aria-selected="active === {{ forloop.counter0 }} ? 'true' : 'false'" ::tabindex="active === {{ forloop.counter0 }} ? 0 : -1" @click="active = {{ forloop.counter0 }}">
+            {{ catalog_summary.catalog.name }}
+            </c-branded.tab>
+        {% endfor %}
+        </c-branded.nav>
+    </div>
+    {% for catalog_summary in controls_summary_list %}
+        <div id="framework-panel-{{ forloop.counter0 }}"
+             role="tabpanel"
+             tabindex="0"
+             class="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+             aria-labelledby="framework-tab-{{ forloop.counter0 }}"
+             x-show="active === {{ forloop.counter0 }}"
+             {% if not forloop.first %}x-cloak{% endif %}>
+            {% include "core/components/trust_center/framework_panel.html.j2" with catalog_summary=catalog_summary %}
+        </div>
+    {% endfor %}
+</div>

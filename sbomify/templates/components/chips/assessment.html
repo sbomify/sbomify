@@ -1,0 +1,23 @@
+{% comment %}
+The assessment pill in an artifacts table: one plugin's verdict, the "+N more"
+after a truncated run of them, and the "N Failed" summary that follows when the
+truncation hid a failure.
+
+The verdict is only known in the browser: the rows are built by Alpine from a
+JSON projection, so the server never renders a row and cannot pick a variant
+component. The caller binds one attribute and nothing else:
+
+    <c-chips.assessment ::data-status="plugin.status">…</c-chips.assessment>
+
+Every recipe lives here, keyed by data-status, and an unknown or missing status
+falls back to the quiet border tint, which is also what "+N more" wants. Each
+recipe carries its hover with it, so the fallback's hover can never win over a
+status that has one.
+
+Failed checks use the warning token; errors and failure summaries use danger.
+All foregrounds use the palette directly, with tints reserved for surfaces.
+{% endcomment %}
+<c-vars status class />
+<span data-status="{{ status }}"
+      class="inline-flex items-center justify-center gap-1 px-2 py-1 text-[0.6875rem] leading-[1.5] font-semibold rounded-md whitespace-nowrap border border-solid transition-all duration-150 [&_i]:text-[0.625rem] text-[color:var(--color-text-secondary)] bg-[color-mix(in_oklab,var(--color-border)_20%,transparent)] border-[color-mix(in_oklab,var(--color-border)_40%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-border)_30%,transparent)] data-[status=pass]:text-success-ink data-[status=pass]:bg-[color-mix(in_oklab,var(--color-success)_10%,transparent)] data-[status=pass]:border-[color-mix(in_oklab,var(--color-success)_25%,transparent)] data-[status=pass]:hover:bg-[color-mix(in_oklab,var(--color-success)_15%,transparent)] data-[status=fail]:text-warning-ink data-[status=fail]:bg-[color-mix(in_oklab,var(--color-warning)_12%,transparent)] data-[status=fail]:border-[color-mix(in_oklab,var(--color-warning)_30%,transparent)] data-[status=fail]:hover:bg-[color-mix(in_oklab,var(--color-warning)_18%,transparent)] data-[status=pending]:text-info-ink data-[status=pending]:bg-[color-mix(in_oklab,var(--color-info)_10%,transparent)] data-[status=pending]:border-[color-mix(in_oklab,var(--color-info)_25%,transparent)] data-[status=pending]:hover:bg-[color-mix(in_oklab,var(--color-info)_15%,transparent)] data-[status=error]:text-danger-ink data-[status=error]:bg-[color-mix(in_oklab,var(--color-danger)_10%,transparent)] data-[status=error]:border-[color-mix(in_oklab,var(--color-danger)_25%,transparent)] data-[status=error]:hover:bg-[color-mix(in_oklab,var(--color-danger)_15%,transparent)] data-[status=summary-fail]:text-danger-ink data-[status=summary-fail]:bg-[color-mix(in_oklab,var(--color-danger)_10%,transparent)] data-[status=summary-fail]:border-[color-mix(in_oklab,var(--color-danger)_25%,transparent)] data-[status=summary-fail]:hover:bg-[color-mix(in_oklab,var(--color-danger)_15%,transparent)]{% if class %} {{ class }}{% endif %}"
+      {{ attrs }}>{{ slot }}</span>

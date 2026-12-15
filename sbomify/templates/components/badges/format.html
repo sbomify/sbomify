@@ -1,0 +1,21 @@
+{% comment %}
+The SBOM format badge. It is its own shell in the stylesheet, not a tw-badge, so
+it does not nest c-badges.badge. There are two formats and pages interpolate the
+one they were given, so the colour is a format rather than two files. A format
+the app does not know keeps the shape with no tint, exactly as the old class
+pair did.
+
+The format is keyed on a data attribute rather than branched in the template,
+because an artifacts table builds its rows in the browser and the server never
+renders one: there, the caller binds the value and nothing else.
+
+    <c-badges.format format="cyclonedx">CycloneDX 1.6</c-badges.format>
+    <c-badges.format ::data-format="row.format">…</c-badges.format>
+
+CycloneDX uses the green token and SPDX the purple accent token. Their
+backgrounds and borders are tints of the same tokens in both themes.
+{% endcomment %}
+<c-vars format class />
+<span data-format="{{ format }}"
+      class="inline-flex items-center px-2.5 py-1 text-[0.6875rem] font-bold tracking-[0.03em] rounded-md whitespace-nowrap transition-all duration-150 data-[format=cyclonedx]:text-success-ink data-[format=cyclonedx]:bg-[color-mix(in_oklab,var(--color-success)_10%,transparent)] data-[format=cyclonedx]:border data-[format=cyclonedx]:border-solid data-[format=cyclonedx]:border-[color-mix(in_oklab,var(--color-success)_25%,transparent)] data-[format=cyclonedx]:hover:bg-[color-mix(in_oklab,var(--color-success)_15%,transparent)] data-[format=spdx]:text-accent-ink data-[format=spdx]:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] data-[format=spdx]:border data-[format=spdx]:border-solid data-[format=spdx]:border-[color-mix(in_oklab,var(--color-accent)_25%,transparent)] data-[format=spdx]:hover:bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)]{% if class %} {{ class }}{% endif %}"
+      {{ attrs }}>{{ slot }}</span>

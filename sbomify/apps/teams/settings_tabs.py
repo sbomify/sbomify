@@ -15,11 +15,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Roles that may see a tab. Mirrors the keys of ``settings.TEAMS_SUPPORTED_ROLES``.
-OWNER = "owner"
-ADMIN = "admin"
-OWNER_ONLY = (OWNER,)
-OWNER_OR_ADMIN = (OWNER, ADMIN)
+from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL
+
+# Roles that may see a tab, taken from the capability tiers rather than spelled
+# out here: a tab and the actions behind it should never disagree about who may
+# use them, and deriving both from ``authz`` makes that true by construction.
+#
+# Every workspace-configuration tab is ``ADMINISTER``. Admins are near-owners —
+# the only capability they lack is deleting the workspace — so there is no tab an
+# owner can open and an admin cannot. (Workspace deletion lives inside the
+# General tab and is gated separately, on ``is_owner``.)
+# There is deliberately no "any role" alias here. One existed, written as
+# ADMINISTER + guest back when those two covered every role; it silently stopped
+# meaning "anyone" the moment `member` arrived, and cost members the Account tab.
+# Tabs name the tier they mean, so widening a tier widens the tab with it and an
+# alias cannot fall out of step with the roles again.
 
 
 @dataclass(frozen=True)
@@ -31,10 +41,9 @@ class SettingsTab:
     icon: str
     # The template under ``teams/team_settings_tabs/`` that renders the body.
     template: str
-    roles: tuple[str, ...] = OWNER_OR_ADMIN
+    roles: tuple[str, ...] = ADMINISTER
     # Billing sections are pointless when the deployment has billing switched off.
     requires_billing: bool = False
-    description: str = ""
 
     @property
     def template_path(self) -> str:
@@ -50,66 +59,84 @@ SETTINGS_TABS: tuple[SettingsTab, ...] = (
         label="General",
         icon="fa-sliders",
         template="general",
-        roles=OWNER_ONLY,
-        description="Workspace name, visibility and identifiers.",
     ),
     SettingsTab(
         key="members",
         label="Members",
         icon="fa-users",
         template="members",
-        description="Who can reach this workspace, and what they may do.",
     ),
     SettingsTab(
         key="tokens",
         label="API tokens",
         icon="fa-key",
         template="tokens",
-        description="Personal access tokens for the API and CI.",
+        # READ_INTERNAL, not ADMINISTER: tokens are personal and this page only
+        # ever lists, creates and revokes the caller's own. A member needs one to
+        # upload from CI and an operator needs one to triage from a script, and a
+        # token can never exceed its holder's role — so the tier is "any internal
+        # role", the same one the Account tab uses.
+        roles=READ_INTERNAL,
     ),
     SettingsTab(
         key="contact-profiles",
-        label="Contacts",
+        label="Parties",
         icon="fa-address-book",
         template="contact_profiles",
-        description="The people and organisations named on your artifacts.",
     ),
     SettingsTab(
         key="trust-center",
         label="Trust Center",
         icon="fa-globe",
         template="trust_center",
-        roles=OWNER_ONLY,
-        description="What the public sees, and who may be let past the gate.",
     ),
     SettingsTab(
         key="branding",
         label="Branding",
         icon="fa-palette",
         template="branding",
-        description="How this workspace looks to everyone outside it.",
+    ),
+    SettingsTab(
+        key="controls",
+        label="Controls",
+        icon="fa-list-check",
+        template="controls",
+    ),
+    SettingsTab(
+        key="integrations",
+        label="Integrations",
+        icon="fa-plug",
+        template="integrations",
     ),
     # Plugins is deliberately absent: it has its own page in the sidebar, which
     # shows the summary bar as well as the same settings partial this tab
     # embedded. Two entry points to one screen is a choice the reader has to make
     # for no reason.
+    # Owners and admins only, like every governance tab. The plan gate is the
+    # panel's own: a workspace without the audit log is shown what it would get.
+    SettingsTab(
+        key="audit-log",
+        label="Audit log",
+        icon="fa-clipboard-list",
+        template="audit_log",
+    ),
     SettingsTab(
         key="billing",
         label="Billing",
         icon="fa-credit-card",
         template="billing",
-        roles=OWNER_ONLY,
         requires_billing=True,
-        description="Your plan, usage and payment details.",
     ),
     SettingsTab(
         key="account",
         label="Account",
         icon="fa-user-gear",
         template="account",
-        # Your own account is yours whatever your role in this workspace.
-        roles=(OWNER, ADMIN, "guest"),
-        description="Your own sign-in and personal settings.",
+        # Your own account is yours whatever your *internal* role. Guests are
+        # external and never reach this view — allowed_roles stops them well
+        # before the tab list — so listing them here only invited someone to
+        # widen the view later and hand guests a settings page by accident.
+        roles=READ_INTERNAL,
     ),
 )
 

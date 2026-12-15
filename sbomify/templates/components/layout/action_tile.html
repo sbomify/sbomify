@@ -1,0 +1,46 @@
+{% comment %}
+An action with an icon, title and optional description. href chooses navigation;
+otherwise it is a button. flush joins actions inside a shared strip, dropping
+the individual frame. The same content and state render in both layouts.
+Disabled buttons use the native attribute; disabled links omit href and expose
+aria-disabled. trailing_icon changes the default arrow; a trailing slot replaces
+it with supporting content.
+{% endcomment %}
+<c-vars href accent icon title description disabled flush trailing_icon class />
+{% if accent == 'success' %}
+    {% firstof "[--tile-accent:var(--color-success)] [--chip-accent:var(--color-success)]" as tile_accent %}
+{% elif accent == 'info' %}
+    {% firstof "[--tile-accent:var(--color-info)] [--chip-accent:var(--color-info)]" as tile_accent %}
+{% elif accent == 'orange' %}
+    {% firstof "[--tile-accent:var(--color-accent-orange)] [--chip-accent:var(--color-accent-orange)]" as tile_accent %}
+{% elif accent == 'violet' %}
+    {% firstof "[--tile-accent:var(--color-accent)] [--chip-accent:var(--color-accent)]" as tile_accent %}
+{% else %}
+    {% firstof "[--tile-accent:var(--color-primary)] [--chip-accent:var(--color-primary)]" as tile_accent %}
+{% endif %}
+{% with action_class="group flex items-center gap-3 w-full min-w-0 text-left no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40" %}
+    {# djlint:off #}
+    {% if href %}<a{% if not disabled %} href="{{ href }}"{% else %} role="link" aria-disabled="true"{% endif %}{% else %}<button type="button"{% if disabled %} disabled{% endif %}{% endif %}
+    {# djlint:on #}
+    class="{{ action_class }} {% if flush %}min-h-[100px] px-5 py-5{% else %}px-3 py-3 rounded-lg border{% endif %} {% if disabled %}border-border/50 bg-background/30 opacity-60 cursor-not-allowed text-text-muted{% elif flush %}text-text hover:bg-surface-hover{% else %}border-border bg-background/50 text-text hover:bg-[color-mix(in_oklab,var(--tile-accent)_5%,transparent)] hover:border-[color-mix(in_oklab,var(--tile-accent)_30%,transparent)]{% endif %} {{ tile_accent }}{% if class %} {{ class }}{% endif %}"
+    {{ attrs }}>
+    {% if icon %}
+        {% with chip_accent=disabled|yesno:"neutral," %}
+            <c-chips.icon-chip accent="{{ chip_accent }}"><i class="{{ icon }}" aria-hidden="true"></i></c-chips.icon-chip>
+        {% endwith %}
+    {% endif %}
+    <span class="flex-1 min-w-0">
+        <span class="block text-sm {% if flush %}font-semibold{% else %}font-medium{% if not disabled %} group-hover:text-[color:var(--tile-accent)]{% endif %}{% endif %}">{{ title }}</span>
+        {% if description %}
+            <span class="block text-xs text-text-muted{% if flush %} mt-1{% endif %}">{{ description }}</span>{% endif %}
+        </span>
+        {% if trailing %}
+            {{ trailing }}
+        {% elif not disabled %}
+            <i class="fas text-text-muted transition-colors {% if trailing_icon %}{{ trailing_icon }}{% elif flush %}fa-arrow-right{% else %}fa-chevron-right{% endif %} {% if flush %}text-xs group-hover:text-text{% else %}group-hover:text-[color:var(--tile-accent)]{% endif %}"
+               aria-hidden="true"></i>
+        {% endif %}
+        {# djlint:off #}
+    {% if href %}</a>{% else %}</button>{% endif %}
+        {# djlint:on #}
+    {% endwith %}

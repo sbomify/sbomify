@@ -9,8 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 from channels.db import database_sync_to_async
-from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from channels.generic.websocket import AsyncJsonWebsocketConsumer, AsyncWebsocketConsumer
 
+from sbomify.apps.core.ws_auth import AUTH_UNAVAILABLE_SCOPE_KEY
+from sbomify.backend_outage import report_backend_outage
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -56,6 +58,21 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
     URL pattern: ws/workspace/<workspace_key>/
     """
 
+    async def _reject(self, code: int) -> None:
+        """Close a socket that never joined the workspace group.
+
+        Drops ``group_name`` first so ``disconnect()`` skips its
+        ``group_discard``. Accepting the handshake before applying the verdict
+        means Channels now runs ``disconnect()`` for rejected sockets too, and
+        that discard is a broker round trip for a group this connection was
+        never in. It lands hardest in the case that needs it least: when
+        ``group_add`` has just failed because the broker is down, every
+        rejected socket would add another call to it.
+        """
+        if hasattr(self, "group_name"):
+            del self.group_name
+        await self.close(code=code)
+
     async def connect(self) -> None:
         """Handle WebSocket connection."""
         # Get workspace key from URL route
@@ -84,26 +101,40 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
             # channel. Best-effort, since whatever broke the accept will often
             # break this too — but an unanswered handshake is the worse end.
             try:
-                await self.close(code=WS_CLOSE_SERVICE_RESTART)
+                await self._reject(WS_CLOSE_SERVICE_RESTART)
             except Exception:
                 logger.debug("close after failed accept also failed", exc_info=True)
+            return
+
+        # The session could not be read, so whether this client may connect is
+        # unknown: an outage, not a verdict about the client.
+        if self.scope.get(AUTH_UNAVAILABLE_SCOPE_KEY):
+            await self._reject(WS_CLOSE_SERVICE_RESTART)
             return
 
         # Check if user is authenticated
         user = self.scope.get("user")
         if not user or not user.is_authenticated:
             logger.warning(f"WebSocket connection rejected: unauthenticated user for workspace {self.workspace_key}")
-            await self.close(code=WS_CLOSE_POLICY_VIOLATION)
+            await self._reject(WS_CLOSE_POLICY_VIOLATION)
             return
 
-        # Verify user is a member of this workspace
-        is_member = await self._check_workspace_membership(user, self.workspace_key)
+        # Verify the user may read this workspace's internal activity. With
+        # Postgres unreachable this cannot be answered, so the client is told to
+        # come back (1012) rather than the exception escaping the consumer.
+        try:
+            is_member = await self._check_workspace_membership(user, self.workspace_key)
+        except Exception as exc:
+            if report_backend_outage(exc, "websocket connect") is None:
+                raise
+            await self._reject(WS_CLOSE_SERVICE_RESTART)
+            return
         if not is_member:
             user_id = user.id  # type: ignore[attr-defined]
             logger.warning(
                 f"WebSocket connection rejected: user {user_id} is not a member of workspace {self.workspace_key}"
             )
-            await self.close(code=WS_CLOSE_POLICY_VIOLATION)
+            await self._reject(WS_CLOSE_POLICY_VIOLATION)
             return
 
         # Join workspace group. A broker mid-restart raises here; closing
@@ -117,9 +148,10 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
         try:
             await self.channel_layer.group_add(self.group_name, self.channel_name)
         except Exception as exc:
-            logger.warning(f"WebSocket group join failed for workspace {self.workspace_key}: {exc!r}")
-            logger.debug("group_add traceback", exc_info=True)
-            await self.close(code=WS_CLOSE_SERVICE_RESTART)
+            if report_backend_outage(exc, "websocket group join") is None:
+                logger.warning(f"WebSocket group join failed for workspace {self.workspace_key}: {exc!r}")
+                logger.debug("group_add traceback", exc_info=True)
+            await self._reject(WS_CLOSE_SERVICE_RESTART)
             return
 
         connected_user_id = user.id  # type: ignore[attr-defined]
@@ -127,10 +159,23 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def _check_workspace_membership(self, user: Any, workspace_key: str) -> bool:
-        """Check if the user is a member of the workspace."""
-        from sbomify.apps.teams.models import Team
+        """May this user read the workspace's internal activity?
 
-        return Team.objects.filter(key=workspace_key, members=user).exists()
+        Authorized on ``workspace:read`` — the capability this socket streams —
+        rather than on the existence of a Member row. Any row used to be enough,
+        and a ``guest`` has one: an external trust-center visitor who signed an
+        NDA could open this socket and receive the workspace's internal event
+        feed, which is exactly what guest-as-external-only was meant to stop.
+        A role check alone would have been the same trap one tier up, so it is
+        the action that decides.
+        """
+        from sbomify.apps.core.authz import can
+        from sbomify.apps.teams.models import Workspace
+
+        team = Workspace.objects.filter(key=workspace_key).first()
+        if team is None:
+            return False
+        return can(user, "workspace:read", team).allowed
 
     async def disconnect(self, close_code: Any):  # type: ignore[no-untyped-def]
         """Handle WebSocket disconnection."""
@@ -203,3 +248,59 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
             if not _is_socket_closed(exc):
                 raise
             logger.debug("workspace_message send failed; socket already closed", exc_info=True)
+
+        if await self._lost_access(data):
+            # Access is checked once, at connect, so a socket opened before the
+            # member was removed (or demoted out of workspace:read) would
+            # otherwise keep streaming this workspace's events to someone who no
+            # longer may read them. The message goes first so the client knows
+            # why; 1008 tells the store not to reconnect into a refusal.
+            logger.debug(f"Closing WebSocket for a member who lost access to {getattr(self, 'workspace_key', '?')}")
+            try:
+                await self.close(code=WS_CLOSE_POLICY_VIOLATION)
+            except _SOCKET_GONE:
+                logger.debug("close after losing access failed; socket likely gone", exc_info=True)
+            except RuntimeError as exc:
+                if not _is_socket_closed(exc):
+                    raise
+
+    async def _lost_access(self, data: Any) -> bool:
+        """Whether a ``member_updated`` broadcast took this socket's own user out of the workspace.
+
+        A removal is final. A role change is re-checked, because a demotion to
+        ``guest`` leaves a Member row but no ``workspace:read``.
+        """
+        if not isinstance(data, dict) or data.get("type") != "member_updated":
+            return False
+        action = data.get("action")
+        if action not in ("removed", "role_changed"):
+            return False
+        user = getattr(self, "scope", {}).get("user")
+        if not user or not user.is_authenticated:
+            return False
+        if str(data.get("user_id")) != str(user.id):
+            return False
+        if action == "removed":
+            return True
+        return not await self._check_workspace_membership(user, self.workspace_key)
+
+
+class UnknownPathConsumer(AsyncWebsocketConsumer):
+    """Refuse a WebSocket to a path this app does not serve.
+
+    Without a catch-all route, Channels raises ``ValueError: No route found for
+    path`` and the exception escapes the ASGI application: uvicorn logs a stack
+    and the error tracker records a fault, for what is only ever a client
+    asking for something that does not exist. Automated scanners probe paths
+    such as ``/wsproxy`` on anything reachable, so it fires without anyone
+    having done something wrong.
+
+    Closes before accepting, unlike ``WorkspaceConsumer._reject``. There the
+    handshake is accepted first so the close code can reach the client's
+    ``onclose``; here there is no client of ours to inform, so refusing the
+    handshake outright is both cheaper and the more accurate answer.
+    """
+
+    async def connect(self) -> None:
+        logger.debug("Refused a WebSocket to an unrouted path: %s", self.scope.get("path"))
+        await self.close(code=WS_CLOSE_POLICY_VIOLATION)

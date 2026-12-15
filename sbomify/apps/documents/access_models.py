@@ -1,9 +1,10 @@
 from django.contrib.auth import get_user_model
 from django.core.validators import MaxLengthValidator
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
 
 from sbomify.apps.core.utils import generate_id
-from sbomify.apps.teams.models import Team
+from sbomify.apps.teams.models import Workspace
 
 User = get_user_model()
 
@@ -32,7 +33,9 @@ class AccessRequest(models.Model):
         ordering = ["-requested_at"]
 
     id = models.CharField(max_length=20, primary_key=True, default=generate_id)
-    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="access_requests")
+    team = models.ForeignKey(
+        Workspace, on_delete=models.CASCADE, related_name="access_requests", db_column="workspace_id"
+    )
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="access_requests")
     status = models.CharField(
         max_length=20,
@@ -68,12 +71,117 @@ class AccessRequest(models.Model):
     def __str__(self) -> str:
         return f"AccessRequest {self.id} - {self.user.username} - {self.team.name} - {self.status}"
 
+    @property
+    def nda_signature(self) -> "NDASignature | None":
+        """The newest live signature — the shape every display consumer reads.
+
+        Was the reverse accessor of a OneToOneField; kept as a property when
+        signatures became history-preserving so templates and serializers did
+        not have to change. Superseded rows (revoked/rejected requests) are
+        history, not a live signature, so they are excluded here.
+
+        Reads the ``nda_signatures`` prefetch cache when one is present, so
+        the queue's list view stays a single query.
+        """
+        cache = getattr(self, "_prefetched_objects_cache", {})
+        if "nda_signatures" in cache:
+            live = [s for s in cache["nda_signatures"] if s.superseded_at is None]
+            return max(live, key=lambda s: s.signed_at) if live else None
+        return self.nda_signatures.live().order_by("-signed_at").first()
+
+    def reopen(self) -> None:
+        """Ask again after a rejection or revocation.
+
+        The closed decision is copied to ``past_decisions`` before its fields
+        are cleared, so who decided, when and why outlives the new request.
+        Any live signature is superseded so the new request must sign again.
+        """
+        if self.status not in (self.Status.REJECTED, self.Status.REVOKED):
+            raise ValueError(f"Only a rejected or revoked access request can be reopened, not {self.status}")
+        now = timezone.now()
+        with transaction.atomic():
+            AccessRequestDecision.objects.create(
+                access_request=self,
+                status=self.status,
+                requested_at=self.requested_at,
+                decided_at=self.decided_at,
+                decided_by=self.decided_by,
+                revoked_at=self.revoked_at,
+                revoked_by=self.revoked_by,
+                notes=self.notes,
+            )
+            self.nda_signatures.live().update(superseded_at=now)
+            self.status = self.Status.PENDING
+            self.requested_at = now
+            self.decided_at = None
+            self.decided_by = None
+            self.revoked_at = None
+            self.revoked_by = None
+            self.notes = ""
+            self.save()
+
+
+class AccessRequestDecision(models.Model):
+    """A closed decision on an access request, kept when the requester asks again.
+
+    An access request is one row per (workspace, user) that cycles back to
+    pending on a re-request. Each rejection or revocation it held is copied
+    here first, so the audit trail survives the cycle.
+    """
+
+    class Meta:
+        db_table = "documents_access_request_decisions"
+        ordering = ["-archived_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=(AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED)),
+                name="access_request_decision_is_closed",
+            )
+        ]
+
+    CLOSED_STATUSES = [
+        (AccessRequest.Status.REJECTED.value, AccessRequest.Status.REJECTED.label),
+        (AccessRequest.Status.REVOKED.value, AccessRequest.Status.REVOKED.label),
+    ]
+
+    id = models.CharField(max_length=20, primary_key=True, default=generate_id)
+    access_request = models.ForeignKey(AccessRequest, on_delete=models.CASCADE, related_name="past_decisions")
+    status = models.CharField(max_length=20, choices=CLOSED_STATUSES)
+    requested_at = models.DateTimeField()
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    notes = models.TextField(blank=True)
+    archived_at = models.DateTimeField(auto_now_add=True, help_text="When the requester asked again")
+
+    def __str__(self) -> str:
+        return f"AccessRequestDecision {self.id} - {self.access_request_id} - {self.status}"
+
+
+class NDASignatureQuerySet(models.QuerySet["NDASignature"]):
+    def live(self) -> "NDASignatureQuerySet":
+        """Signatures that still satisfy the access flow.
+
+        Every "has the user signed?" decision must go through this — a
+        superseded row is history (the request was rejected or access
+        revoked), and counting it would let a revoked user skip re-signing.
+        """
+        return self.filter(superseded_at__isnull=True)
+
 
 class NDASignature(models.Model):
     """NDA signature record for access requests.
 
     Stores the signature details when a user signs an NDA as part of
     requesting access to gated components.
+
+    A signature is a legal record — who accepted which document version, when,
+    from where — so rows are never deleted while their request exists. An
+    access request accumulates one row per acceptance (each NDA version signed,
+    each re-request after a revocation); ``superseded_at`` marks a signature
+    that no longer satisfies the flow (access revoked or request rejected)
+    without destroying the evidence of what was agreed to.
     """
 
     class Meta:
@@ -83,12 +191,25 @@ class NDASignature(models.Model):
             models.Index(fields=["signed_at"]),
         ]
         ordering = ["-signed_at"]
+        constraints = [
+            # At most one live signature per (request, document): two
+            # concurrent signing POSTs must not both insert. Superseded rows
+            # are history and may repeat — a user who re-signs the same
+            # version after a revocation legitimately creates a second row.
+            models.UniqueConstraint(
+                fields=["access_request", "nda_document"],
+                condition=models.Q(superseded_at__isnull=True),
+                name="one_live_signature_per_request_document",
+            ),
+        ]
+
+    objects = NDASignatureQuerySet.as_manager()
 
     id = models.CharField(max_length=20, primary_key=True, default=generate_id)
-    access_request = models.OneToOneField(
+    access_request = models.ForeignKey(
         AccessRequest,
         on_delete=models.CASCADE,
-        related_name="nda_signature",
+        related_name="nda_signatures",
         help_text="Associated access request",
     )
     nda_document = models.ForeignKey(
@@ -108,6 +229,16 @@ class NDASignature(models.Model):
         max_length=500,
         blank=True,
         help_text="User agent string of browser when signing",
+    )
+    superseded_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Set when this signature stopped satisfying the access flow — the "
+            "request was rejected or access revoked — so a later re-request "
+            "must sign again. NULL = live. The row itself is history and is "
+            "never deleted while its request exists."
+        ),
     )
 
     def __str__(self) -> str:

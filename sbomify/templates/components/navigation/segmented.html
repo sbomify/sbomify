@@ -1,0 +1,17 @@
+{% comment %}
+The tray a segmented control sits in: one tinted strip holding buttons that
+switch what is already on screen, such as the chart a trends panel draws.
+
+It is a group, not a tablist: nothing here labels a panel, so there is no
+aria-selected to keep and no roving tab stop to manage; every segment stays in
+the tab order. Reach for c-navigation.tabs-pills where the buttons really do
+select panels.
+
+Compact choices sit in a bordered tray. Selection uses neutral ink rather
+than an accent, keeping secondary choices quieter than the page's main action.
+{% endcomment %}
+<c-vars role="group" class />
+<div class="inline-flex w-fit max-w-full items-center gap-0.5 rounded-lg border border-solid border-border bg-surface-hover p-0.5{% if class %} {{ class }}{% endif %}"
+     role="{{ role }}"
+     {{ attrs }}>{{ slot }}
+</div>

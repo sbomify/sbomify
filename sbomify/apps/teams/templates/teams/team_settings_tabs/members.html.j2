@@ -1,220 +1,142 @@
+{% load humanize %}
 {% load teams %}
-{# Incoming workspace invitations for the current user #}
-{% if pending_invitations %}
-    <div class="tw-settings-card mb-6">
-        <div class="px-6 py-4 border-b border-border/40">
-            <div class="flex items-center justify-between">
+{% load utils %}
+<div class="flex flex-col gap-5">
+    <c-layout.section-header level="2" title="Members" subtitle="Who has access to this workspace.">
+    <c-slot name="actions">
+    {% if can_administer %}
+        <c-buttons.primary size="sm" href="{% url 'workspaces:invite_user' team.key %}">Invite member</c-buttons.primary>
+    {% endif %}
+    </c-slot>
+    </c-layout.section-header>
+    {% if pending_invitations %}
+        <c-cards.card flush>
+        <c-cards.header compact title="Incoming invitations" hint="You have been invited to these workspaces." />
+        {% for inv in pending_invitations %}
+            <c-forms.field horizontal label="{{ inv.team_name }}" hint="Expires {{ inv.expires_at|date:'j M Y' }}">
+            <div class="flex items-center gap-2">
+                <c-badges.role role="{{ inv.role }}">{{ inv.role|title }}</c-badges.role>
+                <form method="post"
+                      action="{% url 'core:accept_user_invitation' inv.id %}"
+                      hx-boost="false">
+                    {% csrf_token %}<c-buttons.primary type="submit" size="sm">Accept</c-buttons.primary>
+                </form>
+                <form method="post"
+                      action="{% url 'core:reject_user_invitation' inv.id %}"
+                      hx-boost="false">
+                    {% csrf_token %}<c-buttons.secondary type="submit" size="sm">Decline</c-buttons.secondary>
+                </form>
+            </div>
+            </c-forms.field>
+        {% endfor %}
+        </c-cards.card>
+    {% endif %}
+    <div id="members-panel"
+         class="flex flex-col gap-5"
+         x-data
+         hx-get="{% url 'workspaces:team_settings_tab' workspace_key=team.key tab='members' %}"
+         hx-trigger="refresh-members from:body"
+         hx-target="this"
+         hx-select="#members-panel"
+         hx-swap="outerHTML"
+         @ws:message.window="if (['member_updated', 'invitation_updated', 'resync'].includes($event.detail.type)) { clearTimeout($el._wsDebounce); $el._wsDebounce = setTimeout(() => document.body.dispatchEvent(new CustomEvent('refresh-members')), 500); }">
+        <c-cards.card flush>
+        <c-cards.header compact title="Workspace members" hint="{{ team.members|length|intcomma }} member{{ team.members|length|pluralize }}" />
+        <c-tables.table>
+        <c-tables.head>
+        <c-tables.header-cell compact>Member</c-tables.header-cell>
+        <c-tables.header-cell compact>Role</c-tables.header-cell>
+        <c-tables.actions-cell as="th" />
+        </c-tables.head>
+        <tbody>
+            {% for member in team.members %}
+                <c-tables.row>
+                <c-tables.cell compact>
                 <div class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-lg bg-info/10 flex items-center justify-center">
-                        <i class="fas fa-envelope-open-text text-info"></i>
-                    </div>
-                    <div>
-                        <h5 class="text-lg font-semibold text-text m-0">Incoming Invitations</h5>
-                        <p class="text-text-muted text-sm m-0">You have been invited to join other workspaces</p>
+                    <c-avatar size="sm" initials="{{ member.user|user_initials }}" />
+                    <div class="min-w-0">
+                        <c-overview.record title="{{ member.user.first_name }} {{ member.user.last_name }}" detail="{{ member.user.email }}" />
                     </div>
                 </div>
-                <span class="tw-badge-info">{{ pending_invitations|length }} pending</span>
-            </div>
-        </div>
-        <div class="p-0">
-            <div class="divide-y divide-border/50">
-                {% for inv in pending_invitations %}
-                    <div class="flex flex-col sm:flex-row sm:items-center gap-4 px-6 py-4 hover:bg-background/30 transition-colors">
-                        <div class="relative flex-shrink-0 hidden sm:block">
-                            <div class="tw-avatar tw-avatar-md bg-info/20 text-info">
-                                <i class="fas fa-building text-lg"></i>
-                            </div>
-                        </div>
-                        <div class="flex-1 min-w-0">
-                            <div class="flex items-center gap-2">
-                                <h6 class="font-medium text-text m-0 truncate">{{ inv.team_name }}</h6>
-                                <span class="tw-badge-secondary">{{ inv.role|title }}</span>
-                            </div>
-                            <span class="text-xs text-text-muted flex items-center gap-1 mt-1">
-                                <i class="fas fa-clock"></i>
-                                Expires {{ inv.expires_at|date:"M j, Y" }}
-                            </span>
-                        </div>
-                        <div class="flex-shrink-0 flex items-center gap-2">
-                            <form method="post"
-                                  action="{% url 'core:accept_user_invitation' inv.id %}"
-                                  class="inline"
-                                  hx-boost="false">
+                </c-tables.cell>
+                <c-tables.cell compact>
+                <c-badges.role role="{{ member.role }}">{{ member.role|title }}</c-badges.role>
+                </c-tables.cell>
+                <c-tables.actions-cell>
+                {% with actions=member_actions|get_item:member.id %}
+                    {% if actions.roles or actions.removable %}
+                        <c-actions-menu label="Member actions">
+                        {% if actions.roles %}
+                            <form method="post" action="{{ request.path }}" hx-boost="false">
                                 {% csrf_token %}
-                                <button type="submit" class="tw-btn-primary tw-btn-sm">
-                                    <i class="fas fa-check mr-1"></i> Accept
-                                </button>
+                                <input type="hidden" name="member_role_action" value="update">
+                                <input type="hidden" name="member_id" value="{{ member.id }}">
+                                <input type="hidden" name="active_tab" value="members">
+                                <c-dropdowns.header>Change role</c-dropdowns.header>
+                                {% for role_key, role_label in actions.roles %}
+                                    <c-dropdowns.item type="submit" name="role" value="{{ role_key }}" icon="fas fa-user-tag">Make {{ role_label|lower }}</c-dropdowns.item>
+                                {% endfor %}
                             </form>
-                            <form method="post"
-                                  action="{% url 'core:reject_user_invitation' inv.id %}"
-                                  class="inline"
-                                  hx-boost="false">
-                                {% csrf_token %}
-                                <button type="submit" class="tw-btn-outline-danger tw-btn-sm">
-                                    <i class="fas fa-times mr-1"></i> Decline
-                                </button>
-                            </form>
-                        </div>
-                    </div>
-                {% endfor %}
-            </div>
-        </div>
-    </div>
-{% endif %}
-{# Workspace Members Card #}
-<div class="tw-settings-card">
-    <div class="px-6 py-4 border-b border-border/40">
-        <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                    <i class="fas fa-users text-primary"></i>
-                </div>
-                <div>
-                    <h5 class="text-lg font-semibold text-text m-0">Workspace Members</h5>
-                    <p class="text-text-muted text-sm m-0">People with access to this workspace</p>
-                </div>
-            </div>
-            <span class="tw-badge-primary">{{ team.members|length }} member{{ team.members|length|pluralize }}</span>
-        </div>
-    </div>
-    <div class="p-0">
-        {% if team.members %}
-            <div class="divide-y divide-border/50">
-                {% for member in team.members %}
-                    <div class="flex items-center gap-4 px-6 py-4 hover:bg-background/30 transition-colors">
-                        {# Avatar with initials #}
-                        <div class="relative flex-shrink-0">
-                            <div class="tw-avatar tw-avatar-md {% if member.role == 'owner' %}bg-gradient-to-br from-primary to-primary/70{% elif member.role == 'admin' %}bg-gradient-to-br from-warning to-warning/70{% else %}bg-gradient-to-br from-border to-border/70{% endif %} text-white">
-                                {{ member.user|user_initials }}
-                            </div>
-                            {% if member.role == 'owner' %}
-                                <span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary border-2 border-surface flex items-center justify-center">
-                                    <i class="fas fa-crown text-white text-[8px]"></i>
-                                </span>
-                            {% endif %}
-                        </div>
-                        {# Member Info #}
-                        <div class="flex-1 min-w-0">
-                            <div class="flex items-center gap-2">
-                                <h6 class="font-medium text-text m-0 truncate">{{ member.user.first_name }} {{ member.user.last_name }}</h6>
-                                <span class="{% if member.role == 'owner' %}tw-badge-primary{% elif member.role == 'admin' %}tw-badge-warning{% else %}tw-badge-secondary{% endif %}">
-                                    {{ member.role|title }}
-                                </span>
-                            </div>
-                            <p class="text-sm text-text-muted m-0 truncate">{{ member.user.email }}</p>
-                        </div>
-                        {# Actions #}
-                        {% if request.session.current_team.role == 'owner' or request.session.current_team.role == 'admin' %}
-                            {% if member.role != 'owner' %}
-                                <div class="flex-shrink-0">
-                                    <button class="tw-icon-btn tw-icon-btn-sm text-text-muted hover:text-danger hover:bg-danger/10"
-                                            title="Remove member"
-                                            aria-label="Remove {{ member.user.first_name }} {{ member.user.last_name }}"
-                                            @click="$dispatch('open-delete-member-modal', { displayName: '{{ member.user.first_name }} {{ member.user.last_name }}', formData: { member_id: '{{ member.id }}' } })">
-                                        <i class="fas fa-user-minus" aria-hidden="true"></i>
-                                    </button>
-                                </div>
-                            {% endif %}
                         {% endif %}
+                        {% if actions.removable %}
+                            {% if actions.roles %}<c-dropdowns.divider />{% endif %}
+                            <c-dropdowns.item-danger icon="fas fa-user-minus" @click="$dispatch('open-delete-member-modal', { displayName: '{{ member.user.first_name|escapejs }} {{ member.user.last_name|escapejs }}', formData: { member_id: '{{ member.id }}' } })">Remove member</c-dropdowns.item-danger>
+                        {% endif %}
+                        </c-actions-menu>
+                    {% endif %}
+                {% endwith %}
+                </c-tables.actions-cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+        <c-navigation.accordion-item native label="What can each role do?" id="role-legend">
+        <div class="space-y-3">
+            {% for role_key, role_label, role_description in role_descriptions %}
+                <div class="flex items-start gap-3">
+                    <div class="shrink-0">
+                        <c-badges.role role="{{ role_key }}">{{ role_label }}</c-badges.role>
                     </div>
-                {% endfor %}
-            </div>
-        {% else %}
-            <div class="tw-empty-state py-12">
-                <div class="tw-empty-state-icon">
-                    <i class="fas fa-users text-2xl"></i>
+                    <c-forms.hint>{{ role_description }}</c-forms.hint>
                 </div>
-                <h4 class="tw-empty-state-title">No members yet</h4>
-                <p class="tw-empty-state-description">Invite team members to collaborate on this workspace.</p>
-            </div>
+            {% endfor %}
+        </div>
+        </c-navigation.accordion-item>
+        </c-cards.card>
+        {% if can_administer %}
+            <c-cards.card flush>
+            <c-cards.header compact title="Pending invitations" hint="{{ team.invitations|length|intcomma }} pending" />
+            {% if team.invitations %}
+                <c-tables.table>
+                <c-tables.head>
+                <c-tables.header-cell compact>Email</c-tables.header-cell>
+                <c-tables.header-cell compact>Role</c-tables.header-cell>
+                <c-tables.header-cell compact>Expires</c-tables.header-cell>
+                <c-tables.actions-cell as="th" />
+                </c-tables.head>
+                <tbody>
+                    {% for invitation in team.invitations %}
+                        <c-tables.row>
+                        <c-tables.cell compact>{{ invitation.email }}</c-tables.cell>
+                        <c-tables.cell compact>
+                        <c-badges.role role="{{ invitation.role }}">{{ invitation.role|title }}</c-badges.role>
+                        </c-tables.cell>
+                        <c-tables.cell compact date muted>{{ invitation.expires_at|date:"j M Y" }}</c-tables.cell>
+                        <c-tables.actions-cell>
+                        <c-buttons.icon-quiet size="sm" label="Revoke invitation for {{ invitation.email }}" @click="$dispatch('open-delete-invitation-modal', { displayName: '{{ invitation.email|escapejs }}', formData: { invitation_id: '{{ invitation.id }}' } })"><i class="fas fa-xmark" aria-hidden="true"></i></c-buttons.icon-quiet>
+                        </c-tables.actions-cell>
+                        </c-tables.row>
+                    {% endfor %}
+                </tbody>
+                </c-tables.table>
+            {% else %}
+                <c-feedback.empty-state compact icon="fas fa-envelope" title="No pending invitations" message="Invite a member to give them access to this workspace." />
+            {% endif %}
+            </c-cards.card>
         {% endif %}
     </div>
+    {% if can_administer %}
+        {% include "components/modals/delete_modal.html.j2" with modal_id="delete-member-modal" modal_title="Remove member" message_text="Are you sure you want to remove" warning_text="This action will immediately remove the member from the workspace and revoke their access." form_action=request.path form=delete_member_form submit_text="Remove member" additional_fields='<input type="hidden" name="active_tab" value="members">' %}
+        {% include "components/modals/delete_modal.html.j2" with modal_id="delete-invitation-modal" modal_title="Revoke invitation" message_text="Are you sure you want to revoke the invitation for" warning_text="This action will immediately revoke the invitation. The user will no longer be able to join the workspace with it." form_action=request.path form=delete_invitation_form submit_text="Revoke invitation" additional_fields='<input type="hidden" name="active_tab" value="members">' %}
+    {% endif %}
 </div>
-{% if request.session.current_team.role == 'owner' or request.session.current_team.role == 'admin' %}
-    {% include "components/modals/delete_modal.html.j2" with modal_id="delete-member-modal" modal_title="Remove Member" message_text="Are you sure you want to remove" warning_text="This action will immediately remove the member from the workspace and revoke their access." form_action=request.path form=delete_member_form submit_text="Remove Member" additional_fields='<input type="hidden" name="active_tab" value="members">' %}
-{% endif %}
-{# Pending Invitations Card #}
-{% if request.session.current_team.role == 'owner' or request.session.current_team.role == 'admin' %}
-    <div class="tw-settings-card mt-6">
-        <div class="px-6 py-4 border-b border-border/40">
-            <div class="flex items-center justify-between">
-                <div class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-lg bg-warning/10 flex items-center justify-center">
-                        <i class="fas fa-paper-plane text-warning"></i>
-                    </div>
-                    <div>
-                        <h5 class="text-lg font-semibold text-text m-0">Pending Invitations</h5>
-                        <p class="text-text-muted text-sm m-0">Invitations awaiting acceptance</p>
-                    </div>
-                </div>
-                <div class="flex items-center gap-3">
-                    {% if team.invitations|length > 0 %}
-                        <span class="tw-badge-warning">{{ team.invitations|length }} pending</span>
-                    {% endif %}
-                    <a href="{% url 'teams:invite_user' team.key %}"
-                       class="tw-btn-primary tw-btn-sm">
-                        <i class="fas fa-user-plus mr-2"></i>
-                        Invite Member
-                    </a>
-                </div>
-            </div>
-        </div>
-        <div class="p-0">
-            {% if team.invitations|length == 0 %}
-                <div class="tw-empty-state py-12">
-                    <div class="tw-empty-state-icon bg-success/10">
-                        <i class="fas fa-check-circle text-2xl text-success"></i>
-                    </div>
-                    <h4 class="tw-empty-state-title">All caught up!</h4>
-                    <p class="tw-empty-state-description">No pending invitations. Use the button above to invite new members.</p>
-                </div>
-            {% else %}
-                <div class="divide-y divide-border/50">
-                    {% for invitation in team.invitations %}
-                        <div class="flex items-center gap-4 px-6 py-4 hover:bg-background/30 transition-colors">
-                            {# Avatar placeholder for pending user #}
-                            <div class="relative flex-shrink-0">
-                                <div class="tw-avatar tw-avatar-md bg-warning/20 text-warning">
-                                    <i class="fas fa-envelope text-lg"></i>
-                                </div>
-                                <span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-warning border-2 border-surface flex items-center justify-center">
-                                    <i class="fas fa-clock text-white text-[8px]"></i>
-                                </span>
-                            </div>
-                            {# Invitation Info #}
-                            <div class="flex-1 min-w-0">
-                                <div class="flex items-center gap-2">
-                                    <h6 class="font-medium text-text m-0 truncate">{{ invitation.email }}</h6>
-                                    <span class="{% if invitation.role == 'admin' %}tw-badge-warning{% else %}tw-badge-secondary{% endif %}">
-                                        {{ invitation.role|title }}
-                                    </span>
-                                </div>
-                                <div class="flex items-center gap-4 mt-1">
-                                    <span class="text-xs text-text-muted flex items-center gap-1">
-                                        <i class="fas fa-calendar-plus"></i>
-                                        Sent
-                                        {% include 'core/components/relative_time.html.j2' with timestamp=invitation.created_at %}
-                                    </span>
-                                    <span class="text-xs text-text-muted flex items-center gap-1">
-                                        <i class="fas fa-hourglass-half"></i>
-                                        Expires {{ invitation.expires_at|date:"M j, Y" }}
-                                    </span>
-                                </div>
-                            </div>
-                            {# Actions #}
-                            <div class="flex-shrink-0 flex items-center gap-2">
-                                <button class="tw-icon-btn tw-icon-btn-sm text-text-muted hover:text-danger hover:bg-danger/10"
-                                        title="Cancel invitation"
-                                        aria-label="Cancel invitation for {{ invitation.email }}"
-                                        @click="$dispatch('open-delete-invitation-modal', { displayName: '{{ invitation.email }}', formData: { invitation_id: '{{ invitation.id }}' } })">
-                                    <i class="fas fa-times" aria-hidden="true"></i>
-                                </button>
-                            </div>
-                        </div>
-                    {% endfor %}
-                </div>
-            {% endif %}
-        </div>
-    </div>
-    {% include "components/modals/delete_modal.html.j2" with modal_id="delete-invitation-modal" modal_title="Cancel Invitation" message_text="Are you sure you want to cancel the invitation for" warning_text="This action will immediately cancel the invitation and the user will no longer be able to join the workspace using this invite." form_action=request.path form=delete_invitation_form submit_text="Cancel Invitation" additional_fields='<input type="hidden" name="active_tab" value="members">' %}
-{% endif %}

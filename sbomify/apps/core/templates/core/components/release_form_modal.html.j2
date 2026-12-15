@@ -1,92 +1,50 @@
-{# Create/Edit release modal. Must render inside a productReleases Alpine scope. #}
-{# Create/Edit Release Modal #}
-<template x-teleport="body">
-    <div x-show="showModal"
-         x-cloak
-         class="fixed inset-0 z-[100]"
-         role="dialog"
-         aria-modal="true"
-         aria-labelledby="releaseModalLabel">
-        <div x-show="showModal"
-             x-transition:enter="transition ease-out duration-200"
-             x-transition:enter-start="opacity-0"
-             x-transition:enter-end="opacity-100"
-             x-transition:leave="transition ease-in duration-150"
-             x-transition:leave-start="opacity-100"
-             x-transition:leave-end="opacity-0"
-             class="tw-modal-overlay"
-             @click="closeModal()"></div>
-        <div class="tw-modal"
-             x-show="showModal"
-             x-trap.noscroll="showModal"
-             x-transition:enter="transition ease-out duration-200"
-             x-transition:enter-start="opacity-0 scale-95"
-             x-transition:enter-end="opacity-100 scale-100"
-             x-transition:leave="transition ease-in duration-150"
-             x-transition:leave-start="opacity-100 scale-100"
-             x-transition:leave-end="opacity-0 scale-95"
-             @click.stop
-             @keydown.escape="if(showModal) closeModal()">
-            <div class="tw-modal-content">
-                <div class="tw-modal-header">
-                    <h4 id="releaseModalLabel"
-                        class="tw-modal-title"
-                        x-text="form.id ? 'Edit Release' : 'Create New Release'"></h4>
-                    <button type="button" class="tw-modal-close" @click="closeModal()">
-                        <i class="fas fa-times"></i>
-                    </button>
-                </div>
-                <div class="tw-modal-body space-y-4">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label class="tw-form-label">
-                                Release Name <span class="text-danger">*</span>
-                            </label>
-                            <input type="text"
-                                   x-model="form.name"
-                                   class="tw-form-input"
-                                   placeholder="e.g., January Release"
-                                   required>
-                        </div>
-                        <div>
-                            <label class="tw-form-label">Version</label>
-                            <input type="text"
-                                   x-model="form.version"
-                                   class="tw-form-input"
-                                   placeholder="e.g., v1.0.0">
-                        </div>
-                    </div>
-                    <div>
-                        <label class="tw-form-label">Description</label>
-                        <textarea x-model="form.description"
-                                  class="tw-form-input"
-                                  rows="2"
-                                  placeholder="Describe what's included in this release..."></textarea>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            {% include 'components/date_picker.html.j2' with value_binding='form.created_at' label='Created Date' include_time='true' placeholder='Select date and time...' compact='true' %}
-                        </div>
-                        <div>
-                            {% include 'components/date_picker.html.j2' with value_binding='form.released_at' label='Release Date' include_time='true' placeholder='Select date and time...' compact='true' %}
-                        </div>
-                    </div>
-                    <div>
-                        <label class="flex items-center gap-2 cursor-pointer">
-                            <input type="checkbox"
-                                   x-model="form.is_prerelease"
-                                   class="w-4 h-4 rounded border-border text-primary focus:ring-primary/50">
-                            <span class="text-sm text-text">Mark as pre-release (alpha, beta, RC)</span>
-                        </label>
-                    </div>
-                </div>
-                <div class="tw-modal-footer">
-                    <button type="button" class="tw-btn-ghost" @click="closeModal()">Cancel</button>
-                    <button type="button" class="tw-btn-primary" @click="submitRelease()">
-                        <span x-text="form.id ? 'Update' : 'Create'"></span>
-                    </button>
-                </div>
-            </div>
+{% comment %}One release editor for product detail and release history pages. State belongs to releaseEditor; every control comes from the shared library.{% endcomment %}
+<c-modal id="release-editor" title="Edit release" show="showModal" close="closeModal()">
+<form id="release-editor-form"
+      @submit.prevent="submitRelease()"
+      class="flex flex-col gap-4">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <c-forms.field label="Release name" for="release-name" required>
+        <c-forms.input id="release-name" placeholder="e.g. January release" required maxlength="255" x-model="form.name" />
+        </c-forms.field>
+        <c-forms.field label="Version" for="release-version">
+        <c-forms.input id="release-version" placeholder="e.g. v1.0.0" maxlength="255" x-model="form.version" />
+        </c-forms.field>
+    </div>
+    <c-forms.field label="Description" for="release-description">
+    <c-forms.textarea id="release-description" rows="3" maxlength="1000" x-model="form.description" />
+    </c-forms.field>
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+            {% include 'components/date_picker.html.j2' with value_binding='form.created_at' label='Created at' include_time='true' placeholder='Choose date and time' compact='true' %}
+        </div>
+        <div>
+            {% include 'components/date_picker.html.j2' with value_binding='form.released_at' label='Released at' include_time='true' placeholder='Choose date and time' compact='true' %}
         </div>
     </div>
-</template>
+    <c-forms.checkbox x-model="form.is_prerelease">Mark as prerelease</c-forms.checkbox>
+    <c-forms.field label="Replaces" x-show="replacesLocked">
+    <c-forms.static x-text="replacesSummary()"></c-forms.static>
+    </c-forms.field>
+    <c-forms.field label="Release it replaces" for="release-replaces" hint="Choose None if this release replaces nothing." x-show="!replacesLocked && (form.replaces || replaceOptions().length)">
+    <c-forms.select id="release-replaces" x-model="form.replaces">
+    <option value="">None</option>
+    <template x-for="option in replaceOptions()" :key="option.id">
+        <option :value="option.id"
+                :selected="option.id === form.replaces"
+                x-text="option.name"></option>
+    </template>
+    </c-forms.select>
+    </c-forms.field>
+    <div x-show="!replacesLocked && form.replaces">
+        <c-layout.choice-group label="Line" hint="Same line stops monitoring the release it replaces. New line keeps monitoring it while you still support it.">
+        <c-layout.choice x_name="'release-replaces-line'" value="same" icon="fas fa-arrow-right" x_checked="form.replaces_line === 'same'" x_click="form.replaces_line = 'same'">Same line</c-layout.choice>
+        <c-layout.choice x_name="'release-replaces-line'" value="new" icon="fas fa-code-branch" x_checked="form.replaces_line === 'new'" x_click="form.replaces_line = 'new'">New line</c-layout.choice>
+        </c-layout.choice-group>
+    </div>
+</form>
+<c-slot name="footer">
+<c-buttons.secondary @click="closeModal()">Cancel</c-buttons.secondary>
+<c-buttons.primary type="submit" form="release-editor-form" ::disabled="saving"><span x-text="saving ? 'Saving…' : 'Save release'"></span></c-buttons.primary>
+</c-slot>
+</c-modal>

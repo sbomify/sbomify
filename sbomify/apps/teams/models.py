@@ -4,15 +4,15 @@ import uuid
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinLengthValidator, RegexValidator
-from django.db import models
+from django.core.validators import MaxValueValidator, MinLengthValidator, MinValueValidator, RegexValidator
+from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.text import slugify
 
+from sbomify.apps.audit.models import RETENTION_DEFAULT_DAYS, RETENTION_MAX_DAYS, RETENTION_MIN_DAYS
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.utils import generate_id, number_to_random_token
 
@@ -65,7 +65,7 @@ def generate_unique_slug(name: str, exclude_pk: int | None = None) -> str:
     suffix = 2
     while True:
         if candidate not in RESERVED_SLUGS:
-            qs = Team.objects.filter(slug=candidate)
+            qs = Workspace.objects.filter(slug=candidate)
             if exclude_pk is not None:
                 qs = qs.exclude(pk=exclude_pk)
             if not qs.exists():
@@ -153,14 +153,15 @@ def default_patch_sla_days() -> dict[str, int | None]:
     return dict(CRA_DEFAULT_PATCH_SLA_DAYS)
 
 
-class Team(models.Model):
+class Workspace(models.Model):
     class Plan(models.TextChoices):
         COMMUNITY = "community", "Community"
         BUSINESS = "business", "Business"
         ENTERPRISE = "enterprise", "Enterprise"
 
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_teams"
+        # The app label is still teams, so the table name is pinned.
+        db_table = "workspaces_workspaces"
         indexes = [
             models.Index(fields=["key"]),
             models.Index(fields=["slug"]),
@@ -189,7 +190,15 @@ class Team(models.Model):
                     )
                 ),
                 name="valid_billing_relationship",
-            )
+            ),
+            # The audit log's delete trigger reads this column. Holding the
+            # bounds in the database too means no write path can set a window
+            # short enough to purge the record of the change that set it.
+            models.CheckConstraint(
+                condition=models.Q(audit_log_retention_days__gte=RETENTION_MIN_DAYS)
+                & models.Q(audit_log_retention_days__lte=RETENTION_MAX_DAYS),
+                name="workspace_audit_retention_in_bounds",
+            ),
         ]
 
     key = models.CharField(max_length=30, unique=True, null=True, validators=[MinLengthValidator(9)])
@@ -233,6 +242,12 @@ class Team(models.Model):
     branding_info = models.JSONField(default=dict)
     has_completed_wizard = models.BooleanField(default=False)
     onboarding_goal = models.TextField(blank=True, default="")
+    default_support_period_years = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(5), MaxValueValidator(100)],
+        help_text="Default support period for new product assessments. Product support dates take precedence.",
+    )
     is_public = models.BooleanField(
         default=True, help_text="Controls whether the workspace Trust Center is publicly accessible."
     )
@@ -247,6 +262,44 @@ class Team(models.Model):
         default=False,
         help_text="Enable Transparency Exchange API (TEA) for this workspace",
     )
+    publish_vulnerability_posture = models.BooleanField(
+        default=False,
+        help_text=(
+            "Publish the vulnerability posture of a release on the public Trust Center. "
+            "Off by default: which vulnerabilities a workspace is carrying is its own to "
+            "disclose, and a Trust Center is readable by anyone holding the link."
+        ),
+    )
+    csaf_feed_updated_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "When this workspace's CSAF TLP:WHITE distribution last changed. Bumped whenever a "
+            "public advisory is written or deleted, because a marker aggregated from the advisories "
+            "still present would move backwards when one is removed and a polling aggregator would "
+            "miss the removal."
+        ),
+    )
+    # The workspace's own advisory numbering, for a team that already publishes
+    # under a scheme or is moving from a platform that issued numbers in it.
+    # Blank keeps the generated ``<NAME>-SA`` prefix.
+    advisory_id_prefix = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+        help_text="Prefix for new security advisory ids, e.g. ACME-SA. Blank uses one derived from the name.",
+    )
+    advisory_id_start_at = models.PositiveIntegerField(
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(999_999)],
+        help_text="Lowest number a new security advisory id may take in each year's sequence.",
+    )
+    audit_log_retention_days = models.PositiveIntegerField(
+        default=RETENTION_DEFAULT_DAYS,
+        validators=[MinValueValidator(RETENTION_MIN_DAYS), MaxValueValidator(RETENTION_MAX_DAYS)],
+        help_text="Days an audit log event is kept before it is deleted. The database refuses earlier deletion.",
+    )
     security_txt_config = models.JSONField(
         default=dict,
         blank=True,
@@ -254,10 +307,27 @@ class Team(models.Model):
         "contact_id (str), policy_url (str), encryption_urls (list[str]), encryption_url (str, legacy), "
         "acknowledgments_url (str), canonical_url (str), hiring_url (str), preferred_languages (str)",
     )
-    members: models.ManyToManyField[User, Any] = models.ManyToManyField(settings.AUTH_USER_MODEL, through="Member")
+    # Pinned to the names the Team model gave them, so user.team_set and a
+    # filter(team=...) on users read the same after the rename.
+    members: models.ManyToManyField[User, Any] = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, through="Member", related_name="team_set", related_query_name="team"
+    )
 
     def __str__(self) -> str:
         return f"{self.name} ({self.pk})"
+
+    def delete(self, *args: Any, **kwargs: Any) -> Any:
+        """Lock the workspace's products, in key order, before Django collects anything to delete.
+
+        A release edit locks its product and then the release, and the
+        products' own pre_delete handlers lock rows of theirs, so the products
+        are locked before any of that runs.
+        """
+        from sbomify.apps.sboms.models import Product
+
+        with transaction.atomic():
+            list(Product.objects.select_for_update().filter(team=self).order_by("pk").values_list("pk"))
+            return super().delete(*args, **kwargs)
 
     @property
     def display_name(self) -> str:
@@ -317,9 +387,9 @@ class Team(models.Model):
         if not plan:
             return False
 
-        allowed_plans = {choice.value for choice in Team.Plan}
+        allowed_plans = {choice.value for choice in Workspace.Plan}
         if plan in allowed_plans:
-            return plan != Team.Plan.COMMUNITY
+            return plan != Workspace.Plan.COMMUNITY
 
         # Custom plan keys that exist in BillingPlan are treated as paid/allowed
         if BillingPlan.objects.filter(key__iexact=plan).exists():
@@ -372,7 +442,7 @@ class Team(models.Model):
         is_new = self.pk is None
         current_plan = (self.billing_plan or "").strip().lower()
 
-        is_paid_plan = bool(current_plan) and current_plan != Team.Plan.COMMUNITY
+        is_paid_plan = bool(current_plan) and current_plan != Workspace.Plan.COMMUNITY
 
         # Default paid plans to private only at creation time (opt-in later for upgrades)
         if is_new and is_paid_plan and self.is_public:
@@ -393,10 +463,10 @@ class Team(models.Model):
         old_slug = None
         if not is_new:
             try:
-                old_instance = Team.objects.only("custom_domain", "slug").get(pk=self.pk)
+                old_instance = Workspace.objects.only("custom_domain", "slug").get(pk=self.pk)
                 old_custom_domain = old_instance.custom_domain
                 old_slug = old_instance.slug
-            except Team.DoesNotExist:
+            except Workspace.DoesNotExist:
                 pass
 
         super().save(*args, **kwargs)
@@ -502,16 +572,28 @@ class Team(models.Model):
 
 class Member(models.Model):
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_members"
+        db_table = "workspaces_members"
         unique_together = ("user", "team")
         indexes = [
-            models.Index(fields=["team", "role"], name="teams_member_team_role_idx"),
+            models.Index(fields=["team", "role"], name="workspace_member_role_idx"),
+        ]
+        constraints = [
+            # ``choices`` is not enforced by the database and ``save()`` skips
+            # full_clean(), which is how ``role="member"`` survived for years as a
+            # value the code did not recognise — accepted by every persistence
+            # path, matched by no role check, and worked around by comments in
+            # three files. This constraint is what stops another one appearing:
+            # it covers bulk_create(), raw SQL, fixtures and admin actions alike.
+            models.CheckConstraint(
+                condition=models.Q(role__in=[role for role, _label in settings.WORKSPACE_SUPPORTED_ROLES]),
+                name="member_role_is_supported",
+            ),
         ]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
-    team = models.ForeignKey(Team, on_delete=models.CASCADE)
-    role = models.CharField(max_length=255, choices=settings.TEAMS_SUPPORTED_ROLES)
-    is_default_team = models.BooleanField(default=False)
+    team = models.ForeignKey(Workspace, on_delete=models.CASCADE, db_column="workspace_id")
+    role = models.CharField(max_length=255, choices=settings.WORKSPACE_SUPPORTED_ROLES)
+    is_default_team = models.BooleanField(default=False, db_column="is_default_workspace")
     joined_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:
@@ -524,26 +606,28 @@ def calculate_invitation_expiry() -> Any:
 
 class Invitation(models.Model):
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_invitations"
+        db_table = "workspaces_invitations"
         unique_together = ("team", "email")
         indexes = [
             models.Index(fields=["email"]),
             models.Index(fields=["expires_at"]),
         ]
         constraints = [
-            # DB-level guard against ``role="bot"`` invitations —
-            # covers EVERY persistence path including bulk_create(),
-            # raw SQL, fixture loading, and admin actions that bypass
-            # full_clean(). The Python clean()/save() pair below
-            # produces a friendlier ValidationError for the normal
-            # form/save flow; the DB constraint is the backstop.
+            # The invitable set, not merely "not bot". Constraining only the bot
+            # case left every other unrecognised value insertable here, and an
+            # invitation is a deferred Member row: the bad value sat until accept
+            # time and then failed against member_role_is_supported, turning a
+            # write nobody validated into an IntegrityError for whoever clicked
+            # the link. Covers every persistence path — bulk_create(), raw SQL,
+            # fixtures, admin — that bypasses full_clean(). The clean() below
+            # gives the normal form flow a friendlier ValidationError first.
             models.CheckConstraint(
-                check=~models.Q(role="bot"),
-                name="invitation_role_not_bot",
+                condition=models.Q(role__in=[role for role, _label in settings.WORKSPACE_INVITABLE_ROLES]),
+                name="invitation_role_is_invitable",
             ),
         ]
 
-    team = models.ForeignKey(Team, on_delete=models.CASCADE)
+    team = models.ForeignKey(Workspace, on_delete=models.CASCADE, db_column="workspace_id")
     token = models.UUIDField(default=uuid.uuid4, unique=True)
     email = models.EmailField()
     # Invitable roles only — ``bot`` is reserved for synthetic OIDC
@@ -551,10 +635,36 @@ class Invitation(models.Model):
     # above + Python clean() below). ``guest`` IS valid here because
     # the trust-center auto-accept flow creates guest-role invitations.
     # InviteUserForm UI further restricts choices but the model layer
-    # allows the broader set so non-UI flows work.
-    role = models.CharField(max_length=255, choices=settings.TEAMS_INVITABLE_ROLES)
+    # allows the broader set so non-UI flows work. ``operator`` is invited
+    # like any other internal role and needs no special handling.
+    role = models.CharField(max_length=255, choices=settings.WORKSPACE_INVITABLE_ROLES)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(default=calculate_invitation_expiry)
+    # Who issued it, read again at accept time: an owner invitation only makes
+    # someone an owner while its issuer is still an owner. Null on rows written
+    # before this was recorded, and on trust-center guest invitations.
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    @property
+    def granted_role(self) -> str:
+        """The role accepting this invitation gives.
+
+        An owner invitation whose issuer is no longer an owner, or is unknown,
+        gives admin instead.
+        """
+        from sbomify.apps.core.authz import ROLE_ADMIN, ROLE_OWNER, can
+
+        if self.role != ROLE_OWNER:
+            return self.role
+        if self.invited_by is not None and can(self.invited_by, "member:grant_owner", self.team):
+            return ROLE_OWNER
+        return ROLE_ADMIN
+
+    def get_granted_role_display(self) -> str:
+        role = self.granted_role
+        return str(dict(settings.WORKSPACE_INVITABLE_ROLES).get(role, role))
 
     def clean(self) -> None:
         # Friendly Python-level guard, invoked by Django forms and any
@@ -566,12 +676,13 @@ class Invitation(models.Model):
         # ValidationError before the DB throws IntegrityError.
         #
         # We deliberately do NOT override ``save()`` to call
-        # ``full_clean()``: that would also enforce ``choices`` at the
-        # Python level, breaking legacy rows / tests that have written
-        # non-canonical role values (``"member"`` was historically used
-        # by some fixtures and remains silently stored because Django
-        # CharField choices aren't DB-enforced). The security-critical
-        # case (``role="bot"``) is locked in by the DB constraint.
+        # ``full_clean()``: that would enforce every field's ``choices`` at the
+        # Python level on paths that never asked for validation. Role values are
+        # guarded at the database instead — ``Member.member_role_is_supported``
+        # and ``Invitation.invitation_role_is_invitable`` — which is what closed
+        # the gap that let ``role="member"`` exist for years as a value the code
+        # did not recognise. The security-critical case (``role="bot"``) is
+        # covered by the invitable set excluding it.
         super().clean()
         if self.role == "bot":
             from django.core.exceptions import ValidationError
@@ -600,7 +711,7 @@ class ContactProfile(models.Model):
     """
 
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_contact_profiles"
+        db_table = "workspaces_contact_profiles"
         ordering = ["name"]
         constraints = [
             models.UniqueConstraint(
@@ -617,7 +728,9 @@ class ContactProfile(models.Model):
         ]
 
     id = models.CharField(max_length=20, primary_key=True, default=generate_id)
-    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="contact_profiles")
+    team = models.ForeignKey(
+        Workspace, on_delete=models.CASCADE, related_name="contact_profiles", db_column="workspace_id"
+    )
     name = models.CharField(max_length=255)
     is_default = models.BooleanField(default=False)
     is_component_private = models.BooleanField(
@@ -659,7 +772,7 @@ class ContactEntity(models.Model):
     """
 
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_contact_entities"
+        db_table = "workspaces_contact_entities"
         unique_together = ("profile", "name")
         ordering = ["name"]
 
@@ -753,7 +866,7 @@ class ContactProfileContact(models.Model):
     """
 
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_contact_profile_contacts"
+        db_table = "workspaces_contact_profile_contacts"
         unique_together = ("entity", "name", "email")
         ordering = ["order", "name"]
         indexes = [
@@ -845,7 +958,7 @@ class Supplier(models.Model):
     """
 
     class Meta:
-        db_table = apps.get_app_config("teams").label + "_suppliers"
+        db_table = "workspaces_suppliers"
         ordering = ["name"]
         constraints = [
             # On Lower(name), not the raw column. clean() rejects a case variant
@@ -856,11 +969,11 @@ class Supplier(models.Model):
             models.UniqueConstraint(Lower("name"), "team", name="unique_supplier_name_per_team"),
         ]
         indexes = [
-            models.Index(fields=["team", "name"], name="teams_supplier_team_name_idx"),
+            models.Index(fields=["team", "name"], name="workspace_supplier_name_idx"),
         ]
 
     id = models.CharField(max_length=20, primary_key=True, default=generate_id)
-    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="suppliers")
+    team = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="suppliers", db_column="workspace_id")
     name = models.CharField(max_length=255, help_text="The vendor organization's name")
     contact_name = models.CharField(
         max_length=255,

@@ -9,13 +9,13 @@ from __future__ import annotations
 import pytest
 from django.urls import reverse
 
-from sbomify.apps.core.spotlight import SECTION_ORDER, load_destinations, search_destinations
+from sbomify.apps.core.spotlight import SECTION_ORDER, initial_suggestions, load_destinations, search_destinations
 
 
 class TestRegistryIntegrity:
     def test_every_destination_resolves(self):
         """A typo'd url_name would 404 a user; fail here instead."""
-        unresolved = [d.url_name for d in load_destinations() if d.resolve(team_key="AAAAAAAA") is None]
+        unresolved = [d.url_name for d in load_destinations() if d.resolve(workspace_key="AAAAAAAA") is None]
 
         assert unresolved == []
 
@@ -44,7 +44,7 @@ class TestRegistryIntegrity:
 class TestRanking:
     def _titles(self, query, **kwargs):
         kwargs.setdefault("role", "owner")
-        kwargs.setdefault("team_key", "AAAAAAAA")
+        kwargs.setdefault("workspace_key", "AAAAAAAA")
         return [r["title"] for r in search_destinations(query, **kwargs)]
 
     def test_a_title_prefix_leads(self):
@@ -74,29 +74,49 @@ class TestRanking:
         assert self._titles("se") == self._titles("se")
 
     def test_the_limit_is_honoured(self):
-        assert len(search_destinations("e", role="owner", team_key="AAAAAAAA", limit=3)) == 3
+        assert len(search_destinations("e", role="owner", workspace_key="AAAAAAAA", limit=3)) == 3
 
 
 class TestRoleVisibility:
     def test_a_guest_does_not_see_admin_destinations(self):
-        titles = [r["title"] for r in search_destinations("token", role="guest", team_key="AAAAAAAA")]
+        titles = [r["title"] for r in search_destinations("token", role="guest", workspace_key="AAAAAAAA")]
 
         assert "API tokens" not in titles
 
+    def test_every_internal_role_finds_what_its_views_admit(self):
+        """The API tokens tab (and the MCP server entry that points at it) and
+        the vulnerability pages admit every internal role, so search finds them
+        for each one, the operator included."""
+        from sbomify.apps.core.authz import READ_INTERNAL
+
+        for role in READ_INTERNAL:
+            titles = {
+                r["title"]
+                for query in ("api key", "mcp", "vulnerability scans", "vulnerability trends", "cryptography")
+                for r in search_destinations(query, role=role, workspace_key="AAAAAAAA")
+            }
+            assert {
+                "API tokens",
+                "MCP server (AI agents)",
+                "Vulnerabilities",
+                "Vulnerability trends",
+                "Cryptography",
+            } <= titles, role
+
     def test_an_owner_sees_owner_only_destinations(self):
-        titles = [r["title"] for r in search_destinations("billing", role="owner", team_key="AAAAAAAA")]
+        titles = [r["title"] for r in search_destinations("billing", role="owner", workspace_key="AAAAAAAA")]
 
         assert "Billing" in titles
 
     def test_an_admin_does_not_see_owner_only_destinations(self):
-        titles = [r["title"] for r in search_destinations("billing", role="admin", team_key="AAAAAAAA")]
+        titles = [r["title"] for r in search_destinations("billing", role="admin", workspace_key="AAAAAAAA")]
 
         assert "Billing" not in titles
 
     def test_a_blank_role_sees_only_unrestricted_entries(self):
         """No workspace in session is the safe default: a palette entry is a
         hint that a feature exists."""
-        titles = [r["title"] for r in search_destinations("workspace", role="", team_key="AAAAAAAA")]
+        titles = [r["title"] for r in search_destinations("workspace", role="", workspace_key="AAAAAAAA")]
 
         assert "Workspace settings" not in titles
         assert "Switch workspace" in titles
@@ -105,7 +125,7 @@ class TestRoleVisibility:
 class TestUrlBuilding:
     def _find(self, title, **kwargs):
         kwargs.setdefault("role", "owner")
-        kwargs.setdefault("team_key", "AAAAAAAA")
+        kwargs.setdefault("workspace_key", "AAAAAAAA")
         for result in search_destinations(title.lower(), **kwargs):
             if result["title"] == title:
                 return result
@@ -117,15 +137,17 @@ class TestUrlBuilding:
         assert result is not None
         assert result["url"].endswith("#tokens")
 
-    def test_a_query_destination_carries_its_param(self):
+    def test_a_create_destination_points_at_its_page(self):
+        # The create flows are pages now, not dashboard modals, so the
+        # destination lands on the form itself.
         result = self._find("New product")
 
         assert result is not None
-        assert "new=1" in result["url"]
+        assert result["url"] == "/products/new/"
 
     def test_a_team_scoped_destination_is_dropped_without_a_workspace(self):
         """Better a missing row than a link that 500s on reverse()."""
-        titles = [r["title"] for r in search_destinations("supplier", role="owner", team_key="")]
+        titles = [r["title"] for r in search_destinations("supplier", role="owner", workspace_key="")]
 
         assert "Suppliers" not in titles
 
@@ -219,13 +241,13 @@ class TestRootLevelCoverage:
     by typing — the palette is only a navigation tool if it covers the app."""
 
     def _titles(self, query):
-        return [r["title"] for r in search_destinations(query, role="owner", team_key="AAAAAAAA")]
+        return [r["title"] for r in search_destinations(query, role="owner", workspace_key="AAAAAAAA")]
 
     @pytest.mark.parametrize(
         "query,expected",
         [
-            ("cra", "CRA Compliance"),
-            ("compliance", "CRA Compliance"),
+            ("cra", "Compliance"),
+            ("compliance", "Compliance"),
             ("trends", "Vulnerability trends"),
             ("access request", "Access requests"),
             ("nda requests", "Access requests"),
@@ -236,6 +258,10 @@ class TestRootLevelCoverage:
     )
     def test_root_level_pages_are_reachable(self, query, expected):
         assert expected in self._titles(query)
+
+    @pytest.mark.parametrize("query", ["ghsa", "pysec", "osv"])
+    def test_an_advisory_database_name_finds_vulnerabilities(self, query):
+        assert "Vulnerabilities" in self._titles(query)
 
     def test_a_shorter_title_wins_an_equal_match(self):
         """ "plug" should land on Plugins, not Plugin summary."""
@@ -252,52 +278,6 @@ class TestEntitySearch:
 
         setup_authenticated_client_session(client, member.team, member.user)
         return client.get(reverse("core:search"), {"q": q}).json()["results"]
-
-    def test_a_cve_finds_the_affected_component(self, client, sample_team_with_owner_member):
-        """ "Am I affected?" is what a pasted CVE is really asking."""
-        from django.utils import timezone
-
-        from sbomify.apps.core.models import Component
-        from sbomify.apps.plugins.models import VulnerabilityLifecycle
-
-        member = sample_team_with_owner_member
-        component = Component.objects.create(team=member.team, name="Gateway")
-        now = timezone.now()
-        VulnerabilityLifecycle.objects.create(
-            component=component,
-            advisory_id="CVE-2021-44228",
-            severity="critical",
-            first_seen_at=now,
-            last_seen_at=now,
-        )
-
-        results = self._search(client, member, "CVE-2021-44228")
-
-        assert results[0]["section"] == "findings"
-        assert "Gateway" in results[0]["title"]
-        assert results[0]["url"] == f"/component/{component.id}/"
-
-    def test_a_resolved_finding_is_not_offered(self, client, sample_team_with_owner_member):
-        """A closed finding is history; leading with it answers the question
-        wrongly."""
-        from django.utils import timezone
-
-        from sbomify.apps.core.models import Component
-        from sbomify.apps.plugins.models import VulnerabilityLifecycle
-
-        member = sample_team_with_owner_member
-        component = Component.objects.create(team=member.team, name="Fixed Gateway")
-        now = timezone.now()
-        VulnerabilityLifecycle.objects.create(
-            component=component,
-            advisory_id="CVE-2020-11111",
-            severity="high",
-            first_seen_at=now,
-            last_seen_at=now,
-            resolved_at=now,
-        )
-
-        assert self._search(client, member, "CVE-2020-11111") == []
 
     def test_a_release_version_is_findable(self, client, sample_team_with_owner_member):
         from sbomify.apps.core.models import Product, Release
@@ -332,6 +312,242 @@ class TestEntitySearch:
 
         assert results[0]["title"] == "Billing"
         assert results[0]["section"] == "settings"
+
+
+@pytest.fixture
+def triage_store(mocker):
+    """In-memory object store for the triage VEX, and no reapply task."""
+    store: dict[str, bytes] = {}
+
+    def upload(content: bytes) -> str:
+        name = f"vex-{len(store)}.json"
+        store[name] = content
+        return name
+
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_sbom", side_effect=upload)
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", side_effect=lambda name: store.get(name))
+    mocker.patch("sbomify.apps.sboms.services.sboms.schedule_vex_reapply")
+    return store
+
+
+@pytest.mark.django_db
+class TestVulnerabilitySearch:
+    """A pasted vulnerability id answers "where does this stand here?": what the
+    latest scans report, what was decided, and plainly when nothing reports it."""
+
+    def _get(self, client, member, q):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        setup_authenticated_client_session(client, member.team, member.user)
+        return client.get(reverse("core:search"), {"q": q}).json()
+
+    def _scan(self, component, findings, *, version="1.0"):
+        from sbomify.apps.plugins.models import AssessmentRun
+        from sbomify.apps.sboms.models import SBOM
+        from sbomify.apps.vulnerability_scanning.findings import sync_findings
+
+        sbom = SBOM.objects.create(name=component.name, component=component, version=version, format="cyclonedx")
+        run = AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="osv",
+            category="security",
+            status="completed",
+            result={"findings": findings, "summary": {"total_findings": len(findings)}},
+        )
+        sync_findings(run)
+        return sbom
+
+    def _finding(self, advisory_id, *, aliases=(), state=None):
+        finding = {
+            "id": advisory_id,
+            "aliases": list(aliases),
+            "severity": "high",
+            "component": {"name": "django", "version": "5.2.17", "ecosystem": "PyPI"},
+        }
+        if state:
+            finding["analysis_state"] = state
+        return finding
+
+    def _component(self, member, name):
+        from sbomify.apps.core.models import Component
+
+        return Component.objects.create(team=member.team, name=name)
+
+    def _section(self, payload, section):
+        return [r for r in payload["results"] if r["section"] == section]
+
+    def test_the_latest_scan_reporting_it_is_found(self, client, sample_team_with_owner_member):
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        self._scan(component, [self._finding("CVE-2026-990001")])
+
+        payload = self._get(client, member, "CVE-2026-990001")
+
+        [row] = self._section(payload, "findings")
+        assert row["title"] == "CVE-2026-990001 · high · Python Stack"
+        page = reverse("core:component_details", kwargs={"component_id": component.id})
+        assert row["url"] == f"{page}?search=CVE-2026-990001#component-vulnerabilities"
+        assert not payload["unreported_vulnerability"]
+
+    def test_an_alias_finds_a_finding_filed_under_another_id(self, client, sample_team_with_owner_member):
+        """OSV files a PyPI advisory under GHSA or PYSEC and lists the CVE as an alias."""
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        self._scan(
+            component,
+            [
+                self._finding("GHSA-aaaa-bbbb-cccc", aliases=["CVE-2026-990002", "PYSEC-2026-1"]),
+                self._finding("PYSEC-2026-1", aliases=["CVE-2026-990002"]),
+            ],
+        )
+
+        payload = self._get(client, member, "cve-2026-990002")
+
+        assert [r["title"] for r in self._section(payload, "findings")] == ["CVE-2026-990002 · high · Python Stack"]
+
+    def test_an_older_sbom_reporting_it_does_not_count(self, client, sample_team_with_owner_member):
+        """Fixed in the newest version: the component no longer reports it."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from sbomify.apps.sboms.models import SBOM
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Fixed Stack")
+        old = self._scan(component, [self._finding("CVE-2026-990003")], version="1.0")
+        SBOM.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=1))
+        self._scan(component, [], version="1.1")
+
+        payload = self._get(client, member, "CVE-2026-990003")
+
+        assert self._section(payload, "findings") == []
+        assert payload["unreported_vulnerability"]
+
+    def test_a_vex_decision_is_shown_on_the_row_not_hidden(self, client, sample_team_with_owner_member):
+        """The scan still reports it, so hiding it would say nothing reports it."""
+        member = sample_team_with_owner_member
+        component = self._component(member, "Ruled-out Gateway")
+        self._scan(component, [self._finding("CVE-2026-990004", state="not_affected")])
+
+        payload = self._get(client, member, "CVE-2026-990004")
+
+        [row] = self._section(payload, "findings")
+        assert row["title"] == "CVE-2026-990004 · Not affected · Ruled-out Gateway"
+        assert "status=decided" in row["url"]
+
+    def test_open_rows_lead_decided_ones(self, client, sample_team_with_owner_member):
+        member = sample_team_with_owner_member
+        self._scan(self._component(member, "API"), [self._finding("CVE-2026-990012", state="not_affected")])
+        self._scan(self._component(member, "Worker"), [self._finding("CVE-2026-990012")])
+
+        payload = self._get(client, member, "CVE-2026-990012")
+
+        assert [r["title"] for r in self._section(payload, "findings")] == [
+            "CVE-2026-990012 · high · Worker",
+            "CVE-2026-990012 · Not affected · API",
+        ]
+
+    def test_a_triage_decision_on_an_unreported_id_is_found(self, client, sample_team_with_owner_member, triage_store):
+        from sbomify.apps.vulnerability_scanning.triage import TriageDecision, apply_triage_decisions
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        apply_triage_decisions(
+            component,
+            [
+                TriageDecision(
+                    vuln_id="CVE-2026-990005",
+                    state="not_affected",
+                    justification="code_not_present",
+                    aliases=("GHSA-dddd-eeee-ffff",),
+                )
+            ],
+        )
+
+        payload = self._get(client, member, "ghsa-dddd-eeee-ffff")
+
+        [row] = self._section(payload, "triage")
+        assert row["title"] == "GHSA-dddd-eeee-ffff · Not affected · Python Stack"
+        assert payload["unreported_vulnerability"]
+
+    def test_a_release_shipping_it_is_found(self, client, sample_team_with_owner_member):
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+
+        member = sample_team_with_owner_member
+        component = self._component(member, "Python Stack")
+        sbom = self._scan(component, [self._finding("CVE-2026-990006")])
+        product = Product.objects.create(team=member.team, name="sbomify")
+        release = Release.objects.create(product=product, name="v26.12.0", version="26.12.0")
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        payload = self._get(client, member, "CVE-2026-990006")
+
+        [row] = [r for r in self._section(payload, "releases") if "CVE" in r["title"]]
+        assert row["title"] == "26.12.0 · sbomify · CVE-2026-990006"
+        page = reverse("vulnerability_scanning:vulnerability_scans", args=[member.team.key])
+        assert row["url"] == f"{page}?product={product.id}&release={release.id}&search=CVE-2026-990006"
+
+    def test_unreleased_sboms_do_not_crowd_out_a_release(self, client, sample_team_with_owner_member):
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        member = sample_team_with_owner_member
+        for index in range(6):
+            self._scan(self._component(member, f"Unreleased {index}"), [self._finding("CVE-2026-990011")])
+        sbom = self._scan(self._component(member, "Shipped"), [self._finding("CVE-2026-990011")])
+        release = Release.objects.create(
+            product=Product.objects.create(team=member.team, name="sbomify"), name="v1", version="1.0.0"
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        setup_authenticated_client_session(client, member.team, member.user)
+
+        payload = client.get(reverse("core:search"), {"q": "CVE-2026-990011", "limit": 1}).json()
+
+        assert [r["title"] for r in self._section(payload, "releases")] == ["1.0.0 · sbomify · CVE-2026-990011"]
+
+    def test_nothing_reporting_it_is_said_plainly(self, client, sample_team_with_owner_member):
+        payload = self._get(client, sample_team_with_owner_member, "CVE-2026-990007")
+
+        assert payload["results"] == []
+        assert payload["unreported_vulnerability"]
+
+    @pytest.mark.parametrize("query", ["python-3.12", "sprint-2025-q1", "beta-2026-rc1"])
+    def test_a_name_query_is_not_a_vulnerability_id(self, client, sample_team_with_owner_member, query):
+        assert not self._get(client, sample_team_with_owner_member, query)["unreported_vulnerability"]
+
+    def test_a_whole_id_does_not_match_a_longer_one(self, client, sample_team_with_owner_member):
+        """CVE-2026-99001 is a prefix of CVE-2026-990013, and a different vulnerability."""
+        from sbomify.apps.core.models import Product, Release, ReleaseArtifact
+
+        member = sample_team_with_owner_member
+        sbom = self._scan(
+            self._component(member, "Python Stack"),
+            [self._finding("CVE-2026-990013"), self._finding("GHSA-aaaa-bbbb-ccc1", aliases=["CVE-2026-990014"])],
+        )
+        release = Release.objects.create(
+            product=Product.objects.create(team=member.team, name="sbomify"), name="v1", version="1.0.0"
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        payload = self._get(client, member, "CVE-2026-99001")
+
+        assert self._section(payload, "findings") == []
+        assert self._section(payload, "releases") == []
+        assert payload["unreported_vulnerability"]
+
+    def test_another_workspace_is_not_searched(self, client, sample_team_with_owner_member, triage_store):
+        from sbomify.apps.core.models import Component
+        from sbomify.apps.teams.models import Workspace
+        from sbomify.apps.vulnerability_scanning.triage import TriageDecision, apply_triage_decisions
+
+        other = Component.objects.create(team=Workspace.objects.create(name="Elsewhere"), name="Not Ours")
+        self._scan(other, [self._finding("CVE-2026-990008")])
+        apply_triage_decisions(other, [TriageDecision(vuln_id="CVE-2026-990008", state="in_triage")])
+
+        payload = self._get(client, sample_team_with_owner_member, "CVE-2026-990008")
+
+        assert payload["results"] == []
 
 
 @pytest.mark.django_db
@@ -387,3 +603,122 @@ class TestUrlsAreReversed:
 
         assert reverse("core:product_details", kwargs={"product_id": product.id}) in urls
         assert reverse("core:release_details", kwargs={"product_id": product.id, "release_id": release.id}) in urls
+
+
+class TestInitialSuggestions:
+    def test_pages_and_examples_share_the_registry(self) -> None:
+        suggestions = initial_suggestions(role="owner", workspace_key="AAAAAAAA")
+        assert {item["section"] for item in suggestions} == {"suggested", "examples"}
+        for item in suggestions:
+            results = search_destinations(item.get("query", item["title"]), role="owner", workspace_key="AAAAAAAA")
+            assert any(result["url"] == item["url"] for result in results)
+
+    @pytest.mark.parametrize("role", ["operator", "member", "admin", "owner", ""])
+    def test_examples_follow_destination_permissions(self, role: str) -> None:
+        queries = {item.get("query") for item in initial_suggestions(role=role, workspace_key="AAAAAAAA")}
+        assert ("api key" in queries) == (role in {"operator", "member", "admin", "owner"})
+        assert ("new release" in queries) == (role in {"member", "admin", "owner"})
+        assert "versions" in queries
+
+    def test_workspace_examples_are_omitted_without_a_workspace(self) -> None:
+        assert "api key" not in {item.get("query") for item in initial_suggestions(role="owner")}
+
+
+class TestUploadActions:
+    """Uploading happens on a component page, so the upload actions go through
+    the picker, which ends on that page with its upload dialog open."""
+
+    KINDS = {"Upload SBOM": "sbom", "Upload CBOM": "cbom", "Upload VEX": "vex", "Upload document": "document"}
+
+    def _destination(self, title):
+        return next(d for d in load_destinations() if d.title == title)
+
+    def _titles(self, query, role="member"):
+        return [r["title"] for r in search_destinations(query, role=role, workspace_key="AAAAAAAA")]
+
+    @pytest.mark.parametrize("title", KINDS)
+    def test_roles_mirror_the_upload_gate(self, title):
+        """Derived from the tiers, not written out, so a tier change fails here
+        instead of quietly drifting: the page renders the uploader on MANAGE,
+        the API accepts on PUBLISH, and a VEX file also needs TRIAGE."""
+        from django.conf import settings
+
+        from sbomify.apps.core.authz import MANAGE, PUBLISH, TRIAGE
+
+        human_roles = {key for key, _label in settings.WORKSPACE_SUPPORTED_ROLES} - {"bot"}
+        expected = {r for r in human_roles if r in MANAGE and r in PUBLISH}
+        if self.KINDS[title] == "vex":
+            expected = {r for r in expected if r in TRIAGE}
+
+        assert set(self._destination(title).roles) == expected
+
+    @pytest.mark.parametrize(("title", "kind"), KINDS.items())
+    def test_each_points_at_the_picker_for_its_type(self, title, kind):
+        url = self._destination(title).resolve(workspace_key="AAAAAAAA")
+
+        assert url == f"{reverse('core:artifact_upload')}?type={kind}"
+
+    def test_vex_leads_with_the_upload_and_keeps_vulnerabilities(self):
+        titles = self._titles("vex")
+
+        assert titles[0] == "Upload VEX"
+        assert titles.index("Vulnerabilities") > 0
+
+    def test_typing_the_action_is_an_exact_match(self):
+        result = search_destinations("upload vex", role="member", workspace_key="AAAAAAAA")[0]
+
+        assert (result["title"], result["score"]) == ("Upload VEX", 100)
+
+    def test_cbom_ranks_the_upload_above_cryptography(self):
+        titles = self._titles("cbom")
+
+        assert titles.index("Upload CBOM") < titles.index("Cryptography")
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("openvex", "Upload VEX"),
+            ("csaf", "Upload VEX"),
+            ("import sbom", "Upload SBOM"),
+            ("upload document", "Upload document"),
+            ("upload a document", "Upload document"),
+            ("documents", "Upload document"),
+            ("sboms", "Upload SBOM"),
+            ("sbom upload", "Upload SBOM"),
+            ("vex upload", "Upload VEX"),
+            ("cbom upload", "Upload CBOM"),
+        ],
+    )
+    def test_the_words_people_type_find_the_upload(self, query, expected):
+        assert expected in self._titles(query)
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [("upload an sbom", "Upload SBOM"), ("upload a vex", "Upload VEX"), ("upload a cbom", "Upload CBOM")],
+    )
+    def test_the_old_titles_and_the_app_copy_still_lead(self, query, expected):
+        """These were the action titles before, and the app's own copy still says
+        "Upload an SBOM", so someone typing what they just read lands on it."""
+        assert self._titles(query)[0] == expected
+
+    def test_bom_offers_both_bom_uploads(self):
+        """Both titles contain "bom", so they tie on a title match and the
+        tiebreak is alphabetical: CBOM lists first. Accepted, as both show."""
+        assert self._titles("bom")[:2] == ["Upload CBOM", "Upload SBOM"]
+
+    def test_upload_offers_every_kind(self):
+        assert set(self.KINDS) <= set(self._titles("upload"))
+
+    @pytest.mark.parametrize("role", ["owner", "admin", "member"])
+    def test_upload_roles_see_every_kind(self, role):
+        assert set(self.KINDS) <= set(self._titles("upload", role=role))
+
+    @pytest.mark.parametrize("role", ["operator", "guest", ""])
+    def test_other_roles_see_none(self, role):
+        assert not set(self.KINDS) & set(self._titles("upload", role=role))
+
+    def test_an_operator_searching_vex_still_finds_where_it_triages(self):
+        titles = self._titles("vex", role="operator")
+
+        assert "Vulnerabilities" in titles
+        assert "Upload VEX" not in titles

@@ -28,7 +28,7 @@ sbomify uses Stripe for payment processing and subscription management. The bill
                               ┌───────────────┼───────────────┐
                               ▼               ▼               ▼
                         ┌──────────┐   ┌──────────┐   ┌──────────┐
-                        │  Team    │   │  Email   │   │  Logs    │
+                        │ Workspace│   │  Email   │   │  Logs    │
                         │  Model   │   │  Notifs  │   │          │
                         └──────────┘   └──────────┘   └──────────┘
 ```
@@ -39,7 +39,7 @@ sbomify uses Stripe for payment processing and subscription management. The bill
 | --------------------------- | ------------------------------------------------------ |
 | `models.py`                 | BillingPlan model, feature flags, price calculations   |
 | `views.py`                  | HTTP endpoints (plan selection, checkout, portal)      |
-| `billing_processing.py`     | Webhook event handlers, check_billing_limits decorator |
+| `billing_processing.py`     | Webhook event handlers, the plan-limit map             |
 | `stripe_client.py`          | Stripe API wrapper with error handling                 |
 | `stripe_pricing_service.py` | Fetches/caches pricing from Stripe                     |
 | `team_pricing_service.py`   | Calculates team-specific pricing display               |
@@ -76,17 +76,17 @@ sbomify uses Stripe for payment processing and subscription management. The bill
 
 ### Plan Selection & Checkout
 
-1. User visits `/billing/select-plan/<team_key>/` → `select_plan()` view
-2. User selects plan → redirected to `/billing/redirect/<team_key>/`
+1. User visits `/billing/select-plan/<workspace_key>/` → `select_plan()` view
+2. User selects plan → redirected to `/billing/redirect/<workspace_key>/`
 3. `billing_redirect()` creates Stripe checkout session
 4. User completes payment on Stripe
 5. Stripe sends `checkout.session.completed` webhook (see [Webhook Events](#required-webhook-events))
-6. `handle_checkout_completed()` updates Team billing state
+6. `handle_checkout_completed()` updates the workspace's billing state
 7. User redirected to `/billing/return/` → `billing_return()` shows success
 
 ### Billing Portal Access
 
-1. User clicks "Manage Billing" → `/billing/portal/<team_key>/`
+1. User clicks "Manage Billing" → `/billing/portal/<workspace_key>/`
 2. `create_portal_session()` creates Stripe portal session
 3. User redirected to Stripe Billing Portal
 
@@ -98,21 +98,19 @@ sbomify uses Stripe for payment processing and subscription management. The bill
 
 ## Billing Limits Enforcement
 
-Use the `check_billing_limits` decorator to enforce plan limits:
+Products, components and seats are limited through one map and one count:
 
-```python
-from sbomify.apps.billing.billing_processing import check_billing_limits
+- `RESOURCE_TYPE_TO_LIMIT_FIELD` in `billing_processing.py` names the plan field for each resource (`product`, `component`, `user`), and `get_resource_limit(plan, resource_type)` reads it.
+- `get_team_asset_count(team_id, resource_type)` in `core/queries.py` counts current usage. A seat is a member or an unexpired invitation, bots excluded.
 
-class MyCreateView(View):
-    @check_billing_limits('product')  # or 'component'
-    def post(self, request, *args, **kwargs):
-        # Create logic here
-```
+Creating a product or component goes through `_check_billing_limits` in `core/apis.py`, which also applies suspension and scheduled-downgrade rules, and `_enforce_limit_under_lock` re-checks under a row lock. Adding a member goes through `teams.utils.user_seat`, which holds the row lock while `can_add_user_to_team` decides. An invitee who is accepting already holds a counted seat, so they may join when every seat is taken.
 
-Limits are stored in `Team.billing_plan_limits` JSONField:
+Active releases are limited differently, because refusing a release would fail a CI pipeline. `BillingPlan.max_active_releases` is read straight from the plan, and empty means unlimited. Every write that can make a release active (create, reactivate, a lifecycle event or its withdrawal, a release edit) runs inside `enforce_release_limit` from `core/services/release_limit.py`. A write that takes the workspace over the limit archives the oldest active release that a newer release replaces, with `archived_reason = plan_limit`, and emails owners and admins. The newest release of each line, and `latest`, are never archived. When nothing can be archived, the write goes through over the limit and owners and admins see a banner. A write only archives what it added over the larger of the limit and the count before it, so a workspace already over a limit set later keeps its count.
 
-- `max_products`, `max_components`
-- When billing is disabled (`BILLING=FALSE`), all teams get unlimited access
+Limits are stored in `Workspace.billing_plan_limits` JSONField:
+
+- `max_products`, `max_components`, `max_users`
+- When billing is disabled (`BILLING=FALSE`), all workspaces get unlimited access
 
 ## Async Tasks & Cron Jobs
 
@@ -129,17 +127,18 @@ The `notifications.py` module provides billing alerts:
 - Missing payment information for Business plan
 - Payment failures (past_due, unpaid states)
 - Downgrade would exceed target plan limits
+- Active releases over the plan's limit
 - Community plan upgrade suggestions
 
 ## API Endpoints
 
-| URL Pattern                        | View                    | Purpose                  |
-| ---------------------------------- | ----------------------- | ------------------------ |
-| `/billing/select-plan/<team_key>/` | `select_plan`           | Plan selection page      |
-| `/billing/redirect/<team_key>/`    | `billing_redirect`      | Stripe checkout redirect |
-| `/billing/portal/<team_key>/`      | `create_portal_session` | Stripe portal redirect   |
-| `/billing/enterprise-contact/`     | `enterprise_contact`    | Enterprise inquiry form  |
-| `/billing/return/`                 | `billing_return`        | Checkout return handler  |
+| URL Pattern                             | View                    | Purpose                  |
+| --------------------------------------- | ----------------------- | ------------------------ |
+| `/billing/select-plan/<workspace_key>/` | `select_plan`           | Plan selection page      |
+| `/billing/redirect/<workspace_key>/`    | `billing_redirect`      | Stripe checkout redirect |
+| `/billing/portal/<workspace_key>/`      | `create_portal_session` | Stripe portal redirect   |
+| `/billing/enterprise-contact/`          | `enterprise_contact`    | Enterprise inquiry form  |
+| `/billing/return/`                      | `billing_return`        | Checkout return handler  |
 
 ## Environment Variables
 
@@ -163,7 +162,7 @@ The `notifications.py` module provides billing alerts:
 
 ### Trial Status Fields
 
-The `Team.billing_plan_limits` JSON field contains:
+The `Workspace.billing_plan_limits` JSON field contains:
 
 ```json
 {
@@ -309,10 +308,10 @@ stripe listen --forward-to localhost:8000/billing/webhook/
 # Dry run - see what would change
 python manage.py sync_stripe_subscriptions --dry-run
 
-# Sync all teams with subscriptions
+# Sync all workspaces with subscriptions
 python manage.py sync_stripe_subscriptions
 
-# Sync only teams with stale trials
+# Sync only workspaces with stale trials
 python manage.py sync_stripe_subscriptions --stale-trials-only
 
 # Sync a specific team

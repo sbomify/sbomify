@@ -1,177 +1,54 @@
-{# Billing Settings Card #}
-<div class="tw-settings-card">
-    {# Card Header #}
-    <div class="px-6 py-4 border-b border-border">
-        <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                    <i class="fas fa-credit-card text-primary"></i>
-                </div>
-                <div>
-                    <h5 class="text-lg font-semibold text-text m-0">Billing</h5>
-                    <p class="text-text-muted text-sm m-0">Manage your subscription and billing details</p>
-                </div>
-            </div>
-            {% if team.billing_plan == 'community' or not team.billing_plan %}
-                <span class="px-3 py-1.5 rounded-full text-xs font-medium bg-border/50 text-text-muted">Community</span>
-            {% elif team.billing_plan == 'business' %}
-                <span class="tw-badge-success">Business</span>
-            {% elif team.billing_plan == 'enterprise' %}
-                <span class="tw-badge-primary">Enterprise</span>
-            {% endif %}
-        </div>
-    </div>
-    {# Card Content #}
-    <div class="p-6">
-        {# Current Plan Section #}
-        <div class="bg-background/50 border border-border rounded-xl p-5 mb-4">
-            <div class="flex items-start gap-3 mb-4">
-                <div class="w-8 h-8 rounded-lg {% if team.billing_plan == 'enterprise' %}bg-primary/10{% elif team.billing_plan == 'business' %}bg-success/10{% else %}bg-border/50{% endif %} flex items-center justify-center flex-shrink-0">
-                    <i class="fas {% if team.billing_plan == 'enterprise' %}fa-gem text-primary{% elif team.billing_plan == 'business' %}fa-rocket text-success{% else %}fa-users text-text-muted{% endif %} text-sm"></i>
-                </div>
-                <div>
-                    <h6 class="text-base font-semibold text-text m-0">Current Plan</h6>
-                    <p class="text-text-muted text-sm m-0">Your active subscription details</p>
-                </div>
-            </div>
-            <div class="ml-11">
-                <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                    <div>
-                        <div class="flex items-center gap-3 mb-2">
-                            <h4 class="text-2xl font-bold text-text m-0">{{ team.billing_plan|default:'Community'|title }}</h4>
-                            {% if plan_pricing.billing_period and team.billing_plan and team.billing_plan != 'community' %}
-                                <span class="tw-badge-info text-xs">
-                                    Billed
-                                    {% if plan_pricing.billing_period == 'annual' %}
-                                        Annually
-                                    {% else %}
-                                        {{ plan_pricing.billing_period|title }}
-                                    {% endif %}
-                                </span>
-                            {% endif %}
-                        </div>
-                        <div class="flex items-baseline gap-2">
-                            <span class="text-3xl font-bold {% if team.billing_plan and team.billing_plan != 'community' %}text-primary{% else %}text-text{% endif %}">{{ plan_pricing.amount|default:'$0' }}</span>
-                            {% if plan_pricing.period %}<span class="text-text-muted">{{ plan_pricing.period }}</span>{% endif %}
-                        </div>
-                        {# Status Messages #}
-                        {% if team.billing_plan_limits.subscription_status == 'past_due' %}
-                            <div class="tw-alert tw-alert-danger mt-3 py-2">
-                                <i class="fas fa-exclamation-triangle tw-alert-icon"></i>
-                                <div class="tw-alert-content">
-                                    <p class="text-sm m-0">
-                                        Payment Failed
-                                        {% if team.billing_plan_limits.payment_failed_at %}- Check Dashboard for grace period status.{% endif %}
-                                    </p>
-                                </div>
-                            </div>
-                        {% elif plan_pricing.next_billing_date %}
-                            <div class="flex items-center gap-2 mt-3 text-sm text-text-muted">
-                                <i class="fas fa-calendar-alt"></i>
-                                {% if team.billing_plan_limits.cancel_at_period_end %}
-                                    <span>Plan ends on <strong class="text-warning">{{ plan_pricing.next_billing_date|date:"M d, Y" }}</strong></span>
-                                {% else %}
-                                    <span>Next billing: <strong>{{ plan_pricing.next_billing_date|date:"M d, Y" }}</strong></span>
-                                {% endif %}
-                            </div>
-                        {% endif %}
-                    </div>
-                    {% if is_owner %}
-                        <a href="{% url 'billing:select_plan' team.key %}"
-                           class="tw-btn-primary flex-shrink-0">
-                            <i class="fas fa-{% if team.billing_plan == 'community' or not team.billing_plan %}arrow-up{% else %}sync-alt{% endif %} mr-2"></i>
-                            {% if team.billing_plan == 'community' or not team.billing_plan %}
-                                Upgrade Plan
-                            {% else %}
-                                Change Plan
-                            {% endif %}
-                        </a>
-                    {% endif %}
-                </div>
-            </div>
-        </div>
-        {# Plan Limits Section #}
-        {% if plan_limits %}
-            <div class="bg-background/50 border border-border rounded-xl p-5 mb-4">
-                <div class="flex items-start gap-3 mb-4">
-                    <div class="w-8 h-8 rounded-lg bg-border/50 flex items-center justify-center flex-shrink-0">
-                        <i class="fas fa-tachometer-alt text-text-muted text-sm"></i>
-                    </div>
-                    <div>
-                        <h6 class="text-base font-semibold text-text m-0">Plan Limits</h6>
-                        <p class="text-text-muted text-sm m-0">Resource limits included in your plan</p>
-                    </div>
-                </div>
-                <div class="ml-11">
-                    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-                        {% for limit in plan_limits %}
-                            <div class="bg-background border border-border rounded-xl p-4 text-center">
-                                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center mx-auto mb-2">
-                                    <i class="fas fa-{{ limit.icon }} text-primary"></i>
-                                </div>
-                                <span class="text-2xl font-bold text-text block">{{ limit.value }}</span>
-                                <span class="text-text-muted text-xs">{{ limit.label }}</span>
-                            </div>
-                        {% endfor %}
-                    </div>
-                </div>
-            </div>
-        {% endif %}
-        {# Plan Features Section #}
-        {% if plan_features %}
-            <div class="bg-background/50 border border-border rounded-xl p-5 mb-4">
-                <div class="flex items-start gap-3 mb-4">
-                    <div class="w-8 h-8 rounded-lg bg-border/50 flex items-center justify-center flex-shrink-0">
-                        <i class="fas fa-check text-text-muted text-sm"></i>
-                    </div>
-                    <div>
-                        <h6 class="text-base font-semibold text-text m-0">Included Features</h6>
-                        <p class="text-text-muted text-sm m-0">Features available with your current plan</p>
-                    </div>
-                </div>
-                <div class="ml-11">
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {% for feature in plan_features %}
-                            <div class="flex items-center gap-3">
-                                <div class="w-5 h-5 rounded-full bg-success/10 flex items-center justify-center flex-shrink-0">
-                                    <i class="fas fa-check text-success text-xs"></i>
-                                </div>
-                                <span class="text-text text-sm">{{ feature }}</span>
-                            </div>
-                        {% endfor %}
-                    </div>
-                </div>
-            </div>
-        {% endif %}
-        {# Upgrade CTA for Community Plan #}
+<div class="flex flex-col gap-5">
+    <c-layout.section-header level="2" title="Billing" subtitle="Your subscription, limits and included features." />
+    <c-cards.card flush>
+    <c-cards.header compact title="Current plan" />
+    <c-forms.field horizontal label="{{ team.billing_plan|default:'community'|title }}" hint="{{ plan_pricing.amount|default:'$0' }} {{ plan_pricing.period|default:'' }}">
+    {% if can_administer %}
+        <c-buttons.primary size="sm" href="{% url 'billing:select_plan' team.key %}">
         {% if team.billing_plan == 'community' or not team.billing_plan %}
-            <div class="bg-primary/5 border border-primary/20 rounded-xl p-5">
-                <div class="flex items-start gap-3 mb-4">
-                    <div class="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                        <i class="fas fa-rocket text-primary text-sm"></i>
-                    </div>
-                    <div>
-                        <h6 class="text-base font-semibold text-text m-0">Ready to upgrade?</h6>
-                        <p class="text-text-muted text-sm m-0">Unlock advanced features for your team</p>
-                    </div>
-                </div>
-                <div class="ml-11">
-                    <p class="text-text-muted text-sm mb-4">
-                        Get access to higher limits, advanced compliance plugins, vulnerability scanning with Dependency Track, and priority support.
-                    </p>
-                    {% if is_owner %}
-                        <a href="{% url 'billing:select_plan' team.key %}"
-                           class="tw-btn-gradient">
-                            <i class="fas fa-arrow-up mr-2"></i>View Plans & Pricing
-                        </a>
-                    {% else %}
-                        <p class="text-text-muted text-sm m-0">
-                            <i class="fas fa-info-circle mr-1"></i>
-                            Contact the workspace owner to upgrade your plan.
-                        </p>
-                    {% endif %}
-                </div>
-            </div>
+            Upgrade plan
+        {% else %}
+            Change plan
         {% endif %}
-    </div>
+        </c-buttons.primary>
+    {% endif %}
+    </c-forms.field>
+    {% if plan_pricing.billing_period and team.billing_plan and team.billing_plan != 'community' %}
+        <c-forms.field horizontal label="Billing cycle"><c-badges.secondary>{{ plan_pricing.billing_period|title }}</c-badges.secondary></c-forms.field>
+    {% endif %}
+    {% if plan_pricing.next_billing_date %}
+        <c-forms.field horizontal label="
+        {% if team.billing_plan_limits.cancel_at_period_end %}
+            Plan ends on
+        {% else %}
+            Next billing
+        {% endif %}
+        ">
+        <c-forms.hint>{{ plan_pricing.next_billing_date|date:'j M Y' }}</c-forms.hint>
+        </c-forms.field>
+    {% endif %}
+    </c-cards.card>
+    {% if team.billing_plan_limits.subscription_status == 'past_due' %}
+        <c-feedback.alert variant="danger" title="Payment failed">Check your dashboard for the grace period status and update your billing details.</c-feedback.alert>
+    {% endif %}
+    {% if plan_limits %}
+        <section class="flex flex-col gap-4">
+            <c-layout.section-header title="Usage and limits" subtitle="What this workspace is using against what your plan allows." />
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {% for limit in plan_limits %}
+                    <c-layout.stat-card compact icon="fas fa-{{ limit.icon }}" :value="limit.used" label="{{ limit.label }}" limit="{{ limit.value|lower }}" />
+                {% endfor %}
+            </div>
+        </section>
+    {% endif %}
+    {% if plan_features %}
+        <c-cards.card flush>
+        <c-cards.header compact title="Included features" />
+        <c-cards.body>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {% for feature in plan_features %}<c-feedback.status tone="success" label="{{ feature }}" />{% endfor %}
+        </div>
+        </c-cards.body>
+        </c-cards.card>
+    {% endif %}
 </div>

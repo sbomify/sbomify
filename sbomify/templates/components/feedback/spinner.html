@@ -1,0 +1,14 @@
+{% comment %}
+The brand loader for small actions: saving, uploading or submitting. Content
+and whole pages use the c-feedback.loading skeleton family. The keyframed
+brand mark stays a Django include; tw-loader-* is its legacy sizing exception.
+The wrapper forwards Alpine state to a real element. The mark inherits the
+control's ink so it stays legible on filled buttons. slot adds visible status
+copy when the action has no button label; message labels the mark itself.
+{% endcomment %}
+<c-vars size="sm" message="Loading" class="" />
+<span class="inline-flex min-w-0 max-w-full items-center gap-2{% if class %} {{ class }}{% endif %}"
+      {{ attrs }}>
+    {% include "core/components/brand/loader.html.j2" with class="tw-loader-"|add:size sr_text=message only %}
+    {{ slot }}
+</span>

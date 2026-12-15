@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from functools import wraps
+from importlib.metadata import version
 from typing import Any
 
 from django.conf import settings
@@ -21,14 +22,19 @@ log = getLogger(__name__)
 
 TEA_CACHE_PREFIX = "tea"
 
+# Entries are pickled libtea models, so each libtea release reads only its own: an
+# older release's pickle loads without error into the new classes and then
+# serializes without the fields that were renamed.
+LIBTEA_VERSION = version("libtea")
+
 # Attribute name used to pass the resolved Team from the decorator to the endpoint.
 # Set on HttpRequest by @tea_cached; read by endpoints as ``request.tea_team``.
 TEA_TEAM_ATTR = "tea_team"
 
 
-def tea_cache_key(team_key: str, *parts: str) -> str:
+def tea_cache_key(workspace_key: str, *parts: str) -> str:
     """Build a namespaced TEA cache key."""
-    return f"{TEA_CACHE_PREFIX}:{team_key}:{':'.join(parts)}"
+    return f"{TEA_CACHE_PREFIX}:{workspace_key}:{LIBTEA_VERSION}:{':'.join(parts)}"
 
 
 def hash_key_part(value: str) -> str:
@@ -62,22 +68,22 @@ def set_tea_cache(key: str, value: Any) -> None:
             log.exception("Failed to write TEA cache key %s", key)
 
 
-def invalidate_tea_cache(team_key: str) -> None:
+def invalidate_tea_cache(workspace_key: str) -> None:
     """Delete all TEA cache entries for a workspace."""
     if not settings.TEA_CACHE_TTL:
         return
-    pattern = f"{TEA_CACHE_PREFIX}:{team_key}:*"
+    pattern = f"{TEA_CACHE_PREFIX}:{workspace_key}:*"
     if hasattr(cache, "delete_pattern"):
         try:
             cache.delete_pattern(pattern)
         except Exception:
-            log.exception("Failed to invalidate TEA cache for workspace %s", team_key)
+            log.exception("Failed to invalidate TEA cache for workspace %s", workspace_key)
             return
-        log.debug("Invalidated TEA cache for workspace %s", team_key)
+        log.debug("Invalidated TEA cache for workspace %s", workspace_key)
     else:
         log.debug(
             "Skipped TEA cache invalidation for workspace %s (backend %s has no delete_pattern)",
-            team_key,
+            workspace_key,
             type(cache).__name__,
         )
 
@@ -97,7 +103,7 @@ def tea_cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[..., Any
     (excluding ``request``) and must return a tuple of strings that form the
     cache key after the ``tea:{team_key}:`` prefix.
 
-    The resolved ``Team`` instance is set on ``request.tea_team`` so the
+    The resolved ``Workspace`` instance is set on ``request.tea_team`` so the
     endpoint can access it without calling ``get_team_or_400`` itself.
 
     Only explicit ``(200, body)`` response tuples are cached; error responses

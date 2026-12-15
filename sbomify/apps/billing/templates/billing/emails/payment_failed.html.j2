@@ -1,5 +1,5 @@
 {% extends "core/emails/base.html.j2" %}
-{% block title %}Payment Failed{% endblock %}
+{% block title %}Payment failed{% endblock %}
 {% block content %}
     <h1>Payment failed</h1>
     <p>Hi {{ user_name }},</p>
@@ -8,7 +8,5 @@
         We'll automatically retry, but please update your payment information
         to avoid any service interruption.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ action_url }}" class="button">Update Payment Information</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=action_url label="Update payment information" %}
 {% endblock %}

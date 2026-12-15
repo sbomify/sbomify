@@ -45,6 +45,15 @@ class BillingPlan(models.Model):
     max_users = models.IntegerField(
         null=True, blank=True, help_text="Maximum number of users/members allowed in a team. Leave blank for unlimited."
     )
+    max_active_releases = models.IntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+        help_text=(
+            "Maximum number of releases sbomify keeps monitoring. Over it, a new release archives the oldest one "
+            "a newer release replaces. Leave blank for unlimited."
+        ),
+    )
     stripe_product_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     stripe_price_monthly_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     stripe_price_annual_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
@@ -261,9 +270,9 @@ class BillingPlan(models.Model):
         Uses bulk_update for efficiency when updating multiple teams.
         Only updates teams whose limits actually changed (idempotent).
         """
-        from sbomify.apps.teams.models import Team
+        from sbomify.apps.teams.models import Workspace
 
-        teams = Team.objects.filter(billing_plan=self.key)
+        teams = Workspace.objects.filter(billing_plan=self.key)
         team_count = teams.count()
 
         if team_count == 0:
@@ -297,7 +306,7 @@ class BillingPlan(models.Model):
 
         # Use bulk_update for better performance
         if teams_to_update:
-            Team.objects.bulk_update(teams_to_update, ["billing_plan_limits"], batch_size=100)
+            Workspace.objects.bulk_update(teams_to_update, ["billing_plan_limits"], batch_size=100)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """

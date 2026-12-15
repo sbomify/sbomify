@@ -1,5 +1,5 @@
 {% extends "core/emails/base.html.j2" %}
-{% block title %}Invite your team - sbomify{% endblock %}
+{% block title %}Invite your team{% endblock %}
 {% block content %}
     <h1>Invite your team, {{ user.first_name|default:user.username }}!</h1>
     <p>
@@ -8,12 +8,21 @@
         vulnerabilities faster.
     </p>
     <p>
-        You can assign roles (owner, admin, or guest) to control who can do what.
+        You can assign roles (owner, admin, member, or operator) to control who can do what.
         And with your <strong>Trust Center</strong>, you can share your compliance
         status with customers and partners too.
     </p>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ app_base_url }}/workspaces/settings/" class="button">Invite Team Members</a>
-    </p>
+    {% comment %}
+    Straight to the members tab when we know the workspace. The bare
+    /workspaces/settings/ redirect this used to point at reads
+    request.session["current_workspace"], which an email click cannot rely on.
+    {% endcomment %}
+    {% if workspace_key %}
+        {% url 'workspaces:team_settings_tab' workspace_key=workspace_key tab='members' as path %}
+        {% include "core/emails/button.html.j2" with href=base_url|add:path label="Invite members" %}
+    {% else %}
+        {% url 'workspaces:teams_dashboard' as path %}
+        {% include "core/emails/button.html.j2" with href=base_url|add:path label="Invite members" %}
+    {% endif %}
     <p>Got questions? Just reply to this email.</p>
 {% endblock %}

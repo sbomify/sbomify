@@ -1,5 +1,5 @@
 {% extends "core/emails/base.html.j2" %}
-{% block title %}Upload your first SBOM - sbomify{% endblock %}
+{% block title %}Upload your first SBOM{% endblock %}
 {% block content %}
     <h1>Time to upload your first SBOM, {{ user.first_name|default:user.username }}!</h1>
     <p>
@@ -20,8 +20,7 @@
             both SPDX and CycloneDX formats
         </li>
     </ul>
-    <p style="text-align: center; margin: 32px 0;">
-        <a href="{{ app_base_url }}/components/" class="button">Upload Your First SBOM</a>
-    </p>
+    {% url 'core:components_dashboard' as path %}
+    {% include "core/emails/button.html.j2" with href=base_url|add:path label="Upload your first SBOM" %}
     <p>Got questions? Just reply to this email.</p>
 {% endblock %}

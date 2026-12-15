@@ -18,6 +18,7 @@ from sbomify.apps.teams.models import ContactProfile, Member
 from ..models import SBOM, Component, Product
 from .fixtures import (  # noqa: F401
     create_spdx3_test_sbom,
+    load_sample_cyclonedx_vex,
     sample_access_token,
     sample_component,
     sample_sbom,
@@ -65,7 +66,7 @@ def test_sbom_upload_api_spdx(
     mocker: MockerFixture,  # noqa: F811
 ):
     mocker.patch("boto3.resource")
-    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     test_file_path = pathlib.Path(__file__).parent.resolve() / "test_data/sbomify_trivy.spdx.json"
@@ -101,7 +102,7 @@ def test_sbom_upload_api_cyclonedx(
     mocker: MockerFixture,  # noqa: F811
 ):
     mocker.patch("boto3.resource")
-    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -144,7 +145,7 @@ def test_vex_reissues_coexist_latest_by_created_at(
     (even byte-identical ones) all succeed and coexist as separate rows; the latest is by
     created_at. SBOM/CBOM keep the duplicate guard (covered elsewhere)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     client = Client()
@@ -175,18 +176,21 @@ def test_vex_reissues_coexist_latest_by_created_at(
 
 
 @pytest.mark.django_db
-def test_guest_can_upload_sbom_but_not_vex(
+def test_guest_cannot_upload_any_artifact(
     guest_api_client,  # noqa: F811
     sample_component: Component,  # noqa: F811
     mocker: MockerFixture,  # noqa: F811
 ):
-    """A VEX rewrites the workspace's stored vulnerability posture (dashboards read
-    the re-annotated summaries), so the guest role may contribute plain artifacts
-    but not publish a VEX."""
+    """Guests are external trust-center visitors and publish nothing.
+
+    They briefly held the PUBLISH tier (#468) so a low-trust member could
+    contribute artifacts without management rights. That grant is withdrawn: a
+    guest holds no capability at all, so plain SBOMs are refused alongside VEX.
+    Anyone who needs to contribute gets an internal role."""
     from sbomify.apps.teams.models import Member
 
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     client, guest_token = guest_api_client
     Member.objects.create(user=guest_token.user, team=sample_component.team, role="guest")
     headers = get_api_headers(guest_token)
@@ -216,7 +220,58 @@ def test_guest_can_upload_sbom_but_not_vex(
     assert rv.status_code == 403, rv.content
 
     rs = client.post(base, data=sbom_doc, content_type="application/json", **headers)
+    assert rs.status_code == 403, rs.content
+
+
+@pytest.mark.django_db
+def test_publish_scoped_token_can_upload_sbom_but_not_vex(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """The artifact:publish / artifact:publish_vex split now lives in token scopes.
+
+    Both actions map to the same role tier, so no *role* distinguishes them any
+    more — but the "publish" scope preset deliberately grants artifact:publish
+    and withholds artifact:publish_vex, because a VEX rewrites the workspace's
+    stored vulnerability posture (dashboards and the public trust center read the
+    re-annotated summaries) and a CI upload token should not be able to do that.
+    Without this test nothing pins the distinction and the separate action could
+    be collapsed away unnoticed.
+    """
+    from sbomify.apps.core.authz import SCOPE_PRESETS
+
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+
+    sample_access_token.scopes = SCOPE_PRESETS["publish"]
+    sample_access_token.save(update_fields=["scopes"])
+    assert "artifact:publish_vex" not in (sample_access_token.scopes or [])
+
+    client = Client()
+    headers = get_api_headers(sample_access_token)
+    base = reverse("api-1:sbom_upload_cyclonedx", kwargs={"component_id": sample_component.id})
+    body = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}},
+    }
+
+    sbom_doc = json.dumps({**body, "components": []})
+    rs = client.post(base, data=sbom_doc, content_type="application/json", **headers)
     assert rs.status_code == 201, rs.content
+
+    vex_doc = json.dumps(
+        {
+            **body,
+            "vulnerabilities": [
+                {"id": "CVE-1", "analysis": {"state": "not_affected", "justification": "code_not_reachable"}}
+            ],
+        }
+    )
+    rv = client.post(base + "?bom_type=vex", data=vex_doc, content_type="application/json", **headers)
+    assert rv.status_code == 403, rv.content
 
 
 @pytest.mark.django_db
@@ -230,7 +285,7 @@ def test_vex_delete_enqueues_reapply_sbom_delete_does_not(
     re-annotated so the deleted document's suppressions are lifted. Deleting a
     plain SBOM must not enqueue a re-apply."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.delete_object")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.delete_object")
     send = mocker.patch("sbomify.apps.vulnerability_scanning.tasks.reapply_vex_to_component_scans.send")
 
     vex = SBOM.objects.create(
@@ -278,8 +333,8 @@ def test_web_upload_vex_reissue_allowed_and_enqueues_reapply(
     import io
 
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_sbom", return_value="stored.json")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_sbom", return_value="stored.json")
     send = mocker.patch("sbomify.apps.vulnerability_scanning.tasks.reapply_vex_to_component_scans.send")
     SBOM.objects.all().delete()
 
@@ -319,7 +374,7 @@ def test_vex_upload_enqueues_async_reapply_sbom_does_not(
     """A VEX upload enqueues the re-apply task after commit (async, not sync in the request); a
     plain SBOM upload does not."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
     send = mocker.patch("sbomify.apps.vulnerability_scanning.tasks.reapply_vex_to_component_scans.send")
 
@@ -368,7 +423,7 @@ def test_sbom_upload_api_cyclonedx_1_6_with_manufacturer(
 ):
     """Test that CycloneDX 1.6 SBOMs with manufacturer field are accepted."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -419,7 +474,7 @@ def test_sbom_upload_api_cyclonedx_1_5(
 ):
     """Test that CycloneDX 1.5 SBOMs are still accepted."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -458,7 +513,7 @@ def test_sbom_upload_api_cyclonedx_unsupported_version(
 ):
     """Test that unsupported CycloneDX versions are rejected."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -489,7 +544,7 @@ def test_sbom_upload_api_cyclonedx_invalid_json(
 ):
     """Test that invalid JSON is rejected."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -515,7 +570,7 @@ def test_sbom_upload_api_cyclonedx_without_metadata_component(
 ):
     """CycloneDX SBOMs without metadata.component should succeed, falling back to component name."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -562,7 +617,7 @@ def test_sbom_upload_api_spdx3_without_spdxdocument_name(
     fallback so both format-3 specs behave the same way on optional fields.
     """
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -574,26 +629,33 @@ def test_sbom_upload_api_spdx3_without_spdxdocument_name(
                 "@id": "_:creationInfo",
                 "specVersion": "3.0.1",
                 "created": "2026-04-19T00:00:00Z",
-                "createdBy": ["SPDXRef-Creator"],
+                "createdBy": ["urn:example:creator"],
             },
             {
                 "type": "Organization",
-                "spdxId": "SPDXRef-Creator",
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:creator",
                 "name": "Test Creator",
             },
             # SpdxDocument deliberately without `name` — spec-legal per 3.0.1.
             {
                 "type": "SpdxDocument",
-                "spdxId": "SPDXRef-Document",
-                "rootElement": ["SPDXRef-Package-Primary"],
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:document",
+                "rootElement": ["urn:example:package-primary"],
             },
             {
                 "type": "software_Package",
-                "spdxId": "SPDXRef-Package-Primary",
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:package-primary",
                 "name": "primary-pkg",
                 "software_packageVersion": "1.0.0",
-                "externalIdentifiers": [
-                    {"externalIdentifierType": "packageURL", "identifier": "pkg:pypi/primary-pkg@1.0.0"},
+                "externalIdentifier": [
+                    {
+                        "type": "ExternalIdentifier",
+                        "externalIdentifierType": "packageUrl",
+                        "identifier": "pkg:pypi/primary-pkg@1.0.0",
+                    },
                 ],
             },
         ],
@@ -625,7 +687,7 @@ def test_sbom_upload_api_spdx3_with_spdxdocument_name_is_preserved(
     """Backward-compat guard: SPDX 3.0.1 SBOMs that DO carry a SpdxDocument.name
     must still use it; the fallback only fires when the name is absent."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -638,22 +700,33 @@ def test_sbom_upload_api_spdx3_with_spdxdocument_name_is_preserved(
                 "@id": "_:creationInfo",
                 "specVersion": "3.0.1",
                 "created": "2026-04-19T00:00:00Z",
-                "createdBy": ["SPDXRef-Creator"],
+                "createdBy": ["urn:example:creator"],
             },
-            {"type": "Organization", "spdxId": "SPDXRef-Creator", "name": "Test Creator"},
+            {
+                "type": "Organization",
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:creator",
+                "name": "Test Creator",
+            },
             {
                 "type": "SpdxDocument",
-                "spdxId": "SPDXRef-Document",
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:document",
                 "name": explicit_doc_name,
-                "rootElement": ["SPDXRef-Package-Primary"],
+                "rootElement": ["urn:example:package-primary"],
             },
             {
                 "type": "software_Package",
-                "spdxId": "SPDXRef-Package-Primary",
+                "creationInfo": "_:creationInfo",
+                "spdxId": "urn:example:package-primary",
                 "name": "primary-pkg",
                 "software_packageVersion": "1.0.0",
-                "externalIdentifiers": [
-                    {"externalIdentifierType": "packageURL", "identifier": "pkg:pypi/primary-pkg@1.0.0"},
+                "externalIdentifier": [
+                    {
+                        "type": "ExternalIdentifier",
+                        "externalIdentifierType": "packageUrl",
+                        "identifier": "pkg:pypi/primary-pkg@1.0.0",
+                    },
                 ],
             },
         ],
@@ -682,7 +755,7 @@ def test_cyclonedx_1_6_manufacturer_field(
 ):
     """Test CycloneDX 1.6 specific feature: 'manufacturer' field (vs 1.5's 'manufacture')."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -719,7 +792,7 @@ def test_cyclonedx_1_5_manufacture_field(
 ):
     """Test CycloneDX 1.5 specific feature: 'manufacture' field (typo, fixed in 1.6)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -756,7 +829,7 @@ def test_cyclonedx_1_6_declarations_field(
 ):
     """Test CycloneDX 1.6 new feature: declarations field for conformance/attestations."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -801,7 +874,7 @@ def test_cyclonedx_1_7_citations_field(
 ):
     """Test CycloneDX 1.7 new feature: citations for data attribution tracking."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -846,7 +919,7 @@ def test_cyclonedx_1_7_distribution_constraints(
 ):
     """Test CycloneDX 1.7 new feature: distributionConstraints with TLP classification."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -885,7 +958,7 @@ def test_cyclonedx_1_7_patents_in_definitions(
 ):
     """Test CycloneDX 1.7 enhancement: patents field added to definitions (not in 1.6)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -924,7 +997,7 @@ def test_cyclonedx_1_6_rejects_citations_field(
 ):
     """Test that CycloneDX 1.6 rejects 'citations' field (only in 1.7+)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -968,7 +1041,7 @@ def test_cyclonedx_1_6_definitions_rejects_patents(
 ):
     """Test that CycloneDX 1.6 definitions field rejects 'patents' (added in 1.7)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1009,7 +1082,7 @@ def test_cyclonedx_1_6_rejects_distribution_constraints(
 ):
     """Test that CycloneDX 1.6 rejects 'distributionConstraints' field (only in 1.7+)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1047,7 +1120,7 @@ def test_cyclonedx_1_5_rejects_declarations_field(
 ):
     """Test that CycloneDX 1.5 rejects 'declarations' field (only in 1.6+)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1087,7 +1160,7 @@ def test_spdx_2_2_with_document_describes(
 ):
     """Test SPDX 2.2 with documentDescribes field (deprecated in 2.3, use relationships instead)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1137,7 +1210,7 @@ def test_spdx_2_3_with_relationships(
 ):
     """Test SPDX 2.3 using relationships (preferred over deprecated documentDescribes)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1193,7 +1266,7 @@ def test_spdx_2_3_enhanced_external_ref_types(
 ):
     """Test SPDX 2.3 enhanced external reference types (PERSISTENT_ID, PACKAGE_MANAGER)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1248,7 +1321,7 @@ def test_spdx_unsupported_version(
 ):
     """Test that unsupported SPDX versions are rejected."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1286,7 +1359,7 @@ def test_spdx_invalid_version_format(
 ):
     """Test that invalid SPDX version format is rejected."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1323,7 +1396,7 @@ def test_spdx3_upload_api(
 ):
     """Test uploading an SPDX 3.0 SBOM via the API endpoint."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1357,7 +1430,7 @@ def test_spdx3_upload_file(
 ):
     """Test uploading an SPDX 3.0 SBOM via the file upload endpoint."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1400,7 +1473,7 @@ def test_spdx3_version_extraction(
 ):
     """Test that SPDX 3.0 correctly extracts package version from software_packageVersion."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1431,7 +1504,7 @@ def test_spdx3_patch_version_accepted(
 ):
     """Test that SPDX 3.0.x patch versions (e.g. SPDX-3.0.1) are accepted."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1464,7 +1537,7 @@ def test_spdx3_no_packages_error(
 ):
     """Test that SPDX 3.0 SBOM with no packages returns an error."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1477,22 +1550,22 @@ def test_spdx3_no_packages_error(
                 "@id": "_:creationInfo",
                 "specVersion": "3.0.1",
                 "created": "2024-01-01T00:00:00Z",
-                "createdBy": [],
+                "createdBy": ["https://example.com/empty#tool"],
             },
             {
                 "type": "Tool",
-                "spdxId": "https://example.com/empty#tool",
                 "creationInfo": "_:creationInfo",
+                "spdxId": "https://example.com/empty#tool",
                 "name": "test-tool",
             },
             {
                 "type": "SpdxDocument",
-                "spdxId": "https://example.com/empty",
                 "creationInfo": "_:creationInfo",
+                "spdxId": "https://example.com/empty",
                 "name": "empty-sbom",
-                "dataLicense": "CC0-1.0",
+                "dataLicense": "https://spdx.org/licenses/CC0-1.0",
                 "element": ["https://example.com/empty#tool"],
-                "rootElement": [],
+                "rootElement": ["https://example.com/empty#tool"],
             },
         ],
     }
@@ -1518,7 +1591,7 @@ def test_spdx3_duplicate_check(
 ):
     """Test that duplicate SPDX 3.0 SBOM uploads are rejected."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1558,7 +1631,7 @@ def test_spdx3_legacy_format_accepted(
 ):
     """Test that legacy SPDX 3.0 format (spdxVersion/elements) is still accepted."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
 
     SBOM.objects.all().delete()
 
@@ -1615,8 +1688,10 @@ def test_get_and_set_component_metadata(sample_component: Component, sample_acce
     assert response_json["contact_profile_id"] is None
     assert response_json["contact_profile"] is None
     assert response_json["uses_custom_contact"] is True
-    # 10 base fields + 3 lifecycle event fields = 13
-    assert len(response_json.keys()) == 13
+    # 10 base fields + 3 lifecycle event fields + vcs_url = 14
+    assert response_json["custom_metadata"] == {}
+    assert len(response_json.keys()) == 15
+    assert response_json["vcs_url"] is None
 
     # Set component metadata
     component_metadata = {
@@ -3047,7 +3122,7 @@ def test_sbom_upload_file_cyclonedx(
     mocker: MockerFixture,  # noqa: F811
 ):
     mocker.patch("boto3.resource")
-    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     test_file_path = pathlib.Path(__file__).parent.resolve() / "test_data/sbomify_trivy.cdx.json"
@@ -3081,7 +3156,7 @@ def test_sbom_upload_file_cyclonedx_without_metadata_component(
 ):
     """File upload of CycloneDX without metadata.component should succeed."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     sbom_data = json.dumps(
@@ -3125,7 +3200,7 @@ def test_sbom_upload_file_spdx(
     mocker: MockerFixture,  # noqa: F811
 ):
     mocker.patch("boto3.resource")
-    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    patched_upload_data_as_file = mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     test_file_path = pathlib.Path(__file__).parent.resolve() / "test_data/sbomify_trivy.spdx.json"
@@ -3224,10 +3299,11 @@ def test_delete_sbom_api(
     sample_access_token: AccessToken,  # noqa: F811
     sample_sbom: SBOM,  # noqa: F811
     mocker: MockerFixture,  # noqa: F811
+    django_capture_on_commit_callbacks,
 ):
     """Test SBOM deletion via API endpoint."""
     mocker.patch("boto3.resource")
-    mock_delete_object = mocker.patch("sbomify.apps.core.object_store.S3Client.delete_object")
+    mock_delete_object = mocker.patch("sbomify.apps.core.object_store.StorageClient.delete_object")
 
     client = Client()
 
@@ -3237,10 +3313,11 @@ def test_delete_sbom_api(
     assert response.status_code == 401
 
     # Test with valid token and permissions
-    response = client.delete(
-        url,
-        **get_api_headers(sample_access_token),
-    )
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.delete(
+            url,
+            **get_api_headers(sample_access_token),
+        )
 
     assert response.status_code == 204
     assert SBOM.objects.filter(id=sample_sbom.id).count() == 0
@@ -3556,7 +3633,7 @@ def test_download_sbom_public_success(
     )
 
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.return_value = b'{"name": "public sbom content"}'
 
     response = client.get(reverse("api-1:download_sbom", kwargs={"sbom_id": public_sbom.id}))
@@ -3591,7 +3668,7 @@ def test_download_sbom_public_by_uuid(
         format_version="1.6",
     )
 
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.return_value = b'{"name": "public sbom content"}'
 
     response = client.get(reverse("api-1:download_sbom", kwargs={"sbom_id": str(public_sbom.uuid)}))
@@ -3611,7 +3688,7 @@ def test_download_sbom_private_success(
 ):
     """Test successful private SBOM download with authentication."""
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.return_value = b'{"name": "private sbom content"}'
 
     # Set up session with team access
@@ -3699,7 +3776,7 @@ def test_download_sbom_s3_file_not_found(
 ):
     """Test download when S3 file doesn't exist."""
     # Mock S3 client to return None (file not found)
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.return_value = None
 
     # Set up session with team access
@@ -3721,7 +3798,7 @@ def test_download_sbom_s3_error(
 ):
     """Test download handling when S3 raises an error."""
     # Mock S3 client to raise an exception
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.side_effect = Exception("S3 download failed")
 
     # Set up session with team access
@@ -3743,7 +3820,7 @@ def test_download_sbom_with_fallback_filename(
 ):
     """Test download with SBOM that has no name (fallback to sbom UUID)."""
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.S3Client.get_sbom_data")
+    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
     mock_get_sbom_data.return_value = b'{"name": "test sbom content"}'
 
     # Create SBOM with empty name
@@ -3768,8 +3845,8 @@ def test_download_sbom_with_fallback_filename(
 
 
 @pytest.mark.django_db
-def test_delete_sbom_api_admin_forbidden(sample_sbom: SBOM):  # noqa: F811
-    """Deleting an SBOM is owner-only (#468); an admin gets 403 and the SBOM survives."""
+def test_delete_sbom_api_admin_allowed(sample_sbom: SBOM):  # noqa: F811
+    """Deleting an SBOM is the DELETE tier (owner + admin)."""
     from django.contrib.auth import get_user_model
 
     from sbomify.apps.teams.models import Member
@@ -3782,8 +3859,8 @@ def test_delete_sbom_api_admin_forbidden(sample_sbom: SBOM):  # noqa: F811
     client.force_login(admin)
     response = client.delete(reverse("api-1:delete_sbom", kwargs={"sbom_id": sample_sbom.id}))
 
-    assert response.status_code == 403
-    assert SBOM.objects.filter(id=sample_sbom.id).exists()
+    assert response.status_code == 204
+    assert not SBOM.objects.filter(id=sample_sbom.id).exists()
 
 
 @pytest.mark.django_db
@@ -3794,7 +3871,7 @@ def test_cyclonedx_upload_autodetects_cbom_bom_type(
 ):
     """A pure CycloneDX CBOM (every component a crypto asset) is auto-tagged bom_type=cbom."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     cbom_path = pathlib.Path(__file__).parent.resolve() / "test_data/cbom_sample_1.7.cdx.json"
@@ -3813,6 +3890,198 @@ def test_cyclonedx_upload_autodetects_cbom_bom_type(
 
 
 @pytest.mark.django_db
+def test_cyclonedx_upload_rejects_a_vex_declared_as_sbom(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """A VEX validates as CycloneDX, because the spec makes both components and
+    vulnerabilities optional. Stored as bom_type=sbom it was scanned and then
+    scored against NTIA, BSI and FDA as though its empty inventory were real."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    client = Client()
+    url = reverse("api-1:sbom_upload_cyclonedx", kwargs={"component_id": sample_component.id})
+    resp = client.post(
+        url,
+        data=json.dumps(load_sample_cyclonedx_vex()),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert resp.status_code == 400
+    assert "VEX" in resp.json()["detail"]
+    assert SBOM.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_cyclonedx_upload_keeps_accepting_a_vex_declared_as_vex(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """The guard is about the declared type disagreeing with the document, so
+    the same document goes in fine when it is declared for what it is."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    client = Client()
+    url = reverse("api-1:sbom_upload_cyclonedx", kwargs={"component_id": sample_component.id})
+    resp = client.post(
+        url + "?bom_type=vex",
+        data=json.dumps(load_sample_cyclonedx_vex()),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert resp.status_code == 201, resp.content
+    assert SBOM.objects.get(id=resp.json()["id"]).bom_type == "vex"
+
+
+@pytest.mark.django_db
+def test_cyclonedx_upload_document_carrying_both_stays_an_sbom(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """An inventory that also carries vulnerability statements is a VDR. Its
+    components are real, so every assessment that reads them still runs."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    document = load_sample_cyclonedx_vex()
+    document["components"] = [{"type": "library", "name": "lodash", "version": "4.17.15"}]
+
+    client = Client()
+    url = reverse("api-1:sbom_upload_cyclonedx", kwargs={"component_id": sample_component.id})
+    resp = client.post(
+        url,
+        data=json.dumps(document),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert resp.status_code == 201, resp.content
+    assert SBOM.objects.get(id=resp.json()["id"]).bom_type == "sbom"
+
+
+@pytest.mark.django_db
+def test_vex_artifact_upload_accepts_a_vex_that_lists_components(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """The ordinary shape: a VEX lists the components its affects entries point
+    at. Requiring an empty inventory of a VEX would refuse most real ones."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}},
+        "components": [
+            {"type": "library", "bom-ref": "pkg:npm/lodash@4.17.15", "name": "lodash", "version": "4.17.15"}
+        ],
+        "vulnerabilities": [
+            {
+                "id": "CVE-2021-23337",
+                "analysis": {"state": "not_affected", "justification": "code_not_reachable"},
+                "affects": [{"ref": "pkg:npm/lodash@4.17.15"}],
+            }
+        ],
+    }
+
+    client = Client()
+    url = reverse("api-1:vex_artifact_upload", kwargs={"component_id": sample_component.id})
+    resp = client.post(
+        url,
+        data=json.dumps(document),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert resp.status_code == 201, resp.content
+    assert SBOM.objects.get(id=resp.json()["id"]).bom_type == "vex"
+
+
+@pytest.mark.django_db
+def test_upload_file_rejects_an_inventory_declared_as_vex(
+    sample_user,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """The session upload takes the type from a dropdown, so the mismatch runs
+    both ways and this path needs the guard the API route has."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}},
+        "components": [{"type": "library", "name": "lodash", "version": "4.17.15"}],
+    }
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    client = Client()
+    setup_test_session(client, sample_component.team, sample_component.team.members.first())
+    upload = SimpleUploadedFile("doc.json", json.dumps(document).encode(), content_type="application/json")
+    resp = client.post(
+        f"/api/v1/sboms/upload-file/{sample_component.id}?bom_type=vex",
+        {"sbom_file": upload},
+    )
+
+    assert resp.status_code == 400
+    assert "not a VEX" in resp.json()["detail"]
+    assert SBOM.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_vex_artifact_upload_rejects_a_plain_sbom(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+):
+    """The inverse of the same confusion: detect_vex_format answers which
+    format a document is written in, not whether it is a VEX, so an inventory
+    posted here was stored as one and rewrote the component's posture."""
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+    SBOM.objects.all().delete()
+
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "name": "app", "version": "1.0.0"}},
+        "components": [{"type": "library", "name": "lodash", "version": "4.17.15"}],
+    }
+
+    client = Client()
+    url = reverse("api-1:vex_artifact_upload", kwargs={"component_id": sample_component.id})
+    resp = client.post(
+        url,
+        data=json.dumps(document),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert resp.status_code == 400
+    assert "SBOM" in resp.json()["detail"]
+    assert SBOM.objects.count() == 0
+
+
+@pytest.mark.django_db
 def test_cyclonedx_upload_mixed_document_stays_sbom(
     sample_access_token: AccessToken,  # noqa: F811
     sample_component: Component,  # noqa: F811
@@ -3820,7 +4089,7 @@ def test_cyclonedx_upload_mixed_document_stays_sbom(
 ):
     """A software SBOM with embedded crypto assets keeps bom_type=sbom (both pipelines run on it)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     mixed_path = pathlib.Path(__file__).parent.resolve() / "test_data/cbom_sample_1.6.cdx.json"
@@ -3846,7 +4115,7 @@ def test_cyclonedx_upload_non_crypto_stays_sbom(
 ):
     """A plain CycloneDX SBOM is not reclassified by CBOM auto-detection (#1042)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     path = pathlib.Path(__file__).parent.resolve() / "test_data/sbomify_trivy.cdx.json"
@@ -3872,7 +4141,7 @@ def test_sbom_upload_file_autodetects_cbom(
 ):
     """File-uploading a pure CycloneDX CBOM with the default bom_type tags it cbom."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     cbom_path = pathlib.Path(__file__).parent.resolve() / "test_data/cbom_sample_1.7.cdx.json"
@@ -3895,7 +4164,7 @@ def test_cyclonedx_upload_explicit_sbom_not_reclassified(
 ):
     """An explicit ?bom_type=sbom is honored even for pure crypto content."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     cbom_path = pathlib.Path(__file__).parent.resolve() / "test_data/cbom_sample_1.7.cdx.json"
@@ -3920,7 +4189,7 @@ def test_cyclonedx_upload_autodetects_cbom_from_metadata_component(
 ):
     """CBOM detection fires when only metadata.component is a crypto asset (#1042)."""
     mocker.patch("boto3.resource")
-    mocker.patch("sbomify.apps.core.object_store.S3Client.upload_data_as_file")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
     SBOM.objects.all().delete()
 
     doc = {
@@ -3945,3 +4214,80 @@ def test_cyclonedx_upload_autodetects_cbom_from_metadata_component(
     assert resp.status_code == 201
     sbom = SBOM.objects.get(id=resp.json()["id"])
     assert sbom.bom_type == "cbom"
+
+
+# =============================================================================
+# COMPONENT SOURCE CONTROL TESTS
+# =============================================================================
+
+
+@pytest.mark.django_db
+def test_component_metadata_sets_and_clears_vcs_url(
+    sample_component: Component,
+    sample_access_token: AccessToken,  # noqa: F811
+):
+    """A component's source control URL round-trips through the metadata API and clears on empty."""
+    client = Client()
+    url = reverse("api-1:get_component_metadata", kwargs={"component_id": sample_component.id})
+    headers = get_api_headers(sample_access_token)
+
+    response = client.get(url, content_type="application/json", **headers)
+    assert response.status_code == 200
+    assert response.json()["vcs_url"] is None
+
+    response = client.patch(
+        url,
+        json.dumps({"vcs_url": "  https://github.com/example/repo  "}),
+        content_type="application/json",
+        **headers,
+    )
+    assert response.status_code == 204
+    sample_component.refresh_from_db()
+    assert sample_component.vcs_url == "https://github.com/example/repo"
+    assert client.get(url, **headers).json()["vcs_url"] == "https://github.com/example/repo"
+
+    # A PATCH that leaves vcs_url out keeps it.
+    response = client.patch(
+        url, json.dumps({"lifecycle_phase": "build"}), content_type="application/json", **headers
+    )
+    assert response.status_code == 204
+    sample_component.refresh_from_db()
+    assert sample_component.vcs_url == "https://github.com/example/repo"
+
+    response = client.patch(url, json.dumps({"vcs_url": ""}), content_type="application/json", **headers)
+    assert response.status_code == 204
+    sample_component.refresh_from_db()
+    assert sample_component.vcs_url == ""
+    assert client.get(url, **headers).json()["vcs_url"] is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "value",
+    [
+        "javascript:alert(1)",
+        "git@github.com:example/repo.git",
+        "github.com/example/repo",
+        "https://user:token@github.com/example/repo",
+        "https://" + "a" * 500 + ".example.com",
+    ],
+)
+def test_component_metadata_rejects_invalid_vcs_url(
+    sample_component: Component,
+    sample_access_token: AccessToken,  # noqa: F811
+    value: str,
+):
+    """Only http(s) URLs without credentials are stored as a source control link."""
+    client = Client()
+    url = reverse("api-1:get_component_metadata", kwargs={"component_id": sample_component.id})
+
+    response = client.patch(
+        url,
+        json.dumps({"vcs_url": value}),
+        content_type="application/json",
+        **get_api_headers(sample_access_token),
+    )
+
+    assert response.status_code == 422
+    sample_component.refresh_from_db()
+    assert sample_component.vcs_url == ""

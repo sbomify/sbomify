@@ -160,13 +160,13 @@ _BSI_HUMAN_SUMMARY: dict[str, str] = {
         "or SPDX 'relationships')."
     ),
     "bsi-tr03183:distribution-licences": (
-        "Distribution licences are missing on some components. Licence "
-        "data often requires a dedicated licence-scanning tool upstream "
+        "Distribution licenses are missing on some components. License "
+        "data often requires a dedicated license-scanning tool upstream "
         "of SBOM generation."
     ),
     "bsi-tr03183:original-licences": (
-        "Original licences are missing on some components. Same remediation "
-        "as distribution licences — use a licence scanner upstream."
+        "Original licenses are missing on some components. Same remediation "
+        "as distribution licenses: use a license scanner upstream."
     ),
     "bsi-tr03183:sbom-uri": (
         "The SBOM carries no canonical URI. Configure your generator to "
@@ -382,8 +382,10 @@ def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, objec
     # Annotate each component with its latest SBOM id to avoid loading all history
     latest_sbom_subquery = SBOM.objects.filter(component=OuterRef("pk")).order_by("-created_at").values("pk")[:1]
 
+    # A TEA subscription's SBOMs live on the server it follows, so it is not one of the product's to assess.
     components = list(
         Component.objects.filter(products=product)
+        .exclude(component_type=Component.ComponentType.TEA_SUBSCRIPTION)
         .order_by("name")
         .distinct()
         .annotate(latest_sbom_id=Subquery(latest_sbom_subquery))
