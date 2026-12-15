@@ -51,7 +51,8 @@ _S = Status
 # The agent may make these alone, and so may any person who may decide.
 _AGENT_ALONE = frozenset({Actor.AGENT, Actor.PERSON})
 _PERSON = frozenset({Actor.PERSON})
-# A researcher withdrawing closes the report as not applicable.
+# A researcher withdrawing closes the report as not applicable, and answering
+# a question sends it back for review.
 _PERSON_OR_RESEARCHER = frozenset({Actor.PERSON, Actor.RESEARCHER})
 
 MOVES: dict[tuple[str, str], frozenset[str]] = {
@@ -69,7 +70,7 @@ MOVES: dict[tuple[str, str], frozenset[str]] = {
     (_S.PENDING_REVIEW, _S.INFORMATIVE): _PERSON,
     (_S.PENDING_REVIEW, _S.NOT_APPLICABLE): _PERSON_OR_RESEARCHER,
     # The researcher answering sends it back for review.
-    (_S.NEEDS_MORE_INFO, _S.PENDING_REVIEW): _AGENT_ALONE | {Actor.RESEARCHER},
+    (_S.NEEDS_MORE_INFO, _S.PENDING_REVIEW): _PERSON_OR_RESEARCHER,
     (_S.NEEDS_MORE_INFO, _S.SPAM): _AGENT_ALONE,
     (_S.NEEDS_MORE_INFO, _S.TRIAGED): _PERSON,
     (_S.NEEDS_MORE_INFO, _S.DUPLICATE): _PERSON,

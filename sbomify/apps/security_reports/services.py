@@ -123,6 +123,8 @@ def change_status(
     needs a person with ``security_report:decide``. Confirming the agent's
     duplicate proposal reuses the report it named.
     """
+    if to not in Status.values:
+        return ServiceResult.failure("Choose a known state.", 400)
     with transaction.atomic():
         report = _locked(request, report_id)
         if report is None:
@@ -288,10 +290,12 @@ def _locked_by_token(token: str) -> SecurityReport | None:
 
 
 def _original(report: SecurityReport, original_id: str | None) -> SecurityReport | None:
-    """The earlier report a duplicate repeats, only ever from the same workspace."""
+    """The report a duplicate repeats: same workspace, and not a duplicate itself, so links never loop."""
     if not original_id or original_id == report.pk:
         return None
-    return SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).first()
+    return (
+        SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).exclude(status=Status.DUPLICATE).first()
+    )
 
 
 def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None) -> None:
@@ -317,12 +321,18 @@ def _event(
 def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> ServiceResult[Any]:
     if not body.strip():
         return ServiceResult.failure("A message needs some text.", 400)
-    report = SecurityReport.objects.filter(pk=report_id).first()
-    if report is None or not can(request, "security_report:read", report):
-        return _not_found()
-    if not can(request, action, report):
-        return ServiceResult.failure("You cannot write in this thread.", 403)
-    message = model.objects.create(report=report, actor_kind=_actor_kind(request), author=request.user, body=body)
+    actor_kind = _actor_kind(request)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not can(request, action, report):
+            return ServiceResult.failure("You cannot write in this thread.", 403)
+        # Report text can steer an agent, and the researcher is outside the
+        # workspace, so the agent writes to them only to ask its question.
+        if model is ResearcherReply and actor_kind == Actor.AGENT and report.status != Status.NEEDS_MORE_INFO:
+            return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
+        message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
     return ServiceResult.success(message)
 
 

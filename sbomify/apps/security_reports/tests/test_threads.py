@@ -59,8 +59,8 @@ class TestSeparation:
 
     def test_no_thread_reaches_the_timeline(self, report, person, agent):
         services.add_note(person, report.pk, NOTE)
-        services.add_reply(agent, report.pk, REPLY)
         services.change_status(agent, report.pk, Status.NEEDS_MORE_INFO)
+        services.add_reply(agent, report.pk, REPLY)
         timeline = json.dumps(list(report.events.values()), default=str)
         assert NOTE not in timeline
         assert REPLY not in timeline
@@ -68,10 +68,22 @@ class TestSeparation:
 
 class TestWhoWritesWhere:
     def test_the_agent_writes_both_threads_as_the_agent(self, report, agent):
+        services.change_status(agent, report.pk, Status.NEEDS_MORE_INFO)
         assert services.add_note(agent, report.pk, NOTE).ok
         assert services.add_reply(agent, report.pk, REPLY).ok
         assert InternalNote.objects.get().actor_kind == Actor.AGENT
         assert ResearcherReply.objects.get().actor_kind == Actor.AGENT
+
+    @pytest.mark.parametrize("status", [s for s in Status.values if s != Status.NEEDS_MORE_INFO])
+    def test_the_agent_writes_to_the_researcher_only_to_ask_for_more_information(self, status, report, agent):
+        """Report text can steer the agent, and the researcher is outside the workspace."""
+        SecurityReport.objects.filter(pk=report.pk).update(status=status)
+        assert services.add_reply(agent, report.pk, REPLY).status_code == 409
+        assert not ResearcherReply.objects.exists()
+
+    def test_a_person_writes_to_the_researcher_in_any_state(self, report, person):
+        SecurityReport.objects.filter(pk=report.pk).update(status=Status.RESOLVED)
+        assert services.add_reply(person, report.pk, REPLY).ok
 
     def test_an_operator_writes_neither(self, report, member_of):
         operator = member_of("operator")

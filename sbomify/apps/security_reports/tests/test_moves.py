@@ -12,6 +12,7 @@ import pytest
 
 from sbomify.apps.security_reports import services
 from sbomify.apps.security_reports.models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
+from sbomify.apps.teams.models import Member
 
 from .conftest import request_for, submit
 
@@ -23,11 +24,12 @@ BEFORE_TRIAGED = (S.NEW, S.PENDING_REVIEW, S.NEEDS_MORE_INFO)
 
 AGENT_MOVES = {
     (S.NEW, S.PENDING_REVIEW),
-    (S.NEEDS_MORE_INFO, S.PENDING_REVIEW),
     *((start, S.NEEDS_MORE_INFO) for start in (S.NEW, S.PENDING_REVIEW)),
     *((start, S.SPAM) for start in BEFORE_TRIAGED),
 }
 PERSON_MOVES = AGENT_MOVES | {
+    # The researcher's answer sends it back; a person can too, the agent cannot.
+    (S.NEEDS_MORE_INFO, S.PENDING_REVIEW),
     *((start, S.TRIAGED) for start in BEFORE_TRIAGED),
     *((start, closure) for start in (*BEFORE_TRIAGED, S.TRIAGED) for closure in CLOSURES_A_PERSON_CONFIRMS),
     (S.TRIAGED, S.RETESTING),
@@ -82,6 +84,13 @@ def test_the_agent_alone_makes_only_its_own_moves(start, to, workspace, agent):
         assert status_of(report) == start
 
 
+@pytest.mark.parametrize("to", ["closed", "", "NEW"])
+def test_an_unknown_state_is_refused(to, workspace, person):
+    report = submit(workspace)
+    assert services.change_status(person, report.pk, to).status_code == 400
+    assert status_of(report) == S.NEW
+
+
 def test_a_persons_own_token_decides(workspace, sample_user):
     full_token = request_for(sample_user, None, token=True)
     assert services.change_status(full_token, submit(workspace).pk, S.TRIAGED).ok
@@ -103,6 +112,17 @@ def test_nobody_outside_the_team_can_tell_a_report_exists(role, workspace, membe
         outsider = request_for(django_user_model.objects.create_user(username="stranger"))
     assert services.change_status(outsider, submit(workspace).pk, S.TRIAGED).status_code == 404
     assert services.change_status(outsider, "nosuchreport", S.TRIAGED).status_code == 404
+
+
+def test_another_workspaces_owner_cannot_tell_a_report_exists(workspace, team_with_enterprise_plan, django_user_model):
+    other_owner = django_user_model.objects.create_user(username="other-owner")
+    Member.objects.create(team=team_with_enterprise_plan, user=other_owner, role="owner")
+    assert services.change_status(request_for(other_owner), submit(workspace).pk, S.TRIAGED).status_code == 404
+
+
+def test_a_token_bound_to_another_workspace_cannot_tell_a_report_exists(workspace, team_with_enterprise_plan, agent):
+    agent.token_team = team_with_enterprise_plan
+    assert services.change_status(agent, submit(workspace).pk, S.SPAM).status_code == 404
 
 
 def test_every_move_is_on_the_timeline_with_who_made_it(workspace, person, agent, sample_user):
@@ -134,6 +154,13 @@ class TestDuplicates:
         theirs = submit(team_with_enterprise_plan)
         result = services.change_status(person, submit(workspace).pk, S.DUPLICATE, duplicate_of=theirs.pk)
         assert result.status_code == 400
+
+    def test_a_duplicate_names_the_original_not_another_duplicate(self, workspace, person):
+        original, first, second = submit(workspace), submit(workspace), submit(workspace)
+        services.change_status(person, first.pk, S.DUPLICATE, duplicate_of=original.pk)
+        result = services.change_status(person, second.pk, S.DUPLICATE, duplicate_of=first.pk)
+        assert result.status_code == 400
+        assert services.change_status(person, original.pk, S.DUPLICATE, duplicate_of=first.pk).status_code == 400
 
     def test_reopening_a_duplicate_drops_the_link(self, workspace, person):
         original, report = submit(workspace), submit(workspace)
