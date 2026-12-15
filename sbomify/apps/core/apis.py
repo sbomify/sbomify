@@ -5991,7 +5991,9 @@ def export_notice(
         # would never notice it asked for something else.
         return 400, ErrorResponse(detail='Unknown format; expected "text" or "html".')
     if not result.ok:
-        return 403, ErrorResponse(detail=result.error or "Export failed")
+        return result.status_code or 400, ErrorResponse(detail=result.error or "Export failed")
     response = HttpResponse(result.value, content_type=content_type)
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    # The same workspace-scoped data as the CSV exports: keep it out of shared caches.
+    response["Cache-Control"] = "private, no-store"
     return response
