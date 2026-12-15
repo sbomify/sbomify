@@ -412,7 +412,10 @@ class TestDiffEndpointAuthorization:
 
         team, _, old, new = two_releases
         bot = get_user_model().objects.create_user(username="ci-bot", email="ci-bot@example.com")
-        Member.objects.create(user=bot, team=team, role="bot")
+        member = Member(user=bot, team=team, role="bot")
+        # The OIDC provisioning path sets this; a bot member exists nowhere else.
+        member._is_oidc_bot_provisioning = True
+        member.save()
         token = AccessToken.objects.create(
             user=bot, encoded_token=create_personal_access_token(bot), description="CI", team=team
         )
