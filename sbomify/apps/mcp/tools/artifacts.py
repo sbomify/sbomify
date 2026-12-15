@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -13,7 +13,17 @@ from sbomify.apps.sboms.packages import iter_declared_packages
 from .. import serializers
 from ..auth import Principal, require
 from ..limits import MAX_ARTIFACT_PARSE_BYTES, enforce_parse_size, enforce_stored_size, untrusted
-from ._base import DETAIL_COLLECTION_LIMIT, clamp_page, mcp_tool, narrow, not_found, resolve_workspace, run_db
+from ._base import (
+    DETAIL_COLLECTION_LIMIT,
+    clamp_page,
+    mcp_tool,
+    narrow,
+    not_found,
+    resolve_workspace,
+    run_db,
+    unwrap_view,
+    workspace_key,
+)
 from .catalog import _lookup_component
 
 if TYPE_CHECKING:
@@ -196,6 +206,41 @@ def register_tools(mcp: FastMCP) -> None:
             )
 
         return await run_db(query)
+
+    @mcp_tool(mcp, "search_packages", "sbom:read")
+    async def search_packages(principal: Principal, query: str, page: int = 1, page_size: int = 25) -> dict[str, Any]:
+        """Find which components, releases and products in the workspace ship a package.
+
+        Answers "do we ship log4j 2.14?" across the workspace in one call.
+        `query` is a package name matched from its start ("log4j"), a name and
+        a version ("log4j-core 2.14" finds 2.14.1 but not 2.140), a
+        `namespace/name` or `group:name` form ("@angular/core"), or a purl.
+        Each package lists the versions found and, per version, the
+        components (`latest` is true when it is in the component's newest
+        artifact), the releases with their lifecycle state, and the products.
+
+        Each component's newest artifact per format and every artifact a
+        release pins are searched, not older uploads. `not_searched` counts
+        artifacts not read yet: above zero, "not found" may be incomplete.
+        For the packages of one artifact, use `get_artifact_packages`.
+        """
+
+        def find() -> dict[str, Any]:
+            from sbomify.apps.teams import apis as workspace_apis
+
+            team = resolve_workspace(principal)
+            require(principal, "sbom:read", team)
+            safe_page, safe_size = clamp_page(page, page_size)
+            result = unwrap_view(
+                workspace_apis.search_workspace_packages(
+                    principal.request, workspace_key(team), q=query, page=safe_page, page_size=safe_size
+                ),
+                action="Package search",
+            )
+            # Package names, versions and licences are artifact content.
+            return cast(dict[str, Any], _bounded(result, limit=256))
+
+        return await run_db(find)
 
     @mcp_tool(mcp, "get_artifact", "sbom:read")
     async def get_artifact(principal: Principal, artifact_id: str) -> dict[str, Any]:
