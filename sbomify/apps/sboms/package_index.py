@@ -20,7 +20,6 @@ import json
 import re
 from dataclasses import dataclass
 
-from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -31,7 +30,7 @@ from sbomify.apps.core.services.transactions import run_on_commit
 from sbomify.apps.core.utils import broadcast_to_workspace
 from sbomify.apps.sboms.models import SBOM, ArtifactPackage
 from sbomify.apps.sboms.packages import DeclaredPackage, iter_declared_packages
-from sbomify.apps.sboms.utils import SBOMDataError, get_sbom_data_bytes
+from sbomify.apps.sboms.utils import SBOMContentMissingError, get_sbom_data_bytes
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -82,21 +81,28 @@ def package_identity(purl: str, name: str) -> tuple[str, str, str]:
     return "", "", name.lower()[:512]
 
 
+def _text(value: str, length: int) -> str:
+    """Cut to the column, without NUL: JSON can carry one and PostgreSQL text cannot."""
+    return value.replace("\x00", "")[:length]
+
+
 def row_for(declared: DeclaredPackage, *, sbom_id: str, workspace_id: int) -> ArtifactPackage | None:
     """The row ``declared`` becomes, cut to its columns; ``None`` for what is not a package."""
     if declared.kind in SKIPPED_KINDS:
         return None
-    ecosystem, namespace, match_name = package_identity(declared.purl, declared.name)
+    purl = _text(declared.purl, 1024)
+    name = _text(declared.name, 512)
+    ecosystem, namespace, match_name = package_identity(purl, name)
     return ArtifactPackage(
         sbom_id=sbom_id,
         workspace_id=workspace_id,
-        name=declared.name[:512],
-        version=declared.version[:255],
-        purl=declared.purl[:1024],
+        name=name,
+        version=_text(declared.version, 255),
+        purl=purl,
         ecosystem=ecosystem,
         namespace=namespace,
         match_name=match_name,
-        licenses=[label[:255] for label in declared.licenses],
+        licenses=[_text(label, 255) for label in declared.licenses],
     )
 
 
@@ -134,10 +140,16 @@ def _prune(component_id: str, searchable: set[str]) -> int:
 
 
 def _read(sbom_id: str) -> list[ArtifactPackage] | None:
-    """The rows of one stored artifact, or ``None`` when it cannot be read whole."""
+    """The rows of one stored artifact, or ``None`` when it can never be read whole.
+
+    Only a missing stored file is final. A database or storage error may heal,
+    so it is raised, and the artifact stays unindexed for the retry and for the
+    next search's catch-up rather than being marked for good. The rows carry no
+    workspace yet: ``_index`` sets it under a lock.
+    """
     try:
         sbom, raw = get_sbom_data_bytes(sbom_id)
-    except (SBOMDataError, ClientError, BotoCoreError) as exc:
+    except SBOMContentMissingError as exc:
         # One line, not a traceback: a missing stored file is a known state the
         # SBOM row now records, and a backfill meets it once per such artifact.
         logger.warning("Could not read SBOM %s for the package index: %s", sbom_id, exc)
@@ -150,10 +162,9 @@ def _read(sbom_id: str) -> list[ArtifactPackage] | None:
         return None
     if not isinstance(payload, dict):
         return None
-    workspace_id = sbom.component.team_id
     rows: list[ArtifactPackage] = []
     for declared in iter_declared_packages(payload, sbom.format):
-        row = row_for(declared, sbom_id=sbom.id, workspace_id=workspace_id)
+        row = row_for(declared, sbom_id=sbom.id, workspace_id=0)
         if row is None:
             continue
         rows.append(row)
@@ -168,16 +179,29 @@ def _index(sbom_id: str, component_id: str) -> int | None:
     The document is fetched and parsed outside any transaction. The write then
     locks the SBOM row and checks it is still unindexed and still searchable, so
     two syncs racing on one artifact write it once, and one that lost a race with
-    a release change writes nothing.
+    a release change writes nothing. The component row is locked too and its
+    workspace read there: a transfer that committed while the document was being
+    read must not leave the rows under the workspace the component left.
     """
+    from sbomify.apps.core.models import Component
+
     rows = _read(sbom_id)
     with transaction.atomic():
+        workspace_id = (
+            Component.objects.select_for_update().filter(pk=component_id).values_list("team_id", flat=True).first()
+        )
         locked = SBOM.objects.select_for_update().filter(pk=sbom_id, packages_indexed__isnull=True).exists()
-        if not locked or not searchable_sboms(component_id=component_id).filter(pk=sbom_id).exists():
+        if (
+            workspace_id is None
+            or not locked
+            or not searchable_sboms(component_id=component_id).filter(pk=sbom_id).exists()
+        ):
             return -1
         if rows is None:
             SBOM.objects.filter(pk=sbom_id).update(packages_indexed=False)
             return None
+        for row in rows:
+            row.workspace_id = workspace_id
         ArtifactPackage.objects.bulk_create(rows, batch_size=1000)
         SBOM.objects.filter(pk=sbom_id).update(packages_indexed=True)
     return len(rows)
@@ -191,13 +215,22 @@ def sync_component_packages(component_id: str) -> SyncResult:
     read stays marked and is not fetched again; ``backfill_package_index
     --retry-unreadable`` clears the mark. A sync that changed rows tells the
     workspace, so an open search can refresh.
+
+    One artifact failing does not stop the others. The failure is raised once
+    the rest are written, so the task's retry comes back for it.
     """
     searchable = set(searchable_sboms(component_id=component_id).values_list("id", flat=True))
     pruned = _prune(component_id, searchable)
     indexed = packages = unreadable = 0
+    failed: list[str] = []
     pending = SBOM.objects.filter(id__in=searchable, packages_indexed__isnull=True).values_list("id", flat=True)
     for sbom_id in list(pending):
-        written = _index(sbom_id, component_id)
+        try:
+            written = _index(sbom_id, component_id)
+        except Exception:
+            logger.warning("Could not index the packages of SBOM %s; it stays unindexed", sbom_id, exc_info=True)
+            failed.append(sbom_id)
+            continue
         if written is None:
             unreadable += 1
         elif written >= 0:
@@ -205,6 +238,8 @@ def sync_component_packages(component_id: str) -> SyncResult:
             packages += written
     if pruned or indexed:
         _announce(component_id)
+    if failed:
+        raise RuntimeError(f"package index: {len(failed)} SBOM(s) of component {component_id} not indexed")
     return SyncResult(indexed=indexed, packages=packages, unreadable=unreadable, pruned=pruned)
 
 
