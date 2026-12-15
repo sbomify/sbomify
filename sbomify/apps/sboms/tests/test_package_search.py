@@ -193,8 +193,10 @@ def test_a_moved_component_leaves_the_old_workspace(artifacts, workspace, team_w
 
 @pytest.mark.django_db
 def test_rows_of_an_out_of_scope_artifact_never_appear(artifacts, workspace):
-    component = shipped(artifacts, workspace, "payments", library("left-pad", "1.3.0"))
+    component = Component.objects.create(name="payments", team=workspace)
     old = upload(artifacts, component, "0.9", cyclonedx(log4j("2.14.1")))
+    upload(artifacts, component, "1.0", cyclonedx(library("left-pad", "1.3.0")))
+    sync_component_packages(component.id)
     ArtifactPackage.objects.create(
         sbom=old, workspace=workspace, name="log4j-core", version="2.14.1", match_name="log4j-core"
     )
