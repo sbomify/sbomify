@@ -6,7 +6,9 @@ page. An empty list prints a dash in the cell's own type, the same mark a
 text cell shows for nothing to say.
 
 values is the list. A value given as {label, href} renders as a link to href,
-for a cell that lists the records something belongs to. mono sets the values
+for a cell that lists the records something belongs to. The link carries a faint
+underline: in the light theme the primary ink is the body text's, so colour
+alone would not mark it. mono sets the values
 in the code face, for versions and hashes.
 
 The summary hides its marker in both engines: list-none covers the
@@ -23,7 +25,7 @@ one text-xs line plus the list's gap.
 <div class="flex flex-col gap-[0.125rem]{% if class %} {{ class }}{% endif %}"
      {{ attrs }}>
     {% for value in values|slice:":3" %}
-        <span class="whitespace-nowrap{% if mono %} font-mono text-xs{% endif %}">{% if value.href %}<a href="{{ value.href }}" class="text-primary hover:underline">{{ value.label }}</a>{% else %}{{ value }}{% endif %}</span>
+        <span class="whitespace-nowrap{% if mono %} font-mono text-xs{% endif %}">{% if value.href %}<a href="{{ value.href }}" class="text-primary underline underline-offset-2 decoration-[color-mix(in_oklab,currentColor_30%,transparent)] hover:decoration-current">{{ value.label }}</a>{% else %}{{ value }}{% endif %}</span>
     {% empty %}
         <span class="text-text-muted">—</span>
     {% endfor %}
@@ -35,7 +37,7 @@ one text-xs line plus the list's gap.
             </summary>
             <div class="flex flex-col gap-[0.125rem]">
                 {% for value in values|slice:"3:" %}
-                    <span class="whitespace-nowrap{% if mono %} font-mono text-xs{% endif %}">{% if value.href %}<a href="{{ value.href }}" class="text-primary hover:underline">{{ value.label }}</a>{% else %}{{ value }}{% endif %}</span>
+                    <span class="whitespace-nowrap{% if mono %} font-mono text-xs{% endif %}">{% if value.href %}<a href="{{ value.href }}" class="text-primary underline underline-offset-2 decoration-[color-mix(in_oklab,currentColor_30%,transparent)] hover:decoration-current">{{ value.label }}</a>{% else %}{{ value }}{% endif %}</span>
                 {% endfor %}
             </div>
         </details>
