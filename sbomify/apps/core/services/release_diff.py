@@ -31,16 +31,19 @@ def _release_sboms(release: Release) -> list[SBOM]:
     ]
 
 
-def sibling_releases_for(team_id: Any, product_id: str, *, exclude_release_id: str) -> list[Release]:
-    """The product's other releases, newest first — the baseline selector's
-    option list, kept here so views hold no release queries of their own."""
+def sibling_releases_for(release_id: str) -> list[Release]:
+    """The other releases of the product ``release_id`` belongs to, newest first.
+
+    The baseline selector's option list, kept here so views hold no release
+    queries of their own. Read through the release rather than the selected
+    workspace: the caller has authorized that release, and with it its product.
+    """
+    from django.db.models import Subquery
+
     from sbomify.apps.core.models import Release
 
-    return list(
-        Release.objects.filter(product_id=product_id, product__team_id=team_id)
-        .exclude(id=exclude_release_id)
-        .order_by("-created_at")
-    )
+    product_id = Release.objects.filter(id=release_id).values("product_id")[:1]
+    return list(Release.objects.filter(product_id=Subquery(product_id)).exclude(id=release_id).order_by("-created_at"))
 
 
 def _package_versions(release: Release) -> tuple[dict[str, set[str]], list[str]]:

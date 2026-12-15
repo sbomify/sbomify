@@ -45,8 +45,8 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
         from sbomify.apps.core.services.release_diff import sibling_releases_for
 
         compare_options = [
-            {"value": reverse("core:release_diff", args=[product_id, release_id, sibling.id]), "label": sibling.name}
-            for sibling in sibling_releases_for(current_team.get("id"), product_id, exclude_release_id=release_id)
+            {"value": reverse("core:release_diff", args=[other.product_id, release_id, other.id]), "label": other.name}
+            for other in sibling_releases_for(release_id)
         ]
 
         # Page-header context per the design system contract: the copy chip and
