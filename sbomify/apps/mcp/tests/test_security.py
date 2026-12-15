@@ -517,6 +517,8 @@ async def test_a_tool_works_with_a_token_scoped_to_exactly_its_declared_action(
         ("get_document", "document:read", {"document_id": "nope"}),
         ("list_advisories", "advisory:read", {}),
         ("get_advisory", "advisory:read", {"advisory_id": "nope"}),
+        ("search_packages", "sbom:read", {"query": "log4j"}),
+        ("lookup_vulnerability", "workspace:read", {"vulnerability_id": "CVE-2021-44228"}),
         ("tag_artifact_to_release", "release:tag", {"release_id": release.id, "sbom_id": "nope"}),
         (
             "assign_contact_profile",
@@ -538,7 +540,14 @@ async def test_a_tool_works_with_a_token_scoped_to_exactly_its_declared_action(
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "tool",
-    ["list_advisories", "get_release_risk_report", "get_vulnerability_summary", "get_workspace_summary"],
+    [
+        "list_advisories",
+        "get_release_risk_report",
+        "get_vulnerability_summary",
+        "get_workspace_summary",
+        "search_packages",
+        "lookup_vulnerability",
+    ],
 )
 async def test_a_bot_token_is_refused_the_internal_reads(mcp_owner, make_token, product_in_bound_workspace, tool):
     """An OIDC bot's token is unscoped, so the role check is the only one left.
@@ -562,7 +571,11 @@ async def test_a_bot_token_is_refused_the_internal_reads(mcp_owner, make_token, 
 
     await sync_to_async(as_bot)()
 
-    arguments = {"release_id": release.id} if tool == "get_release_risk_report" else {}
+    arguments = {
+        "get_release_risk_report": {"release_id": release.id},
+        "search_packages": {"query": "log4j"},
+        "lookup_vulnerability": {"vulnerability_id": "CVE-2021-44228"},
+    }.get(tool, {})
     async with mcp_http() as client:
         response = await call(client, "tools/call", token=token.encoded_token, name=tool, arguments=arguments)
 
