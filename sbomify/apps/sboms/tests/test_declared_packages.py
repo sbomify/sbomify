@@ -134,6 +134,46 @@ def test_spdx3_packages_take_licences_from_relationships():
     assert zlib.licenses == ("Zlib",)
 
 
+def test_spdx3_compound_licence_sets_are_not_composed():
+    """Only a package's simple licence elements are read; a licence set is left out."""
+    member = {
+        "type": "simplelicensing_LicenseExpression",
+        "spdxId": "urn:lic:mit",
+        "simplelicensing_licenseExpression": "MIT",
+    }
+    sets = [
+        {
+            "type": "expandedlicensing_ConjunctiveLicenseSet",
+            "spdxId": f"urn:set:{level}",
+            "expandedlicensing_member": [previous, previous],
+        }
+        for level, previous in enumerate(["urn:lic:mit", "urn:set:0", "urn:set:1"])
+    ]
+    payload = {
+        "@graph": [
+            {"type": "software_Package", "spdxId": "urn:pkg:a", "name": "a"},
+            member,
+            *sets,
+            {
+                "type": "Relationship",
+                "from": "urn:pkg:a",
+                "relationshipType": "hasDeclaredLicense",
+                "to": ["urn:set:2"],
+            },
+            {
+                "type": "Relationship",
+                "from": "urn:pkg:a",
+                "relationshipType": "hasConcludedLicense",
+                "to": ["urn:lic:mit"],
+            },
+        ]
+    }
+
+    [package] = iter_declared_packages(payload, "spdx")
+
+    assert package.licenses == ("MIT",), "the set is skipped and the simple concluded licence read instead"
+
+
 def test_a_malformed_entry_is_skipped():
     payload = {
         "components": ["a string where an object was expected", None, {"name": "real", "version": 3, "licenses": 5}]
