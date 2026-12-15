@@ -1037,3 +1037,61 @@ cdx16.OrganizationalContact.model_config = ConfigDict(extra="ignore")
 
 
 # Product/Component CRUD schemas moved to core/schemas.py
+
+
+class PackageComponentSchema(BaseModel):
+    id: str
+    name: str
+    artifact_id: str
+    artifact_version: str
+    latest: bool = Field(
+        description="The package is in one of the component's newest artifacts, not only in one a release pins"
+    )
+
+
+class PackageReleaseSchema(BaseModel):
+    id: str
+    version: str
+    product_id: str
+    product_name: str
+    state: str = Field(description="active, superseded, archived, end_of_support, end_of_life or withdrawn")
+
+
+class PackageProductSchema(BaseModel):
+    id: str
+    name: str
+
+
+class PackageVersionSchema(BaseModel):
+    version: str
+    licenses: list[str]
+    components: list[PackageComponentSchema]
+    components_total: int
+    releases: list[PackageReleaseSchema]
+    releases_total: int
+    products: list[PackageProductSchema]
+
+
+class PackageSchema(BaseModel):
+    name: str
+    ecosystem: str = Field(description="The purl type, empty when the artifact gave no purl")
+    namespace: str
+    versions: list[PackageVersionSchema]
+
+
+class PackageQuerySchema(BaseModel):
+    name: str
+    version: str | None = None
+    ecosystem: str | None = None
+    namespace: str | None = None
+
+
+class PackageSearchSchema(BaseModel):
+    query: PackageQuerySchema
+    items: list[PackageSchema]
+    page: int
+    page_size: int
+    total: int
+    not_searched: int = Field(
+        description="Searchable artifacts not read yet, or that could not be read; their packages are not listed"
+    )
