@@ -182,6 +182,42 @@ def test_a_release_reads_the_sboms_it_shipped(mcp_owner):
 
 
 @pytest.mark.django_db
+def test_two_formats_of_one_build_in_a_release_count_once(mcp_owner):
+    """A release often ships CycloneDX and SPDX of one build. The page lists each
+    finding once, so the release report, the summary and the list must too."""
+    _, bound, _ = mcp_owner
+    cyclonedx = _sbom(bound, "twin-cdx")
+    spdx = _sbom(bound, "twin-spdx", component=cyclonedx.component)
+    _scan(cyclonedx)
+    _scan(spdx)
+    product = Product.objects.create(name="Twin product", team=bound)
+    release = Release.objects.create(product=product, name="1.0.0")
+    ReleaseArtifact.objects.create(release=release, sbom=cyclonedx)
+    ReleaseArtifact.objects.create(release=release, sbom=spdx)
+
+    rows = risk._release_snapshot(release, include_suppressed=True)["findings"]
+
+    assert [row["id"] for row in rows] == ["CVE-2025-11111"]
+    assert risk._counts(rows)["critical"] == 1
+
+
+@pytest.mark.django_db
+def test_findings_counted_but_not_listed_ask_for_a_reindex(mcp_owner, monkeypatch):
+    """The page queues a re-projection for these SBOMs; an agent-only workspace needs it too."""
+    from sbomify.apps.vulnerability_scanning import findings
+
+    _, bound, _ = mcp_owner
+    sbom = _sbom(bound)
+    _scan(sbom, project=False)
+    asked: list[set[str]] = []
+    monkeypatch.setattr(findings, "request_reindex", lambda sbom_ids: asked.append(set(sbom_ids)) or set())
+
+    risk._snapshot(bound)
+
+    assert asked == [{sbom.id}]
+
+
+@pytest.mark.django_db
 def test_no_tool_path_reads_a_stored_result_or_a_vex_document(mcp_owner, monkeypatch):
     """The point of reading the projection: no scan payload and no VEX file per call."""
     from sbomify.apps.plugins import result_store
