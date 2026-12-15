@@ -201,6 +201,21 @@ class TestDiffPage:
         response = client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
         assert response.status_code == 404
 
+    def test_release_page_offers_compare_whatever_workspace_is_selected(
+        self, authenticated_web_client, two_releases, sample_user
+    ):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        elsewhere = Workspace.objects.create(name="Elsewhere")
+        Member.objects.create(user=sample_user, team=elsewhere, role="owner")
+        setup_authenticated_client_session(authenticated_web_client, elsewhere, sample_user)
+
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/")
+        assert response.status_code == 200
+        assert f"/diff/{old.id}/" in response.content.decode()
+
     def test_release_page_links_to_compare(self, authenticated_web_client, two_releases, sample_user):
         team, product, old, new = two_releases
         from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
