@@ -429,15 +429,15 @@ def export_notice_html(
     parts = [
         "<!doctype html><html><head><meta charset='utf-8'>",
         f"<title>Third-Party Notices for {escape(scope_name)}</title>",
-        "<style>body{font-family:sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem;color:#1a1a2e}"
+        "<style>body{font-family:sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}"
         "h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:2rem}"
-        "li{margin-bottom:.6rem}.c{color:#555;font-size:.9rem}</style></head><body>",
+        "li{margin-bottom:.6rem}.c{opacity:.75;font-size:.9rem}</style></head><body>",
         f"<h1>Third-Party Notices for {escape(scope_name)}</h1><ul>",
     ]
     for entry in attributed:
         parts.append(
             f"<li><strong>{escape(entry['name'])} {escape(entry['version'])}</strong>"
-            f" — {escape('; '.join(entry['licenses']))}"
+            f": {escape('; '.join(entry['licenses']))}"
         )
         if entry["copyright"]:
             parts.append(f"<div class='c'>{escape(entry['copyright'])}</div>")
