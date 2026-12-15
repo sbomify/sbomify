@@ -39,7 +39,9 @@ CATCH_UP_SECONDS = 600
 #: Components one search enqueues at most.
 CATCH_UP_LIMIT = 500
 
-_DIGITS = re.compile(r"(\d+)")
+_DIGITS = re.compile(r"([0-9]+)")
+#: Far past any real result set, and short of the integer an OFFSET can hold.
+MAX_PAGE = 10_000
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,7 @@ def parse_package_query(text: str) -> PackageQuery | None:
     if len(text) < 2:
         return None
     if text.lower().startswith("pkg:"):
+        text = "pkg:" + text[4:]  # the scheme is case-insensitive; the parser wants it lower case
         try:
             version = parse_purl(text)["version"]
         except PURLParseError:
@@ -94,7 +97,8 @@ def parse_package_query(text: str) -> PackageQuery | None:
 
 def _version_key(version: str) -> tuple[tuple[int, Any], ...]:
     """Numbers compared as numbers, so ``2.9`` sorts before ``2.14``."""
-    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in _DIGITS.split(version) if part)
+    # fullmatch, not str.isdigit(): that accepts superscripts and other digits int() refuses.
+    return tuple((0, int(part)) if _DIGITS.fullmatch(part) else (1, part) for part in _DIGITS.split(version) if part)
 
 
 def _matching(workspace_id: int, query: PackageQuery) -> QuerySet[ArtifactPackage]:
@@ -274,7 +278,7 @@ def search_packages(
     query = parse_package_query(text)
     if query is None:
         return ServiceResult.failure("Search for a package with at least two characters.", status_code=400)
-    page = max(1, page)
+    page = min(max(1, page), MAX_PAGE)
     page_size = min(max(1, page_size), MAX_PAGE_SIZE)
     _catch_up(workspace_id)
 
