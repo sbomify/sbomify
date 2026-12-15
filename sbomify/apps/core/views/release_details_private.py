@@ -160,19 +160,16 @@ class ReleaseDiffView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
 
     def get(self, request: HttpRequest, product_id: str, release_id: str, other_release_id: str) -> HttpResponse:
         from sbomify.apps.core.authz import can
-        from sbomify.apps.core.services.release_diff import build_diff_page_context
-        from sbomify.apps.teams.models import Workspace
+        from sbomify.apps.core.services.release_diff import build_diff_page_context, product_for_diff
 
-        team_id = request.session.get("current_workspace", {}).get("id")
-        team = Workspace.objects.filter(id=team_id).first() if team_id else None
-        if team is None:
-            return error_response(request, HttpResponse(status=403, content="No workspace context"))
-        # The session names the workspace; can() decides whether this user may
-        # still read it — a stale session must not keep exposing diff data.
-        if not can(request, "workspace:read", team):
-            return error_response(request, HttpResponse(status=403, content="Forbidden"))
+        # Resolved from the product in the URL rather than the selected workspace,
+        # so a diff link opens whichever workspace is selected, as the release page
+        # does. Anyone who may not read its releases gets the 404 a missing one gets.
+        product = product_for_diff(product_id)
+        if product is None or not can(request, "release:read", product):
+            return error_response(request, HttpResponse(status=404, content="Release not found"))
 
-        result = build_diff_page_context(team, product_id, release_id, other_release_id)
+        result = build_diff_page_context(product.team, product_id, release_id, other_release_id)
         if not result.ok:
             return error_response(
                 request, HttpResponse(status=result.status_code or 400, content=result.error or "Diff failed")

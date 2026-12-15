@@ -19,7 +19,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.sboms.models import SBOM
 
 if TYPE_CHECKING:
-    from sbomify.apps.core.models import Release
+    from sbomify.apps.core.models import Product, Release
     from sbomify.apps.teams.models import Workspace
 
 
@@ -169,6 +169,13 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
             },
         }
     )
+
+
+def product_for_diff(product_id: str) -> Product | None:
+    """The product a diff page names, with its workspace, whichever workspace is selected."""
+    from sbomify.apps.core.models import Product
+
+    return Product.objects.select_related("team").filter(id=product_id).first()
 
 
 def build_diff_page_context(
