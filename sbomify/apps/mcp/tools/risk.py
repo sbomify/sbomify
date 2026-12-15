@@ -1,21 +1,24 @@
 """Vulnerability and risk-posture tools.
 
 Vulnerability findings are produced by security-category assessment plugins (OSV,
-Dependency-Track) and stored on ``AssessmentRun``. The numbers an agent reports
-have to match the numbers a human sees on the dashboards, so this module reuses
-the same three pieces of logic the UI does rather than re-deriving any of them:
+Dependency-Track). The numbers an agent reports have to match the numbers a human
+sees, so these tools read the same findings snapshot as the Vulnerabilities page,
+the component inventory and the REST API
+(``core.services.security_snapshot.build_component_security_picture``) rather
+than re-deriving any of it:
 
-* ``merge_findings_by_alias`` folds several providers' results for one SBOM into
-  a single set of findings. Providers report the same issue under different ids
-  (Dependency-Track the CVE, OSV the GHSA with the CVE as an alias), so summing
-  per-provider counts would report roughly double the real figure.
-* ``utils.is_vulnerability`` drops provider bookkeeping rows — scan errors and
-  "no product" markers — which are not vulnerabilities and must not be handed to
-  an agent as CVEs.
-* ``extract_finding_rows`` flattens findings into display rows, resolving package
-  identity out of the nested ``component`` object and carrying the VEX analysis
-  state, so findings a customer has already dispositioned as ``not_affected``
-  are visible as suppressed rather than counted as live.
+* It reads the projected ``Finding`` rows, never a scan's stored result or a VEX
+  document, so a call costs what is open now rather than the scan history.
+* It reads each component at its newest SBOM, or at the SBOMs a release shipped,
+  and each SBOM at the newest completed run per provider.
+* It folds providers' findings by alias. Providers report the same issue under
+  different ids (Dependency-Track the CVE, OSV the GHSA with the CVE as an
+  alias), so summing them would report roughly double the real figure.
+* It carries the VEX state scan completion and VEX re-annotation wrote onto the
+  rows, so a finding a customer dispositioned as ``not_affected`` reads as
+  suppressed, not live.
+* It ranks findings the way the page does: malicious packages, known exploited,
+  past the fix-by date, then severity.
 
 Everything user-facing that originates in scanner output over supplier-supplied
 SBOM content is passed through ``limits.untrusted`` before it reaches the model.
@@ -23,13 +26,9 @@ SBOM content is passed through ``limits.untrusted`` before it reaches the model.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from itertools import groupby
 from typing import TYPE_CHECKING, Any, Literal
 
 from mcp.server.fastmcp.exceptions import ToolError
-
-from sbomify.logging import getLogger
 
 from .. import serializers
 from ..auth import Principal, require
@@ -38,10 +37,7 @@ from ._base import clamp_page, mcp_tool, resolve_workspace, run_db
 from .catalog import _get_release, _lookup_component, _lookup_product, _lookup_release
 
 if TYPE_CHECKING:
-    from django.db.models import QuerySet
     from mcp.server.fastmcp import FastMCP
-
-logger = getLogger(__name__)
 
 # Mirrors utils.SEVERITY_RANK plus the no-severity bucket. Hand-written rather
 # than derived so this module keeps its imports lazy; test_risk_semantics
@@ -49,175 +45,68 @@ logger = getLogger(__name__)
 SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
 
 
-def _security_runs(
+def _snapshot(
     team: Any,
+    component_ids: list[Any] | None = None,
     *,
-    component_id: Any = None,
-    product_id: Any = None,
-    sbom_ids: list[Any] | None = None,
-) -> QuerySet[Any]:
-    """The latest completed security run per (SBOM, provider) in scope.
+    sbom_overrides: dict[str, list[str]] | None = None,
+    release_id: Any = None,
+    include_suppressed: bool = False,
+) -> dict[str, Any]:
+    """The findings snapshot of ``team``'s BOM components, as the Vulnerabilities page reads it.
 
-    Which SBOMs count mirrors the dashboards (``core.services.dashboard_page``):
-    only the newest ``bom_type=sbom`` artifact per component — counting every
-    historical version would report the same finding once per upload. A release
-    scope passes ``sbom_ids`` instead, because a release is pinned to specific
-    artifacts whether or not they are still the newest.
-
-    Latest-per-provider is resolved in the database (``DISTINCT ON``), again
-    like the dashboards — materializing the full history would fetch every
-    superseded run's multi-MB ``result`` blob only to discard it.
-
-    Completed only, like every dashboard consumer of these runs: a pending or
-    failed run has no ``result``, so letting it win the newest-per-provider
-    pick would make a mid-rescan SBOM read as scanned-and-clean.
+    ``component_ids`` narrows it; ``None`` reads every BOM component in the
+    workspace. ``sbom_overrides`` and ``release_id`` read the SBOMs a release
+    shipped instead of each component's newest, at the runs that cover that
+    release. ``include_suppressed`` also returns the rows a VEX decision closed.
     """
-    from sbomify.apps.plugins.models import AssessmentRun
-    from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
-    from sbomify.apps.sboms.models import SBOM
+    from sbomify.apps.core.models import Component
+    from sbomify.apps.core.services.security_snapshot import build_component_security_picture
 
-    scope: Any
-    if sbom_ids is None:
-        sboms = SBOM.objects.filter(component__team=team, bom_type=SBOM.BomType.SBOM)
-        if component_id is not None:
-            sboms = sboms.filter(component_id=component_id)
-        if product_id is not None:
-            sboms = sboms.filter(component__products__id=product_id)
-        scope = sboms.order_by("component_id", "-created_at").distinct("component_id").values("id")
-    else:
-        scope = sbom_ids
-
-    return (
-        AssessmentRun.objects.filter(
-            sbom_id__in=scope,
-            sbom__component__team=team,
-            category=AssessmentCategory.SECURITY.value,
-            status=RunStatus.COMPLETED.value,
-        )
-        .select_related("sbom", "sbom__component")
-        .order_by("sbom_id", "plugin_name", "-created_at", "-id")
-        .distinct("sbom_id", "plugin_name")
+    components = Component.objects.filter(team=team, component_type=Component.ComponentType.BOM)
+    if component_ids is not None:
+        components = components.filter(id__in=component_ids)
+    names = dict(components.values_list("id", "name"))
+    return build_component_security_picture(
+        list(names),
+        names,
+        team.patch_sla_days or {},
+        sbom_overrides=sbom_overrides,
+        release_id=release_id,
+        include_suppressed=include_suppressed,
     )
 
 
-def _release_sbom_ids(release_obj: Any) -> Any:
-    """Ids of the release's tagged ``bom_type=sbom`` artifacts.
+def _release_snapshot(release_obj: Any, *, include_suppressed: bool = False) -> dict[str, Any]:
+    """The snapshot of the ``bom_type=sbom`` artifacts a release shipped.
 
     The bom_type filter matches ``posture.build_release_vuln_posture``: a
-    release also tags VEX rows (stored in the SBOM table), and counting those
-    as SBOMs would report them forever "unscanned".
+    release also tags VEX rows (stored in the SBOM table), and reading those as
+    SBOMs would report them forever "unscanned".
     """
     from sbomify.apps.sboms.models import SBOM
 
-    return release_obj.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).values_list(
-        "sbom_id", flat=True
+    overrides: dict[str, list[str]] = {}
+    for sbom_id, component_id in release_obj.artifacts.filter(
+        sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM
+    ).values_list("sbom_id", "sbom__component_id"):
+        overrides.setdefault(component_id, []).append(sbom_id)
+    return _snapshot(
+        release_obj.product.team,
+        list(overrides),
+        sbom_overrides=overrides,
+        release_id=release_obj.id,
+        include_suppressed=include_suppressed,
     )
 
 
-RUN_CHUNK = 25
-"""Runs fetched per round trip. Each carries its whole stored result, so this bounds how many are in memory."""
+def _unavailable(picture: dict[str, Any]) -> set[str]:
+    """SBOMs whose scans report findings that have no rows to list yet.
 
-
-def _runs_by_sbom(runs: QuerySet[Any]) -> Iterator[tuple[Any, list[Any]]]:
-    """Each SBOM's runs in turn, streamed so only one SBOM's results are held at a time.
-
-    ``_security_runs`` already returns the newest run per (SBOM, provider),
-    ordered by SBOM, so grouping consecutive rows is all that is left to do.
+    Their findings are missing from the list and the counts, not absent, so
+    the tools name them rather than read them as clean.
     """
-    for sbom_id, group in groupby(runs.iterator(chunk_size=RUN_CHUNK), key=lambda run: run.sbom_id):
-        yield sbom_id, list(group)
-
-
-def _rows_for(runs: QuerySet[Any]) -> tuple[list[dict[str, Any]], set[str], set[str]]:
-    """Flatten ``runs`` into finding rows, merged across providers.
-
-    Returns ``(rows, scanned_sbom_ids, unavailable_sbom_ids)``. Each row carries
-    the SBOM and component it came from so a finding can be traced back to what
-    ships it. Results are read through the result store, because a superseded
-    run's payload may live in object storage with its column empty; an SBOM
-    whose payload cannot be read is reported as unavailable, never as clean.
-    """
-    from sbomify.apps.plugins.result_store import ResultObjectMissing, load_result
-    from sbomify.apps.vulnerability_scanning.kev import kev_ids_for_serialization
-    from sbomify.apps.vulnerability_scanning.utils import (
-        extract_finding_rows,
-        is_vulnerability,
-        merge_findings_by_alias,
-        result_scanned_nothing,
-    )
-    from sbomify.apps.vulnerability_scanning.vex import load_vex_suppressions
-
-    rows: list[dict[str, Any]] = []
-    scanned: set[str] = set()
-    unavailable: set[str] = set()
-    # One S3 fetch per component per call, like the dashboards' request-scoped
-    # cache — several SBOMs usually share a component.
-    vex_cache: dict[Any, list[dict[str, Any]]] = {}
-    # Cached-only, warming in the background when cold — same source the
-    # assessments panel badges known-exploited findings from.
-    kev_ids = kev_ids_for_serialization()
-
-    for sbom_id, sbom_runs in _runs_by_sbom(runs):
-        results: list[dict[str, Any] | None] = []
-        skipped: list[bool] = []
-        for run in sbom_runs:
-            try:
-                result = load_result(run)
-            except ResultObjectMissing:
-                logger.warning("AssessmentRun %s has an offloaded result that could not be read", run.id)
-                unavailable.add(sbom_id)
-                # The skipped flag is copied to its own column at write time, so
-                # whether this provider looked survives the payload going missing.
-                skipped.append(run.result_skipped is True)
-                continue
-            results.append(result)
-            skipped.append(result_scanned_nothing(result))
-        merged = merge_findings_by_alias(results)
-        merged["findings"] = [
-            finding
-            for finding in merged.get("findings") or []
-            if isinstance(finding, dict) and is_vulnerability(finding)
-        ]
-        # A completed run is not proof anyone looked. A plugin returns a
-        # skipped result when it could not process the artifact at all, which
-        # stores zero findings and is indistinguishable on the surface from a
-        # clean scan — so counting it would report "no known vulnerabilities"
-        # for an SBOM nobody read. Only when *every* provider skipped, matching
-        # product_page and sboms_table: one provider skipping while another
-        # scanned still leaves the SBOM scanned.
-        if not all(skipped):
-            scanned.add(sbom_id)
-
-        sbom = sbom_runs[0].sbom
-        providers = sorted({run.plugin_name for run in sbom_runs})
-        # The component's live VEX suppressions, like every dashboard caller: a
-        # VEX uploaded after the scan must read as suppressed without a re-scan.
-        # Skipped entirely when the SBOM is clean, the way dashboard_page does
-        # it: VEX lives in S3, and a workspace of mostly-clean components would
-        # otherwise pay one round trip per component to overlay nothing.
-        statements = (
-            load_vex_suppressions(sbom.component_id, sbom.version, cache=vex_cache) if merged["findings"] else []
-        )
-        for row in extract_finding_rows(merged, statements, kev_ids=kev_ids):
-            row["sbom_id"] = sbom_id
-            row["component_id"] = sbom.component_id
-            row["component_name"] = sbom.component.name
-            row["providers"] = providers
-            rows.append(row)
-
-    # extract_finding_rows sorts within one SBOM; re-sort the concatenation so
-    # "worst first" holds across SBOMs too — otherwise page 1 of a multi-SBOM
-    # scope is whichever SBOM's id sorts first, not the worst findings. Same
-    # key as the per-SBOM sort: malicious packages lead (they carry no severity
-    # to rank by), then severity, then CVSS descending.
-    rows.sort(
-        key=lambda row: (
-            not row.get("malicious"),
-            SEVERITIES.index(_severity_bucket(row)),
-            -(row.get("cvss_score") or 0),
-        )
-    )
-    return rows, scanned, unavailable
+    return {sbom_id for sbom_ids in picture["summary_only_sboms"].values() for sbom_id in sbom_ids}
 
 
 def _severity_bucket(row: dict[str, Any]) -> str:
@@ -242,17 +131,18 @@ def _counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
-def _scoped_runs(
+def _scoped_snapshot(
     principal: Principal,
     *,
     product_id: str | None,
     component_id: str | None,
     release_id: str | None,
-) -> tuple[QuerySet[Any], dict[str, Any]]:
-    """Narrow the workspace's security runs to the requested scope.
+    include_suppressed: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The workspace's findings snapshot narrowed to the requested scope, and that scope.
 
     Each id is resolved first, so an unknown or out-of-workspace id raises a
-    uniform not-found rather than silently matching nothing — otherwise a typo
+    uniform not-found rather than silently matching nothing. Otherwise a typo
     would return an all-zero report that an agent would relay as "no known
     vulnerabilities".
     """
@@ -267,22 +157,24 @@ def _scoped_runs(
 
     if release_id is not None:
         # Workspace-scoped lookup only: this tool's declared action is
-        # workspace:read, which already covers every finding in the workspace —
-        # demanding release:read for the narrowing would advertise-then-refuse
+        # workspace:read, which already covers every finding in the workspace.
+        # Demanding release:read for the narrowing would advertise-then-refuse
         # a token scoped to exactly the declared action.
         release_obj = _lookup_release(principal, release_id)
-        sbom_ids = list(_release_sbom_ids(release_obj))
-        return _security_runs(team, sbom_ids=sbom_ids), {"release_id": release_id}
+        return _release_snapshot(release_obj, include_suppressed=include_suppressed), {"release_id": release_id}
 
     if component_id is not None:
         component = _lookup_component(principal, component_id)
-        return _security_runs(team, component_id=component.id), {"component_id": component_id}
+        return _snapshot(team, [component.id], include_suppressed=include_suppressed), {"component_id": component_id}
 
     if product_id is not None:
-        product = _lookup_product(principal, product_id)
-        return _security_runs(team, product_id=product.id), {"product_id": product_id}
+        from sbomify.apps.core.models import Component
 
-    return _security_runs(team), {"workspace": team.key}
+        product = _lookup_product(principal, product_id)
+        members = list(Component.objects.filter(team=team, products__id=product.id).values_list("id", flat=True))
+        return _snapshot(team, members, include_suppressed=include_suppressed), {"product_id": product_id}
+
+    return _snapshot(team, include_suppressed=include_suppressed), {"workspace": team.key}
 
 
 def _present(row: dict[str, Any], *, concise: bool = False) -> dict[str, Any]:
@@ -341,7 +233,7 @@ def _present(row: dict[str, Any], *, concise: bool = False) -> dict[str, Any]:
             "component_id": row.get("component_id"),
             "component_name": row.get("component_name"),
             "sbom_id": row.get("sbom_id"),
-            "providers": row.get("providers"),
+            "providers": row.get("sources") or None,
         }
     )
 
@@ -360,21 +252,27 @@ def register_tools(mcp: FastMCP) -> None:
         filter, reports the whole workspace.
 
         Counts exclude findings the customer has dispositioned via VEX (reported
-        separately as `suppressed`), and match what the sbomify dashboards show.
-        `sboms_unavailable`, when present, counts SBOMs whose stored scan could
-        not be read: their findings are missing from the counts, not absent.
+        separately as `suppressed`), and match what the sbomify Vulnerabilities
+        page shows. `sboms_unavailable`, when present, counts SBOMs whose scans
+        report findings that cannot be listed yet: their findings are missing
+        from the counts, not absent.
         """
 
         def query() -> dict[str, Any]:
-            runs, scope = _scoped_runs(
-                principal, product_id=product_id, component_id=component_id, release_id=release_id
+            picture, scope = _scoped_snapshot(
+                principal,
+                product_id=product_id,
+                component_id=component_id,
+                release_id=release_id,
+                include_suppressed=True,
             )
-            rows, scanned, unavailable = _rows_for(runs)
+            rows = picture["findings"]
+            unavailable = _unavailable(picture)
             return {
                 "scope": scope,
                 "severity_counts": _counts(rows),
                 "suppressed": sum(1 for row in rows if row.get("vex_suppressed")),
-                "sboms_scanned": len(scanned),
+                "sboms_scanned": len(picture["assessed_sboms"]),
                 **({"sboms_unavailable": len(unavailable)} if unavailable else {}),
             }
 
@@ -392,7 +290,10 @@ def register_tools(mcp: FastMCP) -> None:
         page: int = 1,
         page_size: int = 25,
     ) -> dict[str, Any]:
-        """Individual vulnerability findings, worst first.
+        """Individual vulnerability findings, in the order the Vulnerabilities page lists them.
+
+        Malicious packages lead, then known-exploited findings, then those past
+        their fix-by date, then severity.
 
         `severity` filters to one of critical, high, medium, low, info, unknown.
         Findings the customer has dispositioned via VEX are excluded unless
@@ -408,23 +309,22 @@ def register_tools(mcp: FastMCP) -> None:
         malicious and known-exploited markers. Use it when triaging what
         matters and "detailed" when acting on one.
 
-        Narrow with `product_id` or `component_id` on a large workspace. Every
-        page reads every finding in scope: the sort is worst-first across SBOMs
-        and the severity and suppression filters read fields that live inside
-        each run's stored JSON, so neither can be pushed into SQL while findings
-        have no table of their own. Paging an unfiltered workspace repeats that
-        work per page. `sboms_unavailable`, when present, counts SBOMs whose
-        stored scan could not be read, so their findings are not in the list.
+        Narrow with `product_id` or `component_id` on a large workspace: each
+        page folds every open finding in scope across providers before it
+        pages. `sboms_unavailable`, when present, counts SBOMs whose scans
+        report findings that cannot be listed yet, so they are not in the list.
         """
 
         def query() -> dict[str, Any]:
-            runs, _scope = _scoped_runs(
-                principal, product_id=product_id, component_id=component_id, release_id=release_id
+            picture, _scope = _scoped_snapshot(
+                principal,
+                product_id=product_id,
+                component_id=component_id,
+                release_id=release_id,
+                include_suppressed=include_suppressed,
             )
-            rows, _scanned, unavailable = _rows_for(runs)
-
-            if not include_suppressed:
-                rows = [row for row in rows if not row.get("vex_suppressed")]
+            rows = picture["findings"]
+            unavailable = _unavailable(picture)
             if severity:
                 wanted = severity.strip().lower()
                 if wanted not in SEVERITIES:
@@ -490,7 +390,10 @@ def register_tools(mcp: FastMCP) -> None:
                 sbom_id for sbom_id, bom_type, _ in artifacts if sbom_id and bom_type == SBOM.BomType.SBOM.value
             ]
 
-            rows, scanned, unavailable = _rows_for(_security_runs(release_obj.product.team, sbom_ids=scannable_ids))
+            picture = _release_snapshot(release_obj, include_suppressed=True)
+            rows = picture["findings"]
+            scanned = picture["assessed_sboms"]
+            unavailable = _unavailable(picture)
 
             # Latest per (sbom, plugin) resolved in the database; only
             # plugin_name and status are read, so the result blob stays deferred.
