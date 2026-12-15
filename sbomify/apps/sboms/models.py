@@ -5,11 +5,9 @@ from typing import Any
 
 from django.apps import apps
 from django.contrib.postgres.fields import ArrayField
-from django.contrib.postgres.indexes import OpClass
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db import models
-from django.db.models import F
 from django.utils.text import slugify
 
 from sbomify.apps.core.utils import generate_id, humanize_token
@@ -1124,8 +1122,8 @@ class ArtifactPackage(models.Model):
             # Prefix search within one workspace. The database collation is not
             # C, so LIKE 'name%' can use a btree only through the pattern opclass.
             models.Index(
-                F("workspace"),
-                OpClass(F("match_name"), name="varchar_pattern_ops"),
+                fields=["workspace", "match_name"],
+                opclasses=["int8_ops", "varchar_pattern_ops"],
                 name="sboms_artpkg_ws_name_idx",
             ),
         ]
