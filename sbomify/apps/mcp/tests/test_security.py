@@ -139,7 +139,6 @@ def test_oversized_stored_artifact_is_not_parsed():
         limits.enforce_parse_size(b"x" * (limits.MAX_ARTIFACT_PARSE_BYTES + 1), artifact_id="abc")
 
 
-
 def test_a_document_of_tiny_objects_is_refused_before_it_is_parsed(monkeypatch):
     """Under the byte ceiling, but its parsed form would be many times bigger."""
     from mcp.server.fastmcp.exceptions import ToolError
@@ -160,6 +159,7 @@ def test_a_real_sbom_as_large_as_the_ceiling_is_still_read(monkeypatch):
     monkeypatch.setattr(limits, "MAX_ARTIFACT_PARSE_BYTES", len(raw))
 
     limits.enforce_parse_size(raw, artifact_id="abc")
+
 
 @pytest.mark.parametrize(
     ("check", "kwargs", "ceiling"),
