@@ -8,16 +8,12 @@ the signals are checked to hand the component to it.
 
 from __future__ import annotations
 
-import datetime
-import json
 import threading
-from typing import Any
 
 import pytest
 from django.db import connection
 from django.test import Client
 from django.urls import reverse
-from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
@@ -25,6 +21,7 @@ from sbomify.apps.sboms import package_index
 from sbomify.apps.sboms.models import SBOM, ArtifactPackage
 from sbomify.apps.sboms.package_index import package_identity, row_for, sync_component_packages
 from sbomify.apps.sboms.packages import DeclaredPackage
+from sbomify.apps.sboms.tests.package_fixtures import cyclonedx, upload
 from sbomify.apps.sboms.utils import SBOMDataError
 from sbomify.apps.teams.models import Member, Workspace
 
@@ -36,10 +33,6 @@ LOG4J_214 = {
     "licenses": [{"license": {"id": "Apache-2.0"}}],
 }
 SYFT_FILE = {"type": "file", "name": "/usr/bin/b2sum", "purl": "pkg:generic/b2sum"}
-
-
-def _cyclonedx(*components: dict[str, Any]) -> dict[str, Any]:
-    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": list(components)}
 
 
 SPDX_LEFT_PAD = {
@@ -54,46 +47,9 @@ SPDX_LEFT_PAD = {
 }
 
 
-class Store:
-    """Stored artifact bytes by SBOM id, and how often each was read."""
-
-    def __init__(self) -> None:
-        self.documents: dict[str, Any] = {}
-        self.reads: dict[str, int] = {}
-
-    def fetch(self, sbom_id: str) -> tuple[SBOM, bytes]:
-        self.reads[sbom_id] = self.reads.get(sbom_id, 0) + 1
-        document = self.documents[sbom_id]
-        if isinstance(document, Exception):
-            raise document
-        return SBOM.objects.get(pk=sbom_id), json.dumps(document).encode()
-
-
-@pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> Store:
-    stored = Store()
-    monkeypatch.setattr(package_index, "get_sbom_data_bytes", stored.fetch)
-    return stored
-
-
 @pytest.fixture
 def component(team_with_business_plan: Workspace) -> Component:
     return Component.objects.create(name="payments", team=team_with_business_plan)
-
-
-_clock = iter(range(1, 10_000))
-
-
-def upload(store: Store, component: Component, version: str, document: Any, **fields: Any) -> SBOM:
-    """An artifact on the component, newer than every one before it."""
-    fields.setdefault("format", "cyclonedx")
-    sbom = SBOM.objects.create(
-        name=component.name, version=version, component=component, sbom_filename=f"{version}.json", **fields
-    )
-    created = timezone.now() + datetime.timedelta(minutes=next(_clock))
-    SBOM.objects.filter(pk=sbom.pk).update(created_at=created)
-    store.documents[sbom.id] = document
-    return sbom
 
 
 def indexed(sbom: SBOM) -> list[tuple[str, str]]:
@@ -169,8 +125,8 @@ def test_files_and_crypto_assets_make_no_row():
 
 
 @pytest.mark.django_db
-def test_an_upload_is_indexed(store, component):
-    sbom = upload(store, component, "1.0", _cyclonedx(LOG4J_214, SYFT_FILE))
+def test_an_upload_is_indexed(artifacts, component):
+    sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214, SYFT_FILE))
 
     result = sync_component_packages(component.id)
 
@@ -188,10 +144,10 @@ def test_an_upload_is_indexed(store, component):
 
 
 @pytest.mark.django_db
-def test_the_next_upload_prunes_the_previous_artifact(store, component):
-    first = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+def test_the_next_upload_prunes_the_previous_artifact(artifacts, component):
+    first = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
     sync_component_packages(component.id)
-    second = upload(store, component, "2.0", _cyclonedx(LOG4J_214))
+    second = upload(artifacts, component, "2.0", cyclonedx(LOG4J_214))
 
     result = sync_component_packages(component.id)
 
@@ -202,12 +158,12 @@ def test_the_next_upload_prunes_the_previous_artifact(store, component):
 
 
 @pytest.mark.django_db
-def test_a_release_keeps_an_old_artifact_indexed(store, component):
+def test_a_release_keeps_an_old_artifact_indexed(artifacts, component):
     product = Product.objects.create(name="Shop", team=component.team)
     release = Release.objects.create(product=product, name="3.2", version="3.2")
-    first = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+    first = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
     ReleaseArtifact.objects.create(release=release, sbom=first)
-    upload(store, component, "2.0", _cyclonedx())
+    upload(artifacts, component, "2.0", cyclonedx())
 
     sync_component_packages(component.id)
 
@@ -215,22 +171,22 @@ def test_a_release_keeps_an_old_artifact_indexed(store, component):
 
 
 @pytest.mark.django_db
-def test_cyclonedx_and_spdx_are_both_current(store, component):
-    cyclonedx = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
-    spdx = upload(store, component, "1.0", SPDX_LEFT_PAD, format="spdx")
+def test_cyclonedx_and_spdx_are_both_current(artifacts, component):
+    cdx = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
+    spdx = upload(artifacts, component, "1.0", SPDX_LEFT_PAD, format="spdx")
 
     sync_component_packages(component.id)
 
-    assert indexed(cyclonedx) == [("log4j-core", "2.14.1")]
+    assert indexed(cdx) == [("log4j-core", "2.14.1")]
     assert indexed(spdx) == [("left-pad", "1.3.0")]
 
 
 @pytest.mark.django_db
-def test_tagging_an_old_artifact_indexes_it_and_untagging_prunes_it(store, component):
+def test_tagging_an_old_artifact_indexes_it_and_untagging_prunes_it(artifacts, component):
     product = Product.objects.create(name="Shop", team=component.team)
     release = Release.objects.create(product=product, name="3.2", version="3.2")
-    first = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
-    upload(store, component, "2.0", _cyclonedx())
+    first = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
+    upload(artifacts, component, "2.0", cyclonedx())
     sync_component_packages(component.id)
     assert indexed(first) == []
 
@@ -244,9 +200,9 @@ def test_tagging_an_old_artifact_indexes_it_and_untagging_prunes_it(store, compo
 
 
 @pytest.mark.django_db
-def test_deleting_the_newest_indexes_the_one_before(store, component):
-    first = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
-    second = upload(store, component, "2.0", _cyclonedx())
+def test_deleting_the_newest_indexes_the_one_before(artifacts, component):
+    first = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
+    second = upload(artifacts, component, "2.0", cyclonedx())
     sync_component_packages(component.id)
     assert state(first) is None
 
@@ -257,8 +213,8 @@ def test_deleting_the_newest_indexes_the_one_before(store, component):
 
 
 @pytest.mark.django_db
-def test_only_sboms_are_indexed(store, component):
-    hbom = upload(store, component, "1.0", _cyclonedx({"type": "device", "name": "board"}), bom_type="hbom")
+def test_only_sboms_are_indexed(artifacts, component):
+    hbom = upload(artifacts, component, "1.0", cyclonedx({"type": "device", "name": "board"}), bom_type="hbom")
 
     sync_component_packages(component.id)
 
@@ -272,20 +228,20 @@ def test_only_sboms_are_indexed(store, component):
 
 
 @pytest.mark.django_db
-def test_an_unreadable_artifact_is_marked_and_not_read_again(store, component):
-    sbom = upload(store, component, "1.0", SBOMDataError("the object is gone"))
+def test_an_unreadable_artifact_is_marked_and_not_read_again(artifacts, component):
+    sbom = upload(artifacts, component, "1.0", SBOMDataError("the object is gone"))
 
     result = sync_component_packages(component.id)
     sync_component_packages(component.id)
 
     assert state(sbom) is False
     assert result.unreadable == 1
-    assert store.reads[sbom.id] == 1
+    assert artifacts.reads[sbom.id] == 1
 
 
 @pytest.mark.django_db
-def test_a_document_that_is_not_json_is_unreadable(store, component, monkeypatch):
-    sbom = upload(store, component, "1.0", _cyclonedx())
+def test_a_document_that_is_not_json_is_unreadable(artifacts, component, monkeypatch):
+    sbom = upload(artifacts, component, "1.0", cyclonedx())
     monkeypatch.setattr(package_index, "get_sbom_data_bytes", lambda sbom_id: (sbom, b"{not json"))
 
     sync_component_packages(component.id)
@@ -294,9 +250,9 @@ def test_a_document_that_is_not_json_is_unreadable(store, component, monkeypatch
 
 
 @pytest.mark.django_db
-def test_an_artifact_over_the_package_cap_is_refused_whole(store, component, monkeypatch):
+def test_an_artifact_over_the_package_cap_is_refused_whole(artifacts, component, monkeypatch):
     monkeypatch.setattr(package_index, "MAX_PACKAGES_PER_ARTIFACT", 2)
-    sbom = upload(store, component, "1.0", _cyclonedx(*({"name": f"p{n}", "version": "1"} for n in range(3))))
+    sbom = upload(artifacts, component, "1.0", cyclonedx(*({"name": f"p{n}", "version": "1"} for n in range(3))))
 
     sync_component_packages(component.id)
 
@@ -305,8 +261,8 @@ def test_an_artifact_over_the_package_cap_is_refused_whole(store, component, mon
 
 
 @pytest.mark.django_db
-def test_an_empty_document_indexes_as_zero_rows(store, component):
-    sbom = upload(store, component, "1.0", {"bomFormat": "CycloneDX"})
+def test_an_empty_document_indexes_as_zero_rows(artifacts, component):
+    sbom = upload(artifacts, component, "1.0", {"bomFormat": "CycloneDX"})
 
     sync_component_packages(component.id)
 
@@ -315,20 +271,20 @@ def test_an_empty_document_indexes_as_zero_rows(store, component):
 
 
 @pytest.mark.django_db
-def test_a_second_sync_writes_nothing(store, component):
-    sbom = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+def test_a_second_sync_writes_nothing(artifacts, component):
+    sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
     sync_component_packages(component.id)
 
     result = sync_component_packages(component.id)
 
     assert (result.indexed, result.packages, result.pruned) == (0, 0, 0)
-    assert store.reads[sbom.id] == 1
+    assert artifacts.reads[sbom.id] == 1
 
 
 @pytest.mark.django_db
-def test_a_sync_that_changes_rows_broadcasts(store, component, mocker):
+def test_a_sync_that_changes_rows_broadcasts(artifacts, component, mocker):
     broadcast = mocker.patch.object(package_index, "broadcast_to_workspace")
-    upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+    upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
 
     sync_component_packages(component.id)
     sync_component_packages(component.id)
@@ -344,12 +300,12 @@ def test_a_sync_that_changes_rows_broadcasts(store, component, mocker):
 
 
 @pytest.mark.django_db
-def test_each_change_to_what_is_searchable_enqueues_the_component(store, component, mocker):
+def test_each_change_to_what_is_searchable_enqueues_the_component(artifacts, component, mocker):
     enqueue = mocker.patch.object(package_index, "enqueue_component_sync")
     product = Product.objects.create(name="Shop", team=component.team)
     release = Release.objects.create(product=product, name="3.2", version="3.2")
 
-    sbom = upload(store, component, "1.0", _cyclonedx())
+    sbom = upload(artifacts, component, "1.0", cyclonedx())
     assert enqueue.call_args_list[-1].args == (component.id,), "an upload"
 
     enqueue.reset_mock()
@@ -366,17 +322,17 @@ def test_each_change_to_what_is_searchable_enqueues_the_component(store, compone
 
 
 @pytest.mark.django_db
-def test_a_vex_upload_enqueues_nothing(store, component, mocker):
+def test_a_vex_upload_enqueues_nothing(artifacts, component, mocker):
     enqueue = mocker.patch.object(package_index, "enqueue_component_sync")
 
-    upload(store, component, "1.0", {}, bom_type="vex")
+    upload(artifacts, component, "1.0", {}, bom_type="vex")
 
     enqueue.assert_not_called()
 
 
 @pytest.mark.django_db
-def test_a_transfer_moves_the_rows(store, component, sample_user, team_with_business_plan):
-    sbom = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+def test_a_transfer_moves_the_rows(artifacts, component, sample_user, team_with_business_plan):
+    sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
     sync_component_packages(component.id)
     target = Workspace.objects.create(name="Other", billing_plan="business")
     Member.objects.create(team=target, user=sample_user, role="owner")
@@ -392,10 +348,10 @@ def test_a_transfer_moves_the_rows(store, component, sample_user, team_with_busi
 
 
 @pytest.mark.django_db(transaction=True)
-def test_two_syncs_at_once_write_an_artifact_once(store, component, monkeypatch):
-    sbom = upload(store, component, "1.0", _cyclonedx(LOG4J_214))
+def test_two_syncs_at_once_write_an_artifact_once(artifacts, component, monkeypatch):
+    sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
     both_fetched = threading.Barrier(2, timeout=10)
-    fetch = store.fetch
+    fetch = artifacts.fetch
 
     def fetch_together(sbom_id: str) -> tuple[SBOM, bytes]:
         result = fetch(sbom_id)
