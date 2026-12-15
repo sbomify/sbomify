@@ -65,6 +65,13 @@ def test_owner_grants_and_access_decisions_are_never_exposable():
     assert "access_request:read" not in registry.FORBIDDEN_ACTIONS
 
 
+def test_bug_bounty_decisions_are_never_exposable():
+    """Accepting, resolving and setting the final severity of a report are a
+    person's call, and so is a bounty. Triage stays exposable for the agent."""
+    assert {"security_report:decide", "security_report:award"} <= registry.FORBIDDEN_ACTIONS
+    assert "security_report:triage" not in registry.FORBIDDEN_ACTIONS
+
+
 @pytest.mark.parametrize(
     "action", ["sbom:delete", "sbom:bulk_delete", "workspace:force_delete", "component:administer"]
 )
