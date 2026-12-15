@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
+from django.urls import reverse
+
 from sbomify.apps.core.services import csv_exports
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.sboms.models import SBOM
@@ -191,12 +193,22 @@ def build_diff_page_context(
         key=lambda release: release.created_at or 0,
         reverse=True,
     )
+    product = to_release.product
     return ServiceResult.success(
         {
             "diff": result.value,
             "to_release": to_release,
             "from_release": from_release,
-            "product": to_release.product,
-            "sibling_releases": siblings,
+            "product": product,
+            "baseline_options": [
+                {"value": reverse("core:release_diff", args=[product.id, release_id, other.id]), "label": other.name}
+                for other in siblings
+            ],
+            "baseline_url": reverse("core:release_diff", args=[product.id, release_id, from_release.id]),
+            "breadcrumbs": [
+                {"label": product.name, "url": reverse("core:product_details", args=[product.id])},
+                {"label": to_release.name, "url": reverse("core:release_details", args=[product.id, release_id])},
+                {"label": f"Compared with {from_release.name}"},
+            ],
         }
     )

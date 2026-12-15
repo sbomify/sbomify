@@ -44,7 +44,10 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
 
         from sbomify.apps.core.services.release_diff import sibling_releases_for
 
-        sibling_releases = sibling_releases_for(current_team.get("id"), product_id, exclude_release_id=release_id)
+        compare_options = [
+            {"value": reverse("core:release_diff", args=[product_id, release_id, sibling.id]), "label": sibling.name}
+            for sibling in sibling_releases_for(current_team.get("id"), product_id, exclude_release_id=release_id)
+        ]
 
         # Page-header context per the design system contract: the copy chip and
         # breadcrumb trail are lists built here, and an empty editable type
@@ -100,7 +103,7 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
                 "APP_BASE_URL": settings.APP_BASE_URL,
                 "current_team": current_team,
                 "release": release,
-                "sibling_releases": sibling_releases,
+                "compare_options": compare_options,
                 "can_delete_release": can_delete_release,
                 "header_editable_type": "release" if can_edit_release else "",
                 "header_copy_values": header_copy_values,
