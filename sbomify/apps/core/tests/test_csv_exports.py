@@ -385,6 +385,14 @@ class TestNoticeReport:
         assert "<script>alert(1)</script>" not in result.value
         assert "&lt;script&gt;" in result.value
 
+    def test_html_notice_uses_no_dashes_or_fixed_colours(self, inventory, stub_sbom_bytes):
+        """The page is copy a customer hands on: no em dash, and no palette the reader's theme cannot override."""
+        team, _, _ = inventory
+        result = csv_exports.export_notice_html(team)
+        assert result.ok
+        assert "\u2014" not in result.value
+        assert "color:#" not in result.value
+
     def test_release_aggregate_covers_pinned_sboms(self, inventory, stub_sbom_bytes):
         team, product, docs = inventory
         from sbomify.apps.core.models import ReleaseArtifact
