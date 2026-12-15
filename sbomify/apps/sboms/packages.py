@@ -124,13 +124,18 @@ def _spdx3_packages(graph: list[Any]) -> Iterator[DeclaredPackage]:
         ):
             relationships[element["from"]].append(element)
 
+    # By package id, so packages sharing one id resolve their relationships once
+    # rather than once each: a document is free to repeat an id.
+    resolved: dict[str, str | None] = {}
     for element in graph:
         if not isinstance(element, dict) or element.get("type") != "software_Package":
             continue
         spdx_id = element.get("spdxId") or element.get("@id")
-        license_label = _spdx3_simple_license(
-            relationships.get(spdx_id, []) if isinstance(spdx_id, str) else [], licensing
-        )
+        license_label = None
+        if isinstance(spdx_id, str):
+            if spdx_id not in resolved:
+                resolved[spdx_id] = _spdx3_simple_license(relationships.get(spdx_id, []), licensing)
+            license_label = resolved[spdx_id]
         yield DeclaredPackage(
             name=_text(element.get("name")),
             version=_text(element.get("software_packageVersion")),
@@ -176,6 +181,8 @@ def iter_declared_packages(payload: dict[str, Any], sbom_format: str) -> Iterato
     A malformed entry is skipped, never fatal: a stored artifact must degrade per
     entry rather than fail whole.
     """
+    from sbomify.apps.plugins.builtins._spdx3_helpers import is_spdx3
+
     if sbom_format.lower() == "cyclonedx":
         for entry in cyclonedx_components(payload.get("components")):
             yield DeclaredPackage(
@@ -189,7 +196,11 @@ def iter_declared_packages(payload: dict[str, Any], sbom_format: str) -> Iterato
                 ),
                 kind=_text(entry.get("type")),
             )
-    elif isinstance(payload.get("@graph"), list):
-        yield from _spdx3_packages(payload["@graph"])
+    elif is_spdx3(payload):
+        graph = payload.get("@graph")
+        if not isinstance(graph, list):
+            # The legacy spdxVersion/elements form, accepted at upload and stored as it came.
+            graph = payload.get("elements")
+        yield from _spdx3_packages(graph if isinstance(graph, list) else [])
     else:
         yield from _spdx2_packages(payload.get("packages"))
