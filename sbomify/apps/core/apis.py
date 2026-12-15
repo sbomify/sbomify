@@ -6013,8 +6013,9 @@ def get_release_diff(
     from sbomify.apps.core.services import release_diff
 
     # Resolved from the releases, as the release endpoints are, and readable by the
-    # same identities they serve, CI bots included. Anyone who may not read either
-    # release gets the 404 a missing one gets.
+    # same identities their content endpoints serve: CI bots included, an OIDC bot
+    # only on the products it publishes to. Anyone who may not read either release
+    # gets the 404 a missing one gets.
     releases = {
         release.id: release
         for release in Release.objects.filter(id__in=[from_release_id, to_release_id]).select_related("product__team")
@@ -6024,8 +6025,8 @@ def get_release_diff(
     if (
         from_release is None
         or to_release is None
-        or not can(request, "release:read", from_release.product)
-        or not can(request, "release:read", to_release.product)
+        or not _can_read_release(request, from_release.product)
+        or not _can_read_release(request, to_release.product)
     ):
         return 404, ErrorResponse(detail="Release not found")
 
