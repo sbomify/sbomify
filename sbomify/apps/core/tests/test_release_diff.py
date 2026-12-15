@@ -174,6 +174,33 @@ class TestDiffPage:
         assert "CVE-NEW" in body
         assert "CVE-OLD" in body
 
+    def test_page_opens_whatever_workspace_is_selected(self, authenticated_web_client, two_releases, sample_user):
+        """A diff link opens from another selected workspace, as the release page it came from does."""
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        elsewhere = Workspace.objects.create(name="Elsewhere")
+        Member.objects.create(user=sample_user, team=elsewhere, role="owner")
+        setup_authenticated_client_session(authenticated_web_client, elsewhere, sample_user)
+
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
+        assert response.status_code == 200
+        assert "CVE-NEW" in response.content.decode()
+
+    def test_page_is_not_found_for_someone_outside_the_workspace(self, client, two_releases, guest_user):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        own = Workspace.objects.create(name="Own")
+        Member.objects.create(user=guest_user, team=own, role="owner")
+        client.force_login(guest_user)
+        setup_authenticated_client_session(client, own, guest_user)
+
+        response = client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
+        assert response.status_code == 404
+
     def test_release_page_links_to_compare(self, authenticated_web_client, two_releases, sample_user):
         team, product, old, new = two_releases
         from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
