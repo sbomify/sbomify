@@ -31,6 +31,8 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
+from sbomify.apps.core.append_only import AppendOnlyQuerySet
+
 # Retention bounds, in days. The floor keeps an owner from shortening the
 # window to zero and purging the record of what they just did; the ceiling is
 # ten years, past any common regulatory requirement.
@@ -63,22 +65,10 @@ class Channel(models.TextChoices):
     CI = "ci", "CI"
 
 
-class AppendOnlyQuerySet(models.QuerySet["AuditEvent"]):
-    """Refuses the bulk paths that skip ``save``/``delete``.
-
-    Retention purges do not go through the ORM: ``services.purge_expired``
-    issues the one ``DELETE`` the database trigger will accept.
-    """
-
-    def update(self, **kwargs: Any) -> int:
-        raise ValidationError(APPEND_ONLY_MESSAGE)
-
-    def delete(self, *args: Any, **kwargs: Any) -> Any:
-        raise ValidationError(APPEND_ONLY_MESSAGE)
-
-
 class AuditEvent(models.Model):
-    objects = AppendOnlyQuerySet.as_manager()
+    # Retention purges do not go through the ORM: ``services.purge_expired``
+    # issues the one ``DELETE`` the database trigger will accept.
+    objects = AppendOnlyQuerySet["AuditEvent"].as_manager()
 
     class Meta:
         db_table = "audit_events"
