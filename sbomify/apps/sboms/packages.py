@@ -18,6 +18,7 @@ from typing import Any
 MAX_COMPONENT_DEPTH = 12
 
 _SPDX3_LICENSE_RELATIONSHIPS = ("hasDeclaredLicense", "hasConcludedLicense")
+_SPDX3_COMPOUND_LICENSES = ("LicenseSet", "OrLaterOperator", "WithAdditionOperator")
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,34 @@ def cyclonedx_components(entries: Any, *, depth: int = 0) -> Iterator[dict[str, 
         yield from cyclonedx_components(entry.get("components"), depth=depth + 1)
 
 
+def _spdx3_simple_license(relationships: list[dict[str, Any]], licensing: dict[str, dict[str, Any]]) -> str | None:
+    """The first licence a package's relationships name, declared before concluded.
+
+    Only simple licensing elements are read: an expression, a listed or custom
+    licence, an spdx.org licence reference. A compound set (AND, OR, or-later,
+    with-addition) is skipped. Composing one walks the document recursively from
+    a target the supplier chose, and an index written on every upload should not
+    do that for a field it only displays.
+    """
+    from sbomify.apps.plugins.builtins._spdx3_helpers import resolve_spdx3_license_expression
+
+    for kind in _SPDX3_LICENSE_RELATIONSHIPS:
+        for relationship in relationships:
+            if relationship.get("relationshipType") != kind:
+                continue
+            targets = relationship.get("to")
+            for target in targets if isinstance(targets, list) else [targets]:
+                element = (
+                    target if isinstance(target, dict) else licensing.get(target) if isinstance(target, str) else None
+                )
+                kind_name = _text((element or {}).get("type") or (element or {}).get("@type"))
+                if kind_name.rsplit("/", 1)[-1].rsplit(":", 1)[-1].endswith(_SPDX3_COMPOUND_LICENSES):
+                    continue
+                if label := resolve_spdx3_license_expression(target, licensing):
+                    return label
+    return None
+
+
 def _spdx3_packages(graph: list[Any]) -> Iterator[DeclaredPackage]:
     """``software_Package`` elements, with licences from their relationships.
 
@@ -83,11 +112,7 @@ def _spdx3_packages(graph: list[Any]) -> Iterator[DeclaredPackage]:
     package reads its own few instead of every relationship in the document,
     which on a Yocto image is tens of thousands per package.
     """
-    from sbomify.apps.plugins.builtins._spdx3_helpers import (
-        extract_spdx3_licenses,
-        get_spdx3_package_license,
-        spdx3_package_purl,
-    )
+    from sbomify.apps.plugins.builtins._spdx3_helpers import extract_spdx3_licenses, spdx3_package_purl
 
     licensing = extract_spdx3_licenses({"@graph": graph})
     relationships: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -103,14 +128,8 @@ def _spdx3_packages(graph: list[Any]) -> Iterator[DeclaredPackage]:
         if not isinstance(element, dict) or element.get("type") != "software_Package":
             continue
         spdx_id = element.get("spdxId") or element.get("@id")
-        own = relationships.get(spdx_id, []) if isinstance(spdx_id, str) else []
-        license_label = next(
-            (
-                label
-                for kind in _SPDX3_LICENSE_RELATIONSHIPS
-                if (label := get_spdx3_package_license(element, own, licensing, kind))
-            ),
-            None,
+        license_label = _spdx3_simple_license(
+            relationships.get(spdx_id, []) if isinstance(spdx_id, str) else [], licensing
         )
         yield DeclaredPackage(
             name=_text(element.get("name")),
