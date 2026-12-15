@@ -192,6 +192,21 @@ def test_a_moved_component_leaves_the_old_workspace(artifacts, workspace, team_w
 
 
 @pytest.mark.django_db
+def test_another_workspaces_releases_and_products_never_appear(artifacts, workspace, team_with_community_plan):
+    """A component that moved keeps the old workspace's release pins; those are the old workspace's business."""
+    component = shipped(artifacts, workspace, "payments", log4j("2.14.1"))
+    theirs = Product.objects.create(name="Their product", team=team_with_community_plan)
+    their_release = Release.objects.create(product=theirs, name="9.9", version="9.9")
+    ReleaseArtifact.objects.create(release=their_release, sbom=component.sbom_set.get())
+
+    [item] = search_packages(workspace.id, "log4j-core").value["items"]
+    [version] = item["versions"]
+
+    assert version["releases"] == []
+    assert "Their product" not in [product["name"] for product in version["products"]]
+
+
+@pytest.mark.django_db
 def test_rows_of_an_out_of_scope_artifact_never_appear(artifacts, workspace):
     component = Component.objects.create(name="payments", team=workspace)
     old = upload(artifacts, component, "0.9", cyclonedx(log4j("2.14.1")))
