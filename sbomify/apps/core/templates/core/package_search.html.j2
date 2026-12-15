@@ -1,0 +1,26 @@
+{% extends "core/dashboard_base.html.j2" %}
+{% block title %}Packages · sbomify{% endblock %}
+{% block dashboard_content %}
+    <c-layout.frame>
+    <c-layout.page-header title="Packages" subtitle="Find which components and releases include a package." />
+    <form method="get"
+          action="{% url 'core:package_search' %}"
+          role="search"
+          class="flex flex-wrap items-center gap-2">
+        <c-forms.search-input name="q" id="package-search-q" label="Search packages" placeholder="Name, name and version, or purl" value="{{ query }}" autofocus class="flex-1" />
+        <c-buttons.primary type="submit">Search</c-buttons.primary>
+    </form>
+    {% comment %}
+        The results re-fetch themselves when the index reads more artifacts, so the
+        not-searched count and the rows move as the worker catches up.
+    {% endcomment %}
+    <div id="package-search-results"
+         x-data
+         hx-get="{% url 'core:package_search' %}{% if query %}?q={{ query|urlencode }}{% endif %}"
+         hx-trigger="refresh-packages from:body"
+         hx-swap="innerHTML"
+         @ws:message.window="if (['packages_indexed', 'resync'].includes($event.detail.type)) { clearTimeout($el._wsDebounce); $el._wsDebounce = setTimeout(() => document.body.dispatchEvent(new CustomEvent('refresh-packages')), 500); }">
+        {% include "core/package_search_results.html.j2" %}
+    </div>
+    </c-layout.frame>
+{% endblock dashboard_content %}
