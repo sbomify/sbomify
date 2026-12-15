@@ -264,17 +264,17 @@ def test_a_nul_character_is_dropped(artifacts, component):
 
 @pytest.mark.django_db
 def test_rows_take_the_workspace_the_component_has_when_written(artifacts, component, monkeypatch):
-    """A transfer that commits while the document is being read must not strand the rows in the old workspace."""
+    """A transfer that commits after the document is read, before the rows are written, must not strand them."""
     other = Workspace.objects.create(name="Other")
     sbom = upload(artifacts, component, "1.0", cyclonedx(LOG4J_214))
-    fetch = artifacts.fetch
+    read = package_index._read
 
-    def fetch_during_a_transfer(sbom_id: str):
-        result = fetch(sbom_id)
+    def read_then_transfer(sbom_id: str):
+        rows = read(sbom_id)
         Component.objects.filter(pk=component.pk).update(team=other)
-        return result
+        return rows
 
-    monkeypatch.setattr(package_index, "get_sbom_data_bytes", fetch_during_a_transfer)
+    monkeypatch.setattr(package_index, "_read", read_then_transfer)
 
     sync_component_packages(component.id)
 
