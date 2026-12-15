@@ -30,7 +30,7 @@ def twin(advisory: SecurityAdvisory, team) -> SecurityAdvisory:
     publish(advisory)
     return SecurityAdvisory.objects.create(
         team=team,
-        title="Selected workspace's advisory",
+        title="Advisory in the selected workspace",
         status=SecurityAdvisory.Status.PUBLISHED,
         published_at=advisory.published_at,
         tracking_id=advisory.tracking_id,
