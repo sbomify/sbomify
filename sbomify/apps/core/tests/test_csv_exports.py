@@ -407,6 +407,41 @@ class TestNoticeReport:
         assert html.status_code == 200
         assert html["Content-Type"].startswith("text/html")
 
+    def test_notice_endpoint_is_private_and_uncacheable(self, authenticated_api_client, inventory, stub_sbom_bytes):
+        """The NOTICE carries the same workspace-scoped data as the CSV exports,
+        so a shared cache must not keep it either."""
+        client, token = authenticated_api_client
+        from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+
+        for fmt in ("text", "html"):
+            response = client.get(f"/api/v1/exports/notice?format={fmt}", **get_api_headers(token))
+            assert response.status_code == 200, fmt
+            assert response.get("Cache-Control") == "private, no-store", fmt
+
+    def test_non_string_names_and_versions_do_not_break_the_notice(self, inventory, monkeypatch):
+        """Artifacts are untrusted. A numeric name, or one name with both a string
+        and a numeric version, made the sort raise and the whole notice a 500."""
+        team, _, _ = inventory
+        odd = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {"type": "library", "name": 123, "version": "1.0"},
+                {"type": "library", "name": "lib", "version": 2},
+                {"type": "library", "name": "lib", "version": "1.0"},
+            ],
+        }
+
+        def fake(sbom_id):
+            return SBOM.objects.get(id=sbom_id), json.dumps(odd).encode()
+
+        monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
+        result = csv_exports.export_notice_text(team)
+        assert result.ok
+        assert "123 1.0" in result.value
+        assert "lib 1.0" in result.value
+        assert "lib 2" in result.value
+
 
 @pytest.mark.django_db
 class TestUnreadableSurfacing:
