@@ -334,7 +334,7 @@ def export_vulnerabilities_csv(
 
 
 def _notice_entries(
-    team: Team,
+    team: Workspace,
     product: Product | None = None,
     release: Release | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[str]]:
@@ -380,7 +380,7 @@ def _notice_entries(
 
 
 def export_notice_text(
-    team: Team,
+    team: Workspace,
     product: Product | None = None,
     release: Release | None = None,
 ) -> ServiceResult[str]:
@@ -411,7 +411,7 @@ def export_notice_text(
 
 
 def export_notice_html(
-    team: Team,
+    team: Workspace,
     product: Product | None = None,
     release: Release | None = None,
 ) -> ServiceResult[str]:
