@@ -72,6 +72,9 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
             if release["withdrawn_reason"]
             else "",
             "withdrawn_reasons": Release.WithdrawnReason.choices,
+            # The API leaves the archive reason out, and the Trust Center never shows it.
+            "archived_for_plan_limit": bool(release["archived_at"])
+            and Release.objects.filter(pk=release["id"], archived_reason=Release.ArchivedReason.PLAN_LIMIT).exists(),
             "can_manage": can_edit_release,
         }
         # A release with no links, no dates, no withdrawal and no archiving shows the card only to managers.
