@@ -495,6 +495,7 @@ class ComponentItemView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             return error_response(request, HttpResponseNotFound("Unknown component type"))
 
         from sbomify.apps.core.authz import can
+        from sbomify.apps.vulnerability_scanning.product_triage import triage_products
 
         can_triage = can(request, "artifact:publish_vex", component)
         # Same tier the rerun endpoint enforces, so the button is only offered
@@ -542,6 +543,7 @@ class ComponentItemView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
                 "is_cbom": is_cbom,
                 "is_sbom_backed": is_sbom_backed,
                 "can_triage": can_triage,
+                "triage_products": triage_products(component_id) if can_triage else [],
                 "can_rerun": can_rerun,
                 "can_delete_sbom": can_delete_sbom,
                 "can_manage_plugins": can_manage_plugins,

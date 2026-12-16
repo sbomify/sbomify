@@ -156,6 +156,14 @@ TRACKED: tuple[Tracked, ...] = (
         fields=("product_id", "component_id"),
     ),
     Tracked(
+        "vulnerability_scanning.ProductTriageVex",
+        "product_vex",
+        workspace=_via_product,
+        label=lambda v: f"{_name(v.product)} v{v.version}",
+        fields=("product_id", "version"),
+        redacted=("document",),
+    ),
+    Tracked(
         "sboms.SBOM",
         "artifact",
         workspace=_via_component,
