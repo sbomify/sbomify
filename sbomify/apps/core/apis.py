@@ -4264,6 +4264,78 @@ def download_release_cbom(request: HttpRequest, release_id: str, version: str = 
     return response
 
 
+def _vdr_response(document: dict[str, Any], filename: str) -> HttpResponse:
+    response = HttpResponse(json.dumps(document, indent=2), content_type="application/json")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    # Every vulnerability the workspace carries, the open ones included: keep it out of shared caches.
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@router.get(
+    "/releases/{release_id}/vdr/download",
+    response={200: None, 404: ErrorResponse},
+    tags=["Releases"],
+)
+def download_release_vdr(request: HttpRequest, release_id: str) -> Any:
+    """Download a CycloneDX Vulnerability Disclosure Report (VDR) for a release.
+
+    Lists every known vulnerability in the release's SBOMs, each read at the scan that covers this
+    release, with its analysis from VEX and triage. A component whose scan has not run, failed or
+    listed nothing is named in the metadata, and the list is then marked incomplete.
+
+    Unlike the SBOM, VEX and CBOM downloads there is no public view: it names vulnerabilities still
+    open. Readable by the workspace's internal roles and its CI bots, an OIDC bot only on products it
+    publishes to. Anyone else gets the 404 a missing release gets.
+    """
+    from sbomify.apps.vulnerability_scanning.vdr import build_release_vdr
+
+    release = Release.objects.select_related("product__team").filter(pk=release_id).first()
+    if release is None or not _can_read_release(request, release.product):
+        return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
+    document = build_release_vdr(release)
+    if document is None:
+        return 404, {"detail": "This release has no SBOM to report on", "error_code": ErrorCode.NOT_FOUND}
+    capture_for_request(
+        request,
+        events.VDR_DOWNLOADED,
+        {"scope": "release", "release_id": str(release.id), "product_id": str(release.product_id)},
+        workspace_key=release.product.team.key or "",
+    )
+    return _vdr_response(document, _download_filename(release.product.name, release.name, ".vdr.cdx.json"))
+
+
+@router.get(
+    "/components/{component_id}/vdr/download",
+    response={200: None, 404: ErrorResponse},
+    tags=["Components"],
+)
+def download_component_vdr(request: HttpRequest, component_id: str) -> Any:
+    """Download a CycloneDX Vulnerability Disclosure Report (VDR) for a component's newest SBOM.
+
+    Every known vulnerability with its analysis from VEX and triage, as the component's
+    Vulnerabilities panel lists them. A scan that has not run, failed or listed nothing is named in
+    the metadata, and the list is then marked incomplete. Readable by the workspace's internal roles;
+    anyone else gets the 404 a missing component gets.
+    """
+    from sbomify.apps.vulnerability_scanning.vdr import build_component_vdr
+
+    component = Component.objects.select_related("team").filter(pk=component_id).first()
+    if component is None or not can(request, "component:read_internal", component):
+        return 404, {"detail": "Component not found", "error_code": ErrorCode.COMPONENT_NOT_FOUND}
+    document = build_component_vdr(component)
+    if document is None:
+        return 404, {"detail": "This component has no SBOM to report on", "error_code": ErrorCode.NOT_FOUND}
+    capture_for_request(
+        request,
+        events.VDR_DOWNLOADED,
+        {"scope": "component", "component_id": str(component.id)},
+        workspace_key=component.team.key or "",
+    )
+    # The name is the component's alone; the helper joins it to an empty release name.
+    return _vdr_response(document, _download_filename(component.name, "", ".vdr.cdx.json"))
+
+
 # =============================================================================
 # ARTIFACT MANAGEMENT ENDPOINTS
 # =============================================================================
