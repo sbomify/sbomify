@@ -15,6 +15,7 @@ import pytest
 from django.db import transaction
 
 from sbomify.apps.audit.models import ActorType
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.models import Product, Release, ReleaseSupersession
 from sbomify.apps.core.services.cle import create_release_cle_event, set_product_dates
@@ -248,3 +249,16 @@ def test_a_plan_limit_archive_is_recorded_as_sbomify_s_own_action(
     assert event.metadata["changes"]["archived_at"]["from"] is None
     assert event.metadata["changes"]["archived_at"]["to"]
     assert (event.metadata["reason"], event.metadata["limit"], event.metadata["active"]) == ("plan_limit", 2, 3)
+
+
+def test_a_system_detail_cannot_overwrite_the_recorded_changes(enterprise, product, django_capture_on_commit_callbacks):
+    release = _release(product, "1.0.0")
+    release.archived_at = datetime.now(UTC)
+    Release.objects.filter(pk=release.pk).update(archived_at=release.archived_at)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        record_update(release, {"archived_at": None}, system={"changes": "not a diff", "reason": "plan_limit"})
+
+    [event] = events(enterprise, action="release.updated", target_id=release.pk)
+    assert event.metadata["changes"]["archived_at"]["from"] is None
+    assert event.metadata["reason"] == "plan_limit"

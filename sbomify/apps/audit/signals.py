@@ -369,7 +369,7 @@ def _record_changes(
     changed_redacted = [name for name in tracked.redacted if name in before and before[name] != after[name]]
     if not changes and not changed_redacted:
         return
-    metadata: dict[str, Any] = {"changes": changes, **(system or {})}
+    metadata: dict[str, Any] = {**(system or {}), "changes": changes}
     if changed_redacted:
         metadata["changed"] = changed_redacted
     target = Target(tracked.name, str(instance.pk), _label_of(instance, tracked))
