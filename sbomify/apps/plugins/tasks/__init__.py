@@ -371,7 +371,11 @@ def _capture_scan_completed(
     # Dramatiq-level retries for unhandled exceptions (e.g., DB errors).
     # RetryLaterError is handled separately and does not count toward this limit.
     max_retries=3,
-    time_limit=300000,  # 5 minutes
+    # Seven minutes: the OSV scanner's own five-minute timeout has to fire first,
+    # with room left for fetching the SBOM before it and saving findings after.
+    # At an equal limit the worker was killed mid-scan instead, which rolled the
+    # run back and retried a scan that had already run out of time.
+    time_limit=420000,
     store_results=True,
 )
 @retry(
