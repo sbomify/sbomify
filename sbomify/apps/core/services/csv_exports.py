@@ -360,7 +360,8 @@ def _notice_entries(
     for sbom in sboms:
         payload = _load_payload(sbom)
         if payload is None:
-            unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
+            artifact = f"{sbom.name} {sbom.version or ''}".strip()
+            unreadable.append(f"{sbom.component.name} ({artifact})")
             continue
         for package in _packages(payload, sbom.format):
             if not package["name"]:
