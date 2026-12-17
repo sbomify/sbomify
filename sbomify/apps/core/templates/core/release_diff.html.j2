@@ -1,0 +1,121 @@
+{% extends "core/dashboard_base.htmx.j2" %}
+{% block title %}sbomify Release diff: {{ from_release.name }} → {{ to_release.name }}{% endblock %}
+{% block content %}
+    <c-layout.page-header title="{{ from_release.name }} → {{ to_release.name }}" :breadcrumbs="breadcrumbs">
+    <div class="flex items-center gap-2">
+        <c-forms.select size="md" id="diff-baseline" label="Compare against" :options="baseline_options" selected="{{ baseline_url }}" onchange="if (this.value) window.location.href = this.value" />
+        <c-buttons.icon label="Swap comparison direction" href="{% url 'core:release_diff' product.id from_release.id to_release.id %}">
+        <i class="fas fa-right-left" aria-hidden="true"></i>
+        </c-buttons.icon>
+    </div>
+    </c-layout.page-header>
+    {% if diff.unreadable_artifacts %}
+        <c-feedback.alert variant="warning" standing>
+        {{ diff.unreadable_artifacts|length }} pinned artifact{{ diff.unreadable_artifacts|length|pluralize }} could not be read, so the changes below may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
+    {% if diff.unscanned_components %}
+        <c-feedback.alert variant="warning" standing>
+        {{ diff.unscanned_components|join:", " }} {{ diff.unscanned_components|length|pluralize:"has,have" }} not been scanned in one of these releases yet, so the vulnerability changes may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
+    {% if diff.failed_scan_components %}
+        <c-feedback.alert variant="warning" standing>
+        The last scan of {{ diff.failed_scan_components|join:", " }} failed in one of these releases, so the vulnerability changes may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
+    {% if diff.pending_artifacts %}
+        <c-feedback.alert variant="info" standing>
+        Findings for {{ diff.pending_artifacts|length }} artifact{{ diff.pending_artifacts|length|pluralize }} are still being indexed, so the vulnerability changes may be incomplete.
+        </c-feedback.alert>
+    {% endif %}
+    <div class="flex flex-wrap gap-2">
+        <c-badges.success>{{ diff.counts.added }} added</c-badges.success>
+        <c-badges.danger>{{ diff.counts.removed }} removed</c-badges.danger>
+        <c-badges.secondary>{{ diff.counts.changed }} updated</c-badges.secondary>
+        <c-badges.danger>{{ diff.counts.introduced }} vulnerabilities introduced</c-badges.danger>
+        <c-badges.success>{{ diff.counts.resolved }} vulnerabilities resolved</c-badges.success>
+    </div>
+    <c-cards.card title="Components" flush>
+    {% if diff.components.added or diff.components.removed or diff.components.changed %}
+        <c-tables.table>
+        <c-tables.head>
+        <c-tables.header-cell compact>Change</c-tables.header-cell>
+        <c-tables.header-cell compact>Component</c-tables.header-cell>
+        <c-tables.header-cell compact>Version</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for entry in diff.components.added %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.success>Added</c-badges.success>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ entry.name }}</c-tables.cell>
+                <c-tables.cell compact muted>{{ entry.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+            {% for entry in diff.components.removed %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.danger>Removed</c-badges.danger>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ entry.name }}</c-tables.cell>
+                <c-tables.cell compact muted>{{ entry.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+            {% for entry in diff.components.changed %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.secondary>Updated</c-badges.secondary>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ entry.name }}</c-tables.cell>
+                <c-tables.cell compact muted>{{ entry.from_version }} → {{ entry.to_version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+    {% else %}
+        <c-feedback.empty-state compact icon="fas fa-cubes" message="No component changes between these releases." />
+    {% endif %}
+    </c-cards.card>
+    <c-cards.card title="Vulnerabilities" flush>
+    {% if diff.vulnerabilities.introduced or diff.vulnerabilities.resolved %}
+        <c-tables.table>
+        <c-tables.head>
+        <c-tables.header-cell compact>Change</c-tables.header-cell>
+        <c-tables.header-cell compact>Vulnerability</c-tables.header-cell>
+        <c-tables.header-cell compact>Severity</c-tables.header-cell>
+        <c-tables.header-cell compact>Package</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for finding in diff.vulnerabilities.introduced %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.danger>Introduced</c-badges.danger>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ finding.id }}</c-tables.cell>
+                <c-tables.cell compact>
+                <c-badges.severity level="{{ finding.severity|default:'unknown' }}">{{ finding.severity|default:"unknown" }}</c-badges.severity>
+                </c-tables.cell>
+                <c-tables.cell compact muted>{{ finding.package }} {{ finding.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+            {% for finding in diff.vulnerabilities.resolved %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.success>Resolved</c-badges.success>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ finding.id }}</c-tables.cell>
+                <c-tables.cell compact>
+                <c-badges.severity level="{{ finding.severity|default:'unknown' }}">{{ finding.severity|default:"unknown" }}</c-badges.severity>
+                </c-tables.cell>
+                <c-tables.cell compact muted>{{ finding.package }} {{ finding.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+    {% else %}
+        <c-feedback.empty-state compact icon="fas fa-shield-halved" message="No vulnerability changes between these releases." />
+    {% endif %}
+    </c-cards.card>
+{% endblock %}
