@@ -298,3 +298,17 @@ def test_bot_reads_no_component_vdr(bot_token, bound_component):
     SBOM.objects.create(name="s", component=bound_component, format="cyclonedx", format_version="1.6")
 
     assert _get(f"/api/v1/components/{bound_component.id}/vdr/download", bot_token).status_code == 404
+
+
+def test_bot_reads_a_release_diff_only_on_a_product_it_publishes_to(bot_token, own_release, other_release, mocker):
+    """The diff lists what two releases contain, so it follows the same rule."""
+    mocker.patch("sbomify.apps.core.services.csv_exports.load_payload", return_value=None)
+    own_next = Release.objects.create(product=own_release.product, name="v2")
+    other_next = Release.objects.create(product=other_release.product, name="v2")
+
+    def diff(old: Release, new: Release) -> int:
+        url = f"/api/v1/release-diff?from_release_id={old.id}&to_release_id={new.id}"
+        return _get(url, bot_token).status_code
+
+    assert diff(own_release, own_next) == 200
+    assert diff(other_release, other_next) == 404
