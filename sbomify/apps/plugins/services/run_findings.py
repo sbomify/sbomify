@@ -281,7 +281,7 @@ def build_run_findings_page(request: Any, run_id: str, params: Any = None) -> Se
     ``params`` is the request's query dict: the page, and the search and filters
     the toolbar posts back.
     """
-    from sbomify.apps.plugins.apis import _readable_sbom
+    from sbomify.apps.plugins.apis import _may_see_security_runs, _readable_sbom
     from sbomify.apps.plugins.models import AssessmentRun
     from sbomify.apps.plugins.result_store import ResultObjectMissing
     from sbomify.apps.plugins.templatetags.plugins_extras import vulnerability_findings
@@ -306,8 +306,11 @@ def build_run_findings_page(request: Any, run_id: str, params: Any = None) -> Se
     sbom = _readable_sbom(request, str(run.sbom_id))
     if sbom is None:
         return missing
-
     is_security = run.category == "security"
+    # A public component admits any reader, but not to its security scans.
+    if is_security and not _may_see_security_runs(request, sbom):
+        return missing
+
     kev_ids = kev_ids_for_serialization() if is_security else frozenset()
     euvd_ids = euvd_ids_for_serialization() if is_security else frozenset()
 

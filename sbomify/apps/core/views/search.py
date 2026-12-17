@@ -13,9 +13,8 @@ from django.views import View
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.spotlight import ASSET_BASE_SCORE, SECTION_LABELS, search_destinations
-from sbomify.apps.core.utils import get_team_id_from_session
+from sbomify.apps.teams.models import Member
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
-from sbomify.apps.teams.queries import get_member_role_by_key
 from sbomify.apps.vulnerability_scanning.services.vulnerability_search import (
     looks_like_vulnerability_id,
     releases_reporting,
@@ -77,20 +76,31 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             return JsonResponse({"products": [], "components": [], "results": []})
 
         current_team = request.session.get("current_workspace") or {}
+        # Live Member row, not the session: the session names a workspace the
+        # user may since have left, and nothing resets it per request. The role
+        # picks which destinations are offered, and the row's team is the only
+        # workspace the asset search below may read.
+        user_id = request.user.pk
+        membership = (
+            Member.objects.filter(user_id=user_id, team__key=current_team.get("key"))
+            .values_list("role", "team_id")
+            .first()
+            if current_team.get("key") and user_id is not None
+            else None
+        )
+        role, team_id = membership if membership else (None, None)
         destinations = search_destinations(
             query,
-            # Live Member row, not the session cache: this picks which
-            # destinations are offered, so a stale role suggests links the user
-            # cannot open. ``or ""`` because a membership may carry no role and
+            # ``or ""`` because a membership may carry no role and
             # search_destinations is typed str.
-            role=get_member_role_by_key(request.user, current_team.get("key")) or "",
+            role=role or "",
             workspace_key=current_team.get("key", ""),
         )
 
-        team_id = get_team_id_from_session(request)
-        if not team_id:
-            # No workspace in session still gets the navigation half — the
-            # palette's main job does not depend on having picked a workspace.
+        if team_id is None or role == "guest":
+            # No workspace in session (or no live, non-guest membership of it)
+            # still gets the navigation half — the palette's main job does not
+            # depend on having picked a workspace.
             return JsonResponse({"products": [], "components": [], "results": destinations})
 
         id_filter = _id_filter(query)

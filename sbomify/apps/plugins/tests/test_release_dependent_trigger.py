@@ -836,7 +836,9 @@ class TestSkippedRunsNotCountedAsPassing:
         assert summary.skipped_count == 1
         assert summary.overall_status == "no_assessments", "a run that was skipped is not an 'all pass' signal"
 
-    def test_badge_endpoint_exposes_skipped_as_distinct_status(self, sample_team_with_owner_member, client):
+    def test_badge_endpoint_exposes_skipped_as_distinct_status(
+        self, sample_team_with_owner_member, client, monkeypatch
+    ):
         """get_sbom_assessment_badge must surface status='skipped' for skipped runs so
         frontends can render a neutral badge instead of a green 'pass' badge.
         """
@@ -861,6 +863,7 @@ class TestSkippedRunsNotCountedAsPassing:
         from unittest.mock import MagicMock
 
         fake_request = MagicMock()
+        monkeypatch.setattr("sbomify.apps.plugins.apis._may_see_security_runs", lambda request, sbom: True)
         response = get_sbom_assessment_badge(fake_request, sbom.id)
 
         assert response.skipped_count == 1

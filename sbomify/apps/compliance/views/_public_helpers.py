@@ -256,6 +256,11 @@ def markdown_to_html(text: str) -> str:
     return "\n".join(result)
 
 
+# A stash slot written by ``inline_markup``. The input's own NUL bytes are
+# stripped first, so every match is one of its slots.
+_SLOT_RE = re.compile(r"\x00(\d+)\x00")
+
+
 def _trim_autolink(url: str) -> str:
     """Drop trailing punctuation a sentence put after a bare URL.
 
@@ -291,13 +296,30 @@ def inline_markup(text: str) -> str:
     # Bare URLs by stash slot, so a link whose text holds one shows it as text
     # rather than nesting one anchor inside another.
     autolinks: dict[str, str] = {}
+    # Every slot's source text. A slot that lands in an attribute value (an
+    # image's alt or src, a link's href) is put back as this plain text, never
+    # as its stored markup: that markup's quotes would close the attribute.
+    plain: dict[str, str] = {}
 
-    def _put(value: str) -> str:
+    def _put(value: str, source: str) -> str:
         stash.append(value)
-        return f"\x00{len(stash) - 1}\x00"
+        slot = f"\x00{len(stash) - 1}\x00"
+        plain[slot] = source
+        return slot
+
+    def _as_text(value: str) -> str:
+        """``value`` with every stash slot replaced by its plain source text."""
+        if "\x00" not in value:
+            return value
+        return _SLOT_RE.sub(lambda m: plain.get(m.group(0), ""), value)
+
+    # NUL delimits stash slots, so input must not carry it: a code span or alt
+    # holding ``\x00N\x00`` would otherwise be restored as slot N's markup,
+    # inside an attribute value.
+    text = text.replace("\x00", "")
 
     # Stash code spans first so their contents are not re-parsed.
-    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>"), text)
+    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>", m.group(0)), text)
 
     # Bare URLs. One that is a link or image target ``](url)``, opens link
     # text ``[url``, or sits inside a word or path is left for the passes
@@ -306,7 +328,7 @@ def inline_markup(text: str) -> str:
         url = _trim_autolink(m.group(0))
         trailing = m.group(0)[len(url) :]
         href = html.escape(sanitize_url(html.unescape(url)), quote=True)
-        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>')
+        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>', url)
         autolinks[slot] = url
         return slot + trailing
 
@@ -324,13 +346,18 @@ def inline_markup(text: str) -> str:
     # could pass raw markdown), and an attribute-context attacker
     # could otherwise break out via a literal ``"`` or ``>``.
     def _safe_image(m: re.Match[str]) -> str:
-        alt = html.escape(m.group(1), quote=True)
-        url = _safe_image_url(m.group(2))
+        alt = html.escape(_as_text(m.group(1)), quote=True)
+        url = _safe_image_url(_as_text(m.group(2)))
         if url is None:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
             return alt
-        return f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        # The finished tag is stashed, so the link, bold and italic passes
+        # below never see its attribute values. Otherwise a code span in the
+        # alt, put back as its source text, could hold link syntax that the
+        # link pass turns into an ``<a>`` whose quotes close ``alt``.
+        tag = f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        return _put(tag, alt)
 
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _safe_image, text)
 
@@ -341,11 +368,14 @@ def inline_markup(text: str) -> str:
     # string's ``&`` would otherwise reach the ``href`` as ``&amp;amp;`` and
     # the link would point somewhere else.
     def _safe_link(m: re.Match[str]) -> str:
-        label = m.group(1)
-        for slot, url in autolinks.items():
-            label = label.replace(slot, url)
+        # One pass over the label, not one per bare URL in the text: a loop
+        # over ``autolinks`` made a paragraph of N links cost N * N.
+        label = _SLOT_RE.sub(lambda s: autolinks.get(s.group(0), s.group(0)), m.group(1))
         link_text = html.escape(html.unescape(label), quote=True)
-        url = html.escape(sanitize_url(html.unescape(m.group(2))), quote=True)
+        url = html.escape(sanitize_url(html.unescape(_as_text(m.group(2)))), quote=True)
+        # The href is stashed so the bold and italic passes cannot add tags
+        # inside it; the link text stays in place for them.
+        url = _put(url, url)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _safe_link, text)
@@ -354,11 +384,16 @@ def inline_markup(text: str) -> str:
     # Italic: *text*
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
 
-    # Restore the stash now that the other inline passes have run. Newest
-    # first, so a code span inside link text is restored after its link.
-    for i in reversed(range(len(stash))):
-        text = text.replace(f"\x00{i}\x00", stash[i])
-    return text
+    # Restore the stash now that the other inline passes have run, in one
+    # substitution. Replacing slot by slot rescanned the whole paragraph once
+    # per slot, and every link now stashes its href, so a paragraph of N links
+    # cost N * N: about five seconds of a worker for 8,000 links. A stashed
+    # value can hold slots of its own, which are restored with it.
+    def _restore(m: re.Match[str]) -> str:
+        value = stash[int(m.group(1))]
+        return _SLOT_RE.sub(_restore, value) if "\x00" in value else value
+
+    return _SLOT_RE.sub(_restore, text)
 
 
 def get_document_content(product: Any, document_kind: str, *, fresh_only: bool = False) -> str | None:

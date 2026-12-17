@@ -91,9 +91,12 @@ jobs:
             uv run playwright install ffmpeg
 
       - name: Record screencasts
+        # Passed through the environment, never expanded into the script text:
+        # `${{ }}` is substituted before bash parses the script, so a quote in
+        # the input would run as a command before the check below could reject it.
+        env:
+          INPUT: ${{ github.event.inputs.screencast }}
         run: |
-          INPUT="${{ github.event.inputs.screencast }}"
-
           # Validate input: must be "all", empty, or a safe Python filename (not conftest.py)
           if [[ -n "$INPUT" ]] && [[ "$INPUT" != "all" ]]; then
             if [[ ! "$INPUT" =~ ^[a-zA-Z0-9_-]+\.py$ ]]; then

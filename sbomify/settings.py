@@ -95,6 +95,37 @@ DEBUG = os.environ.get("DEBUG", "False") == "True"
 # Local development mode (separate from DEBUG for security)
 LOCAL_DEV = os.environ.get("LOCAL_DEV", "False").lower() == "true"
 
+# Keys published in this repository: the docker-compose.yml fallback and the
+# placeholders in docs/deployment.md and .env.example. Anyone can sign sessions,
+# password-reset tokens and signed URLs with them.
+PUBLIC_SECRET_KEYS = frozenset(
+    {
+        "django-insecure-your-development-secret-key-here-CHANGE-ME!",
+        "PASTE_GENERATED_SECRET_HERE",
+        "your-generated-secret-key",
+        "change-me-in-production",
+    }
+)
+
+
+def check_secret_key(secret_key: str, *, debug: bool, settings_module: str) -> None:
+    """Refuse to run a deployment on a SECRET_KEY published in this repository.
+
+    Development (DEBUG) and the test settings keep working with the defaults.
+    An empty key is left to Django, which rejects it on first use; the image
+    build runs collectstatic without one.
+    """
+    if debug or settings_module.endswith("test_settings"):
+        return
+    # The compose fallback is written with quotes, which can reach the value.
+    if secret_key.strip().strip("\"'") in PUBLIC_SECRET_KEYS:
+        raise ImproperlyConfigured(
+            "SECRET_KEY is a published default. Set SECRET_KEY to a generated value (openssl rand -base64 48)."
+        )
+
+
+check_secret_key(SECRET_KEY, debug=DEBUG, settings_module=os.environ.get("DJANGO_SETTINGS_MODULE", ""))
+
 
 def _env_bool(value: str | None, default: bool) -> bool:
     if value is None:

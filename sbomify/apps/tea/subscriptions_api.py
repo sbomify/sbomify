@@ -22,6 +22,7 @@ from sbomify.apps.core.authz import can
 from sbomify.apps.core.domain.exceptions import DomainError
 from sbomify.apps.core.models import Release
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
+from sbomify.apps.oidc.permissions import is_authorised_for_product
 from sbomify.apps.tea import pins
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaSubscription
 from sbomify.apps.tea.services import remote
@@ -153,6 +154,10 @@ def _release(request: HttpRequest, release_id: str, action: str) -> Release | tu
     if release is None or not can(request, "release:read", release.product):
         return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
     if not can(request, action, release.product):
+        return 403, {"detail": "You can't change this release", "error_code": ErrorCode.FORBIDDEN}
+    # An OIDC trusted-publishing bot may only touch releases of products that
+    # hold its bound component, as on the core release endpoints.
+    if not is_authorised_for_product(request, release.product):
         return 403, {"detail": "You can't change this release", "error_code": ErrorCode.FORBIDDEN}
     return release
 
