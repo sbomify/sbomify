@@ -149,6 +149,14 @@ class TestResearcherReplies:
         assert services.researcher_reply(report_and_token[1], "  ").status_code == 400
 
 
+def test_deleting_a_person_keeps_what_they_wrote(report: SecurityReport, person, sample_user):
+    assert services.add_note(person, report.pk, NOTE).ok
+    assert services.propose_closure(person, report.pk, Status.INFORMATIVE).ok
+    sample_user.delete()
+    assert InternalNote.objects.get(report=report).author_id is None
+    assert report.events.filter(kind="closure_proposed", actor__isnull=True).exists()
+
+
 @pytest.mark.parametrize("model", [InternalNote, ResearcherReply])
 def test_a_message_cannot_be_edited_or_deleted(model, report: SecurityReport):
     message = model.objects.create(report=report, actor_kind=Actor.PERSON, body="first")

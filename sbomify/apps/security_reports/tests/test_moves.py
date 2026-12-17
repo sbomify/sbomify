@@ -204,6 +204,12 @@ class TestProposals:
     def test_only_the_closures_a_person_confirms_are_proposals(self, to, workspace, agent):
         assert services.propose_closure(agent, submit(workspace).pk, to).status_code == 400
 
+    def test_nothing_is_proposed_once_a_person_has_accepted_the_report(self, workspace, agent):
+        report = at(submit(workspace), S.TRIAGED)
+        assert services.propose_closure(agent, report.pk, S.INFORMATIVE).status_code == 409
+        report.refresh_from_db()
+        assert report.proposed_status == ""
+
     def test_a_proposal_must_be_a_move_a_person_could_make(self, workspace, agent):
         report = at(submit(workspace), S.RESOLVED)
         assert services.propose_closure(agent, report.pk, S.INFORMATIVE).status_code == 409
