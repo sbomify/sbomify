@@ -27,6 +27,8 @@ from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.utils import token_to_number
+from sbomify.apps.sboms.schemas import PackageSearchSchema
+from sbomify.apps.sboms.services.package_search import search_packages
 from sbomify.apps.teams.models import (
     ContactEntity,
     ContactProfile,
@@ -1746,6 +1748,28 @@ def list_workspace_suppliers(request: HttpRequest, team_key: str, search: str = 
     if not result.ok:
         return result.status_code or 400, {"detail": result.error}
     return 200, [_supplier_payload(s) for s in (result.value or [])]
+
+
+@router.get(
+    "/{team_key}/packages",
+    response={200: PackageSearchSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse},
+    summary="Find which components and releases ship a package",
+    description="Search by package name, matched from its start; a name and a version (`log4j-core 2.14` finds "
+    "2.14.1 but not 2.140); `namespace/name` or `group:name`; or a purl. Each package lists the versions found, "
+    "with the components, releases and products that ship each. Each component's newest artifact per format and "
+    "every artifact a release pins are searched; `not_searched` counts those the index has not read.",
+)
+def search_workspace_packages(
+    request: HttpRequest, team_key: str, q: str = "", page: int = 1, page_size: int = 25
+) -> tuple[int, Any]:
+    """Which of the workspace's components, products and releases contain a package."""
+    status_code, team = _supplier_team(request, team_key, "sbom:read")
+    if status_code != 200:
+        return status_code, team
+    result = search_packages(team.id, q, page=page, page_size=page_size)
+    if not result.ok:
+        return result.status_code or 400, {"detail": result.error}
+    return 200, result.value
 
 
 @router.post(

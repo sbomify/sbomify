@@ -4,6 +4,7 @@ import uuid
 from typing import Any
 
 from django.apps import apps
+from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db import models
@@ -1051,6 +1052,11 @@ class SBOM(models.Model):
             "True and None, and skip dispatch for False."
         ),
     )
+    packages_indexed = models.BooleanField(
+        null=True,
+        default=None,
+        help_text="Package index state: None not indexed, True indexed, False could not be read.",
+    )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         qualifiers = self.qualifiers
@@ -1093,3 +1099,50 @@ class SBOM(models.Model):
         # An unmapped source is still written by some integration, so it is
         # worded rather than printed: "seed_demo_data" reads as a bug on a page.
         return source_display_map.get(self.source or "") or humanize_token(self.source, default="Unknown")
+
+
+class ArtifactPackage(models.Model):
+    """One package an SBOM declares, so a workspace can be searched by package.
+
+    Derived, never the source of truth: the stored artifact is (ADR-004), and
+    ``package_index`` writes these rows from it and can rebuild them. Rows exist
+    only for the artifacts a search can return, each component's newest SBOM per
+    format and every SBOM a release pins, so the table follows what ships rather
+    than every upload.
+
+    No database constraints on the two keys, as on the finding rows: creating
+    one locks the table it points at against writes, which an install that is
+    always receiving uploads may not grant a migration. Every delete of an SBOM
+    or a workspace goes through the ORM, which cascades.
+    """
+
+    class Meta:
+        db_table = apps.get_app_config("sboms").label + "_artifact_packages"
+        indexes = [
+            # Prefix search within one workspace. The database collation is not
+            # C, so LIKE 'name%' can use a btree only through the pattern opclass.
+            models.Index(
+                fields=["workspace", "match_name"],
+                opclasses=["int8_ops", "varchar_pattern_ops"],
+                name="sboms_artpkg_ws_name_idx",
+            ),
+        ]
+
+    sbom = models.ForeignKey(SBOM, on_delete=models.CASCADE, related_name="indexed_packages", db_constraint=False)
+    # Copied from sbom.component.team so the search index can lead with it.
+    # Searches still filter on the component's own workspace, the authority.
+    workspace = models.ForeignKey(
+        Workspace, on_delete=models.CASCADE, related_name="+", db_index=False, db_constraint=False
+    )
+    name = models.CharField(max_length=512)
+    version = models.CharField(max_length=255, blank=True)
+    purl = models.CharField(max_length=1024, blank=True)
+    # The purl's type, namespace and name, lower case: the identity a search
+    # matches on. match_name is the declared name when there is no purl.
+    ecosystem = models.CharField(max_length=64, blank=True)
+    namespace = models.CharField(max_length=255, blank=True)
+    match_name = models.CharField(max_length=512)
+    licenses = ArrayField(models.CharField(max_length=255), default=list, blank=True)
+
+    def __str__(self) -> str:
+        return f"{self.name} {self.version} in {self.sbom_id}"
