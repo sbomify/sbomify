@@ -30,7 +30,7 @@ from sbomify.apps.core.services.transactions import run_on_commit
 from sbomify.apps.core.utils import broadcast_to_workspace
 from sbomify.apps.sboms.models import SBOM, ArtifactPackage
 from sbomify.apps.sboms.packages import DeclaredPackage, iter_declared_packages
-from sbomify.apps.sboms.utils import SBOMContentMissingError, get_sbom_data_bytes
+from sbomify.apps.sboms.utils import SBOMContentMissingError, SBOMDataError, get_sbom_data_bytes
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -153,6 +153,11 @@ def _read(sbom_id: str) -> list[ArtifactPackage] | None:
         # One line, not a traceback: a missing stored file is a known state the
         # SBOM row now records, and a backfill meets it once per such artifact.
         logger.warning("Could not read SBOM %s for the package index: %s", sbom_id, exc)
+        return None
+    except SBOMDataError:
+        if SBOM.objects.filter(pk=sbom_id).exists():
+            raise
+        # Deleted since the sync listed it: ``_index`` finds no row and writes nothing.
         return None
     if not raw or not within_parse_budget(raw, settings.SBOM_MAX_UPLOAD_SIZE):
         return None
