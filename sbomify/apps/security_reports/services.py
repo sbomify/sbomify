@@ -29,6 +29,7 @@ from .models import (
     MOVES,
     OPEN,
     PROPOSABLE,
+    PROPOSE_FROM,
     Actor,
     InternalNote,
     Researcher,
@@ -160,7 +161,7 @@ def propose_closure(
             return _not_found()
         if not can(request, "security_report:triage", report):
             return ServiceResult.failure("You cannot triage this report.", 403)
-        if Actor.PERSON not in MOVES.get((report.status, to), frozenset()):
+        if report.status not in PROPOSE_FROM or Actor.PERSON not in MOVES.get((report.status, to), frozenset()):
             return _cannot_move(report.status, to)
         original = None
         if to == Status.DUPLICATE:

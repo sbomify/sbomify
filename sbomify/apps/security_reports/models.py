@@ -46,6 +46,8 @@ OPEN = frozenset({Status.NEW, Status.PENDING_REVIEW, Status.NEEDS_MORE_INFO, Sta
 
 # Closures the agent may only propose; a person confirms them.
 PROPOSABLE = frozenset({Status.DUPLICATE, Status.INFORMATIVE, Status.NOT_APPLICABLE})
+# A proposal only comes before a person accepts the report. After that, a person decides alone.
+PROPOSE_FROM = frozenset({Status.NEW, Status.PENDING_REVIEW, Status.NEEDS_MORE_INFO})
 
 _S = Status
 # The agent may make these alone, and so may any person who may decide.
