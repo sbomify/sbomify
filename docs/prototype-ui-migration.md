@@ -9,10 +9,10 @@ model, HTML injection and stylesheets are not dependencies of the app.
 | --- | --- |
 | Rail and top bar | A fixed 240px rail, neutral active state, Monitor / Ship / Prove groups, compact search, account menu and sticky footer. Mobile navigation uses a drawer. |
 | Workspace picker | Existing workspace switching and creation, composed with the dropdown library. |
-| Metrics | Open occurrences, occurrences past the workspace patch SLA, known exploited occurrences, and components with stale SBOMs. Zero values stay neutral. |
+| Metrics | Open occurrences, occurrences past the workspace patch SLA, and known exploited occurrences. Zero values stay neutral. |
 | Quick actions | Product, release, component and advisory creation. The release page selects a workspace product and preserves form input on validation errors. |
 | What to fix first | The latest completed provider results for each component's latest SBOM, merged by advisory alias and filtered by VEX. Malicious packages and known exploitation lead, followed by a breached patch SLA, severity and the nearest deadline. Rows show the current VEX decision and product membership. |
-| Exposure by product | The same workspace snapshot grouped through product membership, with severity bars and an explicit unassessed state. Shared components count once in workspace totals and appear under each product that contains them. Evidence distinguishes stale SBOMs, missing SBOMs and current uploads. |
+| Exposure by product | The same workspace snapshot grouped through product membership, with severity bars and an explicit unassessed state. Shared components count once in workspace totals and appear under each product that contains them. Evidence counts missing SBOMs. It makes no claim about an SBOM's age, which says nothing about its accuracy. |
 | First visit | Metrics, actions and both panels remain visible with honest empty states. A compact callout opens the existing repository setup and upload dialogs. A workspace containing documents is not mistaken for an empty workspace. |
 | Trends | Moved to a dedicated page, reached from the Overview view switch and Spotlight. The existing product, release and date filters remain intact, and the page URL carries them. |
 
@@ -65,7 +65,7 @@ reading rows. Overview and inventory share the component security snapshot,
 including latest provider results, advisory aliases, VEX suppression and patch
 SLAs. Releases aggregate their own pinned artifacts in batches, rather than taking
 the latest component SBOM. Unassessed, skipped and summary-only results retain
-their meaning. Missing SBOMs and missing freshness policies stay explicit.
+their meaning. Missing SBOMs stay explicit.
 
 Product and component models do not record modification times, so the prototype's
 Modified at column is omitted. Created at shows the recorded creation time.

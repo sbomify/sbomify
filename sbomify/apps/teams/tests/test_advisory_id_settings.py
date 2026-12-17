@@ -127,7 +127,7 @@ def test_a_rename_refreshes_the_generated_prefix_preview_alone(
     setup_authenticated_client_session(client, workspace, sample_team_with_owner_member.user)
     url = reverse("workspaces:team_general", args=[workspace.key])
 
-    response = client.post(url, {"name": "Renamed Corp", "sbom_freshness_days": ""})
+    response = client.post(url, {"name": "Renamed Corp"})
 
     trigger = json.loads(response.headers["HX-Trigger"])
     assert "refreshAdvisoryIdPreview" in trigger

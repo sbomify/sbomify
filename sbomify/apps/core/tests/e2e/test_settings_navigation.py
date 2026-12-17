@@ -55,7 +55,6 @@ def test_settings_controls_and_navigation(
     expect(page.locator("#patch-sla-wrapper")).not_to_have_class(re.compile("htmx-settling"))
     expect(page.get_by_label("Critical (days)", exact=True)).to_have_value("0")
     expect(name).to_have_value("Draft workspace name")
-    page.get_by_label("Freshness window (days)").fill("0")
     page.get_by_role("button", name="Save changes", exact=True).click()
     expect(page.get_by_text("Workspace settings updated", exact=True)).to_be_visible()
     # The tab re-renders from the server, so its starting values are the saved ones.
@@ -67,7 +66,6 @@ def test_settings_controls_and_navigation(
     expect(name).to_have_value("Draft workspace name")
     workspace.refresh_from_db()
     assert workspace.name == "Draft workspace name"
-    assert workspace.sbom_freshness_days == 0
     assert workspace.patch_sla_days["critical"] == 0
     navigation = page.get_by_role("navigation", name="Settings sections")
     for label in (

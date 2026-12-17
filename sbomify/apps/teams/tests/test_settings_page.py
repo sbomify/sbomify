@@ -100,7 +100,7 @@ def test_patch_targets_require_workspace_administration(
     if allowed:
         assert response.status_code == 200
         assert workspace.patch_sla_days == {"critical": 0, "high": 14, "medium": None, "low": 3650}
-        # Saving patch targets must not refresh the unsaved name/freshness form.
+        # Saving patch targets must not refresh the unsaved name form.
         trigger = json.loads(response.headers["HX-Trigger"])
         assert "refreshPatchSLA" in trigger
         assert "refreshTeamGeneral" not in trigger
@@ -113,8 +113,8 @@ def test_saving_the_support_period_refreshes_that_form_alone(
     client: Client, sample_team_with_owner_member: Member
 ) -> None:
     """The saved value becomes the form's new starting point, and only that form
-    re-renders: refreshing the whole tab would throw away an unsaved name or
-    freshness edit in the card above."""
+    re-renders: refreshing the whole tab would throw away an unsaved name edit
+    in the card above."""
     workspace = sample_team_with_owner_member.team
     setup_authenticated_client_session(client, workspace, sample_team_with_owner_member.user)
     url = reverse("workspaces:team_general", args=[workspace.key])
@@ -133,13 +133,13 @@ def test_saving_the_support_period_refreshes_that_form_alone(
 def test_saving_the_workspace_card_refreshes_that_card_alone(
     client: Client, sample_team_with_owner_member: Member
 ) -> None:
-    """Refreshing the whole tab after a name or freshness save would throw away an
+    """Refreshing the whole tab after a name save would throw away an
     unsaved patch-target or support-period edit further down."""
     workspace = sample_team_with_owner_member.team
     setup_authenticated_client_session(client, workspace, sample_team_with_owner_member.user)
     url = reverse("workspaces:team_general", args=[workspace.key])
 
-    response = client.post(url, {"name": "Renamed workspace", "sbom_freshness_days": "30"})
+    response = client.post(url, {"name": "Renamed workspace"})
 
     trigger = json.loads(response.headers["HX-Trigger"])
     assert "refreshWorkspaceCard" in trigger
