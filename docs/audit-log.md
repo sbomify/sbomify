@@ -32,6 +32,7 @@ description, the reason given for a supersession) are recorded by name only.
 | `release.updated` | A release is withdrawn, archived or reactivated | `{"changes": {"withdrawn_at": {"from": null, "to": "2026-12-09T10:00:00+00:00"}, "withdrawn_reason": {"from": "", "to": "compromised"}}}` |
 | `release.updated` | A successor on the same line takes over, or is removed again | `{"changes": {"superseded_at": {"from": null, "to": "2026-12-09T10:00:00+00:00"}}}` |
 | `release.updated` | The release's own end of support or end of life is declared | `{"changes": {"end_of_life": {"from": null, "to": "2027-06-30"}}}` |
+| `release.updated` | The plan's limit on active releases archives a release. The actor is `system` | `{"changes": {"archived_at": {"from": null, "to": "…"}}, "reason": "plan_limit", "limit": 48, "active": 49}` |
 | `release_supersession.created` | Someone names a release's successor: on the new release, in its edit dialog, or as a `supersededBy` CLE event | `{"fields": {"from_release_id": "…", "to_release_id": "…", "successor_label": "1.0.1", "drop_in": true, "effective": "…"}}` |
 | `release_supersession.updated` | The link is removed (`withdrawn_at`), its date moves with the successor's release date (`effective`), or a successor named before it existed is created (`to_release_id`) | `{"changes": {"withdrawn_at": {"from": null, "to": "…"}}}` |
 
@@ -59,6 +60,9 @@ agent's reads are part of what it did on someone's behalf.
 
 Changes made outside a request or a tool call (background tasks, migrations,
 management commands) are not user activity and are not recorded.
+The exception is a change sbomify makes on its own account, such as the plan
+limit archiving a release. It is recorded with the actor type `system`, whether
+or not a person's request set it off.
 
 ## Each event
 
@@ -67,7 +71,7 @@ management commands) are not user activity and are not recorded.
 | `event_id` | A UUID, stable across exports |
 | `occurred_at` | Set by the database clock on insert |
 | `action`, `outcome` | What happened, and `success`, `failure` or `denied` |
-| `actor.type` | `user`, `agent` (MCP, or a REST call with an AI agent token) or `bot` (OIDC trusted publishing) |
+| `actor.type` | `user`, `agent` (MCP, or a REST call with an AI agent token), `bot` (OIDC trusted publishing) or `system` (sbomify itself, with no person behind it) |
 | `actor.user_id`, `actor.label`, `actor.role` | The person, or the person an agent acts for, as they were at the time |
 | `channel` | `web`, `api`, `mcp` or `ci` |
 | `credential.kind`, `credential.id` | `session`, `pat`, `oauth` or `oidc`, and the token id. Never the token itself |
@@ -158,6 +162,9 @@ SIEM collectors.
   signals, so nothing is recorded. Pass each row to
   `sbomify.apps.audit.signals.record_update(row, before)`, with `before` the
   stored values of the fields the write set, or write it with `save()`.
+  When sbomify made the change on its own account, pass
+  `system={"reason": ...}` too: the event names `system` as the actor and adds
+  that detail to its metadata.
 - A notable event that is not a model change: call
   `sbomify.apps.audit.recorder.record(action, workspace=..., target=...)`.
 - Never write to `audit_events` any other way, and never add a migration that

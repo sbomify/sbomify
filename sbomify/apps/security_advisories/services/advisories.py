@@ -602,6 +602,21 @@ def get_advisory(team: Any, advisory_id: str) -> ServiceResult[dict[str, Any]]:
     return ServiceResult.success(_advisory_projection(advisory, detail=True))
 
 
+def advisories_named(user: Any, advisory_id: str, *, first_team_key: str | None = None) -> list[SecurityAdvisory]:
+    """The advisories ``advisory_id`` names in the workspaces ``user`` belongs to.
+
+    The primary key is unique, but a tracking id is unique only per workspace, so
+    two of a person's workspaces can both answer one. ``first_team_key``'s comes
+    first. Membership is all this checks: the caller authorizes each one.
+    """
+    advisories = (
+        SecurityAdvisory.objects.filter(Q(id=advisory_id) | Q(tracking_id=advisory_id), team__member__user=user)
+        .select_related("team")
+        .order_by("team_id")
+    )
+    return sorted(advisories, key=lambda advisory: advisory.team.key != first_team_key)
+
+
 def creation_options(team: Any, product_ids: list[str] | None = None) -> ServiceResult[list[dict[str, Any]]]:
     """Products and their pinnable releases, for the New Advisory pickers.
 
