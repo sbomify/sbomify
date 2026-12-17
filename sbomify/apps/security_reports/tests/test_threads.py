@@ -149,10 +149,11 @@ class TestResearcherReplies:
         assert services.researcher_reply(report_and_token[1], "  ").status_code == 400
 
 
-def test_deleting_a_person_keeps_what_they_wrote(report: SecurityReport, person, sample_user):
-    assert services.add_note(person, report.pk, NOTE).ok
-    assert services.propose_closure(person, report.pk, Status.INFORMATIVE).ok
-    sample_user.delete()
+def test_deleting_a_person_keeps_what_they_wrote(report: SecurityReport, member_of):
+    writer = member_of("admin")
+    assert services.add_note(writer, report.pk, NOTE).ok
+    assert services.propose_closure(writer, report.pk, Status.INFORMATIVE).ok
+    writer.user.delete()
     assert InternalNote.objects.get(report=report).author_id is None
     assert report.events.filter(kind="closure_proposed", actor__isnull=True).exists()
 
