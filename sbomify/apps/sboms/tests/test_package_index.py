@@ -253,6 +253,20 @@ def test_a_read_that_may_heal_is_retried_not_marked(artifacts, component):
 
 
 @pytest.mark.django_db
+def test_an_artifact_deleted_during_the_sync_is_skipped_not_retried(artifacts, component, monkeypatch):
+    upload(artifacts, component, "1.0", SBOMDataError("SBOM not found"))
+
+    def delete_then_read(sbom_id: str):
+        SBOM.objects.filter(pk=sbom_id).delete()
+        return artifacts.fetch(sbom_id)
+
+    monkeypatch.setattr(package_index, "get_sbom_data_bytes", delete_then_read)
+    result = sync_component_packages(component.id)
+
+    assert (result.indexed, result.unreadable) == (0, 0)
+
+
+@pytest.mark.django_db
 def test_a_nul_character_is_dropped(artifacts, component):
     """PostgreSQL text cannot hold NUL, which JSON can; it must not stop the artifact being indexed."""
     sbom = upload(artifacts, component, "1.0", cyclonedx({"name": "log4j\u0000-core", "version": "2.14.1\u0000"}))
