@@ -251,9 +251,7 @@ def test_a_plan_limit_archive_is_recorded_as_sbomify_s_own_action(
     assert (event.metadata["reason"], event.metadata["limit"], event.metadata["active"]) == ("plan_limit", 2, 3)
 
 
-def test_a_system_detail_cannot_overwrite_the_recorded_changes(
-    enterprise, product, django_capture_on_commit_callbacks
-):
+def test_a_system_detail_cannot_overwrite_the_recorded_changes(enterprise, product, django_capture_on_commit_callbacks):
     release = _release(product, "1.0.0")
     release.archived_at = datetime.now(UTC)
     Release.objects.filter(pk=release.pk).update(archived_at=release.archived_at)
