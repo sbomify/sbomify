@@ -51,7 +51,7 @@
     "signature_pad": "^5.1.9",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.2",
-    "vite": "^8.4.2",
+    "vite": "^8.4.3",
     "vite-plugin-pwa": "^2.0.0"
   },
   "overrides": {
@@ -67,13 +67,13 @@
     "@eslint/js": "^10.0.1",
     "@types/alpinejs": "^3.17.0",
     "@types/marked": "^6.0.0",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
-    "eslint": "^10.16.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.7",
     "globals": "^17.15.0",
     "markdownlint-cli": "0.50.1",
-    "prettier": "^3.10.2"
+    "prettier": "^3.10.3"
   }
 }
