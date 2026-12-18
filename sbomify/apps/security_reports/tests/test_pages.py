@@ -7,7 +7,7 @@ from django.core import mail
 from django.test import Client
 from django.urls import reverse
 
-from sbomify.apps.security_reports import services
+from sbomify.apps.security_reports import intake, services
 from sbomify.apps.security_reports.models import InternalNote, PendingReport, SecurityReport, Status
 
 pytestmark = pytest.mark.django_db
@@ -127,6 +127,13 @@ class TestThePrivatePage:
         response = client.post(url("report_private", live, token=token), {"action": "reply", "body": "More detail"})
         assert response.status_code == 303
         assert report.researcher_replies.get().body == "More detail"
+
+    def test_a_reply_has_the_same_ceiling_as_a_report(self, filed, live, client):
+        report, token = filed
+        body = "x" * (intake.MAX_DETAILS + 1)
+        response = client.post(url("report_private", live, token=token), {"action": "reply", "body": body})
+        assert response.status_code == 400
+        assert not report.researcher_replies.exists()
 
     def test_the_researcher_withdraws(self, filed, live, client):
         report, token = filed
