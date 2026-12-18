@@ -5,7 +5,8 @@ advisory pages, and find the workspace the same way. A closed program, a wrong
 link and a link from another workspace all get the same 404.
 
 The confirmation page and the private page carry a secret in their URL, so they
-send no referrer, are never cached, and ask search engines to keep out.
+send no referrer to another site, are never cached, and ask search engines to
+keep out.
 Everything a researcher wrote is shown as plain text.
 """
 
@@ -32,7 +33,10 @@ from . import intake, services
 # Confirmations, replies and withdrawals from one address in an hour.
 ACTIONS_PER_IP = 20
 _HOUR = 3600
-_PRIVATE = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
+# same-origin rather than no-referrer: under no-referrer a browser sends
+# "Origin: null" with the page's own form, which Django's CSRF check refuses.
+# same-origin still sends nothing to any other site, which is what keeps the link private.
+_PRIVATE = {"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 
 
 def _private(response: HttpResponse) -> HttpResponse:
