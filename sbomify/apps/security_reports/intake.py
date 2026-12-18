@@ -39,7 +39,12 @@ MAX_DETAILS = 20_000
 MAX_DAILY_CAP = 1000
 SUBMITS_PER_IP = 5
 SUBMITS_PER_EMAIL = 3
+# Unconfirmed submissions in any 24 hours. Separate from the daily cap, which
+# counts confirmed reports only, so submissions nobody confirms cannot use it
+# up. This bounds the confirmation mail the form sends.
+MAX_PENDING_PER_DAY = 200
 _HOUR = 3600
+_DAY = timedelta(hours=24)
 
 
 def program_live(workspace: Any) -> bool:
@@ -81,25 +86,26 @@ def start_submission(
         return ServiceResult.failure(problem, 400)
     if len(details) > MAX_DETAILS:
         return ServiceResult.failure(f"Keep the details under {MAX_DETAILS:,} characters.", 400)
-    if check_rate_limit(f"bounty_submit_ip:{remote_ip}", SUBMITS_PER_IP, _HOUR) or check_rate_limit(
-        f"bounty_submit_email:{_digest(email)}", SUBMITS_PER_EMAIL, _HOUR
-    ):
-        return ServiceResult.failure("Too many reports sent from here. Try again in an hour.", 429)
+    too_many = ServiceResult.failure("Too many reports sent from here. Try again in an hour.", 429)
+    if check_rate_limit(f"bounty_submit_ip:{remote_ip}", SUBMITS_PER_IP, _HOUR):
+        return too_many
     if not captcha.verify(captcha_token, remote_ip):
         return ServiceResult.failure("The security check failed. Try again.", 400)
+    # Charged only after the CAPTCHA, so nobody can use up a researcher's
+    # allowance without solving one, and per workspace, so it holds them back
+    # nowhere else.
+    if check_rate_limit(f"bounty_submit_email:{workspace.pk}:{_digest(email)}", SUBMITS_PER_EMAIL, _HOUR):
+        return too_many
 
     now = timezone.now()
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
-        # One lock per workspace, so two submissions at the cap cannot both pass it.
+        # One lock per workspace, so two submissions at a limit cannot both pass it.
         program = BugBountyProgram.objects.select_for_update().get(team=workspace)
-        since = now - timedelta(hours=24)
-        used = (
-            SecurityReport.objects.filter(team=workspace, created_at__gte=since).count()
-            + PendingReport.objects.filter(team=workspace, created_at__gte=since).count()
-        )
-        if used >= program.daily_cap:
-            return ServiceResult.failure("This program is not taking more reports today. Try again tomorrow.", 429)
+        if _day_is_full(program) or (
+            PendingReport.objects.filter(team=workspace, created_at__gte=now - _DAY).count() >= MAX_PENDING_PER_DAY
+        ):
+            return _full()
         PendingReport.objects.filter(team=workspace, expires_at__lte=now).delete()
         PendingReport.objects.create(
             team=workspace,
@@ -123,9 +129,13 @@ def confirm_submission(workspace: Any, token: str) -> ServiceResult[str]:
     if not program_live(workspace):
         return _link_gone()
     with transaction.atomic():
+        program = BugBountyProgram.objects.select_for_update().get(team=workspace)
         pending = _waiting(workspace, token).select_for_update().first()
         if pending is None:
             return _link_gone()
+        if _day_is_full(program):
+            # The link stays good until it expires, so it can be confirmed tomorrow.
+            return _full()
         filed = services.submit_report(workspace, email=pending.email, title=pending.title, details=pending.details)
         if not filed.ok or filed.value is None:
             return ServiceResult.failure(filed.error or "The report could not be filed.", filed.status_code)
@@ -135,6 +145,16 @@ def confirm_submission(workspace: Any, token: str) -> ServiceResult[str]:
         link = public_url(workspace, f"/report/r/{private}/")
         transaction.on_commit(lambda: _mail(email, "link", workspace, link))
     return ServiceResult.success(private)
+
+
+def _day_is_full(program: BugBountyProgram) -> bool:
+    """Whether the workspace has its day's confirmed reports."""
+    since = timezone.now() - _DAY
+    return SecurityReport.objects.filter(team_id=program.team_id, created_at__gte=since).count() >= program.daily_cap
+
+
+def _full() -> ServiceResult[Any]:
+    return ServiceResult.failure("This program is not taking more reports today. Try again tomorrow.", 429)
 
 
 def _waiting(workspace: Any, token: str) -> Any:
