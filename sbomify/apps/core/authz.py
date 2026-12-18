@@ -305,6 +305,9 @@ _ROLE_ACTIONS: dict[str, tuple[str, ...]] = {
     "security_report:note": MANAGE,
     "security_report:reply": MANAGE,
     "security_report:decide": MANAGE,
+    # Switching the program on puts a form on the Trust Center and points
+    # security.txt at it: outward-facing, like setting visibility.
+    "security_report:configure": ADMINISTER,
     # Recording a bounty, for the bounty phase. Off until then, and never
     # granted to a token of any kind once it is on (``_PEOPLE_ONLY_ACTIONS``).
     "security_report:award": NOBODY,

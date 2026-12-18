@@ -88,19 +88,26 @@ def researcher_for(workspace: Any, email: str, *, pgp_fingerprint: str = "") -> 
     return Researcher.objects.get_or_create(team=workspace, pgp_fingerprint=fingerprint, defaults={"email": email})[0]
 
 
+def check_report_fields(*, title: str, details: str, email: str) -> str | None:
+    """What is wrong with a report's fields, or ``None``."""
+    if not (title.strip() and details.strip() and email.strip()):
+        return "A report needs a title, details and an email address."
+    if len(title.strip()) > _TITLE_MAX:
+        return f"Keep the title under {_TITLE_MAX} characters."
+    try:
+        validate_email(email.strip())
+    except ValidationError:
+        return "Enter a valid email address."
+    return None
+
+
 def submit_report(workspace: Any, *, email: str, title: str, details: str) -> ServiceResult[tuple[SecurityReport, str]]:
     """File a report. Returns it with its link token, the one time the token exists in clear."""
     if not bug_bounty_available(workspace):
         return ServiceResult.failure("This workspace's plan does not include a bug bounty program.", 403)
+    if (problem := check_report_fields(title=title, details=details, email=email)) is not None:
+        return ServiceResult.failure(problem, 400)
     title = title.strip()
-    if not (title and details.strip() and email.strip()):
-        return ServiceResult.failure("A report needs a title, details and an email address.", 400)
-    if len(title) > _TITLE_MAX:
-        return ServiceResult.failure(f"Keep the title under {_TITLE_MAX} characters.", 400)
-    try:
-        validate_email(email.strip())
-    except ValidationError:
-        return ServiceResult.failure("Enter a valid email address.", 400)
 
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
