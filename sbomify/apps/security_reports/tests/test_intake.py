@@ -155,7 +155,9 @@ class TestSubmitting:
         assert submit(live, remote_ip="203.0.113.99").status_code == 429
 
     def test_one_mailbox_cannot_be_flooded_through_many_workspaces(self, live, submit, monkeypatch):
-        other = Workspace.objects.create(name="Other", billing_plan=live.billing_plan, is_public=True)
+        other = Workspace.objects.create(name="Other", billing_plan=live.billing_plan)
+        other.is_public = True  # a paid workspace starts private whatever it is created with
+        other.save(update_fields=["is_public"])
         BugBountyProgram.objects.create(team=other, enabled=True)
         monkeypatch.setattr(intake, "SUBMITS_PER_EMAIL_ANYWHERE", 2)
         assert submit(live, remote_ip="198.51.100.1").ok
