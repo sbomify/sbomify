@@ -162,6 +162,13 @@ def _default_csaf_url(team: Workspace) -> str:
     return build_custom_domain_url(team, PROVIDER_METADATA_PATH) or ""
 
 
+def _bug_bounty_form(team: Workspace) -> str:
+    """The bug bounty form's address while the program is live, else an empty string."""
+    from sbomify.apps.security_reports.intake import form_url, program_live
+
+    return form_url(team) if program_live(team) else ""
+
+
 def generate_security_txt(team: Workspace) -> str:
     """Generate RFC 9116 / TR-03183-3 security.txt content for a team.
 
@@ -175,20 +182,24 @@ def generate_security_txt(team: Workspace) -> str:
         The security.txt file content as a string, or empty string.
     """
     config: dict[str, Any] = team.security_txt_config or {}
+    # A live bug bounty program publishes security.txt by itself: switching the
+    # program on is the one step that puts its form there.
+    form = _bug_bounty_form(team)
 
-    if not config.get("enabled", False):
+    if not config.get("enabled", False) and not form:
         return ""
 
     email = _get_security_contact_email(team, config)
-    if not email:
+    if not email and not form:
         return ""
 
     lines: list[str] = []
 
     # TR-03183-3 4.2.3 mandates the contact order: the PSIRT mailbox first,
-    # the CSIRT mailbox second, the report page URI third.
+    # the CSIRT mailbox second, the report page URI third. A live bug bounty
+    # program's form takes the PSIRT mailbox's place.
     lines.append("# Our security addresses")
-    lines.append(f"Contact: mailto:{_sanitize_value(email)}")
+    lines.append(f"Contact: {_sanitize_value(form)}" if form else f"Contact: mailto:{_sanitize_value(email or '')}")
     csirt_email = str(config.get("csirt_email", "")).strip()
     if csirt_email and validate_security_email(csirt_email) is None:
         lines.append(f"Contact: mailto:{_sanitize_value(csirt_email)}")

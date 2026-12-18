@@ -39,6 +39,8 @@ MAX_DETAILS = 20_000
 MAX_DAILY_CAP = 1000
 SUBMITS_PER_IP = 5
 SUBMITS_PER_EMAIL = 3
+# Across every workspace, so one mailbox cannot be flooded through many programs.
+SUBMITS_PER_EMAIL_ANYWHERE = 10
 # Unconfirmed submissions in any 24 hours. Separate from the daily cap, which
 # counts confirmed reports only, so submissions nobody confirms cannot use it
 # up. This bounds the confirmation mail the form sends.
@@ -94,7 +96,10 @@ def start_submission(
     # Charged only after the CAPTCHA, so nobody can use up a researcher's
     # allowance without solving one, and per workspace, so it holds them back
     # nowhere else.
-    if check_rate_limit(f"bounty_submit_email:{workspace.pk}:{_digest(email)}", SUBMITS_PER_EMAIL, _HOUR):
+    mailbox = _digest(email)
+    if check_rate_limit(f"bounty_submit_email:{workspace.pk}:{mailbox}", SUBMITS_PER_EMAIL, _HOUR) or check_rate_limit(
+        f"bounty_submit_email:{mailbox}", SUBMITS_PER_EMAIL_ANYWHERE, _HOUR
+    ):
         return too_many
 
     now = timezone.now()
