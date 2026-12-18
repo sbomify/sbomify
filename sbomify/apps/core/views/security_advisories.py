@@ -38,8 +38,8 @@ from sbomify.apps.security_advisories.services.advisories import (
     PUBLISHABLE_VISIBILITIES,
     REMEDIATION_META,
     add_advisory_product,
-    advisories_named,
     advisory_counts,
+    advisory_team,
     create_advisory,
     creation_options,
     delete_advisories,
@@ -158,24 +158,6 @@ def _writable_team(request: HttpRequest) -> Workspace | None:
         .first()
     )
     return membership.team if membership else None
-
-
-def _advisory_team(request: HttpRequest, advisory_id: str, action: str) -> Workspace | None:
-    """The workspace of the advisory in the URL, for someone who may ``action`` it there.
-
-    Resolved from the advisory rather than the selected workspace, so its link
-    opens whichever workspace is selected, as a component's does. A tracking id
-    is unique only per workspace, so the advisory is the first one this person
-    may read, the selected workspace's tried first, and a write acts on the
-    advisory a read shows or on none. Anyone who may not ``action`` it gets
-    None, the 404 a missing advisory gets.
-    """
-    key = (request.session.get("current_workspace") or {}).get("key")
-    named = advisories_named(cast(User, request.user), advisory_id, first_team_key=key)
-    advisory = next((each for each in named if can(request, "advisory:read", each)), None)
-    if advisory is None or not can(request, action, advisory):
-        return None
-    return advisory.team
 
 
 def _advisories_context(request: HttpRequest) -> dict[str, Any]:
@@ -351,8 +333,12 @@ class SecurityAdvisoriesBulkDeleteView(GuestAccessBlockedMixin, LoginRequiredMix
 class SecurityAdvisoryProductReleasesView(HtmxFragmentMixin, GuestAccessBlockedMixin, LoginRequiredMixin, View):
     """The "Add product" dialog's release checkboxes, for the product just picked."""
 
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        team = advisory_team(request, kwargs["advisory_id"], "advisory:read")
+        return team.key if team else None
+
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _advisory_team(request, advisory_id, "advisory:manage")
+        team = advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
         product_id = request.GET.get("product", "")
@@ -364,8 +350,12 @@ class SecurityAdvisoryProductReleasesView(HtmxFragmentMixin, GuestAccessBlockedM
 class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
     """One advisory: its vulnerabilities, affected products and event timeline."""
 
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        team = advisory_team(request, kwargs["advisory_id"], "advisory:read")
+        return team.key if team else None
+
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _advisory_team(request, advisory_id, "advisory:read")
+        team = advisory_team(request, advisory_id, "advisory:read")
         if team is None:
             raise Http404("Advisory not found")
 
@@ -421,7 +411,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         )
 
     def post(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _advisory_team(request, advisory_id, "advisory:manage")
+        team = advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
 

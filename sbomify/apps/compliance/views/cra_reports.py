@@ -20,8 +20,9 @@ from django.views import View
 from sbomify.apps.compliance.forms import CRAFilingForm, CRAReportCreateForm, CRAReportForm
 from sbomify.apps.compliance.reporting import DEADLINE_STAGES, STAGE_LABELS, Stage, due_dates
 from sbomify.apps.compliance.services import report_service
-from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL, can
+from sbomify.apps.core.authz import READ_INTERNAL, can
 from sbomify.apps.core.utils import get_team_id_from_session
+from sbomify.apps.security_advisories.services.advisories import advisory_team
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin, TeamRoleRequiredMixin
 
 
@@ -62,11 +63,27 @@ class CRAReportListView(GuestAccessBlockedMixin, TeamRoleRequiredMixin, LoginReq
         )
 
 
-class CRAReportCreateView(GuestAccessBlockedMixin, TeamRoleRequiredMixin, LoginRequiredMixin, View):
-    allowed_roles = list(ADMINISTER)
+class CRAReportCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """Starts a report: from an advisory in the advisory's workspace, from the list in the selected one.
+
+    The advisory page posts here whichever workspace is selected, so its
+    advisory names the workspace, as it does for that page.
+    """
+
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        advisory_id = request.POST.get("advisory_id")
+        team = advisory_team(request, advisory_id, "advisory:read") if advisory_id else None
+        return team.key if team else None
 
     def post(self, request: HttpRequest) -> HttpResponse:
-        team = _workspace(request)
+        if advisory_id := request.POST.get("advisory_id"):
+            team = advisory_team(request, advisory_id, "cra_report:manage")
+            if team is None:
+                raise Http404("Advisory not found")
+        else:
+            team = _workspace(request)
+            if not can(request, "cra_report:manage", team):
+                return HttpResponseForbidden("Only owners and admins can start a CRA report.")
         form = CRAReportCreateForm(request.POST)
         if not form.is_valid():
             messages.error(request, "Choose the product the report is about.")
@@ -115,15 +132,31 @@ def _stage_rows(report: Any) -> list[dict[str, Any]]:
     return rows
 
 
-class CRAReportDetailView(GuestAccessBlockedMixin, TeamRoleRequiredMixin, LoginRequiredMixin, View):
-    allowed_roles = list(READ_INTERNAL)
+def _readable_report(request: HttpRequest, report_id: str) -> Any:
+    """The report, for someone who may read it in its own workspace, else None."""
+    report = report_service.report_named(report_id)
+    return report if report is not None and can(request, "cra_report:read", report) else None
+
+
+class _ReportPage(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """A page of one report, in the report's workspace rather than the selected one.
+
+    The advisory page links here whichever workspace is selected. Anyone who may
+    not read the report gets the 404 a missing report gets.
+    """
+
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        report = _readable_report(request, kwargs["report_id"])
+        return report.team.key if report else None
 
     def _report(self, request: HttpRequest, report_id: str) -> Any:
-        report = report_service.get_report(_workspace(request), report_id)
+        report = _readable_report(request, report_id)
         if report is None:
             raise Http404("Report not found")
         return report
 
+
+class CRAReportDetailView(_ReportPage):
     def get(self, request: HttpRequest, report_id: str) -> HttpResponse:
         report = self._report(request, report_id)
         nxt = report.next_due()
@@ -213,15 +246,13 @@ class CRAReportDetailView(GuestAccessBlockedMixin, TeamRoleRequiredMixin, LoginR
         return False
 
 
-class CRAReportFilingView(GuestAccessBlockedMixin, TeamRoleRequiredMixin, LoginRequiredMixin, View):
+class CRAReportFilingView(_ReportPage):
     """One filing as it was recorded: the report's values then, read-only, kept as evidence."""
 
-    allowed_roles = list(READ_INTERNAL)
-
     def get(self, request: HttpRequest, report_id: str, filing_id: str) -> HttpResponse:
-        report = report_service.get_report(_workspace(request), report_id)
-        filing = next((f for f in report.filings.all() if f.id == filing_id), None) if report else None
-        if report is None or filing is None:
+        report = self._report(request, report_id)
+        filing = next((f for f in report.filings.all() if f.id == filing_id), None)
+        if filing is None:
             raise Http404("Filing not found")
         return render(
             request,

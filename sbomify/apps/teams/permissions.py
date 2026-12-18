@@ -222,13 +222,33 @@ class GuestAccessBlockedMixin(AccessMixin):
 
     Guest members are redirected to the public workspace page instead.
     Guest members should only have access to public pages and gated documents.
+
+    The check reads the workspace the view acts on: ``resolved_workspace_key``,
+    else the selected one. A page that finds its workspace from what it names
+    must not turn away a member of that workspace for being a guest of another.
     """
+
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        """The workspace of what the request names, when the user holds an internal role there.
+
+        The component's when the URL names one. A view that finds its workspace
+        from something else overrides this. None leaves the check on the selected
+        workspace, so anyone without an internal role in the named one is
+        answered as before.
+        """
+        component_id = kwargs.get("component_id")
+        if not component_id:
+            return None
+        from sbomify.apps.core.services.component_security import viewer_rights
+
+        rights = viewer_rights(request, component_id)
+        return rights.team_key if rights.may_see else None
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         # Check if user is authenticated and is a guest member
         if request.user.is_authenticated:
             current_team: dict[str, Any] = request.session.get("current_workspace", {})
-            workspace_key = current_team.get("key")
+            workspace_key = self.resolved_workspace_key(request, **kwargs) or current_team.get("key")
             if workspace_key:
                 try:
                     Member.objects.get(user=request.user, team__key=workspace_key, role="guest")
