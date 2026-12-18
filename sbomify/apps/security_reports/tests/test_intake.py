@@ -49,7 +49,13 @@ def submit(django_capture_on_commit_callbacks):
     """Submit as the form would, sending the email as the commit would."""
 
     def run(workspace, **fields):
-        values = {"title": TITLE, "details": DETAILS, "email": EMAIL, "captcha_token": "good", "remote_ip": "203.0.113.1"}
+        values = {
+            "title": TITLE,
+            "details": DETAILS,
+            "email": EMAIL,
+            "captcha_token": "good",
+            "remote_ip": "203.0.113.1",
+        }
         values.update(fields)
         with django_capture_on_commit_callbacks(execute=True):
             return intake.start_submission(workspace, **values)
@@ -61,7 +67,7 @@ def submit(django_capture_on_commit_callbacks):
 def confirm(django_capture_on_commit_callbacks):
     def run(workspace, token):
         with django_capture_on_commit_callbacks(execute=True):
-            return confirm(workspace, token)
+            return intake.confirm_submission(workspace, token)
 
     return run
 
@@ -165,11 +171,35 @@ class TestSubmitting:
             assert submit(live, remote_ip=f"203.0.113.{n + 10}").ok
         assert submit(live, remote_ip="203.0.113.99").status_code == 429
 
-    def test_the_daily_cap_counts_reports_and_waiting_submissions(self, live, submit):
-        BugBountyProgram.objects.filter(team=live).update(daily_cap=2)
-        services.submit_report(live, email="early@example.com", title="One", details="Steps")
+    def test_a_failed_captcha_does_not_use_up_a_mailbox_allowance(self, live, submit):
+        for n in range(intake.SUBMITS_PER_EMAIL + 1):
+            assert submit(live, captcha_token="bad", remote_ip=f"198.51.100.{n + 10}").status_code == 400
+        assert submit(live, remote_ip="198.51.100.50").ok
+
+    def test_unconfirmed_submissions_do_not_use_up_the_daily_cap(self, live, submit, confirm):
+        BugBountyProgram.objects.filter(team=live).update(daily_cap=1)
         assert submit(live, remote_ip="198.51.100.1", email="a@example.com").ok
-        assert submit(live, remote_ip="198.51.100.2", email="b@example.com").status_code == 429
+        first = confirm_token()
+        mail.outbox.clear()
+        assert submit(live, remote_ip="198.51.100.2", email="b@example.com").ok
+        second = confirm_token()
+
+        assert confirm(live, first).ok
+        assert confirm(live, second).status_code == 429
+        assert SecurityReport.objects.count() == 1
+        assert intake.confirmation_waiting(live, second), "kept, so it can be confirmed tomorrow"
+
+    def test_a_full_day_turns_new_submissions_away_at_the_form(self, live, submit):
+        BugBountyProgram.objects.filter(team=live).update(daily_cap=1)
+        services.submit_report(live, email="early@example.com", title="One", details="Steps")
+        assert submit(live).status_code == 429
+        assert mail.outbox == []
+
+    def test_unconfirmed_submissions_have_their_own_ceiling(self, live, submit, monkeypatch):
+        monkeypatch.setattr(intake, "MAX_PENDING_PER_DAY", 2)
+        assert submit(live, remote_ip="198.51.100.1", email="a@example.com").ok
+        assert submit(live, remote_ip="198.51.100.2", email="b@example.com").ok
+        assert submit(live, remote_ip="198.51.100.3", email="c@example.com").status_code == 429
 
     def test_expired_submissions_are_cleared_by_the_next_one(self, live, submit):
         submit(live, email="old@example.com")
