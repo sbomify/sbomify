@@ -42,6 +42,8 @@ from .models import (
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
+# The longest report or message a researcher may send, in characters.
+MAX_TEXT = 20_000
 
 
 @dataclass(frozen=True)
@@ -254,6 +256,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
     """The researcher writes back. An answer to a question sends the report back for review."""
     if not body.strip():
         return ServiceResult.failure("A message needs some text.", 400)
+    if len(body) > MAX_TEXT:
+        return ServiceResult.failure(f"Keep a message under {MAX_TEXT:,} characters.", 400)
     with transaction.atomic():
         report = _locked_by_token(token)
         if report is None:

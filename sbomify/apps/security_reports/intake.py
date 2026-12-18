@@ -35,7 +35,7 @@ from .models import BugBountyProgram, PendingReport, SecurityReport
 logger = getLogger(__name__)
 
 CONFIRM_FOR = timedelta(hours=24)
-MAX_DETAILS = 20_000
+MAX_DETAILS = services.MAX_TEXT
 MAX_DAILY_CAP = 1000
 SUBMITS_PER_IP = 5
 SUBMITS_PER_EMAIL = 3
@@ -66,6 +66,20 @@ def set_program(request: Any, workspace: Any, *, enabled: bool, daily_cap: int) 
         team=workspace, defaults={"enabled": enabled, "daily_cap": daily_cap}
     )
     return ServiceResult.success(program)
+
+
+def program_settings(workspace: Any) -> dict[str, Any]:
+    """What the settings tab shows: the switch, the cap, the form's address, and why it cannot go on."""
+    program = BugBountyProgram.objects.filter(team=workspace).first()
+    refusal = _refusal(workspace)
+    return {
+        "enabled": bool(program and program.enabled),
+        "daily_cap": program.daily_cap if program else BugBountyProgram._meta.get_field("daily_cap").default,
+        "max_daily_cap": MAX_DAILY_CAP,
+        "live": bool(program and program.enabled) and refusal is None,
+        "form_url": form_url(workspace),
+        "refusal": refusal[0] if refusal else "",
+    }
 
 
 def public_url(workspace: Any, path: str) -> str:
