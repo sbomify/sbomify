@@ -78,6 +78,9 @@
             </c-cards.card>
         </form>
         {% include 'teams/components/security_txt_form.html.j2' %}
+        {% if bug_bounty %}
+            {% include 'security_reports/components/program_settings.html.j2' %}
+        {% endif %}
         <form method="post"
               action="{% url 'workspaces:team_settings' team.key %}"
               enctype="multipart/form-data"

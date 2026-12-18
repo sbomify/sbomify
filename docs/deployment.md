@@ -212,6 +212,12 @@ BILLING=False
 # GitHub token for SBOM attestation lookups (see below)
 # GITHUB_API_TOKEN=github_pat_your_token
 
+# CAPTCHA for the bug bounty report form (see below). Without one, a workspace
+# cannot turn its bug bounty program on.
+# CAPTCHA_PROVIDER=turnstile        # or hcaptcha, recaptcha
+# CAPTCHA_SITE_KEY=your-site-key
+# CAPTCHA_SECRET_KEY=your-secret-key
+
 # Anonymous usage telemetry: the number of users, workspaces, products and
 # components, and the sbomify version. On by default, off when CI is set.
 # TELEMETRY_ENABLED=False
@@ -229,6 +235,17 @@ Set `GITHUB_API_TOKEN` to raise the limit to 5,000 requests an hour. Create a
 with **Public repositories (read-only)** access and no permissions. The
 attestations it reads belong to public repositories, so it needs nothing more.
 The worker is the service that uses it.
+
+### CAPTCHA for the bug bounty form
+
+A workspace on the Business plan or above can take vulnerability reports through
+a form on its Trust Center. The form always runs behind a CAPTCHA, so the program
+cannot be switched on until the install has one.
+
+Set `CAPTCHA_PROVIDER` to `turnstile`, `hcaptcha` or `recaptcha` (reCAPTCHA v2),
+and `CAPTCHA_SITE_KEY` and `CAPTCHA_SECRET_KEY` to the keys that provider gave
+you. If you already set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` for the
+enterprise contact form, those are used and nothing else is needed.
 
 ## Common Tasks
 

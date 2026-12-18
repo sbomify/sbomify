@@ -182,6 +182,38 @@ _MATRIX = {
         "component",
         {"owner": True, "operator": True, "member": True, "admin": True, "guest": False, "bot": True},
     ),
+    # Bug bounty reports: an operator reads them and decides nothing, and no
+    # role triages or decides without being able to change the inventory.
+    "security_report:read": (
+        "team",
+        {"owner": True, "operator": True, "member": True, "admin": True, "guest": False, "bot": False},
+    ),
+    "security_report:triage": (
+        "team",
+        {"owner": True, "operator": False, "member": True, "admin": True, "guest": False, "bot": False},
+    ),
+    "security_report:note": (
+        "team",
+        {"owner": True, "operator": False, "member": True, "admin": True, "guest": False, "bot": False},
+    ),
+    "security_report:reply": (
+        "team",
+        {"owner": True, "operator": False, "member": True, "admin": True, "guest": False, "bot": False},
+    ),
+    "security_report:decide": (
+        "team",
+        {"owner": True, "operator": False, "member": True, "admin": True, "guest": False, "bot": False},
+    ),
+    # Switching the program on publishes a form and rewrites security.txt.
+    "security_report:configure": (
+        "team",
+        {"owner": True, "operator": False, "member": False, "admin": True, "guest": False, "bot": False},
+    ),
+    # Defined for the bounty phase and held by nobody until it ships.
+    "security_report:award": (
+        "team",
+        {"owner": False, "operator": False, "member": False, "admin": False, "guest": False, "bot": False},
+    ),
 }
 _CASES = [
     (a, role, exp[role])
@@ -666,6 +698,10 @@ class TestTheOperatorCanReachWhatItMayDo:
         (["artifact:publish"], "Publish only"),
         (authz.SCOPE_PRESETS["agent"], "AI agent"),
         (["workspace:read", "vex_submission:create", "vex_submission:read"], "AI agent"),
+        (
+            ["workspace:read", "vex_submission:create", "vex_submission:read", "advisory:read", "advisory:manage"],
+            "AI agent",
+        ),
         (authz.SCOPE_PRESETS["read_only"], "Read-only"),
         (["sbom:read"], "Read-only"),
         (["component:read_internal", "component:access"], "Read-only"),
@@ -723,3 +759,37 @@ class TestPersonCan:
         operator = _user("person-can-operator")
         _member(team, operator, "operator")
         assert authz.person_can(self._request(operator, token=False), "advisory:publish", team) is False
+
+
+class TestSecurityReportAward:
+    """A bounty is approved by a person in the app, never through a token of any kind."""
+
+    def _request(self, user, scopes=None, *, token: bool = True) -> HttpRequest:
+        return TestPersonCan()._request(user, scopes, token=token)
+
+    @pytest.mark.django_db
+    def test_no_token_may_award_even_once_the_permission_is_switched_on(self, workspace, monkeypatch):
+        team, _ = workspace
+        owner = _user("award-owner")
+        _member(team, owner, "owner")
+        monkeypatch.setitem(authz._ROLE_ACTIONS, "security_report:award", authz.OWNER_ONLY)
+
+        assert can(self._request(owner, token=False), "security_report:award", team).allowed is True
+        assert can(self._request(owner, None), "security_report:award", team).allowed is False
+        assert can(self._request(owner, ["*"]), "security_report:award", team).allowed is False
+        assert can(self._request(owner, ["security_report:*"]), "security_report:award", team).allowed is False
+
+    def test_no_preset_carries_a_people_only_decision(self):
+        for scopes in authz.SCOPE_PRESETS.values():
+            assert "security_report:award" not in (scopes or [])
+            assert "security_report:decide" not in (scopes or [])
+
+
+def test_the_agent_preset_triages_reports_without_deciding_them():
+    agent = set(authz.SCOPE_PRESETS["agent"] or [])
+    assert {
+        "security_report:read",
+        "security_report:triage",
+        "security_report:note",
+        "security_report:reply",
+    } <= agent

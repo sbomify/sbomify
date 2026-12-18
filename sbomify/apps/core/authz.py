@@ -122,6 +122,10 @@ private inventory. Guests reach restricted content solely through the
 attribute-based ``component:access`` path (visibility + NDA + approved request),
 which this tier does not govern."""
 
+NOBODY: tuple[str, ...] = ()
+"""Held by no role: a capability that is defined but switched off. Switching
+it on is moving its action to a tier."""
+
 READ_INTERNAL_OR_BOT: tuple[str, ...] = READ_INTERNAL + (ROLE_BOT,)
 """``READ_INTERNAL`` plus the CI/OIDC ``bot``: reading releases is part of the
 publish workflow (the action checks whether a release already exists before
@@ -288,6 +292,25 @@ _ROLE_ACTIONS: dict[str, tuple[str, ...]] = {
     "vex_submission:create": TRIAGE,
     "vex_submission:read": TRIAGE,
     "vex_submission:decide": READ_INTERNAL,
+    # Bug bounty reports. Reading one is internal, so an operator reads the
+    # queue; everything else is MANAGE, which keeps operators read-only there.
+    # ``triage`` is what the workspace's AI agent may do on its own: move a new
+    # report along, ask for more information, suggest a severity, propose a
+    # closure and close spam. Writing an internal note and writing to the
+    # researcher are separate actions, so one can be granted without the other.
+    # ``decide`` is what only a person does: accept, set the final severity,
+    # resolve, confirm a closure. Callers check it with ``person_can``.
+    "security_report:read": READ_INTERNAL,
+    "security_report:triage": MANAGE,
+    "security_report:note": MANAGE,
+    "security_report:reply": MANAGE,
+    "security_report:decide": MANAGE,
+    # Switching the program on puts a form on the Trust Center and points
+    # security.txt at it: outward-facing, like setting visibility.
+    "security_report:configure": ADMINISTER,
+    # Recording a bounty, for the bounty phase. Off until then, and never
+    # granted to a token of any kind once it is on (``_PEOPLE_ONLY_ACTIONS``).
+    "security_report:award": NOBODY,
     # internal reads — guests are external and hold none of these
     "workspace:read": READ_INTERNAL,
     "component:read_internal": READ_INTERNAL,
@@ -309,6 +332,10 @@ _ABAC_ACTIONS: frozenset[str] = frozenset({"component:access"})
 # applies; only the token's scope and workspace binding can narrow them. The
 # resource is the Team being asked.
 _SELF_ACTIONS: frozenset[str] = frozenset({"access_request:submit"})
+
+# Actions a token never grants, whatever its scopes: a person takes them in the
+# app, signed in. ``can`` refuses them for any token, full and wildcard included.
+_PEOPLE_ONLY_ACTIONS: frozenset[str] = frozenset({"security_report:award"})
 
 # Every action ``can`` understands — the vocabulary a token scope draws from.
 ALL_ACTIONS: frozenset[str] = frozenset(_ROLE_ACTIONS) | _ABAC_ACTIONS | _SELF_ACTIONS
@@ -351,6 +378,10 @@ SCOPE_PRESETS: dict[str, list[str] | None] = {
         "vex_submission:read",
         "advisory:read",
         "advisory:manage",
+        "security_report:read",
+        "security_report:triage",
+        "security_report:note",
+        "security_report:reply",
     ],
     # Every read action (``<resource>:read`` / ``read_internal``) plus the ABAC
     # component:access read path, so a read-only token can still read
@@ -368,6 +399,7 @@ SCOPE_PRESETS: dict[str, list[str] | None] = {
 # not just today's preset.
 _AGENT_SCOPE_HISTORY: tuple[frozenset[str], ...] = (
     frozenset({"workspace:read", "vex_submission:create", "vex_submission:read"}),
+    frozenset({"workspace:read", "vex_submission:create", "vex_submission:read", "advisory:read", "advisory:manage"}),
     frozenset(SCOPE_PRESETS["agent"] or []),
 )
 
@@ -488,6 +520,8 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
     # the user's role would allow it. Non-token actors (sessions, delegated
     # user-stub checks) carry no access_token_record, so this is a no-op for them.
     token = getattr(request, "access_token_record", None)
+    if token is not None and action in _PEOPLE_ONLY_ACTIONS:
+        return Decision(False, f"{action!r} is never granted to a token")
     if token is not None and not scope_permits(token.scopes, action):
         return Decision(False, f"token scope does not grant {action!r}")
 

@@ -225,6 +225,53 @@ TRACKED: tuple[Tracked, ...] = (
         fields=("provider", "status"),
         redacted=("client_id", "client_secret", "access_token", "refresh_token"),
     ),
+    # Bug bounty reports. Everything a researcher or the team writes is free
+    # text from outside or about an undisclosed vulnerability, so it is recorded
+    # by name only, and a report is labelled by its id, never its title. The
+    # researcher's address stays out too: the workspace knows them by an id.
+    Tracked(
+        "security_reports.Researcher",
+        "security_researcher",
+        workspace=_team,
+        label=lambda r: str(r.pk),
+        redacted=("email", "pgp_fingerprint"),
+    ),
+    Tracked(
+        "security_reports.SecurityReport",
+        "security_report",
+        workspace=_team,
+        label=lambda r: str(r.pk),
+        fields=(
+            "status",
+            "severity",
+            "suggested_severity",
+            "suggested_severity_confidence",
+            "proposed_status",
+            "duplicate_of_id",
+        ),
+        redacted=("title", "details"),
+    ),
+    Tracked(
+        "security_reports.BugBountyProgram",
+        "bug_bounty_program",
+        workspace=_team,
+        label=lambda p: "Bug bounty program",
+        fields=("enabled", "daily_cap"),
+    ),
+    Tracked(
+        "security_reports.InternalNote",
+        "security_report_note",
+        workspace=lambda n: n.report.team_id,
+        label=lambda n: str(n.report_id),
+        redacted=("body",),
+    ),
+    Tracked(
+        "security_reports.ResearcherReply",
+        "security_report_reply",
+        workspace=lambda r: r.report.team_id,
+        label=lambda r: str(r.report_id),
+        redacted=("body",),
+    ),
 )
 
 _BY_MODEL: dict[type, Tracked] = {}

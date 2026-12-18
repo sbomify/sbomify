@@ -92,6 +92,7 @@ COPY sbomify/apps/access_tokens/templates/ ./sbomify/apps/access_tokens/template
 COPY sbomify/apps/audit/templates/ ./sbomify/apps/audit/templates/
 COPY sbomify/apps/integrations/templates/ ./sbomify/apps/integrations/templates/
 COPY sbomify/apps/tea/templates/ ./sbomify/apps/tea/templates/
+COPY sbomify/apps/security_reports/templates/ ./sbomify/apps/security_reports/templates/
 COPY sbomify/templates/ ./sbomify/templates/
 
 # Copy existing static files

@@ -1,0 +1,54 @@
+{% extends "core/public_base.htmx.j2" %}
+{% load django_vite %}
+{% block title %}Report a vulnerability · {{ workspace.name }}{% endblock %}
+{% block meta_description %}Send a security report to {{ workspace.name }}. No account needed.{% endblock %}
+{% block og_title %}Report a vulnerability to {{ workspace.name }}{% endblock %}
+{% block page_header %}
+    <c-branded.masthead>
+    <c-branded.page-header title="Report a vulnerability" lede="Send a security issue straight to {{ workspace.name }}'s team. You need no account.">
+    <c-slot name="eyebrow">
+    <c-branded.badge brand>Security</c-branded.badge>
+    </c-slot>
+    </c-branded.page-header>
+    </c-branded.masthead>
+{% endblock %}
+{% block content %}
+    <div class="mx-auto flex w-full max-w-[720px] flex-col gap-6">
+        {% if sent %}
+            <c-branded.notice icon="fas fa-envelope" title="Check your email">
+            We sent you a link to confirm the report. It works for 24 hours. Nothing reaches the team until you confirm.
+            </c-branded.notice>
+        {% else %}
+            {% if error %}
+                <c-feedback.alert variant="danger" standing>
+                {{ error }}
+                </c-feedback.alert>
+            {% endif %}
+            <c-branded.surface>
+            <form method="post" class="flex flex-col gap-5" novalidate>
+                {% csrf_token %}
+                <c-forms.field label="Title" for="report-title" required hint="One line: what is wrong and where.">
+                <c-forms.input name="title" id="report-title" value="{{ values.title }}" maxlength="200" required />
+                </c-forms.field>
+                <c-forms.field label="Details" for="report-details" required hint="Plain text. How to reproduce it, what it affects, and what an attacker could do.">
+                <c-forms.textarea name="details" id="report-details" rows="12" value="{{ values.details }}" maxlength="{{ max_details }}" required />
+                </c-forms.field>
+                <c-forms.field label="Your email" for="report-email" required hint="We use it to confirm the report and to reach you about it.">
+                <c-forms.input type="email" name="email" id="report-email" value="{{ values.email }}" autocomplete="email" required />
+                </c-forms.field>
+                {% if captcha_provider %}
+                    <div class="{{ captcha_provider.widget_class }}"
+                         data-sitekey="{{ captcha_site_key }}"></div>
+                {% endif %}
+                <div>
+                    <c-buttons.secondary type="submit">Send report</c-buttons.secondary>
+                </div>
+            </form>
+            </c-branded.surface>
+        {% endif %}
+    </div>
+{% endblock %}
+{% block scripts %}
+    {% vite_asset 'sbomify/apps/core/js/main.ts' %}
+    {% if captcha_provider and not sent %}<script src="{{ captcha_provider.script }}" async defer></script>{% endif %}
+{% endblock %}

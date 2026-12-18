@@ -292,6 +292,7 @@ INSTALLED_APPS = [
     "sbomify.apps.controls",
     "sbomify.apps.oidc",
     "sbomify.apps.security_advisories",
+    "sbomify.apps.security_reports",
     "sbomify.apps.ops",
     "sbomify.apps.integrations",
     "sbomify.apps.mcp",
@@ -1536,6 +1537,13 @@ SITE_ID = 1
 # Cloudflare Turnstile settings
 TURNSTILE_SITE_KEY = os.environ.get("TURNSTILE_SITE_KEY", "")
 TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "")
+
+# The CAPTCHA a public form that must not run without one uses (the bug bounty
+# report form): turnstile, hcaptcha or recaptcha. Unset, the Turnstile keys above
+# are used. See sbomify.apps.core.captcha.
+CAPTCHA_PROVIDER = os.environ.get("CAPTCHA_PROVIDER", "")
+CAPTCHA_SITE_KEY = os.environ.get("CAPTCHA_SITE_KEY", "")
+CAPTCHA_SECRET_KEY = os.environ.get("CAPTCHA_SECRET_KEY", "")
 
 # Cloudflare DCV Delegation hostname for custom domain SSL
 CLOUDFLARE_DCV_HOSTNAME = os.environ.get("CLOUDFLARE_DCV_HOSTNAME", "")

@@ -14,6 +14,7 @@ without needing to know about this file.
 {% endcomment %}
 {% workspace_public_url as tc_home_url %}
 {% workspace_advisories_url as tc_advisories_url %}
+{% bug_bounty_form_url as tc_report_url %}
 {% if tc_home_url %}
     {% comment %}
         The sticky band and the width-limited track are layout, which a page
@@ -48,6 +49,13 @@ without needing to know about this file.
                     <c-branded.nav-item href="{{ tc_advisories_url }}" icon="fas fa-shield-halved" current>Security advisories</c-branded.nav-item>
                 {% else %}
                     <c-branded.nav-item href="{{ tc_advisories_url }}" icon="fas fa-shield-halved">Security advisories</c-branded.nav-item>
+                {% endif %}
+            {% endif %}
+            {% if tc_report_url %}
+                {% if tc_report_url in request.path %}
+                    <c-branded.nav-item href="{{ tc_report_url }}" icon="fas fa-bug" current>Report a vulnerability</c-branded.nav-item>
+                {% else %}
+                    <c-branded.nav-item href="{{ tc_report_url }}" icon="fas fa-bug">Report a vulnerability</c-branded.nav-item>
                 {% endif %}
             {% endif %}
             </c-branded.nav>
