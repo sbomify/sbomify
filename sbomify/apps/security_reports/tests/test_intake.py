@@ -6,7 +6,6 @@ from datetime import timedelta
 
 import pytest
 from django.core import mail
-from django.core.cache import cache
 from django.utils import timezone
 
 from sbomify.apps.security_reports import intake, services
@@ -18,13 +17,6 @@ pytestmark = pytest.mark.django_db
 TITLE = "Stored XSS in the search box"
 DETAILS = "Search for <script>alert(1)</script> and open the result."
 EMAIL = "finder@example.com"
-
-
-@pytest.fixture(autouse=True)
-def fresh_limits():
-    cache.clear()
-    yield
-    cache.clear()
 
 
 @pytest.fixture

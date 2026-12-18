@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from django.core.cache import cache
 from django.http import HttpRequest
 
 from sbomify.apps.access_tokens.models import AccessToken
@@ -93,3 +94,10 @@ def ready(workspace, settings, monkeypatch):
 def live(ready):
     BugBountyProgram.objects.create(team=ready, enabled=True)
     return ready
+
+
+@pytest.fixture(autouse=True)
+def fresh_limits():
+    cache.clear()
+    yield
+    cache.clear()
