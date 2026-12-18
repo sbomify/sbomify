@@ -127,6 +127,7 @@ class ReportConfirmView(_ReportPage):
         team = self._workspace(request, workspace_key)
         if team is None:
             return _not_found(request)
+        result: ServiceResult[str]
         if self._too_many(request):
             result = ServiceResult.failure("Too many attempts from here. Try again in an hour.", 429)
         else:

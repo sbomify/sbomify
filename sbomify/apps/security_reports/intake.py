@@ -19,6 +19,7 @@ from typing import Any
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.db.models import QuerySet
 from django.template.loader import render_to_string
 from django.utils import timezone
 
@@ -102,7 +103,7 @@ def start_submission(
         return ServiceResult.failure(problem, 400)
     if len(details) > MAX_DETAILS:
         return ServiceResult.failure(f"Keep the details under {MAX_DETAILS:,} characters.", 400)
-    too_many = ServiceResult.failure("Too many reports sent from here. Try again in an hour.", 429)
+    too_many: ServiceResult[None] = ServiceResult.failure("Too many reports sent from here. Try again in an hour.", 429)
     if check_rate_limit(f"bounty_submit_ip:{remote_ip}", SUBMITS_PER_IP, _HOUR):
         return too_many
     if not captcha.verify(captcha_token, remote_ip):
@@ -181,7 +182,7 @@ def link_belongs(workspace: Any, token: str) -> bool:
     return SecurityReport.objects.filter(team=workspace, token_hash=_digest(token)).exists()
 
 
-def _waiting(workspace: Any, token: str) -> Any:
+def _waiting(workspace: Any, token: str) -> QuerySet[PendingReport]:
     return PendingReport.objects.filter(team=workspace, token_hash=_digest(token), expires_at__gt=timezone.now())
 
 
