@@ -6,8 +6,6 @@
         Someone sent a security report to <strong>{{ workspace_name }}</strong> with this email address.
     </p>
     <p>If it was you, confirm it within 24 hours to send it to their team.</p>
-    <p>
-        <a href="{{ link }}">Confirm the report</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=link label="Confirm the report" %}
     <p>If it was not you, ignore this email. Nothing reaches {{ workspace_name }} until the report is confirmed.</p>
 {% endblock %}

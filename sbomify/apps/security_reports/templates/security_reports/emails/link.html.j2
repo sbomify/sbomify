@@ -5,8 +5,6 @@
     <p>
         Your security report to <strong>{{ workspace_name }}</strong> is confirmed. Its status is New.
     </p>
-    <p>
-        <a href="{{ link }}">Follow your report</a>
-    </p>
+    {% include "core/emails/button.html.j2" with href=link label="Follow your report" %}
     <p>Keep this link private. Anyone with it can read the report and reply as you.</p>
 {% endblock %}
