@@ -223,18 +223,18 @@ class GuestAccessBlockedMixin(AccessMixin):
     Guest members are redirected to the public workspace page instead.
     Guest members should only have access to public pages and gated documents.
 
-    The check reads the workspace the view acts on: ``resolved_workspace_key``,
-    else the selected one. A page that finds its workspace from what it names
-    must not turn away a member of that workspace for being a guest of another.
+    A guest of the selected workspace still reaches a page that belongs to a
+    workspace where they hold an internal role, as ``resolved_workspace_key``
+    finds it: they are a member where the page is, not a guest.
     """
 
     def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
         """The workspace of what the request names, when the user holds an internal role there.
 
         The component's when the URL names one. A view that finds its workspace
-        from something else overrides this. None leaves the check on the selected
-        workspace, so anyone without an internal role in the named one is
-        answered as before.
+        from something else overrides this. None leaves a guest of the selected
+        workspace turned away as before. Asked only of such a guest, so it costs
+        nobody else a query.
         """
         component_id = kwargs.get("component_id")
         if not component_id:
@@ -248,12 +248,13 @@ class GuestAccessBlockedMixin(AccessMixin):
         # Check if user is authenticated and is a guest member
         if request.user.is_authenticated:
             current_team: dict[str, Any] = request.session.get("current_workspace", {})
-            workspace_key = self.resolved_workspace_key(request, **kwargs) or current_team.get("key")
+            workspace_key = current_team.get("key")
             if workspace_key:
                 try:
                     Member.objects.get(user=request.user, team__key=workspace_key, role="guest")
                     # Redirect guest members to public workspace page
-                    return redirect("core:workspace_public", workspace_key=workspace_key)
+                    if not self.resolved_workspace_key(request, **kwargs):
+                        return redirect("core:workspace_public", workspace_key=workspace_key)
                 except Member.DoesNotExist:
                     pass
         return super().dispatch(request, *args, **kwargs)  # type: ignore[misc, no-any-return]
