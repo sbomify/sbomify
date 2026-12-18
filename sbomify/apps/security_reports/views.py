@@ -13,9 +13,11 @@ Everything a researcher wrote is shown as plain text.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect
 from django.shortcuts import render
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
 from sbomify.apps.billing.billing_helpers import check_rate_limit
@@ -173,8 +175,13 @@ class ResearcherReportView(_ReportPage):
         else:
             result = ServiceResult.failure("Choose what to do.", 400)
         if result.ok:
-            path = self._path(request, team, f"/report/r/{token}/?done={action}")
-            return _private(HttpResponseRedirect(path, status=303))
+            # Built from fixed parts and a quoted token, never from the action as
+            # sent, and checked to stay on this host before it is followed.
+            done = "reply" if action == "reply" else "withdraw"
+            path = self._path(request, team, f"/report/r/{quote(token, safe='')}/?done={done}")
+            if url_has_allowed_host_and_scheme(path, allowed_hosts={request.get_host()}):
+                return _private(HttpResponseRedirect(path, status=303))
+            return _not_found(request)
         return self._render(request, team, token, error=result.error, status=result.status_code or 400)
 
     def _render(

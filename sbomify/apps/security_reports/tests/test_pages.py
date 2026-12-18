@@ -128,6 +128,7 @@ class TestThePrivatePage:
         report, token = filed
         response = client.post(url("report_private", live, token=token), {"action": "reply", "body": "More detail"})
         assert response.status_code == 303
+        assert response["Location"] == url("report_private", live, token=token) + "?done=reply"
         assert report.researcher_replies.get().body == "More detail"
 
     def test_a_reply_has_the_same_ceiling_as_a_report(self, filed, live, client):
