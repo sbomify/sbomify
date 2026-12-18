@@ -162,6 +162,11 @@ def _full() -> ServiceResult[Any]:
     return ServiceResult.failure("This program is not taking more reports today. Try again tomorrow.", 429)
 
 
+def link_belongs(workspace: Any, token: str) -> bool:
+    """Whether a report's private link is this workspace's. Another's opens nothing here."""
+    return SecurityReport.objects.filter(team=workspace, token_hash=_digest(token)).exists()
+
+
 def _waiting(workspace: Any, token: str) -> Any:
     return PendingReport.objects.filter(team=workspace, token_hash=_digest(token), expires_at__gt=timezone.now())
 

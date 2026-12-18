@@ -64,6 +64,9 @@ class ResearcherView:
     status: str
     submitted_at: datetime
     replies: tuple[ResearcherMessage, ...]
+    # Whether the researcher may still write, and still withdraw.
+    open: bool
+    withdrawable: bool
 
 
 def bug_bounty_available(workspace: Any) -> bool:
@@ -273,7 +276,15 @@ def researcher_view(token: str) -> ServiceResult[ResearcherView]:
         for message in report.researcher_replies.order_by("created_at")
     )
     return ServiceResult.success(
-        ResearcherView(report.title, report.details, report.get_status_display(), report.created_at, replies)
+        ResearcherView(
+            report.title,
+            report.details,
+            report.get_status_display(),
+            report.created_at,
+            replies,
+            open=report.status in OPEN,
+            withdrawable=Actor.RESEARCHER in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset()),
+        )
     )
 
 
