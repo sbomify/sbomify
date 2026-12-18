@@ -9,10 +9,9 @@ from django.core import mail
 from django.core.cache import cache
 from django.utils import timezone
 
-from sbomify.apps.core import captcha
 from sbomify.apps.security_reports import intake, services
 from sbomify.apps.security_reports.models import BugBountyProgram, PendingReport, SecurityReport, Status
-from sbomify.apps.teams.models import Member
+from sbomify.apps.teams.models import Member, Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -26,22 +25,6 @@ def fresh_limits():
     cache.clear()
     yield
     cache.clear()
-
-
-@pytest.fixture
-def ready(workspace, settings, monkeypatch):
-    """A public workspace on a plan with the program, on an install with a CAPTCHA."""
-    workspace.is_public = True
-    workspace.save(update_fields=["is_public"])
-    settings.CAPTCHA_PROVIDER, settings.CAPTCHA_SITE_KEY, settings.CAPTCHA_SECRET_KEY = "hcaptcha", "site", "secret"
-    monkeypatch.setattr(captcha, "verify", lambda token, ip: token == "good")
-    return workspace
-
-
-@pytest.fixture
-def live(ready):
-    BugBountyProgram.objects.create(team=ready, enabled=True)
-    return ready
 
 
 @pytest.fixture
@@ -170,6 +153,14 @@ class TestSubmitting:
         for n in range(intake.SUBMITS_PER_EMAIL):
             assert submit(live, remote_ip=f"203.0.113.{n + 10}").ok
         assert submit(live, remote_ip="203.0.113.99").status_code == 429
+
+    def test_one_mailbox_cannot_be_flooded_through_many_workspaces(self, live, submit, monkeypatch):
+        other = Workspace.objects.create(name="Other", billing_plan=live.billing_plan, is_public=True)
+        BugBountyProgram.objects.create(team=other, enabled=True)
+        monkeypatch.setattr(intake, "SUBMITS_PER_EMAIL_ANYWHERE", 2)
+        assert submit(live, remote_ip="198.51.100.1").ok
+        assert submit(other, remote_ip="198.51.100.2").ok
+        assert submit(other, remote_ip="198.51.100.3").status_code == 429
 
     def test_a_failed_captcha_does_not_use_up_a_mailbox_allowance(self, live, submit):
         for n in range(intake.SUBMITS_PER_EMAIL + 1):

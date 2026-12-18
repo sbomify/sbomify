@@ -8,8 +8,9 @@ from django.http import HttpRequest
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core.authz import SCOPE_PRESETS
+from sbomify.apps.core import captcha
 from sbomify.apps.security_reports import services
-from sbomify.apps.security_reports.models import SecurityReport
+from sbomify.apps.security_reports.models import BugBountyProgram, SecurityReport
 from sbomify.apps.teams.models import Member
 
 
@@ -76,3 +77,19 @@ def report_and_token(workspace):
 @pytest.fixture
 def report(report_and_token):
     return report_and_token[0]
+
+
+@pytest.fixture
+def ready(workspace, settings, monkeypatch):
+    """A public workspace on a plan with the program, on an install with a CAPTCHA."""
+    workspace.is_public = True
+    workspace.save(update_fields=["is_public"])
+    settings.CAPTCHA_PROVIDER, settings.CAPTCHA_SITE_KEY, settings.CAPTCHA_SECRET_KEY = "hcaptcha", "site", "secret"
+    monkeypatch.setattr(captcha, "verify", lambda token, ip: token == "good")
+    return workspace
+
+
+@pytest.fixture
+def live(ready):
+    BugBountyProgram.objects.create(team=ready, enabled=True)
+    return ready
