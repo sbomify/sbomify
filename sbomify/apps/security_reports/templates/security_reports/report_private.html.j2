@@ -52,7 +52,7 @@
         {% endif %}
         {% if report.open %}
             <form method="post"
-                  class="flex flex-col gap-3 border-t border-solid border-border pt-4">
+                  class="flex flex-col gap-3 border-t border-solid border-border pt-[1rem]">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="reply">
                 <c-forms.field label="Write to the team" for="report-reply">
