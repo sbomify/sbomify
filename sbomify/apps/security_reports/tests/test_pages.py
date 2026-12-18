@@ -13,7 +13,9 @@ from sbomify.apps.security_reports.models import InternalNote, PendingReport, Se
 pytestmark = pytest.mark.django_db
 
 PAYLOAD = '<script>alert(1)</script><img src="https://evil.example/x.png">'
-PRIVATE_HEADERS = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
+# same-origin, not no-referrer: no-referrer makes a browser send "Origin: null"
+# with the page's own form, and Django's CSRF check refuses it.
+PRIVATE_HEADERS = {"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 
 
 def url(name: str, team, **kwargs) -> str:
