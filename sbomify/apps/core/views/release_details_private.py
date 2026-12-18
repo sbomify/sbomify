@@ -52,6 +52,15 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
 
         product = Product.objects.select_related("team").get(pk=release["product"]["id"])
         can_delete_release = bool(can(request, "release:delete", product)) and not release.get("is_latest")
+        # A public product's release opens for anyone signed in; the diff needs release:read.
+        compare_options: list[dict[str, str]] = []
+        if can(request, "release:read", product):
+            from sbomify.apps.core.services.release_diff import sibling_releases_for
+
+            compare_options = [
+                {"value": reverse("core:release_diff", args=[product.id, release_id, other.id]), "label": other.name}
+                for other in sibling_releases_for(release_id)
+            ]
         header_copy_values = [
             {"value": release["id"], "title": f"Release ID: {release['id']} (click to copy)"},
         ]
@@ -72,6 +81,9 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
             if release["withdrawn_reason"]
             else "",
             "withdrawn_reasons": Release.WithdrawnReason.choices,
+            # The API leaves the archive reason out, and the Trust Center never shows it.
+            "archived_for_plan_limit": bool(release["archived_at"])
+            and Release.objects.filter(pk=release["id"], archived_reason=Release.ArchivedReason.PLAN_LIMIT).exists(),
             "can_manage": can_edit_release,
         }
         # A release with no links, no dates, no withdrawal and no archiving shows the card only to managers.
@@ -96,6 +108,7 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
                 "APP_BASE_URL": settings.APP_BASE_URL,
                 "current_team": current_team,
                 "release": release,
+                "compare_options": compare_options,
                 "can_delete_release": can_delete_release,
                 "header_editable_type": "release" if can_edit_release else "",
                 "header_copy_values": header_copy_values,
@@ -145,3 +158,29 @@ class ReleaseLifecycleView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             messages.success(request, "Link removed.")
         else:
             messages.error(request, result.error or "The link could not be removed.")
+
+
+class ReleaseDiffView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """What changed between two releases of a product."""
+
+    def get(self, request: HttpRequest, product_id: str, release_id: str, other_release_id: str) -> HttpResponse:
+        from sbomify.apps.core.authz import can
+        from sbomify.apps.core.services.release_diff import build_diff_page_context, product_for_diff
+
+        # Resolved from the product in the URL rather than the selected workspace,
+        # so a diff link opens whichever workspace is selected, as the release page
+        # does. Anyone who may not read its releases gets the 404 a missing one gets.
+        product = product_for_diff(product_id)
+        if product is None or not can(request, "release:read", product):
+            return error_response(request, HttpResponse(status=404, content="Release not found"))
+
+        result = build_diff_page_context(product.team, product_id, release_id, other_release_id)
+        if not result.ok:
+            return error_response(
+                request, HttpResponse(status=result.status_code or 400, content=result.error or "Diff failed")
+            )
+
+        context = dict(result.value or {})
+        context["APP_BASE_URL"] = settings.APP_BASE_URL
+        context["current_team"] = request.session.get("current_workspace", {})
+        return render(request, "core/release_diff.html.j2", context)

@@ -394,7 +394,12 @@ def on_post_save(sender: Any, instance: Any, created: bool = False, raw: bool = 
 
 
 def _record_changes(
-    tracked: Tracked, workspace_id: int, instance: Any, before: dict[str, Any], after: dict[str, Any]
+    tracked: Tracked,
+    workspace_id: int | None,
+    instance: Any,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    system: dict[str, Any] | None = None,
 ) -> None:
     changes = {
         name: {"from": _json_safe(before[name]), "to": _json_safe(after[name])}
@@ -404,18 +409,22 @@ def _record_changes(
     changed_redacted = [name for name in tracked.redacted if name in before and before[name] != after[name]]
     if not changes and not changed_redacted:
         return
-    metadata: dict[str, Any] = {"changes": changes}
+    metadata: dict[str, Any] = {"changes": changes, **(system or {})}
     if changed_redacted:
         metadata["changed"] = changed_redacted
     target = Target(tracked.name, str(instance.pk), _label_of(instance, tracked))
-    record(f"{tracked.name}.updated", workspace=workspace_id, target=target, metadata=metadata)
+    record(
+        f"{tracked.name}.updated", workspace=workspace_id, target=target, metadata=metadata, system=system is not None
+    )
 
 
-def record_update(instance: Any, before: dict[str, Any]) -> None:
+def record_update(instance: Any, before: dict[str, Any], *, system: dict[str, Any] | None = None) -> None:
     """Record a tracked row written with ``QuerySet.update()`` or ``bulk_update()``, which send no signals.
 
     ``before`` holds the stored values of the fields the write set, and
-    ``instance`` the values it wrote.
+    ``instance`` the values it wrote. ``system`` records the change as
+    sbomify's own, not the request's actor's, with its detail (why) added to
+    the metadata. A system change is recorded with or without a request.
     """
     tracked = tracked_for(instance)
     if tracked is None:
@@ -424,7 +433,9 @@ def record_update(instance: Any, before: dict[str, Any]) -> None:
     # Before ``_active``, which reads the workspace: most rows a bulk write touches change nothing watched.
     if all(before[name] == after[name] for name in tracked.watched if name in before):
         return
-    if (active := _active(instance)) is not None:
+    if system is not None:
+        _record_changes(tracked, _workspace_of(instance, tracked), instance, before, after, system)
+    elif (active := _active(instance)) is not None:
         _record_changes(tracked, active[1], instance, before, after)
 
 

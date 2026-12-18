@@ -1,0 +1,445 @@
+"""What changed between two releases: components added/removed/bumped,
+vulnerabilities introduced/resolved."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
+from sbomify.apps.core.services import csv_exports, release_diff
+from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.vulnerability_scanning.findings import sync_findings
+
+
+def _doc(packages: list[tuple[str, str]]) -> dict:
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {"type": "library", "name": name, "version": version, "licenses": [{"expression": "MIT"}]}
+            for name, version in packages
+        ],
+    }
+
+
+def _scan(
+    sbom: SBOM,
+    vulns: list[tuple[str, str]],
+    *,
+    release: Release | None = None,
+    statements: list | None = None,
+    project: bool = True,
+) -> AssessmentRun:
+    """A completed security run, projected into Finding rows the way scan completion does it."""
+    run = AssessmentRun.objects.create(
+        sbom=sbom,
+        plugin_name="osv",
+        plugin_version="1",
+        plugin_config_hash="",
+        category="security",
+        run_reason="on_upload",
+        status="completed",
+        result={
+            "summary": {"total_findings": len(vulns)},
+            "findings": [
+                {"id": vuln_id, "severity": severity, "component": {"name": "requests", "version": "1"}}
+                for vuln_id, severity in vulns
+            ],
+        },
+    )
+    if release is not None:
+        run.releases.add(release)
+    if project:
+        sync_findings(run, statements=statements or [])
+    return run
+
+
+@pytest.fixture
+def two_releases(sample_team_with_owner_member, monkeypatch):
+    team = sample_team_with_owner_member.team
+    product = Product.objects.create(name="Prod", team=team)
+    component = Component.objects.create(name="app", team=team)
+    component.products.add(product)
+
+    docs: dict[str, dict] = {}
+
+    def make(version: str, packages: list[tuple[str, str]], vulns: list[tuple[str, str]]) -> Release:
+        sbom = SBOM.objects.create(
+            name="app",
+            version=version,
+            format="cyclonedx",
+            format_version="1.6",
+            sbom_filename=f"{version}.json",
+            component=component,
+        )
+        docs[sbom.id] = _doc(packages)
+        _scan(sbom, vulns)
+        release = Release.objects.create(product=product, name=f"v{version}")
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        return release
+
+    old = make("1.4", [("requests", "2.31.0"), ("dropped-lib", "1.0")], [("CVE-OLD", "high")])
+    new = make("1.5", [("requests", "2.32.3"), ("added-lib", "3.1")], [("CVE-NEW", "critical")])
+
+    def fake(sbom_id):
+        return SBOM.objects.get(id=sbom_id), json.dumps(docs[sbom_id]).encode()
+
+    monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
+    return team, product, old, new
+
+
+@pytest.mark.django_db
+class TestDiffService:
+    def test_component_add_remove_bump(self, two_releases):
+        team, _, old, new = two_releases
+        result = release_diff.diff_releases(team, old, new)
+        assert result.ok
+        diff = result.value
+        assert [c["name"] for c in diff["components"]["added"]] == ["added-lib"]
+        assert [c["name"] for c in diff["components"]["removed"]] == ["dropped-lib"]
+        changed = diff["components"]["changed"]
+        assert changed == [{"name": "requests", "from_version": "2.31.0", "to_version": "2.32.3"}]
+
+    def test_vulnerability_introduced_and_resolved(self, two_releases):
+        team, _, old, new = two_releases
+        diff = release_diff.diff_releases(team, old, new).value
+        assert [v["id"] for v in diff["vulnerabilities"]["introduced"]] == ["CVE-NEW"]
+        assert [v["id"] for v in diff["vulnerabilities"]["resolved"]] == ["CVE-OLD"]
+
+    def test_findings_not_indexed_yet_are_reported_not_read_as_resolved(self, two_releases):
+        """A scan that reports totals but has no listed findings is named, not read as clean."""
+        team, _, old, _ = two_releases
+        sbom = old.artifacts.get().sbom
+        _scan(sbom, [("CVE-OLD", "high")], project=False)
+
+        diff = release_diff.diff_releases(team, old, old).value
+        assert diff["pending_artifacts"] == [sbom.id]
+
+    def test_releases_of_different_products_are_refused(self, two_releases):
+        team, _, old, _ = two_releases
+        other_product = Product.objects.create(name="Other", team=team)
+        foreign = Release.objects.create(product=other_product, name="vX")
+        result = release_diff.diff_releases(team, old, foreign)
+        assert not result.ok
+
+
+@pytest.mark.django_db
+class TestDiffEndpoint:
+    def test_json_endpoint(self, authenticated_api_client, two_releases):
+        client, token = authenticated_api_client
+        from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+
+        _, _, old, new = two_releases
+        response = client.get(
+            f"/api/v1/release-diff?from_release_id={old.id}&to_release_id={new.id}",
+            **get_api_headers(token),
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["components"]["added"][0]["name"] == "added-lib"
+
+    def test_foreign_release_is_not_found(self, authenticated_api_client, two_releases, guest_user):
+        client, token = authenticated_api_client
+        from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, _, old, _ = two_releases
+        foreign_team = Workspace.objects.create(name="Foreign")
+        Member.objects.create(user=guest_user, team=foreign_team, role="owner")
+        foreign_product = Product.objects.create(name="FP", team=foreign_team)
+        foreign_release = Release.objects.create(product=foreign_product, name="vF")
+
+        response = client.get(
+            f"/api/v1/release-diff?from_release_id={old.id}&to_release_id={foreign_release.id}",
+            **get_api_headers(token),
+        )
+        assert response.status_code == 404
+
+
+@pytest.mark.django_db
+class TestDiffPage:
+    def test_page_renders_sections(self, authenticated_web_client, two_releases, sample_user):
+        team, product, old, new = two_releases
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        setup_authenticated_client_session(authenticated_web_client, team, sample_user)
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert "added-lib" in body
+        assert "dropped-lib" in body
+        assert "CVE-NEW" in body
+        assert "CVE-OLD" in body
+
+    def test_page_opens_whatever_workspace_is_selected(self, authenticated_web_client, two_releases, sample_user):
+        """A diff link opens from another selected workspace, as the release page it came from does."""
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        elsewhere = Workspace.objects.create(name="Elsewhere")
+        Member.objects.create(user=sample_user, team=elsewhere, role="owner")
+        setup_authenticated_client_session(authenticated_web_client, elsewhere, sample_user)
+
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
+        assert response.status_code == 200
+        assert "CVE-NEW" in response.content.decode()
+
+    def test_page_is_not_found_for_someone_outside_the_workspace(self, client, two_releases, guest_user):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        own = Workspace.objects.create(name="Own")
+        Member.objects.create(user=guest_user, team=own, role="owner")
+        client.force_login(guest_user)
+        setup_authenticated_client_session(client, own, guest_user)
+
+        response = client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/")
+        assert response.status_code == 404
+
+    def test_release_page_offers_compare_whatever_workspace_is_selected(
+        self, authenticated_web_client, two_releases, sample_user
+    ):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        elsewhere = Workspace.objects.create(name="Elsewhere")
+        Member.objects.create(user=sample_user, team=elsewhere, role="owner")
+        setup_authenticated_client_session(authenticated_web_client, elsewhere, sample_user)
+
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/")
+        assert response.status_code == 200
+        assert f"/diff/{old.id}/" in response.content.decode()
+
+    def test_release_page_links_to_compare(self, authenticated_web_client, two_releases, sample_user):
+        team, product, old, new = two_releases
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        setup_authenticated_client_session(authenticated_web_client, team, sample_user)
+        response = authenticated_web_client.get(f"/product/{product.id}/release/{new.id}/")
+        assert response.status_code == 200
+        assert f"/diff/{old.id}/" in response.content.decode()
+
+
+@pytest.mark.django_db
+class TestUnreadableArtifacts:
+    def test_unreadable_pinned_sbom_is_reported_not_skipped(self, two_releases, monkeypatch):
+        team, _, old, new = two_releases
+
+        def broken(sbom_id):
+            raise csv_exports.SBOMDataError("gone")
+
+        monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
+        diff = release_diff.diff_releases(team, old, new).value
+        assert len(diff["unreadable_artifacts"]) == 2
+
+
+@pytest.mark.django_db
+class TestPerReleaseScans:
+    """Each release reads the scan that covers it, as its Vulnerabilities list does.
+
+    Two releases can pin one SBOM while each holds its own scan, annotated with
+    that release's VEX decisions. Reading the newest scan for both would show
+    one release's decisions in the other's diff.
+    """
+
+    def test_a_decision_made_in_one_release_shows_as_resolved(self, sample_team_with_owner_member, monkeypatch):
+        team = sample_team_with_owner_member.team
+        product = Product.objects.create(name="Prod", team=team)
+        component = Component.objects.create(name="app", team=team)
+        component.products.add(product)
+        sbom = SBOM.objects.create(
+            name="app",
+            version="2.0",
+            format="cyclonedx",
+            format_version="1.6",
+            sbom_filename="2.0.json",
+            component=component,
+        )
+        monkeypatch.setattr(
+            csv_exports,
+            "get_sbom_data_bytes",
+            lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(_doc([("requests", "1")])).encode()),
+        )
+        before = Release.objects.create(product=product, name="v2.0")
+        after = Release.objects.create(product=product, name="v2.0.1")
+        for release in (before, after):
+            ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+        _scan(sbom, [("CVE-SHARED", "high")], release=before)
+        not_affected = {
+            "ids": {"cve-shared"},
+            "state": "not_affected",
+            "justification": "code_not_reachable",
+            "source": "vex-import",
+            "product_scoped": True,
+            "packages": set(),
+        }
+        _scan(sbom, [("CVE-SHARED", "high")], release=after, statements=[not_affected])
+
+        forward = release_diff.diff_releases(team, before, after).value["vulnerabilities"]
+        assert [v["id"] for v in forward["resolved"]] == ["CVE-SHARED"]
+        assert forward["introduced"] == []
+
+        backward = release_diff.diff_releases(team, after, before).value["vulnerabilities"]
+        assert [v["id"] for v in backward["introduced"]] == ["CVE-SHARED"]
+        assert backward["resolved"] == []
+
+
+def _release_with(product: Product, component: Component, version: str, findings: list[dict] | None) -> Release:
+    """A release pinning one new SBOM of ``component``, scanned with ``findings`` unless None."""
+    sbom = SBOM.objects.create(
+        name=component.name,
+        version=version,
+        format="cyclonedx",
+        format_version="1.6",
+        sbom_filename=f"{version}.json",
+        component=component,
+    )
+    if findings is not None:
+        run = AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="osv",
+            plugin_version="1",
+            plugin_config_hash="",
+            category="security",
+            run_reason="on_upload",
+            status="completed",
+            result={"summary": {"total_findings": len(findings)}, "findings": findings},
+        )
+        sync_findings(run, statements=[])
+    release = Release.objects.create(product=product, name=f"v{version}")
+    ReleaseArtifact.objects.create(release=release, sbom=sbom)
+    return release
+
+
+def _finding(vuln_id: str, package: str, aliases: list[str] | None = None) -> dict:
+    return {
+        "id": vuln_id,
+        "aliases": aliases or [],
+        "severity": "high",
+        "component": {"name": package, "version": "1"},
+    }
+
+
+@pytest.fixture
+def one_component(sample_team_with_owner_member, monkeypatch):
+    team = sample_team_with_owner_member.team
+    product = Product.objects.create(name="Prod", team=team)
+    component = Component.objects.create(name="app", team=team)
+    component.products.add(product)
+    monkeypatch.setattr(
+        csv_exports,
+        "get_sbom_data_bytes",
+        lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(_doc([("requests", "1")])).encode()),
+    )
+    return team, product, component
+
+
+@pytest.mark.django_db
+class TestIncompleteScans:
+    """A release whose scan has not run or failed is named, never read as clean."""
+
+    def test_an_unscanned_release_is_named(self, one_component):
+        team, product, component = one_component
+        scanned = _release_with(product, component, "1.4", [_finding("CVE-OLD", "requests")])
+        unscanned = _release_with(product, component, "1.5", None)
+
+        diff = release_diff.diff_releases(team, scanned, unscanned).value
+        assert diff["unscanned_components"] == ["app"]
+        assert diff["failed_scan_components"] == []
+
+    def test_a_failed_scan_is_named(self, one_component):
+        team, product, component = one_component
+        scanned = _release_with(product, component, "1.4", [_finding("CVE-OLD", "requests")])
+        failed = _release_with(product, component, "1.5", None)
+        AssessmentRun.objects.create(
+            sbom=failed.artifacts.get().sbom,
+            plugin_name="osv",
+            plugin_version="1",
+            plugin_config_hash="",
+            category="security",
+            run_reason="on_upload",
+            status="completed",
+            result={
+                "summary": {"total_findings": 1, "error_count": 1},
+                "findings": [{"id": "osv-scanner-error", "severity": "info", "description": "scanner crashed"}],
+            },
+        )
+
+        diff = release_diff.diff_releases(team, scanned, failed).value
+        assert diff["failed_scan_components"] == ["app"]
+
+
+@pytest.mark.django_db
+class TestFindingIdentity:
+    """A vulnerability is one vulnerability in one package, whatever id a scanner reports it under."""
+
+    def test_one_vulnerability_under_two_ids_is_unchanged(self, one_component):
+        team, product, component = one_component
+        old = _release_with(product, component, "1.4", [_finding("GHSA-aaaa-bbbb-cccc", "requests")])
+        new = _release_with(
+            product, component, "1.5", [_finding("CVE-2026-1111", "requests", aliases=["GHSA-aaaa-bbbb-cccc"])]
+        )
+
+        delta = release_diff.diff_releases(team, old, new).value["vulnerabilities"]
+        assert delta == {"introduced": [], "resolved": []}
+
+    def test_a_vulnerability_moving_to_another_package_is_resolved_and_introduced(self, one_component):
+        team, product, component = one_component
+        old = _release_with(product, component, "1.4", [_finding("CVE-2026-2222", "liba")])
+        new = _release_with(product, component, "1.5", [_finding("CVE-2026-2222", "libb")])
+
+        delta = release_diff.diff_releases(team, old, new).value["vulnerabilities"]
+        assert [(v["id"], v["package"]) for v in delta["introduced"]] == [("CVE-2026-2222", "libb")]
+        assert [(v["id"], v["package"]) for v in delta["resolved"]] == [("CVE-2026-2222", "liba")]
+
+
+@pytest.mark.django_db
+class TestDiffEndpointAuthorization:
+    def test_a_ci_bot_of_the_workspace_may_read_the_diff(self, client, two_releases):
+        from django.contrib.auth import get_user_model
+
+        from sbomify.apps.access_tokens.models import AccessToken
+        from sbomify.apps.access_tokens.utils import create_personal_access_token
+        from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+        from sbomify.apps.teams.models import Member
+
+        team, _, old, new = two_releases
+        bot = get_user_model().objects.create_user(username="ci-bot", email="ci-bot@example.com")
+        member = Member(user=bot, team=team, role="bot")
+        # The OIDC provisioning path sets this; a bot member exists nowhere else.
+        member._is_oidc_bot_provisioning = True
+        member.save()
+        token = AccessToken.objects.create(
+            user=bot, encoded_token=create_personal_access_token(bot), description="CI", team=team
+        )
+
+        response = client.get(
+            f"/api/v1/release-diff?from_release_id={old.id}&to_release_id={new.id}", **get_api_headers(token)
+        )
+        assert response.status_code == 200
+        assert response.json()["counts"]["introduced"] == 1
+
+
+@pytest.mark.django_db
+class TestCompareOptionsAccess:
+    def test_someone_outside_the_workspace_is_offered_no_compare(self, client, two_releases, guest_user):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+        from sbomify.apps.teams.models import Member, Workspace
+
+        _, product, old, new = two_releases
+        product.is_public = True
+        product.save(update_fields=["is_public"])
+        own = Workspace.objects.create(name="Own")
+        Member.objects.create(user=guest_user, team=own, role="owner")
+        client.force_login(guest_user)
+        setup_authenticated_client_session(client, own, guest_user)
+
+        response = client.get(f"/product/{product.id}/release/{new.id}/")
+        assert "/diff/" not in response.content.decode()
