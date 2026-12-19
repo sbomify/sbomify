@@ -222,7 +222,27 @@ class GuestAccessBlockedMixin(AccessMixin):
 
     Guest members are redirected to the public workspace page instead.
     Guest members should only have access to public pages and gated documents.
+
+    A guest of the selected workspace still reaches a page that belongs to a
+    workspace where they hold an internal role, as ``resolved_workspace_key``
+    finds it: they are a member where the page is, not a guest.
     """
+
+    def resolved_workspace_key(self, request: HttpRequest, **kwargs: Any) -> str | None:
+        """The workspace of what the request names, when the user holds an internal role there.
+
+        The component's when the URL names one. A view that finds its workspace
+        from something else overrides this. None leaves a guest of the selected
+        workspace turned away as before. Asked only of such a guest, so it costs
+        nobody else a query.
+        """
+        component_id = kwargs.get("component_id")
+        if not component_id:
+            return None
+        from sbomify.apps.core.services.component_security import viewer_rights
+
+        rights = viewer_rights(request, component_id)
+        return rights.team_key if rights.may_see else None
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         # Check if user is authenticated and is a guest member
@@ -233,7 +253,8 @@ class GuestAccessBlockedMixin(AccessMixin):
                 try:
                     Member.objects.get(user=request.user, team__key=workspace_key, role="guest")
                     # Redirect guest members to public workspace page
-                    return redirect("core:workspace_public", workspace_key=workspace_key)
+                    if not self.resolved_workspace_key(request, **kwargs):
+                        return redirect("core:workspace_public", workspace_key=workspace_key)
                 except Member.DoesNotExist:
                     pass
         return super().dispatch(request, *args, **kwargs)  # type: ignore[misc, no-any-return]

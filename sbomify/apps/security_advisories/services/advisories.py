@@ -18,8 +18,10 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Prefetch, Q, QuerySet, Value
 from django.db.models.functions import Lower
+from django.http import HttpRequest
 from django.utils import timezone
 
+from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import (
@@ -37,6 +39,7 @@ from sbomify.apps.security_advisories.models import (
     validate_publishable,
 )
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
+from sbomify.apps.teams.models import Workspace
 
 # Severity is not projected to a badge variant. c-badges.severity owns the five
 # CVSS bands, and mapping them onto the generic semantic variants here shifted
@@ -615,6 +618,24 @@ def advisories_named(user: Any, advisory_id: str, *, first_team_key: str | None 
         .order_by("team_id")
     )
     return sorted(advisories, key=lambda advisory: advisory.team.key != first_team_key)
+
+
+def advisory_team(request: HttpRequest, advisory_id: str, action: str) -> Workspace | None:
+    """The workspace of the advisory ``advisory_id`` names, for someone who may ``action`` it there.
+
+    Resolved from the advisory rather than the selected workspace, so its link
+    opens whichever workspace is selected, as a component's does. A tracking id
+    is unique only per workspace, so the advisory is the first one this person
+    may read, the selected workspace's tried first, and a write acts on the
+    advisory a read shows or on none. Anyone who may not ``action`` it gets
+    None, the 404 a missing advisory gets.
+    """
+    key = (request.session.get("current_workspace") or {}).get("key")
+    named = advisories_named(request.user, advisory_id, first_team_key=key)
+    advisory = next((each for each in named if can(request, "advisory:read", each)), None)
+    if advisory is None or not can(request, action, advisory):
+        return None
+    return advisory.team
 
 
 def creation_options(team: Any, product_ids: list[str] | None = None) -> ServiceResult[list[dict[str, Any]]]:
