@@ -136,6 +136,42 @@ def test_every_move_is_on_the_timeline_with_who_made_it(workspace, person, agent
     ]
 
 
+class TestSpamAfterAReopen:
+    """Report text can steer the agent, so it cannot overrule a person who said a report is not spam."""
+
+    def test_the_agent_cannot_close_as_spam_a_report_a_person_reopened(self, workspace, agent, person):
+        report = submit(workspace)
+        assert services.change_status(agent, report.pk, S.SPAM).ok
+        assert services.change_status(person, report.pk, S.PENDING_REVIEW).ok
+
+        assert services.change_status(agent, report.pk, S.SPAM).status_code == 403
+        assert status_of(report) == S.PENDING_REVIEW
+
+    def test_nor_after_the_researcher_answers_a_question_since(self, workspace, agent, person):
+        report = submit(workspace)
+        assert services.change_status(agent, report.pk, S.SPAM).ok
+        assert services.change_status(person, report.pk, S.PENDING_REVIEW).ok
+        assert services.change_status(agent, report.pk, S.NEEDS_MORE_INFO).ok
+
+        assert services.change_status(agent, report.pk, S.SPAM).status_code == 403
+        assert status_of(report) == S.NEEDS_MORE_INFO
+
+    def test_a_person_still_can(self, workspace, agent, person):
+        report = submit(workspace)
+        assert services.change_status(agent, report.pk, S.SPAM).ok
+        assert services.change_status(person, report.pk, S.PENDING_REVIEW).ok
+
+        assert services.change_status(person, report.pk, S.SPAM).ok
+        assert status_of(report) == S.SPAM
+
+    @pytest.mark.parametrize("closed", CLOSURES_A_PERSON_CONFIRMS)
+    def test_whatever_closure_the_person_reopened(self, closed, workspace, agent, person):
+        report = at(submit(workspace), closed)
+        assert services.change_status(person, report.pk, S.PENDING_REVIEW).ok
+
+        assert services.change_status(agent, report.pk, S.SPAM).status_code == 403
+
+
 class TestDuplicates:
     def test_a_duplicate_names_the_report_it_repeats(self, workspace, person):
         original, report = submit(workspace), submit(workspace)
