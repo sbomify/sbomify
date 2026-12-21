@@ -124,9 +124,13 @@ only to someone who may decide; the service checks again either way.
             <div class="flex flex-col gap-4">
                 {% if proposed %}
                     <c-feedback.alert variant="info" title="Closure proposed">
-                    Close as {{ proposed }}
-                    {% if original %}, a duplicate of <a href="{{ original.url }}">{{ original.title }}</a>{% endif %}
-                    .
+                    {% if original %}
+                        <p class="m-0">
+                            Close as a duplicate of <a href="{{ original.url }}">{{ original.title }}</a>.
+                        </p>
+                    {% else %}
+                        <p class="m-0">Close as {{ proposed|lower }}.</p>
+                    {% endif %}
                     {% if can_act %}
                         <div class="mt-3 flex flex-wrap gap-2">
                             <form method="post"
