@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from django.test import Client
@@ -61,6 +62,14 @@ def owner(workspace, sample_user):
     client = Client()
     setup_authenticated_client_session(client, workspace, sample_user)
     return client
+
+
+def confirm_form(html: str) -> dict[str, str]:
+    """What the page's Confirm closure form sends, token aside."""
+    [form] = [form for form in re.findall(r"<form.*?</form>", html, re.S) if 'name="action" value="confirm"' in form]
+    fields = dict(re.findall(r'name="([^"]+)"\s+value="([^"]*)"', form))
+    fields.pop("csrfmiddlewaretoken", None)
+    return fields
 
 
 def post(client: Client, url: str, htmx: bool = True, **data: str):
@@ -304,11 +313,48 @@ class TestActions:
 
     def test_confirm(self, workspace, owner, report, agent):
         services.propose_closure(agent, report.pk, S.INFORMATIVE)
+        shown = confirm_form(owner.get(report_url(workspace, report)).content.decode())
+
+        post(owner, act_url(workspace, report), **shown)
+
+        report.refresh_from_db()
+        assert report.status == S.INFORMATIVE
+
+    def test_confirm_a_proposed_duplicate(self, workspace, owner, report, agent):
+        original = submit(workspace)
+        services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=original.pk)
+        shown = confirm_form(owner.get(report_url(workspace, report)).content.decode())
+
+        post(owner, act_url(workspace, report), **shown)
+
+        report.refresh_from_db()
+        assert (report.status, report.duplicate_of_id) == (S.DUPLICATE, original.pk)
+
+    def test_confirm_closes_nothing_when_the_proposal_changed_since_the_page_showed_it(
+        self, workspace, owner, report, agent
+    ):
+        first, second = submit(workspace), submit(workspace)
+        services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=first.pk)
+        shown = confirm_form(owner.get(report_url(workspace, report)).content.decode())
+        services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=second.pk)
+
+        response = post(owner, act_url(workspace, report), **shown)
+
+        report.refresh_from_db()
+        assert (report.status, report.duplicate_of_id) == (S.NEW, second.pk)
+        message = json.loads(response["HX-Trigger"])["messages"][0]
+        assert (message["type"], message["message"]) == (
+            "error",
+            "The proposed closure changed. Read the report again.",
+        )
+
+    def test_confirm_without_the_proposal_closes_nothing(self, workspace, owner, report, agent):
+        services.propose_closure(agent, report.pk, S.INFORMATIVE)
 
         post(owner, act_url(workspace, report), action="confirm")
 
         report.refresh_from_db()
-        assert report.status == S.INFORMATIVE
+        assert (report.status, report.proposed_status) == (S.NEW, S.INFORMATIVE)
 
     def test_reject_proposal(self, workspace, owner, report, agent):
         services.propose_closure(agent, report.pk, S.INFORMATIVE)
