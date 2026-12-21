@@ -17,7 +17,9 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
+from django.utils import timezone
 
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
@@ -41,7 +43,7 @@ from .models import (
     SecurityReportEvent,
     Status,
 )
-from .queue import waiting_count
+from .queue import AUTO_CLOSE_AFTER, NO_REPLY, unanswered, waiting_count
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
@@ -422,6 +424,36 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
     return ServiceResult.success(reply)
 
 
+def close_silent_reports(now: datetime | None = None) -> int:
+    """Close each report whose researcher left the team's latest question unanswered for 30 days.
+
+    sbomify closes it as not applicable, and the researcher hears of it as of
+    any move. Returns how many closed.
+    """
+    silent = unanswered(SecurityReport.objects.all(), (now or timezone.now()) - AUTO_CLOSE_AFTER)
+    closed = 0
+    for report_id in list(silent.values_list("pk", flat=True)):
+        with transaction.atomic():
+            report = locked(SecurityReport.objects.all(), report_id)
+            # Every reply and move locks the report, so asking again under the lock sees the last word.
+            if (
+                report is None
+                or Actor.SYSTEM not in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset())
+                or not silent.filter(pk=report_id).exists()
+            ):
+                continue
+            before = {
+                "status": report.status,
+                "proposed_status": report.proposed_status,
+                "duplicate_of_id": report.duplicate_of_id,
+            }
+            _move(report, Status.NOT_APPLICABLE, Actor.SYSTEM, None, reason=NO_REPLY)
+            # No request runs this, so the audit signals skip it: record it as sbomify's own change.
+            record_update(report, before, system={"reason": NO_REPLY})
+            closed += 1
+    return closed
+
+
 def researcher_view(token: str) -> ServiceResult[ResearcherView]:
     """The report as its researcher sees it, through their private link."""
     report = SecurityReport.objects.filter(token_hash=_hash(token)).first()
@@ -486,7 +518,9 @@ def _original(report: SecurityReport, original_id: str | None) -> SecurityReport
     )
 
 
-def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None) -> None:
+def _move(
+    report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None, reason: str = ""
+) -> None:
     previous = report.status
     report.status = to
     report.proposed_status = ""
@@ -495,6 +529,8 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     payload: dict[str, Any] = {"from": previous, "to": to}
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
+    if reason:
+        payload["reason"] = reason
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
     _announce(report)
     notify.notify_status_changed(report, actor_kind, actor)

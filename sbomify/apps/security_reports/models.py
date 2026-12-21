@@ -40,6 +40,8 @@ class Actor(models.TextChoices):
     # An AI agent token acting for a person. ``actor`` is that person.
     AGENT = "agent", "Agent"
     RESEARCHER = "researcher", "Researcher"
+    # sbomify itself, on a schedule: closing a report whose question went unanswered.
+    SYSTEM = "system", "sbomify"
 
 
 OPEN = frozenset({Status.NEW, Status.PENDING_REVIEW, Status.NEEDS_MORE_INFO, Status.TRIAGED, Status.RETESTING})
@@ -56,6 +58,8 @@ _PERSON = frozenset({Actor.PERSON})
 # A researcher withdrawing closes the report as not applicable, and answering
 # a question sends it back for review.
 _PERSON_OR_RESEARCHER = frozenset({Actor.PERSON, Actor.RESEARCHER})
+# sbomify closes a report whose researcher leaves the team's question unanswered.
+_PERSON_RESEARCHER_OR_SYSTEM = _PERSON_OR_RESEARCHER | {Actor.SYSTEM}
 
 MOVES: dict[tuple[str, str], frozenset[str]] = {
     (_S.NEW, _S.PENDING_REVIEW): _AGENT_ALONE,
@@ -77,7 +81,7 @@ MOVES: dict[tuple[str, str], frozenset[str]] = {
     (_S.NEEDS_MORE_INFO, _S.TRIAGED): _PERSON,
     (_S.NEEDS_MORE_INFO, _S.DUPLICATE): _PERSON,
     (_S.NEEDS_MORE_INFO, _S.INFORMATIVE): _PERSON,
-    (_S.NEEDS_MORE_INFO, _S.NOT_APPLICABLE): _PERSON_OR_RESEARCHER,
+    (_S.NEEDS_MORE_INFO, _S.NOT_APPLICABLE): _PERSON_RESEARCHER_OR_SYSTEM,
     (_S.TRIAGED, _S.RETESTING): _PERSON,
     (_S.TRIAGED, _S.RESOLVED): _PERSON,
     (_S.TRIAGED, _S.DUPLICATE): _PERSON,
@@ -264,6 +268,11 @@ class BugBountyProgram(models.Model):
 
     class Meta:
         db_table = "security_report_programs"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(retention_years__gte=1, retention_years__lte=30), name="bug_bounty_retention_in_bounds"
+            )
+        ]
 
     team = models.OneToOneField(
         "teams.Workspace",
@@ -275,6 +284,8 @@ class BugBountyProgram(models.Model):
     enabled = models.BooleanField(default=False)
     # Confirmed reports plus unconfirmed submissions in any 24 hours.
     daily_cap = models.PositiveSmallIntegerField(default=50)
+    # Years a closed report is kept before it is deleted. Ten matches the CRA.
+    retention_years = models.PositiveSmallIntegerField(default=10)
     updated_at = models.DateTimeField(auto_now=True)
 
 

@@ -1,4 +1,4 @@
-{% if replied %}The team at {{ workspace_name }} wrote to you about your security report. Its status is {{ status }}.{% else %}Your security report to {{ workspace_name }} changed status. Its status is now {{ status }}.{% endif %}
+{% if replied %}The team at {{ workspace_name }} wrote to you about your security report. Its status is {{ status }}.{% else %}Your security report to {{ workspace_name }} changed status. Its status is now {{ status }}.{% if closed_after_days %} It closed after {{ closed_after_days }} days with no answer to the team's question.{% endif %}{% endif %}
 
 Follow your report here:
 {{ link }}
