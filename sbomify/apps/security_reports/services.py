@@ -46,6 +46,8 @@ _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
+# The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
+MAX_RESEARCHER_REPLIES = 200
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 
 
@@ -260,6 +262,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
             return _no_such_link()
         if report.status not in OPEN:
             return ServiceResult.failure("This report is closed.", 409)
+        if report.researcher_replies.filter(actor_kind=Actor.RESEARCHER).count() >= MAX_RESEARCHER_REPLIES:
+            return ServiceResult.failure("This report cannot take more messages.", 429)
         reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
         if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
