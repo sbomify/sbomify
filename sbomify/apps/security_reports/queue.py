@@ -62,7 +62,8 @@ class QueueFilters:
             severity=severity if severity in Severity.values else "",
             assignee=assignee,
             proposed=params.get("proposed") == "1",
-            q=params.get("q", "").strip()[:_Q_MAX],
+            # PostgreSQL refuses a NUL in a parameter, so one left in would be a 500.
+            q=params.get("q", "").replace("\x00", "").strip()[:_Q_MAX],
             page=int(page) if _PAGE.fullmatch(page) else 1,
             closed=closed,
         )
@@ -121,7 +122,7 @@ def waiting_count(team_id: int) -> int:
 
 def save_filter(team: Any, user: Any, name: str, filters: QueueFilters) -> ServiceResult[SavedReportFilter]:
     """Keep ``filters`` under ``name`` for this person in this workspace. A name already used is replaced."""
-    name = name.strip()
+    name = name.replace("\x00", "").strip()
     if not 0 < len(name) <= _NAME_MAX:
         return ServiceResult.failure(f"Name the filter in 1 to {_NAME_MAX} characters.", 400)
     query = replace(filters, page=1).to_query()

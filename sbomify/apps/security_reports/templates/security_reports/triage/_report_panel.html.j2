@@ -16,7 +16,7 @@ only to someone who may decide; the service checks again either way.
 {% endcomment %}
 <div id="report-panel"
      class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
-     x-data="liveRegion({ refreshAny: ['security_report_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
+     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
      hx-get="{{ report_url }}"
      hx-select="#report-panel"
      hx-trigger="live-refresh"

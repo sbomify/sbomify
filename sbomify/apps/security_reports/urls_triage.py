@@ -1,4 +1,7 @@
-"""The team's pages: the triage queue and each report."""
+"""The team's pages: the triage queue and each report.
+
+Ids are slugs, so a path segment that cannot be an id is a 404 before any query.
+"""
 
 from django.urls import path
 
@@ -16,17 +19,17 @@ urlpatterns = [
         name="save_filter",
     ),
     path(
-        "workspaces/<str:workspace_key>/bug-bounty/filters/<str:filter_id>/delete/",
+        "workspaces/<str:workspace_key>/bug-bounty/filters/<slug:filter_id>/delete/",
         views_triage.DeleteFilterView.as_view(),
         name="delete_filter",
     ),
     path(
-        "workspaces/<str:workspace_key>/bug-bounty/<str:report_id>/",
+        "workspaces/<str:workspace_key>/bug-bounty/<slug:report_id>/",
         views_triage.ReportView.as_view(),
         name="report",
     ),
     path(
-        "workspaces/<str:workspace_key>/bug-bounty/<str:report_id>/act/",
+        "workspaces/<str:workspace_key>/bug-bounty/<slug:report_id>/act/",
         views_triage.ReportActionView.as_view(),
         name="act",
     ),

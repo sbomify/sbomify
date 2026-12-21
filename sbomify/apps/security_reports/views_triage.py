@@ -128,8 +128,13 @@ def _queue_url(team: Workspace, filters: QueueFilters | None = None) -> str:
     return reverse("security_reports_triage:queue", args=[team.key]) + (f"?{query}" if query else "")
 
 
-def _assignee_options(team: Workspace) -> list[dict[str, Any]]:
-    return [{"value": str(member.user_id), "label": person(member.user)} for member in services.assignees(team.id)]
+def _assignee_options(team: Workspace, report: SecurityReport | None = None) -> list[dict[str, Any]]:
+    """Who a report can go to. A report keeps its assignee after they leave or lose the role,
+    so that person stays listed and selected rather than the form quietly showing nobody."""
+    options = [{"value": str(member.user_id), "label": person(member.user)} for member in services.assignees(team.id)]
+    if report is not None and report.assignee_id and str(report.assignee_id) not in {o["value"] for o in options}:
+        options.append({"value": str(report.assignee_id), "label": f"{person(report.assignee)} (can no longer triage)"})
+    return options
 
 
 class QueueView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
@@ -290,7 +295,7 @@ def _report_context(request: HttpRequest, team: Workspace, report: SecurityRepor
         "closed_by_agent": reopen and closed_by_agent(report),
         "can_mark_duplicate": Status.DUPLICATE in person_moves,
         "severity_options": [{"value": value, "label": label} for value, label in Severity.choices],
-        "assignee_options": _assignee_options(team),
+        "assignee_options": _assignee_options(team, report),
         "assignee": person(report.assignee) if report.assignee_id else "",
         "similar": [
             {

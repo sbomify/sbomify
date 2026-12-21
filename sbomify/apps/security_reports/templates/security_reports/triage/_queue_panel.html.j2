@@ -16,7 +16,7 @@ single one could not. Saved filters are links to the queue with their query.
 {% endcomment %}
 <div id="report-queue"
      class="flex flex-col gap-4"
-     x-data="liveRegion({ refreshAny: ['security_report_updated'], key: 'report_id', id: '' })"
+     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated'], key: 'report_id', id: '' })"
      hx-get="{{ request.get_full_path }}"
      hx-select="#report-queue"
      hx-trigger="live-refresh, report-queue-refresh from:body"

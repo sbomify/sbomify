@@ -7,6 +7,7 @@ skips that report and says why; it never stops the rest.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,8 @@ from .models import SecurityReport
 
 MAX_REPORTS = 100
 ACTIONS = frozenset({"move", "confirm", "assign"})
+# What a report id can look like. Anything else is not looked up at all.
+_ID = re.compile(r"[A-Za-z0-9]{1,20}")
 
 
 @dataclass(frozen=True)
@@ -41,7 +44,8 @@ def bulk_act(
         return ServiceResult.failure("Select at least one report.", 400)
     if len(report_ids) > MAX_REPORTS:
         return ServiceResult.failure(f"Select at most {MAX_REPORTS} reports at a time.", 400)
-    here = set(SecurityReport.objects.filter(team=team, pk__in=ids).values_list("pk", flat=True))
+    looked_up = [report_id for report_id in ids if _ID.fullmatch(report_id)]
+    here = set(SecurityReport.objects.filter(team=team, pk__in=looked_up).values_list("pk", flat=True))
     done, skipped = 0, []
     for report_id in ids:
         if report_id not in here:

@@ -161,7 +161,7 @@ class SecurityReport(models.Model):
     duplicate_of = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="duplicates"
     )
-    # Who on the team is working on it. Always someone who may triage it.
+    # Who on the team is working on it: someone who could triage it when it was assigned.
     assignee = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
