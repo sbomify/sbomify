@@ -25,6 +25,7 @@ def post(client: Client, team, **data):
         "active_tab": "trust-center",
         "bug_bounty_enabled": "false",
         "bug_bounty_daily_cap": "50",
+        "bug_bounty_retention_years": "10",
     }
     payload.update(data)
     return client.post(reverse("workspaces:team_settings", kwargs={"workspace_key": team.key}), payload)
