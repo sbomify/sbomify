@@ -1,0 +1,6 @@
+The bug bounty form for {{ workspace_name }} is turning new reports away. It takes them again within 24 hours.
+
+If this is real demand, raise the daily cap in your Trust Center settings:
+{{ link }}
+
+We send this at most once a day.

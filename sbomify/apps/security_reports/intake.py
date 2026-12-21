@@ -30,7 +30,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.url_utils import build_custom_domain_url, get_base_url
 from sbomify.logging import getLogger
 
-from . import services
+from . import notify, services
 from .models import BugBountyProgram, PendingReport, SecurityReport
 
 logger = getLogger(__name__)
@@ -125,7 +125,7 @@ def start_submission(
         if _day_is_full(program) or (
             PendingReport.objects.filter(team=workspace, created_at__gte=now - _DAY).count() >= MAX_PENDING_PER_DAY
         ):
-            return _full()
+            return _full(workspace)
         PendingReport.objects.filter(team=workspace, expires_at__lte=now).delete()
         PendingReport.objects.create(
             team=workspace,
@@ -155,7 +155,7 @@ def confirm_submission(workspace: Any, token: str) -> ServiceResult[str]:
             return _link_gone()
         if _day_is_full(program):
             # The link stays good until it expires, so it can be confirmed tomorrow.
-            return _full()
+            return _full(workspace)
         filed = services.submit_report(workspace, email=pending.email, title=pending.title, details=pending.details)
         if not filed.ok or filed.value is None:
             return ServiceResult.failure(filed.error or "The report could not be filed.", filed.status_code)
@@ -173,7 +173,9 @@ def _day_is_full(program: BugBountyProgram) -> bool:
     return SecurityReport.objects.filter(team_id=program.team_id, created_at__gte=since).count() >= program.daily_cap
 
 
-def _full() -> ServiceResult[Any]:
+def _full(workspace: Any) -> ServiceResult[Any]:
+    """Turn the report away, and tell the workspace's admins the form is full. A failed alert never fails the form."""
+    transaction.on_commit(lambda: notify.alert_cap_reached(workspace), robust=True)
     return ServiceResult.failure("This program is not taking more reports today. Try again tomorrow.", 429)
 
 

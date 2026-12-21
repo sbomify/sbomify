@@ -19,7 +19,9 @@ let pendingRequest: AbortController | null = null;
 
 function actionLabel(type: string): string {
   if (type === 'pending_invitation') return 'Respond';
-  if (type === 'access_request_pending' || type === 'vex_submission_pending') return 'Review';
+  if (type === 'access_request_pending' || type === 'vex_submission_pending' || type === 'security_report_pending') {
+    return 'Review';
+  }
   if (type === 'community_upgrade' || type.includes('billing')) return 'Upgrade';
   if (type.includes('payment')) return 'Fix payment';
   return 'View';

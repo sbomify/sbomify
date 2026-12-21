@@ -1524,6 +1524,7 @@ NOTIFICATION_PROVIDERS = [
     "sbomify.apps.teams.notifications.get_notifications",
     "sbomify.apps.vulnerability_scanning.notifications.get_notifications",
     "sbomify.apps.vulnerability_scanning.notifications.get_vex_submission_notifications",
+    "sbomify.apps.security_reports.notifications.get_security_report_notifications",
 ]
 
 # Optionally override refresh interval

@@ -11,24 +11,30 @@ carries a new link, and the one before it stops working.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 
-from sbomify.apps.core.authz import MANAGE
+from sbomify.apps.core.authz import ADMINISTER, MANAGE
 from sbomify.apps.core.url_utils import get_base_url
-from sbomify.apps.teams.models import Member
+from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
-from .models import Actor, SecurityReport, SecurityReportEvent
+from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
 
 logger = getLogger(__name__)
 
 _Kind = SecurityReportEvent.Kind
+# How long a report waits on its researcher before the digest calls it out.
+QUIET_FOR = timedelta(days=7)
 
 
 def notify_new_report(report: SecurityReport) -> None:
@@ -66,6 +72,59 @@ def notify_researcher(report: SecurityReport, actor_kind: str, actor: Any) -> No
     """
     report_id = report.pk
     transaction.on_commit(lambda: _tell_researcher(report_id, actor_kind, actor))
+
+
+def send_digests() -> None:
+    """Email each person who can triage a workspace's open reports the counts of what waits.
+
+    Counts only. Nothing waiting and nothing assigned to them, no email.
+    """
+    since = timezone.now() - QUIET_FOR
+    # When each report last changed status: for one waiting on its researcher, when it started waiting.
+    moved = (
+        SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    team_ids = SecurityReport.objects.filter(status__in=OPEN).values("team_id")
+    for team in Workspace.objects.filter(pk__in=team_ids):
+        reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
+        counts = reports.annotate(moved=Subquery(moved)).aggregate(
+            waiting=Count("pk", filter=Q(status__in=(Status.NEW, Status.PENDING_REVIEW))),
+            proposed=Count("pk", filter=~Q(proposed_status="")),
+            quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=since)),
+        )
+        assigned = dict(
+            reports.exclude(assignee=None).values("assignee_id").annotate(n=Count("pk")).values_list("assignee_id", "n")
+        )
+        link = get_base_url() + reverse("security_reports_triage:queue", args=[team.key])
+        people = Member.objects.filter(team=team, role__in=MANAGE, user__is_active=True)
+        for user_id, email in people.values_list("user_id", "user__email"):
+            mine = assigned.get(user_id, 0)
+            if email and (mine or any(counts.values())):
+                _send(
+                    [email],
+                    "digest",
+                    "Bug bounty reports waiting for your team",
+                    {"workspace_name": team.display_name, **counts, "assigned": mine, "link": link},
+                )
+
+
+def alert_cap_reached(team: Any) -> None:
+    """Tell the workspace's owners and admins that the form is turning reports away, once a UTC day."""
+    if not cache.add(f"bug_bounty_cap_alert:{team.pk}:{timezone.now().date()}", 1, 86400):
+        return
+    admins = Member.objects.filter(team=team, role__in=ADMINISTER, user__is_active=True)
+    _send(
+        [email for email in admins.values_list("user__email", flat=True) if email],
+        "cap_reached",
+        "Your bug bounty form reached its daily limit",
+        {
+            "workspace_name": team.display_name,
+            "link": get_base_url()
+            + reverse("workspaces:team_settings_tab", kwargs={"workspace_key": team.key, "tab": "trust-center"}),
+        },
+    )
 
 
 def _assignee_acted(report: SecurityReport, actor_kind: str, actor: Any) -> bool:
@@ -150,6 +209,6 @@ def _send(to: list[str], name: str, subject: str, context: dict[str, Any]) -> bo
         try:
             message.send()
         except Exception:
-            logger.warning("Could not send the %s email for security report %s", name, context["report_id"])
+            logger.warning("Could not send the %s email about bug bounty reports", name)
             sent = False
     return sent

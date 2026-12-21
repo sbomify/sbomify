@@ -102,6 +102,21 @@ EMAILS: dict[str, tuple[dict[str, object], str | None]] = {
         {**REPORT, "replied": True, "link": f"{BASE_URL}/public/workspace/w/report/r/t/"},
         "Follow your report",
     ),
+    "security_reports/emails/digest": (
+        {
+            "workspace_name": "Example Workspace",
+            "waiting": 2,
+            "proposed": 1,
+            "quiet": 0,
+            "assigned": 1,
+            "link": f"{BASE_URL}/workspaces/exampleKey01/bug-bounty/",
+        },
+        "Open the queue",
+    ),
+    "security_reports/emails/cap_reached": (
+        {"workspace_name": "Example Workspace", "link": f"{BASE_URL}/workspaces/exampleKey01/settings/trust-center"},
+        "Open the settings",
+    ),
     "documents/emails/access_approved": (
         {"user": MEMBER, "team": TEAM, "login_link": f"{BASE_URL}/login"},
         "View Trust Center",

@@ -1,0 +1,11 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}Your bug bounty form reached its daily limit{% endblock %}
+{% block content %}
+    <h1>Your bug bounty form reached its daily limit</h1>
+    <p>
+        The bug bounty form for <strong>{{ workspace_name }}</strong> is turning new reports away. It takes them again within 24 hours.
+    </p>
+    <p>If this is real demand, raise the daily cap in your Trust Center settings.</p>
+    {% include "core/emails/button.html.j2" with href=link label="Open the settings" %}
+    <p>We send this at most once a day.</p>
+{% endblock %}

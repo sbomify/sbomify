@@ -53,7 +53,7 @@ def test_each_person_gets_the_counts(workspace, person, agent, sample_user, team
     for address, assigned in ((sample_user.email, 0), (teammate.email, 1)):
         body = digest_for(address)
         assert "2 waiting for review" in body
-        assert "1 closure proposed" in body
+        assert "1 proposed closure to confirm" in body
         assert "1 waiting on the researcher for over 7 days" in body
         assert f"{assigned} assigned to you" in body
         assert f"/workspaces/{workspace.key}/bug-bounty/" in body
