@@ -72,7 +72,8 @@ class _ReportPage(View):
         }
 
     def _too_many(self, request: HttpRequest) -> bool:
-        return check_rate_limit(f"bounty_action_ip:{get_client_ip(request)}", ACTIONS_PER_IP, _HOUR)
+        address = intake.address_bucket(get_client_ip(request) or "")
+        return check_rate_limit(f"bounty_action_ip:{address}", ACTIONS_PER_IP, _HOUR)
 
 
 class ReportFormView(_ReportPage):

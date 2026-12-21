@@ -55,8 +55,9 @@ logger = getLogger(__name__)
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
-# Control characters, and the direction overrides and isolates that turn text around.
-_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# Control characters, the direction marks, overrides and isolates that turn text around, and the
+# invisible spaces and separators. Joiners stay: some scripts and names need them.
+_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
 # A person accepted the report, so it may become an advisory.
@@ -65,6 +66,9 @@ ADVISORY_FROM = frozenset({Status.TRIAGED, Status.RETESTING, Status.RESOLVED})
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
+# The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
+MAX_RESEARCHER_REPLIES = 200
+_ID = re.compile(r"[A-Za-z0-9]{1,20}")
 RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
 # How long auto-close keeps retrying the email that tells a researcher why their report closed.
 RESEND_FOR = timedelta(days=3)
@@ -127,7 +131,10 @@ def check_report_fields(*, title: str, details: str, email: str, credit_name: st
         return f"Keep the title under {_TITLE_MAX} characters."
     if len(credit_name.strip()) > _CREDIT_MAX:
         return f"Keep the name to credit under {_CREDIT_MAX} characters."
-    # The name is published as typed, on the Trust Center and in CSAF.
+    # The title and the name are published as typed if the report becomes an
+    # advisory, on the Trust Center and in CSAF.
+    if _HIDDEN.search(title.strip()):
+        return "Use only letters, numbers, spaces and punctuation in the title."
     if _HIDDEN.search(credit_name):
         return "Use only letters, numbers, spaces and punctuation in the name to credit."
     try:
@@ -431,6 +438,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
             return _no_such_link()
         if report.status not in OPEN:
             return ServiceResult.failure("This report is closed.", 409)
+        if report.researcher_replies.filter(actor_kind=Actor.RESEARCHER).count() >= MAX_RESEARCHER_REPLIES:
+            return ServiceResult.failure("This report cannot take more messages.", 429)
         reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
         if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
@@ -643,7 +652,7 @@ def _locked_by_token(token: str) -> SecurityReport | None:
 
 def _original(report: SecurityReport, original_id: str | None) -> SecurityReport | None:
     """The report a duplicate repeats: same workspace, and not a duplicate itself, so links never loop."""
-    if not original_id or original_id == report.pk:
+    if not original_id or original_id == report.pk or not _ID.fullmatch(original_id):
         return None
     return (
         SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).exclude(status=Status.DUPLICATE).first()
