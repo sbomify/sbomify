@@ -93,7 +93,9 @@ class TestTheDraft:
 
         assert (workspace.key, "security_report_updated", {"waiting": 0}) in [c.args for c in broadcast.call_args_list]
 
-    def test_the_link_is_audited(self, workspace, person, sample_user, django_capture_on_commit_callbacks):
+    def test_the_link_is_audited(self, team_with_enterprise_plan, sample_user, django_capture_on_commit_callbacks):
+        # The audit log is an Enterprise feature.
+        workspace, person = team_with_enterprise_plan, request_for(sample_user)
         report = accepted(workspace, person)
 
         with audit_context(AuditContext(user=sample_user)), django_capture_on_commit_callbacks(execute=True):
