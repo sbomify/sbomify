@@ -240,3 +240,38 @@ class TestConfirming:
         BugBountyProgram.objects.filter(team=live).update(enabled=False)
         assert confirm(live, token).status_code == 404
         assert not SecurityReport.objects.exists()
+
+
+class TestCredit:
+    """A researcher may ask to be credited if the report becomes an advisory. Nobody is credited otherwise."""
+
+    def test_the_name_carries_from_the_submission_to_the_report(self, live, submit, confirm):
+        assert submit(live, credit=True, credit_name="  Ada Lovelace ").ok
+        assert PendingReport.objects.get(team=live).credit_name == "Ada Lovelace"
+
+        assert confirm(live, confirm_token()).ok
+
+        assert SecurityReport.objects.get(team=live).credit_name == "Ada Lovelace"
+
+    def test_unticked_means_no_credit_even_with_a_name(self, live, submit, confirm):
+        assert submit(live, credit=False, credit_name="Ada Lovelace").ok
+        assert confirm(live, confirm_token()).ok
+
+        assert SecurityReport.objects.get(team=live).credit_name == ""
+
+    def test_ticked_needs_a_name(self, live, submit):
+        assert submit(live, credit=True, credit_name="   ").status_code == 400
+        assert not PendingReport.objects.exists()
+
+    def test_a_name_over_100_characters_is_refused(self, live, submit):
+        assert submit(live, credit=True, credit_name="x" * 101).status_code == 400
+        assert not PendingReport.objects.exists()
+
+    def test_a_report_filed_directly_carries_its_name_too(self, live):
+        result = services.submit_report(live, email=EMAIL, title=TITLE, details=DETAILS, credit_name="Ada")
+        assert result.ok and result.value is not None
+        assert result.value[0].credit_name == "Ada"
+        assert (
+            services.submit_report(live, email=EMAIL, title=TITLE, details=DETAILS, credit_name="x" * 101).status_code
+            == 400
+        )
