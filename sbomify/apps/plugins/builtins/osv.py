@@ -92,6 +92,38 @@ _UNSUPPORTED_SPEC_VERSION_PHRASES = (
 )
 
 
+def _normalize_go_stdlib(data: bytes) -> bytes:
+    """Align Syft's Go display version with its numeric PURL for OSV only."""
+    if b"pkg:golang/stdlib@" not in data:
+        return data
+    try:
+        bom = json.loads(data)
+    except (ValueError, RecursionError):
+        return data
+    if not isinstance(bom, dict) or bom.get("bomFormat") != "CycloneDX":
+        return data
+    changed = False
+    components = bom.get("components")
+    if not isinstance(components, list):
+        return data
+    pending = components.copy()
+    while pending:
+        component = pending.pop()
+        if not isinstance(component, dict):
+            continue
+        children = component.get("components")
+        if isinstance(children, list):
+            pending.extend(children)
+        version = component.get("version")
+        if not isinstance(version, str) or not re.fullmatch(r"go[0-9]+[.][0-9]+(?:[.][0-9]+)?", version):
+            continue
+        purl = component.get("purl")
+        if isinstance(purl, str) and re.split(r"[?#]", purl, maxsplit=1)[0] == f"pkg:golang/stdlib@{version[2:]}":
+            component["version"] = version[2:]
+            changed = True
+    return json.dumps(bom).encode() if changed else data
+
+
 def _declared_spec_version(sbom_bytes: bytes) -> str:
     """The spec version a document claims, for the log line that says it was refused.
 
@@ -218,6 +250,7 @@ class OSVPlugin(AssessmentPlugin):
             converted_from = "SPDX-3.0"
             logger.info(f"[OSV] Scanning SBOM {sbom_id} through a derived CycloneDX copy")
 
+        scan_bytes = _normalize_go_stdlib(sbom_bytes)
         # Determine correct file suffix and create temp copy if needed
         suffix = self._determine_file_suffix(sbom_bytes)
         scan_path = sbom_path
@@ -228,7 +261,7 @@ class OSVPlugin(AssessmentPlugin):
         # disk would otherwise raise out of assess() where every other read
         # failure returns a result, and leave a half-written file behind.
         try:
-            if converted_from is not None:
+            if converted_from is not None or scan_bytes is not sbom_bytes:
                 # The file on disk still holds the original, so the derived bytes
                 # need a file of their own for the scanner to read.
                 #
@@ -239,7 +272,7 @@ class OSVPlugin(AssessmentPlugin):
                 # SPDX pass then fails on CycloneDX content and takes the whole
                 # run down with exit 127.
                 temp_copy = sbom_path.parent / f"converted-{uuid4().hex}{suffix}"
-                temp_copy.write_bytes(sbom_bytes)
+                temp_copy.write_bytes(scan_bytes)
                 scan_path = temp_copy
                 logger.debug(f"[OSV] Wrote derived copy for scanning: {temp_copy}")
             elif not str(sbom_path).endswith(suffix):
