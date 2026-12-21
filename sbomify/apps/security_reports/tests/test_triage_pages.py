@@ -333,6 +333,25 @@ class TestActions:
         assert "report-reply-sent" in json.loads(response["HX-Trigger"])
         assert 'report-reply-sent.window="$el.reset()"' in response.content.decode()
 
+    @pytest.mark.parametrize(
+        ("action", "data", "focused"),
+        [
+            ("note", {"body": "n"}, 'id="report-note"'),
+            ("reply", {"body": "r"}, 'id="report-reply"'),
+            ("severity", {"severity": "low"}, 'id="report-decision"'),
+            ("move", {"to": "triaged"}, 'id="report-decision"'),
+        ],
+    )
+    def test_focus_stays_where_the_action_was_taken(self, workspace, owner, report, action, data, focused):
+        """The app focuses the first field after a swap unless told otherwise, which was the reply box."""
+        html = post(owner, act_url(workspace, report), action=action, **data).content.decode()
+
+        [marked] = [tag for tag in html.split("<")[1:] if "data-focus-after-swap" in tag.split(">")[0]]
+        assert focused in marked
+
+    def test_a_page_load_marks_nothing_to_focus(self, workspace, owner, report):
+        assert "data-focus-after-swap" not in owner.get(report_url(workspace, report)).content.decode()
+
     def test_a_refused_message_keeps_its_text(self, workspace, signed_in, report):
         client, _ = signed_in("operator")
 
