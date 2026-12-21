@@ -1022,5 +1022,7 @@ def test_the_index_marks_a_missing_value_with_a_word_never_a_dash(team, public_p
 
     assert "1 to 2 of 2" in " ".join(text.split())
     assert "No score" in text
+    # Versions nobody stated are "Not specified": "None" under Affected means no version is affected.
+    assert "Not specified" in text
     assert "\u2014" not in text
     assert "\u2013" not in text

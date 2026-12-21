@@ -235,10 +235,18 @@ variants naming that id, so they keep working across a swap and need no script.
                             {% endif %}
                             <c-tables.cell compact>{{ row.product }}</c-tables.cell>
                             <c-tables.cell compact muted>
-                            <c-tables.value-list mono :values="row.affected_versions" />
+                            {% if row.affected_versions %}
+                                <c-tables.value-list mono :values="row.affected_versions" />
+                            {% else %}
+                                Not specified
+                            {% endif %}
                             </c-tables.cell>
                             <c-tables.cell compact muted>
-                            <c-tables.value-list mono :values="row.unaffected_versions" />
+                            {% if row.unaffected_versions %}
+                                <c-tables.value-list mono :values="row.unaffected_versions" />
+                            {% else %}
+                                Not specified
+                            {% endif %}
                             </c-tables.cell>
                             {% if forloop.first %}
                                 <c-tables.cell compact date muted class="text-xs tabular-nums" rowspan="{{ advisory.affected_rows|length }}">{{ advisory.published_display|default:"None" }}</c-tables.cell>
@@ -259,8 +267,8 @@ variants naming that id, so they keep working across a swap and need no script.
                             {% include "core/components/trust_center/advisory_summary_cell.html.j2" %}
                             </c-tables.cell>
                             <c-tables.cell compact muted>None</c-tables.cell>
-                            <c-tables.cell compact muted>None</c-tables.cell>
-                            <c-tables.cell compact muted>None</c-tables.cell>
+                            <c-tables.cell compact muted>Not specified</c-tables.cell>
+                            <c-tables.cell compact muted>Not specified</c-tables.cell>
                             <c-tables.cell compact date muted class="text-xs tabular-nums">{{ advisory.published_display|default:"None" }}</c-tables.cell>
                             <c-tables.cell compact date muted class="text-xs tabular-nums">{{ advisory.updated_display|default:"None" }}</c-tables.cell>
                         </tr>
