@@ -16,14 +16,15 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import models, transaction
 
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
-from sbomify.apps.core.authz import can, credential_channel, person_can
+from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
+from sbomify.apps.teams.models import Member
 
 from .models import (
     MOVES,
@@ -227,6 +228,29 @@ def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[S
         report.severity = severity
         report.save(update_fields=["severity", "updated_at"])
         _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
+    return ServiceResult.success(report)
+
+
+def assignees(team_id: int) -> models.QuerySet[Member]:
+    """The workspace's people a report can be assigned to: those who may triage it."""
+    return Member.objects.filter(team_id=team_id, role__in=MANAGE, user__is_active=True).select_related("user")
+
+
+def assign(request: Any, report_id: str, user_id: int | None) -> ServiceResult[SecurityReport]:
+    """Give the report to someone who may triage it, or to nobody. Only a person does this."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:triage", report):
+            return ServiceResult.failure("Only a person who can triage reports can assign them.", 403)
+        if user_id is not None and not assignees(report.team_id).filter(user_id=user_id).exists():
+            return ServiceResult.failure("Assign the report to someone in this workspace who can triage it.", 400)
+        if report.assignee_id == user_id:
+            return ServiceResult.success(report)
+        report.assignee_id = user_id
+        report.save(update_fields=["assignee", "updated_at"])
+        _event(report, _Kind.ASSIGNED, Actor.PERSON, request.user, {"assignee_id": user_id})
     return ServiceResult.success(report)
 
 
