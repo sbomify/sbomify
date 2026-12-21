@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from sbomify.apps.plugins.builtins.osv import OSVPlugin
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import AssessmentResult
@@ -569,12 +571,15 @@ class TestSPDX3Handling:
         assert plugin._detect_format_name(cdx_content) == "cyclonedx"
 
 
-def test_go_stdlib_version_normalized_only_in_scanner_copy(tmp_path: Path) -> None:
+@pytest.mark.parametrize("escape_slashes", [False, True])
+def test_go_stdlib_version_normalized_only_in_scanner_copy(tmp_path: Path, escape_slashes: bool) -> None:
     source = tmp_path / "bundle.cdx.json"
     stdlib = {"name": "stdlib", "version": "go1.27.5", "purl": "pkg:golang/stdlib@1.27.5", "bom-ref": "original"}
     unrelated = {**stdlib, "purl": "pkg:npm/stdlib@1.27.5"}
     mismatch = {**stdlib, "purl": "pkg:golang/stdlib@1.26.0"}
     original = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [stdlib, unrelated, mismatch]})
+    if escape_slashes:
+        original = original.replace("/", r"\/")
     source.write_text(original)
     captured = []
 

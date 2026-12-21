@@ -94,8 +94,6 @@ _UNSUPPORTED_SPEC_VERSION_PHRASES = (
 
 def _normalize_go_stdlib(data: bytes) -> bytes:
     """Align Syft's Go display version with its numeric PURL for OSV only."""
-    if b"pkg:golang/stdlib@" not in data:
-        return data
     try:
         bom = json.loads(data)
     except (ValueError, RecursionError):
