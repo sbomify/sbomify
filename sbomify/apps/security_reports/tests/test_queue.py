@@ -10,7 +10,14 @@ from django.utils import timezone
 
 from sbomify.apps.security_reports import services
 from sbomify.apps.security_reports.models import SecurityReport, Status
-from sbomify.apps.security_reports.queue import QueueFilters, queue, waiting_count
+from sbomify.apps.security_reports.queue import (
+    QueueFilters,
+    delete_filter,
+    filters_for,
+    queue,
+    save_filter,
+    waiting_count,
+)
 from sbomify.apps.teams.models import Member
 
 from .conftest import submit
@@ -246,3 +253,62 @@ class TestBroadcast:
             assert not services.change_status(agent, report.pk, S.TRIAGED).ok
 
         broadcast.assert_not_called()
+
+
+class TestSavedFilters:
+    def test_a_saved_filter_round_trips_its_query(self, workspace, sample_user):
+        mine = QueueFilters(statuses=(S.TRIAGED,), assignee="me", q="sql", page=4)
+
+        result = save_filter(workspace, sample_user, "My triaged", mine)
+
+        assert result.ok, result.error
+        [saved] = filters_for(workspace, sample_user)
+        assert saved.name == "My triaged"
+        assert QueueFilters.from_query(QueryDict(saved.query)) == QueueFilters(
+            statuses=(S.TRIAGED,), assignee="me", q="sql"
+        )
+
+    def test_the_same_name_overwrites(self, workspace, sample_user):
+        save_filter(workspace, sample_user, "Mine", QueueFilters(q="old"))
+
+        assert save_filter(workspace, sample_user, "Mine", QueueFilters(q="new")).ok
+
+        [saved] = filters_for(workspace, sample_user)
+        assert QueueFilters.from_query(QueryDict(saved.query)).q == "new"
+
+    @pytest.mark.parametrize("name", ["", "   ", "x" * 61])
+    def test_a_name_is_one_to_sixty_characters(self, workspace, sample_user, name):
+        assert save_filter(workspace, sample_user, name, QueueFilters()).status_code == 400
+        assert filters_for(workspace, sample_user) == []
+
+    def test_twenty_per_person_per_workspace(self, workspace, sample_user, team_with_enterprise_plan):
+        for number in range(20):
+            assert save_filter(workspace, sample_user, f"Filter {number}", QueueFilters()).ok
+
+        assert save_filter(workspace, sample_user, "One more", QueueFilters()).status_code == 400
+        assert save_filter(workspace, sample_user, "Filter 3", QueueFilters(q="changed")).ok
+        assert save_filter(team_with_enterprise_plan, sample_user, "Elsewhere", QueueFilters()).ok
+
+    def test_each_person_sees_only_their_own_in_this_workspace(
+        self, workspace, sample_user, teammate, team_with_enterprise_plan
+    ):
+        save_filter(workspace, sample_user, "Mine", QueueFilters())
+        save_filter(workspace, teammate, "Theirs", QueueFilters())
+        save_filter(team_with_enterprise_plan, sample_user, "Other workspace", QueueFilters())
+
+        assert [saved.name for saved in filters_for(workspace, sample_user)] == ["Mine"]
+
+    def test_only_your_own_filter_can_be_deleted(self, workspace, sample_user, teammate):
+        theirs = save_filter(workspace, teammate, "Theirs", QueueFilters()).value
+        mine = save_filter(workspace, sample_user, "Mine", QueueFilters()).value
+
+        assert delete_filter(workspace, sample_user, theirs.pk).status_code == 404
+        assert delete_filter(workspace, sample_user, mine.pk).ok
+        assert [saved.name for saved in filters_for(workspace, teammate)] == ["Theirs"]
+        assert filters_for(workspace, sample_user) == []
+
+    def test_not_through_another_workspace(self, workspace, sample_user, team_with_enterprise_plan):
+        elsewhere = save_filter(team_with_enterprise_plan, sample_user, "Elsewhere", QueueFilters()).value
+
+        assert delete_filter(workspace, sample_user, elsewhere.pk).status_code == 404
+        assert len(filters_for(team_with_enterprise_plan, sample_user)) == 1
