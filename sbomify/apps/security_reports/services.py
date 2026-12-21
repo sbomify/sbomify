@@ -24,6 +24,7 @@ from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
+from sbomify.apps.security_advisories.services.advisories import create_advisory
 from sbomify.apps.teams.models import Member
 
 from . import notify
@@ -46,6 +47,8 @@ _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
+# A person accepted the report, so it may become an advisory.
+ADVISORY_FROM = frozenset({Status.TRIAGED, Status.RETESTING, Status.RESOLVED})
 # The longest report or message a researcher may send, in characters.
 MAX_TEXT = 20_000
 
@@ -283,6 +286,48 @@ def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[S
         _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
         _announce(report)
     return ServiceResult.success(report)
+
+
+def create_advisory_from_report(request: Any, report_id: str) -> ServiceResult[str]:
+    """Make a draft advisory from an accepted report and link the two. Returns the advisory's id.
+
+    Only a person who manages the workspace's advisories does this. The draft
+    takes the report's title and final severity. Its description stays empty
+    for the team to write, so nothing else the researcher wrote is published by
+    one click. The researcher is credited only if they asked to be.
+    """
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not (
+            person_can(request, "security_report:decide", report) and person_can(request, "advisory:manage", report)
+        ):
+            return ServiceResult.failure("Only an owner or admin can create an advisory from a report.", 403)
+        if report.advisory_id:
+            return ServiceResult.failure("This report already has an advisory.", 409)
+        if report.status not in ADVISORY_FROM:
+            return ServiceResult.failure("Triage the report before creating an advisory from it.", 409)
+        credit = report.credit_name
+        created = create_advisory(
+            report.team,
+            request.user,
+            title=report.title,
+            severity=report.severity,
+            acknowledgments=(
+                [{"name": credit, "organization": "", "summary": "Reported this vulnerability", "urls": []}]
+                if credit
+                else []
+            ),
+        )
+        if not created.ok or created.value is None:
+            transaction.set_rollback(True)
+            return ServiceResult.failure(created.error or "The advisory was not created.", created.status_code)
+        report.advisory_id = created.value
+        report.save(update_fields=["advisory", "updated_at"])
+        _event(report, _Kind.ADVISORY_CREATED, Actor.PERSON, request.user, {"advisory_id": created.value})
+        _announce(report)
+    return ServiceResult.success(created.value)
 
 
 def assignees(team_id: int) -> models.QuerySet[Member]:

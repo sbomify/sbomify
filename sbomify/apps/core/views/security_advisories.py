@@ -26,6 +26,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.views import View
 
 from sbomify.apps.core.authz import ADMINISTER, can
@@ -59,6 +60,7 @@ from sbomify.apps.security_advisories.services.proposals import (
     pending_counts,
     reject_proposal,
 )
+from sbomify.apps.security_reports.queue import report_for_advisory
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 
@@ -383,6 +385,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         pending_edits = review.get("pending_edits", {})
         for entry in advisory["timeline"]:
             entry["pending_edit"] = pending_edits.get(entry["id"])
+        report = report_for_advisory(request, team, advisory["pk"])
         return render(
             request,
             "core/security_advisory_detail.html.j2",
@@ -417,6 +420,10 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "vex_candidates": [],
                 "cra_reporting": advisory_reporting(team, advisory["pk"]),
                 "can_manage_cra_reports": bool(can(request, "cra_report:manage", team)),
+                # The bug bounty report this advisory was made from, for someone who may read reports.
+                "from_report_url": (
+                    reverse("security_reports_triage:report", args=[team.key, report.pk]) if report else ""
+                ),
             },
         )
 

@@ -708,6 +708,7 @@ def create_advisory(
     products: list[Product] | None = None,
     affected_releases: list[Release] | None = None,
     via: dict[str, str] | None = None,
+    acknowledgments: list[dict[str, Any]] | None = None,
 ) -> ServiceResult[str]:
     """The New Advisory modal's write: the whole initial graph, atomically.
 
@@ -742,6 +743,7 @@ def create_advisory(
         severity=severity,
         description=description.strip(),
         remediation_status=opening_status,
+        acknowledgments=acknowledgments or [],
         created_by=user,
     )
 

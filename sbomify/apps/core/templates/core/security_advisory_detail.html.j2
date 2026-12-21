@@ -451,6 +451,16 @@
                 </div>
             </div>
             {% include "compliance/components/advisory_cra_reporting.html.j2" %}
+            {% if from_report_url %}
+                <div class="space-y-3 border-t border-border/60 pt-6">
+                    <h2 class="text-xs uppercase tracking-wide text-text-muted">Source</h2>
+                    <a href="{{ from_report_url }}"
+                       class="flex items-center gap-2 text-sm text-primary hover:underline">
+                        <i class="fas fa-bug text-xs" aria-hidden="true"></i>
+                        From a bug bounty report
+                    </a>
+                </div>
+            {% endif %}
             {% comment %}An id Insights publishes links to its Insights page; anything else keeps the url stored on the reference, so EUVD and vendor advisories still appear.{% endcomment %}
             {% if advisory.references %}
                 <div class="space-y-3 border-t border-border/60 pt-6">
