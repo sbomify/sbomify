@@ -36,6 +36,15 @@
                 <c-forms.field label="Your email" for="report-email" required hint="We use it to confirm the report and to reach you about it.">
                 <c-forms.input type="email" name="email" id="report-email" value="{{ values.email }}" autocomplete="email" required />
                 </c-forms.field>
+                <div class="flex flex-col gap-3"
+                     x-data="{ credit: {{ values.credit|yesno:'true,false' }} }">
+                    <c-forms.checkbox name="credit" id="report-credit" checked="{{ values.credit|yesno:'1,' }}" x-model="credit">Credit me if this becomes an advisory</c-forms.checkbox>
+                    <div x-show="credit" {% if not values.credit %}x-cloak{% endif %}>
+                        <c-forms.field label="Name to credit" for="report-credit-name" hint="Shown on the advisory if the team publishes one.">
+                        <c-forms.input name="credit_name" id="report-credit-name" value="{{ values.credit_name }}" maxlength="100" />
+                        </c-forms.field>
+                    </div>
+                </div>
                 {% if captcha_provider %}
                     <div class="{{ captcha_provider.widget_class }}"
                          data-sitekey="{{ captcha_site_key }}"></div>

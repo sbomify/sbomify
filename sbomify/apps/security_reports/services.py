@@ -45,6 +45,7 @@ from .queue import waiting_count
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
+_CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
 # The longest report or message a researcher may send, in characters.
 MAX_TEXT = 20_000
 
@@ -96,12 +97,14 @@ def researcher_for(workspace: Any, email: str, *, pgp_fingerprint: str = "") -> 
     return Researcher.objects.get_or_create(team=workspace, pgp_fingerprint=fingerprint, defaults={"email": email})[0]
 
 
-def check_report_fields(*, title: str, details: str, email: str) -> str | None:
+def check_report_fields(*, title: str, details: str, email: str, credit_name: str = "") -> str | None:
     """What is wrong with a report's fields, or ``None``."""
     if not (title.strip() and details.strip() and email.strip()):
         return "A report needs a title, details and an email address."
     if len(title.strip()) > _TITLE_MAX:
         return f"Keep the title under {_TITLE_MAX} characters."
+    if len(credit_name.strip()) > _CREDIT_MAX:
+        return f"Keep the name to credit under {_CREDIT_MAX} characters."
     try:
         validate_email(email.strip())
     except ValidationError:
@@ -109,11 +112,16 @@ def check_report_fields(*, title: str, details: str, email: str) -> str | None:
     return None
 
 
-def submit_report(workspace: Any, *, email: str, title: str, details: str) -> ServiceResult[tuple[SecurityReport, str]]:
-    """File a report. Returns it with its link token, the one time the token exists in clear."""
+def submit_report(
+    workspace: Any, *, email: str, title: str, details: str, credit_name: str = ""
+) -> ServiceResult[tuple[SecurityReport, str]]:
+    """File a report. Returns it with its link token, the one time the token exists in clear.
+
+    ``credit_name`` is who to credit if the report becomes an advisory; blank means no credit.
+    """
     if not bug_bounty_available(workspace):
         return ServiceResult.failure("This workspace's plan does not include a bug bounty program.", 403)
-    if (problem := check_report_fields(title=title, details=details, email=email)) is not None:
+    if (problem := check_report_fields(title=title, details=details, email=email, credit_name=credit_name)) is not None:
         return ServiceResult.failure(problem, 400)
     title = title.strip()
 
@@ -124,6 +132,7 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
             researcher=researcher_for(workspace, email),
             title=title,
             details=details,
+            credit_name=credit_name.strip(),
             token_hash=_hash(token),
         )
         _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)

@@ -249,8 +249,9 @@ TRACKED: tuple[Tracked, ...] = (
             "proposed_status",
             "duplicate_of_id",
             "assignee_id",
+            "advisory_id",
         ),
-        redacted=("title", "details"),
+        redacted=("title", "details", "credit_name"),
     ),
     Tracked(
         "security_reports.BugBountyProgram",

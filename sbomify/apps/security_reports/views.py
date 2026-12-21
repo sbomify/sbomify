@@ -94,11 +94,15 @@ class ReportFormView(_ReportPage):
             return _not_found(request)
         found = captcha.active()
         token = request.POST.get(found[0].response_field, "") if found else ""
-        values = {name: request.POST.get(name, "") for name in ("title", "details", "email")}
-        result = intake.start_submission(team, captcha_token=token, remote_ip=get_client_ip(request) or "", **values)
+        values = {name: request.POST.get(name, "") for name in ("title", "details", "email", "credit_name")}
+        credit = bool(request.POST.get("credit"))
+        result = intake.start_submission(
+            team, captcha_token=token, remote_ip=get_client_ip(request) or "", credit=credit, **values
+        )
         if result.ok:
             return self._render(request, team, sent=True)
-        return self._render(request, team, error=result.error, values=values, status=result.status_code or 400)
+        shown = {**values, "credit": credit}
+        return self._render(request, team, error=result.error, values=shown, status=result.status_code or 400)
 
     def _render(self, request: HttpRequest, team: Workspace, *, status: int = 200, **extra: Any) -> HttpResponse:
         found = captcha.active()

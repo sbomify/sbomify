@@ -166,6 +166,16 @@ class SecurityReport(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    # The name the researcher asked to be credited by, if the report becomes an advisory. Blank: no credit.
+    credit_name = models.CharField(max_length=100, blank=True, default="")
+    # The draft advisory the team made from this report.
+    advisory = models.ForeignKey(
+        "security_advisories.SecurityAdvisory",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="security_reports",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -198,6 +208,7 @@ class SecurityReportEvent(_AppendOnly):
         ASSIGNED = "assigned", "Assigned"
         # The researcher was emailed a new private link, and the one before it stopped working.
         LINK_SENT = "link_sent", "Sent the researcher a new link"
+        ADVISORY_CREATED = "advisory_created", "Created a draft advisory"
 
     class Meta:
         db_table = "security_report_events"
@@ -286,6 +297,7 @@ class PendingReport(models.Model):
     email = models.EmailField()
     title = models.CharField(max_length=200)
     details = models.TextField()
+    credit_name = models.CharField(max_length=100, blank=True, default="")
     token_hash = models.CharField(max_length=64, unique=True, editable=False)
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
