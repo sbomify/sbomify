@@ -16,7 +16,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.core.mail import EmailMultiAlternatives
+from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import transaction
 from django.db.models import Count, OuterRef, Q, Subquery
 from django.template.loader import render_to_string
@@ -24,6 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from sbomify.apps.core.authz import ADMINISTER, MANAGE
+from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
@@ -35,6 +36,8 @@ logger = getLogger(__name__)
 _Kind = SecurityReportEvent.Kind
 # How long a report waits on its researcher before the digest calls it out.
 QUIET_FOR = timedelta(days=7)
+# Seconds to wait on the mail server. The researcher's email goes out with their report locked.
+SEND_TIMEOUT = 10
 
 
 def notify_new_report(report: SecurityReport) -> None:
@@ -52,10 +55,15 @@ def notify_status_changed(report: SecurityReport, actor_kind: str, actor: Any) -
     """The assignee hears of it, unless they made the change themselves.
 
     A change their AI agent made is the agent's, not theirs, so they hear of it.
+    A researcher moves a report to pending review only by answering a question,
+    so that reads as their reply.
     """
     if report.assignee_id is None or _assignee_acted(report, actor_kind, actor):
         return
-    _to_team(report, report.assignee_id, "status_changed", "A report changed status", replied=False)
+    if actor_kind == Actor.RESEARCHER and report.status == Status.PENDING_REVIEW:
+        notify_researcher_replied(report)
+    else:
+        _to_team(report, report.assignee_id, "status_changed", "A report changed status", replied=False)
 
 
 def notify_researcher_replied(report: SecurityReport) -> None:
@@ -71,47 +79,59 @@ def notify_researcher(report: SecurityReport, actor_kind: str, actor: Any) -> No
     email: it covers whatever the researcher has not heard of yet.
     """
     report_id = report.pk
-    transaction.on_commit(lambda: _tell_researcher(report_id, actor_kind, actor))
+    transaction.on_commit(lambda: _tell_researcher(report_id, actor_kind, actor), robust=True)
 
 
 def send_digests() -> None:
     """Email each person who can triage a workspace's open reports the counts of what waits.
 
-    Counts only. Nothing waiting and nothing assigned to them, no email.
+    Counts only. Nothing waiting, no email. One workspace failing does not stop the rest.
     """
-    since = timezone.now() - QUIET_FOR
+    team_ids = SecurityReport.objects.filter(status__in=OPEN).values("team_id")
+    for team in Workspace.objects.filter(pk__in=team_ids):
+        try:
+            _digest(team)
+        except Exception:
+            logger.exception("Could not send the bug bounty digest for workspace %s", team.pk)
+
+
+def _digest(team: Workspace) -> None:
     # When each report last changed status: for one waiting on its researcher, when it started waiting.
     moved = (
         SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
         .order_by("-created_at")
         .values("created_at")[:1]
     )
-    team_ids = SecurityReport.objects.filter(status__in=OPEN).values("team_id")
-    for team in Workspace.objects.filter(pk__in=team_ids):
-        reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
-        counts = reports.annotate(moved=Subquery(moved)).aggregate(
-            waiting=Count("pk", filter=Q(status__in=(Status.NEW, Status.PENDING_REVIEW))),
-            proposed=Count("pk", filter=~Q(proposed_status="")),
-            quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=since)),
-        )
-        assigned = dict(
-            reports.exclude(assignee=None).values("assignee_id").annotate(n=Count("pk")).values_list("assignee_id", "n")
-        )
-        link = get_base_url() + reverse("security_reports_triage:queue", args=[team.key])
-        people = Member.objects.filter(team=team, role__in=MANAGE, user__is_active=True)
-        for user_id, email in people.values_list("user_id", "user__email"):
-            mine = assigned.get(user_id, 0)
-            if email and (mine or any(counts.values())):
-                _send(
-                    [email],
-                    "digest",
-                    "Bug bounty reports waiting for your team",
-                    {"workspace_name": team.display_name, **counts, "assigned": mine, "link": link},
-                )
+    reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
+    # Waiting and proposed never overlap, so together they are the bell's count.
+    counts = reports.annotate(moved=Subquery(moved)).aggregate(
+        waiting=Count("pk", filter=Q(status__in=(Status.NEW, Status.PENDING_REVIEW), proposed_status="")),
+        proposed=Count("pk", filter=~Q(proposed_status="")),
+        quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=timezone.now() - QUIET_FOR)),
+    )
+    if not any(counts.values()):
+        return
+    assigned = dict(
+        reports.exclude(assignee=None).values("assignee_id").annotate(n=Count("pk")).values_list("assignee_id", "n")
+    )
+    link = get_base_url() + reverse("security_reports_triage:queue", args=[team.key])
+    people = Member.objects.filter(team=team, role__in=MANAGE, user__is_active=True)
+    for user_id, email in people.values_list("user_id", "user__email"):
+        if email:
+            _send(
+                [email],
+                "digest",
+                "Bug bounty reports waiting for your team",
+                {"workspace_name": team.display_name, **counts, "assigned": assigned.get(user_id, 0), "link": link},
+            )
 
 
-def alert_cap_reached(team: Any) -> None:
-    """Tell the workspace's owners and admins that the form is turning reports away, once a UTC day."""
+def alert_cap_reached(team: Any, *, flood: bool = False) -> None:
+    """Tell the workspace's owners and admins that the form is turning reports away, once a UTC day.
+
+    ``flood`` is the ceiling on unconfirmed submissions rather than the daily
+    cap. Raising the cap does nothing for it, so the email does not say to.
+    """
     if not cache.add(f"bug_bounty_cap_alert:{team.pk}:{timezone.now().date()}", 1, 86400):
         return
     admins = Member.objects.filter(team=team, role__in=ADMINISTER, user__is_active=True)
@@ -121,6 +141,7 @@ def alert_cap_reached(team: Any) -> None:
         "Your bug bounty form reached its daily limit",
         {
             "workspace_name": team.display_name,
+            "flood": flood,
             "link": get_base_url()
             + reverse("workspaces:team_settings_tab", kwargs={"workspace_key": team.key, "tab": "trust-center"}),
         },
@@ -153,7 +174,7 @@ def _to_team(report: SecurityReport, user_id: int | None, name: str, subject: st
             members = members.filter(user_id=user_id)
         _send([email for email in members.values_list("user__email", flat=True) if email], name, subject, context)
 
-    transaction.on_commit(send)
+    transaction.on_commit(send, robust=True)
 
 
 def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
@@ -161,22 +182,21 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
     from .services import rotate_link
 
     with transaction.atomic():
-        report = (
-            SecurityReport.objects.select_for_update().select_related("team", "researcher").filter(pk=report_id).first()
-        )
+        report = locked(SecurityReport.objects.select_related("team", "researcher"), report_id)
         if report is None:
             return
         # The team's moves and replies so far. Both tables are append-only, so
-        # these only grow, and the last link's counts say what is news.
+        # these only grow, and the highest counts a link was sent for say what
+        # is news, whatever any host's clock said when it was sent.
         heard = {
             "moves": report.events.filter(kind=_Kind.STATUS_CHANGED).exclude(actor_kind=Actor.RESEARCHER).count(),
             "replies": report.researcher_replies.exclude(actor_kind=Actor.RESEARCHER).count(),
         }
-        last = report.events.filter(kind=_Kind.LINK_SENT).order_by("-created_at").first()
-        before = last.payload if last else {}
-        if all(heard[key] <= before.get(key, 0) for key in heard):
+        sent_for = list(report.events.filter(kind=_Kind.LINK_SENT).values_list("payload", flat=True))
+        before = {key: max((payload.get(key, 0) for payload in sent_for), default=0) for key in heard}
+        if all(heard[key] <= before[key] for key in heard):
             return
-        replied = heard["replies"] > before.get("replies", 0)
+        replied = heard["replies"] > before["replies"]
         token = rotate_link(report, actor_kind, actor, heard)
         sent = _send(
             [report.researcher.email],
@@ -196,19 +216,30 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
 
 
 def _send(to: list[str], name: str, subject: str, context: dict[str, Any]) -> bool:
-    """One message per address, so no recipient sees another's. False if any failed."""
+    """One message per address over one connection, so no recipient sees another's. False if any failed."""
+    if not to:
+        return True
     context = {"base_url": get_base_url(), **context}
     text = render_to_string(f"security_reports/emails/{name}.txt", context)
     html = render_to_string(f"security_reports/emails/{name}.html.j2", context)
     sent = True
-    for address in to:
-        message = EmailMultiAlternatives(
-            subject=subject, body=text, from_email=settings.DEFAULT_FROM_EMAIL, to=[address]
-        )
-        message.attach_alternative(html, "text/html")
-        try:
-            message.send()
-        except Exception:
-            logger.warning("Could not send the %s email about bug bounty reports", name)
-            sent = False
+    try:
+        with get_connection(timeout=SEND_TIMEOUT) as connection:
+            for address in to:
+                message = EmailMultiAlternatives(
+                    subject=subject,
+                    body=text,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    to=[address],
+                    connection=connection,
+                )
+                message.attach_alternative(html, "text/html")
+                try:
+                    message.send()
+                except Exception:
+                    logger.warning("Could not send the %s email about bug bounty reports", name)
+                    sent = False
+    except Exception:
+        logger.warning("Could not reach the mail server for the %s email about bug bounty reports", name)
+        return False
     return sent

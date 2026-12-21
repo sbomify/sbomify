@@ -1,6 +1,6 @@
 {% if replied %}The team at {{ workspace_name }} wrote to you about your security report. Its status is {{ status }}.{% else %}Your security report to {{ workspace_name }} changed status. Its status is now {{ status }}.{% endif %}
 
-Read it and reply here:
+Follow your report here:
 {{ link }}
 
 This link replaces the ones we sent before, which no longer work.

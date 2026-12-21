@@ -439,7 +439,9 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
     _announce(report)
     notify.notify_status_changed(report, actor_kind, actor)
-    if actor_kind != Actor.RESEARCHER:
+    # A move to needs more info means nothing to the researcher until the
+    # question arrives, and that email carries the new state too.
+    if actor_kind != Actor.RESEARCHER and to != Status.NEEDS_MORE_INFO:
         notify.notify_researcher(report, actor_kind, actor)
 
 
