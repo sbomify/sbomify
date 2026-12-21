@@ -382,7 +382,8 @@ def _act(request: HttpRequest, report_id: str, action: str) -> ServiceResult[Any
                 request, report_id, data.get("to", ""), duplicate_of=data.get("duplicate_of") or None
             )
         case "confirm":
-            return services.confirm_proposal(request, report_id)
+            seen = (data.get("proposed", ""), data.get("duplicate_of") or None)
+            return services.confirm_proposal(request, report_id, seen=seen)
         case "reject_proposal":
             return services.reject_proposal(request, report_id)
         case "severity":

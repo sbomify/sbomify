@@ -207,28 +207,6 @@ def _writable(request: HttpRequest, report_id: str) -> SecurityReport | tuple[in
     return _report(team, report_id) or _NOT_FOUND
 
 
-def _unfit(body: str) -> tuple[int, ErrorResponse] | None:
-    """Why a message cannot be kept, or None."""
-    if len(body) > services.MAX_TEXT:
-        detail = f"Keep a message under {services.MAX_TEXT:,} characters."
-    elif "\x00" in body:
-        detail = "Remove the null character from the message."
-    elif not body.isascii() and not _encodes(body):
-        detail = "Send the message as valid Unicode text."
-    else:
-        return None
-    return 400, ErrorResponse(detail=detail, error_code=ErrorCode.BAD_REQUEST)
-
-
-def _encodes(text: str) -> bool:
-    """False for a lone surrogate, which JSON can carry and the database cannot store."""
-    try:
-        text.encode()
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def _done(report: SecurityReport, result: ServiceResult[Any]) -> tuple[int, Any]:
     """The report as it now stands, or the service's refusal at the status it chose."""
     if not result.ok:
@@ -244,8 +222,6 @@ def add_note(request: HttpRequest, report_id: str, payload: MessageSchema) -> tu
     report = _writable(request, report_id)
     if isinstance(report, tuple):
         return report
-    if problem := _unfit(payload.body):
-        return problem
     return _done(report, services.add_note(request, report.pk, payload.body))
 
 
@@ -274,8 +250,6 @@ def ask_researcher(request: HttpRequest, report_id: str, payload: MessageSchema)
     report = _writable(request, report_id)
     if isinstance(report, tuple):
         return report
-    if problem := _unfit(payload.body):
-        return problem
     return _done(report, services.ask_researcher(request, report.pk, payload.body))
 
 

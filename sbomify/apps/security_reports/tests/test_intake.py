@@ -6,8 +6,10 @@ from datetime import timedelta
 
 import pytest
 from django.core import mail
+from django.templatetags.static import static
 from django.utils import timezone
 
+from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.security_reports import intake, services
 from sbomify.apps.security_reports.models import BugBountyProgram, PendingReport, SecurityReport, Status
 from sbomify.apps.teams.models import Member, Workspace
@@ -209,6 +211,15 @@ class TestConfirming:
         [message] = [m for m in mail.outbox if m.to == [EMAIL]]
         assert f"/report/r/{result.value}/" in message.body
         assert TITLE not in message.subject + message.body
+
+    def test_both_emails_load_the_logo_from_an_absolute_address(self, live, submit, confirm):
+        logo = f'src="{get_base_url()}{static("img/sbomify-white-email.png")}"'
+        submit(live)
+        token = confirm_token()
+        confirm(live, token)
+
+        to_researcher = [message for message in mail.outbox if message.to == [EMAIL]]
+        assert [logo in message.alternatives[0][0] for message in to_researcher] == [True, True]
 
     def test_a_confirmation_link_works_once(self, live, submit, confirm):
         submit(live)
