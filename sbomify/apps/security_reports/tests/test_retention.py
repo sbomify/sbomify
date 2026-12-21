@@ -248,6 +248,16 @@ class TestASubmissionWaitingForConfirmation:
         assert intake.confirm_submission(live, token).ok
         assert SecurityReport.objects.get(team=live).researcher_id == expired.researcher_id
 
+    def test_that_is_never_confirmed_lets_them_go_on_a_later_run(self, live, person, waiting):
+        expired = closed(person, live, years_ago(11))
+        waiting(live)
+        services.delete_expired(now=NOW)
+        assert Researcher.objects.filter(pk=expired.researcher_id).exists()
+
+        services.delete_expired(now=timezone.now() + intake.CONFIRM_FOR + timedelta(minutes=1))
+
+        assert not Researcher.objects.filter(pk=expired.researcher_id).exists()
+
     def test_in_another_workspace_keeps_nobody_here(self, live, person, waiting, team_with_enterprise_plan):
         elsewhere = team_with_enterprise_plan
         elsewhere.is_public = True
