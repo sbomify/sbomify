@@ -83,7 +83,7 @@ class QueueFilters:
         return query.urlencode()
 
 
-def queue(team: Any, filters: QueueFilters, user: Any) -> Page[SecurityReport]:
+def queue(team: Any, filters: QueueFilters, user: Any) -> Page[Any]:
     """One page of the workspace's reports, proposed closures first, then the newest."""
     statuses = filters.statuses or (CLOSED if filters.closed else OPEN)
     reports = SecurityReport.objects.filter(team=team, status__in=statuses)
