@@ -48,6 +48,9 @@ _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
+# The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
+MAX_RESEARCHER_REPLIES = 200
+_ID = re.compile(r"[A-Za-z0-9]{1,20}")
 
 
 @dataclass(frozen=True)
@@ -337,6 +340,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
             return _no_such_link()
         if report.status not in OPEN:
             return ServiceResult.failure("This report is closed.", 409)
+        if report.researcher_replies.filter(actor_kind=Actor.RESEARCHER).count() >= MAX_RESEARCHER_REPLIES:
+            return ServiceResult.failure("This report cannot take more messages.", 429)
         reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
         if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
@@ -414,7 +419,7 @@ def _locked_by_token(token: str) -> SecurityReport | None:
 
 def _original(report: SecurityReport, original_id: str | None) -> SecurityReport | None:
     """The report a duplicate repeats: same workspace, and not a duplicate itself, so links never loop."""
-    if not original_id or original_id == report.pk:
+    if not original_id or original_id == report.pk or not _ID.fullmatch(original_id):
         return None
     return (
         SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).exclude(status=Status.DUPLICATE).first()
