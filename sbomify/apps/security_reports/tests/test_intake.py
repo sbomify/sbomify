@@ -284,6 +284,10 @@ class TestCredit:
         assert submit(live, credit=True, credit_name=name).status_code == 400
         assert not PendingReport.objects.exists()
 
+    def test_a_lone_surrogate_is_refused_not_a_server_error(self, live, submit):
+        assert submit(live, credit=True, credit_name="Ada\ud800").status_code == 400
+        assert not PendingReport.objects.exists()
+
     @pytest.mark.parametrize("name", ["Zoë Đurić", "علي", "Mehr\u200cnaz", "李雷"])
     def test_names_in_any_script_are_taken(self, name, live, submit):
         assert submit(live, credit=True, credit_name=name).ok
