@@ -39,10 +39,8 @@ class TestMove:
 
         result = bulk_act(agent, workspace, [report.pk for report in reports], "move", to=S.TRIAGED)
 
-        assert result.value == BulkOutcome(
-            done=0, skipped=[(r.pk, result.value.skipped[i][1]) for i, r in enumerate(reports)]
-        )
-        assert all(reason == "You cannot make this change to the report." for _, reason in result.value.skipped)
+        assert result.value.done == 0
+        assert result.value.skipped == [(r.pk, "You cannot make this change to the report.") for r in reports]
         assert statuses(*reports) == [S.NEW] * 3
 
     def test_another_workspaces_report_is_skipped_as_not_found(self, workspace, person, team_with_enterprise_plan):

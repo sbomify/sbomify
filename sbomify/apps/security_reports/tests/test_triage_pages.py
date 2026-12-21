@@ -12,6 +12,7 @@ from sbomify.apps.core.spotlight import search_destinations
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.security_reports import services
 from sbomify.apps.security_reports.models import InternalNote, ResearcherReply, SecurityReport, Status
+from sbomify.apps.security_reports.queue import filters_for
 from sbomify.apps.teams.models import Member
 
 from .conftest import submit
@@ -351,6 +352,120 @@ class TestActions:
 
     def test_a_get_is_not_an_action(self, workspace, owner, report):
         assert owner.get(act_url(workspace, report)).status_code == 405
+
+
+class TestBulk:
+    def bulk(self, client, team, ids, htmx: bool = True, **data):
+        headers = {"HX-Request": "true"} if htmx else {}
+        url = reverse("security_reports_triage:bulk", args=[team.key])
+        return client.post(url, {"report_ids": ids, **data}, headers=headers)
+
+    def test_a_member_sees_the_selection_boxes_and_an_operator_does_not(self, workspace, signed_in):
+        submit(workspace)
+        member, _ = signed_in("member")
+        operator, _ = signed_in("operator")
+
+        assert "data-row-select" in member.get(queue_url(workspace)).content.decode()
+        assert "data-row-select" not in operator.get(queue_url(workspace)).content.decode()
+
+    def test_a_bulk_move_reports_what_it_did_and_what_it_skipped(self, workspace, owner):
+        first, second, resolved = submit(workspace), submit(workspace), submit(workspace)
+        SecurityReport.objects.filter(pk=resolved.pk).update(status=S.RESOLVED)
+
+        response = self.bulk(owner, workspace, [first.pk, second.pk, resolved.pk], action="move", to=S.SPAM)
+
+        trigger = json.loads(response["HX-Trigger"])
+        assert trigger["messages"][0]["message"].startswith("2 reports changed. 1 skipped")
+        assert "report-queue-refresh" in trigger
+        assert SecurityReport.objects.filter(status=S.SPAM).count() == 2
+
+    def test_bulk_assign(self, workspace, owner, sample_user):
+        report = submit(workspace)
+
+        self.bulk(owner, workspace, [report.pk], action="assign", assignee=str(sample_user.pk))
+
+        report.refresh_from_db()
+        assert report.assignee == sample_user
+
+    def test_an_operator_changes_nothing(self, workspace, signed_in):
+        report = submit(workspace)
+        client, _ = signed_in("operator")
+
+        response = self.bulk(client, workspace, [report.pk], action="move", to=S.SPAM)
+
+        assert json.loads(response["HX-Trigger"])["messages"][0]["type"] == "error"
+        report.refresh_from_db()
+        assert report.status == S.NEW
+
+    def test_another_workspaces_reports_are_skipped(self, workspace, team_with_enterprise_plan, owner):
+        elsewhere = submit(team_with_enterprise_plan)
+
+        self.bulk(owner, workspace, [elsewhere.pk], action="move", to=S.SPAM)
+
+        elsewhere.refresh_from_db()
+        assert elsewhere.status == S.NEW
+
+    def test_without_htmx_it_returns_to_the_queue_it_came_from(self, workspace, owner):
+        report = submit(workspace)
+
+        response = self.bulk(owner, workspace, [report.pk], htmx=False, action="move", to=S.SPAM, query="q=x&evil=1")
+
+        assert response.status_code == 303
+        assert response.url == queue_url(workspace, "q=x")
+
+    def test_someone_outside_the_workspace_gets_a_404(self, workspace, django_user_model):
+        report = submit(workspace)
+        outsider = django_user_model.objects.create_user(username="bulk-out", email="bulk-out@example.com")
+        client = Client()
+        client.force_login(outsider)
+
+        assert self.bulk(client, workspace, [report.pk], action="move", to=S.SPAM).status_code == 404
+
+
+class TestSavedFiltersOnThePage:
+    def save(self, client, team, **data):
+        return client.post(reverse("security_reports_triage:save_filter", args=[team.key]), data)
+
+    def test_saving_returns_to_the_filtered_queue_and_lists_the_filter(self, workspace, owner):
+        response = self.save(owner, workspace, name="Triaged SQL", status=S.TRIAGED, q="sql")
+
+        assert response.status_code == 303
+        assert response.url == queue_url(workspace, "status=triaged&q=sql")
+        html = owner.get(queue_url(workspace)).content.decode()
+        assert "Triaged SQL" in html
+        assert 'href="?status=triaged&amp;q=sql"' in html
+
+    def test_a_name_is_plain_text(self, workspace, owner):
+        self.save(owner, workspace, name="<b>bold</b>")
+
+        html = owner.get(queue_url(workspace)).content.decode()
+        assert "&lt;b&gt;bold&lt;/b&gt;" in html
+        assert "<b>bold</b>" not in html
+
+    def test_deleting_your_own(self, workspace, owner, sample_user):
+        self.save(owner, workspace, name="Gone soon")
+        [saved] = filters_for(workspace, sample_user)
+
+        response = owner.post(reverse("security_reports_triage:delete_filter", args=[workspace.key, saved.pk]))
+
+        assert response.status_code == 303
+        assert filters_for(workspace, sample_user) == []
+
+    def test_not_someone_elses(self, workspace, owner, signed_in):
+        client, user = signed_in("member")
+        self.save(client, workspace, name="Theirs")
+        [theirs] = filters_for(workspace, user)
+
+        response = owner.post(reverse("security_reports_triage:delete_filter", args=[workspace.key, theirs.pk]))
+
+        assert response.status_code == 404
+        assert filters_for(workspace, user) == [theirs]
+
+    def test_an_operator_saves_filters_too(self, workspace, signed_in):
+        client, user = signed_in("operator")
+
+        assert self.save(client, workspace, name="Mine").status_code == 303
+        assert len(filters_for(workspace, user)) == 1
 
 
 class TestNavigation:
