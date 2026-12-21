@@ -69,7 +69,7 @@ only to someone who may decide; the service checks again either way.
                         {% else %}
                             <c-forms.textarea id="report-reply" name="body" rows="3" required />
                         {% endif %}
-                        {% if can_ask %}
+                        {% if can_ask and report.status != "needs_more_info" %}
                             <c-typography.description>Asking moves the report to Needs more info until they answer.</c-typography.description>
                         {% endif %}
                         <div class="flex flex-wrap justify-end gap-2">
