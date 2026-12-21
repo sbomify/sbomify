@@ -7,7 +7,7 @@ from django.core import mail
 from django.test import Client
 from django.urls import reverse
 
-from sbomify.apps.security_reports import intake, services
+from sbomify.apps.security_reports import intake, services, views
 from sbomify.apps.security_reports.models import InternalNote, PendingReport, SecurityReport, Status
 
 pytestmark = pytest.mark.django_db
@@ -80,7 +80,6 @@ class TestTheForm:
         assert 'value="Keep me"' in page
         assert not PendingReport.objects.exists()
 
-
     @pytest.mark.parametrize("field", ["title", "details"])
     def test_a_null_character_is_refused_not_a_server_error(self, live, client, field):
         response = send(client, live, **{field: "Stored\x00XSS"})
@@ -150,6 +149,15 @@ class TestThePrivatePage:
         response = client.post(url("report_private", live, token=token), {"action": "reply", "body": "a\x00b"})
         assert response.status_code == 400
         assert not report.researcher_replies.exists()
+
+    def test_one_ipv6_network_cannot_post_past_the_limit_by_changing_address(self, filed, live, client):
+        report, token = filed
+        page = url("report_private", live, token=token)
+        for n in range(views.ACTIONS_PER_IP):
+            client.post(page, {"action": "reply", "body": f"Detail {n}"}, REMOTE_ADDR=f"2001:db8:0:1::{n + 1:x}")
+        response = client.post(page, {"action": "reply", "body": "One more"}, REMOTE_ADDR="2001:db8:0:1::ffff")
+        assert response.status_code == 429
+        assert report.researcher_replies.count() == views.ACTIONS_PER_IP
 
     def test_the_researcher_withdraws(self, filed, live, client):
         report, token = filed

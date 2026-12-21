@@ -197,6 +197,17 @@ def _access_record(path: str) -> logging.LogRecord:
             "/accounts/github/login/callback/?code=[redacted]&state=[redacted]",
         ),
         ("/api/v1/products?code=kept&state=kept", "/api/v1/products?code=kept&state=kept"),
+        (
+            "/public/workspace/AbC123/report/r/Xy-z_09abcDEF/?done=reply",
+            "/public/workspace/AbC123/report/r/[redacted]/?done=reply",
+        ),
+        ("/report/r/Xy-z_09abcDEF/", "/report/r/[redacted]/"),
+        (
+            "/public/workspace/AbC123/report/confirm/Xy-z_09abcDEF/",
+            "/public/workspace/AbC123/report/confirm/[redacted]/",
+        ),
+        ("/report/confirm/Xy-z_09abcDEF/", "/report/confirm/[redacted]/"),
+        ("/public/workspace/AbC123/report/", "/public/workspace/AbC123/report/"),
     ],
     ids=[
         "signed sbom download",
@@ -216,6 +227,11 @@ def _access_record(path: str) -> logging.LogRecord:
         "oidc provider callback",
         "provider callback",
         "code and state elsewhere",
+        "bug bounty private link",
+        "bug bounty private link on a custom domain",
+        "bug bounty confirmation link",
+        "bug bounty confirmation link on a custom domain",
+        "bug bounty form keeps the workspace key",
     ],
 )
 def test_access_log_credentials_are_redacted(path: str, expected: str) -> None:
