@@ -346,7 +346,10 @@ class ReportActionView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         if not result.ok:
             return htmx_error_response(message)
         report = find_report(team, report.pk) or report
-        content = render_to_string(PANEL_TEMPLATE, _report_context(request, team, report), request=request)
+        # The app focuses the first field of a swapped form, here the reply box, unless the
+        # panel marks where focus belongs: the thread just written in, or the decision made.
+        context = {**_report_context(request, team, report), "focus": action}
+        content = render_to_string(PANEL_TEMPLATE, context, request=request)
         return htmx_success_response(message, triggers=_SENT.get(action), content=content)
 
 

@@ -65,7 +65,11 @@ only to someone who may decide; the service checks again either way.
                         {% csrf_token %}
                         <input type="hidden" name="action" value="reply">
                         <c-forms.label for="report-reply">Write to the researcher</c-forms.label>
-                        <c-forms.textarea id="report-reply" name="body" rows="3" required />
+                        {% if focus == "reply" %}
+                            <c-forms.textarea id="report-reply" name="body" rows="3" required data-focus-after-swap />
+                        {% else %}
+                            <c-forms.textarea id="report-reply" name="body" rows="3" required />
+                        {% endif %}
                         <div class="flex justify-end">
                             <c-buttons.primary type="submit" size="sm">Send to the researcher</c-buttons.primary>
                         </div>
@@ -97,7 +101,11 @@ only to someone who may decide; the service checks again either way.
                         {% csrf_token %}
                         <input type="hidden" name="action" value="note">
                         <c-forms.label for="report-note">Add a note for the team</c-forms.label>
-                        <c-forms.textarea id="report-note" name="body" rows="3" required />
+                        {% if focus == "note" %}
+                            <c-forms.textarea id="report-note" name="body" rows="3" required data-focus-after-swap />
+                        {% else %}
+                            <c-forms.textarea id="report-note" name="body" rows="3" required />
+                        {% endif %}
                         <div class="flex justify-end">
                             <c-buttons.secondary type="submit" size="sm">Add note</c-buttons.secondary>
                         </div>
@@ -108,108 +116,113 @@ only to someone who may decide; the service checks again either way.
         </section>
     </div>
     <div class="flex min-w-0 flex-col gap-6">
-        <c-cards.card title="Decision">
-        <div class="flex flex-col gap-4">
-            {% if proposed %}
-                <c-feedback.alert variant="info" title="Closure proposed">
-                Close as {{ proposed }}
-                {% if original %}, a duplicate of <a href="{{ original.url }}">{{ original.title }}</a>{% endif %}
-                .
-                {% if can_act %}
-                    <div class="mt-3 flex flex-wrap gap-2">
-                        <form method="post"
-                              action="{{ act_url }}"
-                              hx-post="{{ act_url }}"
-                              hx-target="#report-panel"
-                              hx-swap="morph">
-                            {% csrf_token %}
-                            <input type="hidden" name="action" value="confirm">
-                            <c-buttons.primary type="submit" size="sm">Confirm closure</c-buttons.primary>
-                        </form>
-                        <form method="post"
-                              action="{{ act_url }}"
-                              hx-post="{{ act_url }}"
-                              hx-target="#report-panel"
-                              hx-swap="morph">
-                            {% csrf_token %}
-                            <input type="hidden" name="action" value="reject_proposal">
-                            <c-buttons.secondary type="submit" size="sm">Reject proposal</c-buttons.secondary>
-                        </form>
-                    </div>
-                {% endif %}
-                </c-feedback.alert>
-            {% endif %}
-            {% if can_act and reopen %}
-                <form method="post"
-                      action="{{ act_url }}"
-                      hx-post="{{ act_url }}"
-                      hx-target="#report-panel"
-                      hx-swap="morph"
-                      class="flex flex-col gap-2">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="move">
-                    <input type="hidden" name="to" value="pending_review">
-                    {% if closed_by_agent %}
-                        <c-typography.description>The AI agent closed this report.</c-typography.description>
+        <section id="report-decision"
+                 aria-label="Decision"
+                 tabindex="-1"
+                 {% if focus and focus != "note" and focus != "reply" %}data-focus-after-swap{% endif %}>
+            <c-cards.card title="Decision">
+            <div class="flex flex-col gap-4">
+                {% if proposed %}
+                    <c-feedback.alert variant="info" title="Closure proposed">
+                    Close as {{ proposed }}
+                    {% if original %}, a duplicate of <a href="{{ original.url }}">{{ original.title }}</a>{% endif %}
+                    .
+                    {% if can_act %}
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <form method="post"
+                                  action="{{ act_url }}"
+                                  hx-post="{{ act_url }}"
+                                  hx-target="#report-panel"
+                                  hx-swap="morph">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="confirm">
+                                <c-buttons.primary type="submit" size="sm">Confirm closure</c-buttons.primary>
+                            </form>
+                            <form method="post"
+                                  action="{{ act_url }}"
+                                  hx-post="{{ act_url }}"
+                                  hx-target="#report-panel"
+                                  hx-swap="morph">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="reject_proposal">
+                                <c-buttons.secondary type="submit" size="sm">Reject proposal</c-buttons.secondary>
+                            </form>
+                        </div>
                     {% endif %}
-                    <c-buttons.secondary type="submit" size="sm">Reopen</c-buttons.secondary>
-                </form>
-            {% elif can_act and move_options %}
-                <form method="post"
-                      action="{{ act_url }}"
-                      hx-post="{{ act_url }}"
-                      hx-target="#report-panel"
-                      hx-swap="morph"
-                      class="flex flex-col gap-2">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="move">
-                    <c-forms.label for="report-move">Status</c-forms.label>
-                    <c-forms.select id="report-move" name="to" :options="move_options" placeholder="Choose a status" required />
-                    <c-buttons.secondary type="submit" size="sm">Change status</c-buttons.secondary>
-                </form>
-            {% elif not reopen and not move_options %}
-                <c-typography.description>This report is resolved. Nothing more to decide.</c-typography.description>
-            {% endif %}
-            {% if can_act %}
-                <form method="post"
-                      action="{{ act_url }}"
-                      hx-post="{{ act_url }}"
-                      hx-target="#report-panel"
-                      hx-swap="morph"
-                      class="flex flex-col gap-2">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="severity">
-                    <c-forms.label for="report-severity">Final severity</c-forms.label>
-                    <c-forms.select id="report-severity" name="severity" :options="severity_options" selected="{{ report.severity }}" placeholder="Choose a severity" required />
-                    <c-buttons.secondary type="submit" size="sm">Set severity</c-buttons.secondary>
-                </form>
-                <form method="post"
-                      action="{{ act_url }}"
-                      hx-post="{{ act_url }}"
-                      hx-target="#report-panel"
-                      hx-swap="morph"
-                      class="flex flex-col gap-2">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="assign">
-                    <c-forms.label for="report-assignee">Assignee</c-forms.label>
-                    <c-forms.select id="report-assignee" name="assignee">
-                    <option value="">Nobody</option>
-                    {% for option in assignee_options %}
-                        <option value="{{ option.value }}"
-                                {% if option.value == report.assignee_id|stringformat:"s" %}selected{% endif %}>
-                            {{ option.label }}
-                        </option>
-                    {% endfor %}
-                    </c-forms.select>
-                    <c-buttons.secondary type="submit" size="sm">Assign</c-buttons.secondary>
-                </form>
-            {% else %}
-                <dl class="m-0 flex flex-col gap-2">
-                    <c-layout.description-row label="Assignee">{{ assignee|default:"Nobody" }}</c-layout.description-row>
-                </dl>
-            {% endif %}
-        </div>
-        </c-cards.card>
+                    </c-feedback.alert>
+                {% endif %}
+                {% if can_act and reopen %}
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="move">
+                        <input type="hidden" name="to" value="pending_review">
+                        {% if closed_by_agent %}
+                            <c-typography.description>The AI agent closed this report.</c-typography.description>
+                        {% endif %}
+                        <c-buttons.secondary type="submit" size="sm">Reopen</c-buttons.secondary>
+                    </form>
+                {% elif can_act and move_options %}
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="move">
+                        <c-forms.label for="report-move">Status</c-forms.label>
+                        <c-forms.select id="report-move" name="to" :options="move_options" placeholder="Choose a status" required />
+                        <c-buttons.secondary type="submit" size="sm">Change status</c-buttons.secondary>
+                    </form>
+                {% elif not reopen and not move_options %}
+                    <c-typography.description>This report is resolved. Nothing more to decide.</c-typography.description>
+                {% endif %}
+                {% if can_act %}
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="severity">
+                        <c-forms.label for="report-severity">Final severity</c-forms.label>
+                        <c-forms.select id="report-severity" name="severity" :options="severity_options" selected="{{ report.severity }}" placeholder="Choose a severity" required />
+                        <c-buttons.secondary type="submit" size="sm">Set severity</c-buttons.secondary>
+                    </form>
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="assign">
+                        <c-forms.label for="report-assignee">Assignee</c-forms.label>
+                        <c-forms.select id="report-assignee" name="assignee">
+                        <option value="">Nobody</option>
+                        {% for option in assignee_options %}
+                            <option value="{{ option.value }}"
+                                    {% if option.value == report.assignee_id|stringformat:"s" %}selected{% endif %}>
+                                {{ option.label }}
+                            </option>
+                        {% endfor %}
+                        </c-forms.select>
+                        <c-buttons.secondary type="submit" size="sm">Assign</c-buttons.secondary>
+                    </form>
+                {% else %}
+                    <dl class="m-0 flex flex-col gap-2">
+                        <c-layout.description-row label="Assignee">{{ assignee|default:"Nobody" }}</c-layout.description-row>
+                    </dl>
+                {% endif %}
+            </div>
+            </c-cards.card>
+        </section>
         <section id="possible-duplicates" aria-label="Possible duplicates">
             <c-cards.card title="Possible duplicates" subtitle="Reports to this workspace that read alike.">
             {% if similar %}
