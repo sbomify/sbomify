@@ -993,3 +993,27 @@ def test_cve_ids_and_references_link_to_insights_on_the_trust_center(team, publi
     assert 'href="https://insights.sbomify.com/CVE-2026-30021/"' in content
     assert 'href="https://example.com/dsa-5020-1"' in content
     assert "github.com/advisories" not in content
+
+
+def test_the_index_marks_a_missing_value_with_a_word_never_a_dash(team, public_product, client):
+    """Copy uses no em or en dash: the count reads "1 to 2 of 2", a missing score or version reads as a word."""
+    import html as html_lib
+
+    from django.urls import reverse
+
+    advisory_for(team, public_product, visibility=SecurityAdvisory.Visibility.PUBLIC, title="No score yet")
+    notice = SecurityAdvisory.objects.create(
+        team=team,
+        title="Investigated a report",
+        advisory_type=SecurityAdvisory.AdvisoryType.WORKSPACE_NOTICE,
+    )
+    publish(notice, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+    content = client.get(reverse("core:workspace_advisories_public", kwargs={"workspace_key": team.key})).content
+    page = re.sub(r"<(script|style)\b.*?</\1>", " ", content.decode(), flags=re.S)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", page))
+
+    assert "1 to 2 of 2" in " ".join(text.split())
+    assert "No score" in text
+    assert "\u2014" not in text
+    assert "\u2013" not in text

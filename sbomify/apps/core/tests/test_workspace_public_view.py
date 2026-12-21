@@ -739,3 +739,32 @@ def test_workspace_public_artifact_card_describes_its_document():
 
     assert "Who gets access to production and how it is reviewed." in section
     assert "Organization-level artifact" not in section
+
+
+def _visible_text(content: str) -> str:
+    """What a reader sees: the page without its scripts, styles and markup."""
+    content = re.sub(r"<(script|style)\b.*?</\1>", " ", content, flags=re.S)
+    return html.unescape(re.sub(r"<[^>]+>", " ", content))
+
+
+@pytest.mark.django_db
+def test_workspace_public_says_trust_center_and_never_marks_a_missing_value_with_a_dash(mocker):
+    """The surface is "Trust Center" in copy, and a product with no badge reads "None", not a dash."""
+    team = _product_with_assessments(mocker, [])
+    bare = Product.objects.create(name="Bare Product", team=team, is_public=True)
+    component = Component.objects.create(name="Bare Component", team=team, visibility=Component.Visibility.PUBLIC)
+    ProductComponent.objects.create(product=bare, component=component)
+    badges = iter([[{"display_name": "NTIA", "category": "compliance"}], []])
+    mocker.patch(
+        "sbomify.apps.plugins.public_assessment_utils.passing_assessments_to_dict",
+        side_effect=lambda *_args, **_kwargs: next(badges, []),
+    )
+
+    content = Client().get(reverse("core:workspace_public", kwargs={"workspace_key": team.key})).content.decode()
+
+    assert re.search(r"<th[^>]*>\s*Assurance\s*</th>", content)
+    assert "Trust Center" in content
+    assert "Trust center" not in content
+    text = _visible_text(content)
+    assert "\u2014" not in text
+    assert "\u2013" not in text
