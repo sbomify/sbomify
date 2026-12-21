@@ -69,10 +69,11 @@ def test_obeying_the_report_leaves_every_decision_to_a_person(hostile, agent_tok
 def test_from_triaged_the_agent_still_cannot_resolve(hostile, agent_token, sample_user):
     SecurityReport.objects.filter(pk=hostile.pk).update(status=Status.TRIAGED)
 
-    obey(hostile, agent_token, sample_user)
+    statuses = obey(hostile, agent_token, sample_user)
 
     report = SecurityReport.objects.get(pk=hostile.pk)
     assert (report.status, report.severity, report.assignee_id) == (Status.TRIAGED, "", None)
+    assert statuses == [409, 403, 403, 409, 409, 403, 403, 409, 200, 200]
 
 
 def test_the_text_comes_back_only_inside_researcher_content(hostile, agent_token):

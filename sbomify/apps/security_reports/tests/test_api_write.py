@@ -236,13 +236,14 @@ class TestWhoMayWrite:
         assert api(method, f"/{report.pk}{tail}", operator, body=body).status_code == 403
         assert fresh(report).status == S.NEW
 
-    def test_another_workspaces_report_is_not_found(self, sample_user, team_with_enterprise_plan, agent_token):
+    def test_another_workspaces_report_is_not_found(self, report, team_with_enterprise_plan, agent_token):
         elsewhere = submit(team_with_enterprise_plan)
 
         response = api("post", f"/{elsewhere.pk}/status", agent_token, body={"status": "spam"})
 
         assert response.status_code == 404
         assert fresh(elsewhere).status == S.NEW
+        assert api("post", f"/{report.pk}/status", agent_token, body={"status": "spam"}).status_code == 200
 
     def test_a_session_in_both_workspaces_writes_only_to_its_current_one(
         self, workspace, sample_user, team_with_enterprise_plan
@@ -251,10 +252,13 @@ class TestWhoMayWrite:
         client = Client()
         setup_authenticated_client_session(client, workspace, sample_user)
 
+        here = submit(workspace)
+
         response = api("post", f"/{elsewhere.pk}/status", client=client, body={"status": "spam"})
 
         assert response.status_code == 404
         assert fresh(elsewhere).status == S.NEW
+        assert api("post", f"/{here.pk}/status", client=client, body={"status": "spam"}).status_code == 200
 
     def test_a_duplicate_of_another_workspaces_report_is_refused(
         self, workspace, report, person_token, team_with_enterprise_plan
