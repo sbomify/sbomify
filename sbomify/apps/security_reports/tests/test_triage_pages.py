@@ -250,7 +250,7 @@ class TestTheReportPage:
         html = owner.get(report_url(workspace, submit(workspace))).content.decode()
 
         assert 'id="report-panel"' in html
-        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated']" in html
+        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated', 'advisory_updated']" in html
 
     def test_an_assignee_who_can_no_longer_triage_still_shows(self, workspace, owner, person, signed_in):
         _, user = signed_in("member")
