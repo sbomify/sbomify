@@ -768,3 +768,20 @@ def test_workspace_public_says_trust_center_and_never_marks_a_missing_value_with
     text = _visible_text(content)
     assert "\u2014" not in text
     assert "\u2013" not in text
+
+
+@pytest.mark.django_db
+def test_public_releases_mark_a_release_without_a_version_with_a_word():
+    """A release with no version reads "None" on the public releases page, never a bare dash."""
+    from sbomify.apps.core.models import Release
+
+    team = _public_workspace("Releases Workspace")
+    product = Product.objects.get(team=team)
+    Release.objects.create(product=product, name="Spring drop")
+
+    content = Client().get(reverse("core:product_releases_public", kwargs={"product_id": product.id})).content.decode()
+
+    assert "Spring drop" in content
+    text = _visible_text(content)
+    assert "\u2014" not in text
+    assert "\u2013" not in text

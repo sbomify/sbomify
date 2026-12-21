@@ -995,13 +995,20 @@ def test_cve_ids_and_references_link_to_insights_on_the_trust_center(team, publi
     assert "github.com/advisories" not in content
 
 
-def test_the_index_marks_a_missing_value_with_a_word_never_a_dash(team, public_product, client):
-    """Copy uses no em or en dash: the count reads "1 to 2 of 2", a missing score or version reads as a word."""
+def test_the_index_marks_a_missing_value_with_a_word_never_a_dash(team, public_product, client, sample_user):
+    """Copy uses no em or en dash: the count reads "1 to 2 of 2", a missing score or version reads as a word.
+
+    The advisory goes through the service, so its product row exists and lists no versions.
+    """
     import html as html_lib
 
     from django.urls import reverse
 
-    advisory_for(team, public_product, visibility=SecurityAdvisory.Visibility.PUBLIC, title="No score yet")
+    from sbomify.apps.security_advisories.services.advisories import create_advisory, publish_advisory
+
+    created = create_advisory(team, sample_user, title="No score yet", severity="high", products=[public_product])
+    assert created.ok, created.error
+    assert publish_advisory(team, sample_user, created.value, visibility="public").ok
     notice = SecurityAdvisory.objects.create(
         team=team,
         title="Investigated a report",
