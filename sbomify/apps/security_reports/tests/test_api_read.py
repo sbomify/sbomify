@@ -10,14 +10,13 @@ from django.test import Client
 from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
-from sbomify.apps.access_tokens.utils import create_personal_access_token
-from sbomify.apps.core.authz import SCOPE_PRESETS
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
+from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.security_reports import services
 from sbomify.apps.security_reports.models import SecurityReport, Status
 from sbomify.apps.teams.models import Member
 
-from .conftest import submit
+from .conftest import api, submit
+from .conftest import api_token as token
 
 pytestmark = pytest.mark.django_db
 
@@ -38,15 +37,8 @@ REPORT_KEYS = {
 }
 
 
-def token(user, workspace, scopes=SCOPE_PRESETS["agent"]) -> AccessToken:
-    return AccessToken.objects.create(
-        user=user, encoded_token=create_personal_access_token(user), description="t", scopes=scopes, team=workspace
-    )
-
-
-def get(path: str, credential: AccessToken | None = None, *, client: Client | None = None, version="v2", **params):
-    headers = get_api_headers(credential) if credential else {}
-    return (client or Client()).get(f"/api/{version}/security-reports{path}", params, **headers)
+def get(path: str, credential: AccessToken | None = None, **kwargs):
+    return api("get", path, credential, **kwargs)
 
 
 @pytest.fixture
@@ -265,4 +257,3 @@ class TestAccess:
 
     def test_no_credential_is_unauthorized(self, report):
         assert get(f"/{report.pk}").status_code == 401
-
