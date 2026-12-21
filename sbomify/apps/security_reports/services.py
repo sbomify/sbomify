@@ -46,6 +46,7 @@ _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
+_ID = re.compile(r"[A-Za-z0-9]{1,20}")
 
 
 @dataclass(frozen=True)
@@ -326,7 +327,7 @@ def _locked_by_token(token: str) -> SecurityReport | None:
 
 def _original(report: SecurityReport, original_id: str | None) -> SecurityReport | None:
     """The report a duplicate repeats: same workspace, and not a duplicate itself, so links never loop."""
-    if not original_id or original_id == report.pk:
+    if not original_id or original_id == report.pk or not _ID.fullmatch(original_id):
         return None
     return (
         SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).exclude(status=Status.DUPLICATE).first()
