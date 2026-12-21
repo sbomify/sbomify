@@ -22,7 +22,7 @@ only to someone who may decide; the service checks again either way.
      hx-trigger="live-refresh"
      hx-swap="morph">
     <div class="flex min-w-0 flex-col gap-6">
-        <c-cards.card title="Report" icon="fas fa-file-lines">
+        <c-cards.card title="Report">
         <div class="flex flex-col gap-3">
             <div class="flex flex-wrap items-center gap-2">
                 <c-badges.dynamic variant="{{ status.variant }}">{{ status.label }}</c-badges.dynamic>
@@ -43,7 +43,7 @@ only to someone who may decide; the service checks again either way.
         </div>
         </c-cards.card>
         <section id="researcher-thread" aria-label="Thread with the researcher">
-            <c-cards.card title="Thread with the researcher" subtitle="The researcher reads this on their private page." icon="fas fa-comments">
+            <c-cards.card title="Thread with the researcher" subtitle="The researcher reads this on their private page.">
             <div class="flex flex-col gap-4">
                 {% if replies %}
                     <ol class="m-0 flex list-none flex-col gap-4 p-0">
@@ -60,6 +60,7 @@ only to someone who may decide; the service checks again either way.
                           hx-post="{{ act_url }}"
                           hx-target="#report-panel"
                           hx-swap="morph"
+                          @report-reply-sent.window="$el.reset()"
                           class="flex flex-col gap-2">
                         {% csrf_token %}
                         <input type="hidden" name="action" value="reply">
@@ -74,7 +75,7 @@ only to someone who may decide; the service checks again either way.
             </c-cards.card>
         </section>
         <section id="internal-notes" aria-label="Internal notes">
-            <c-cards.card title="Internal notes" subtitle="Only the team sees these. The researcher never does." icon="fas fa-lock">
+            <c-cards.card title="Internal notes" subtitle="Only the team sees these. The researcher never does.">
             <div class="flex flex-col gap-4">
                 {% if notes %}
                     <ol class="m-0 flex list-none flex-col gap-4 p-0">
@@ -91,6 +92,7 @@ only to someone who may decide; the service checks again either way.
                           hx-post="{{ act_url }}"
                           hx-target="#report-panel"
                           hx-swap="morph"
+                          @report-note-added.window="$el.reset()"
                           class="flex flex-col gap-2">
                         {% csrf_token %}
                         <input type="hidden" name="action" value="note">
@@ -106,7 +108,7 @@ only to someone who may decide; the service checks again either way.
         </section>
     </div>
     <div class="flex min-w-0 flex-col gap-6">
-        <c-cards.card title="Decision" icon="fas fa-gavel">
+        <c-cards.card title="Decision">
         <div class="flex flex-col gap-4">
             {% if proposed %}
                 <c-feedback.alert variant="info" title="Closure proposed">
@@ -209,7 +211,7 @@ only to someone who may decide; the service checks again either way.
         </div>
         </c-cards.card>
         <section id="possible-duplicates" aria-label="Possible duplicates">
-            <c-cards.card title="Possible duplicates" subtitle="Reports to this workspace that read alike." icon="fas fa-clone">
+            <c-cards.card title="Possible duplicates" subtitle="Reports to this workspace that read alike.">
             {% if similar %}
                 <ul class="m-0 flex list-none flex-col gap-3 p-0">
                     {% for other in similar %}
@@ -240,7 +242,7 @@ only to someone who may decide; the service checks again either way.
             </c-cards.card>
         </section>
         <section id="report-history" aria-label="History">
-            <c-cards.card title="History" icon="fas fa-clock-rotate-left">
+            <c-cards.card title="History">
             <ol class="m-0 flex list-none flex-col gap-4 p-0">
                 {% for entry in history %}
                     <c-reports.entry :by="entry.by" :at="entry.at" :agent="entry.agent" :title="entry.title" />

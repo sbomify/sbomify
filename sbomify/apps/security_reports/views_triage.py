@@ -74,6 +74,8 @@ _DONE = {
     "reply": "Sent to the researcher.",
 }
 _USER_ID = re.compile(r"[1-9][0-9]{0,9}")
+# What a form listens for to empty itself once what it sent was saved, and only then.
+_SENT = {"note": {"report-note-added": {}}, "reply": {"report-reply-sent": {}}}
 
 
 def _workspace_for(request: HttpRequest, workspace_key: str) -> Workspace | None:
@@ -345,7 +347,7 @@ class ReportActionView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             return htmx_error_response(message)
         report = find_report(team, report.pk) or report
         content = render_to_string(PANEL_TEMPLATE, _report_context(request, team, report), request=request)
-        return htmx_success_response(message, content=content)
+        return htmx_success_response(message, triggers=_SENT.get(action), content=content)
 
 
 def _act(request: HttpRequest, report_id: str, action: str) -> ServiceResult[Any]:
