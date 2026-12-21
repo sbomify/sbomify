@@ -297,6 +297,18 @@ class TestCredit:
         assert submit(live, credit=True, credit_name=name).status_code == 400
         assert not PendingReport.objects.exists()
 
+    @pytest.mark.parametrize(
+        "invisible", ["\u200b", "\u200e", "\u200f", "\u061c", "\u2060", "\u2028", "\u2029", "\ufeff"]
+    )
+    def test_invisible_marks_are_refused(self, invisible, live, submit):
+        assert submit(live, credit=True, credit_name=f"Ada{invisible}Lovelace").status_code == 400
+        assert not PendingReport.objects.exists()
+
+    @pytest.mark.parametrize("title", ["Stored\nXSS", "Stored\u202eSSX", "Stored\u200bXSS", "Stored\u2066XSS"])
+    def test_the_title_is_screened_too_since_an_advisory_publishes_it(self, title, live, submit):
+        assert submit(live, title=title).status_code == 400
+        assert not PendingReport.objects.exists()
+
     def test_a_lone_surrogate_is_refused_not_a_server_error(self, live, submit):
         assert submit(live, credit=True, credit_name="Ada\ud800").status_code == 400
         assert not PendingReport.objects.exists()
