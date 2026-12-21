@@ -98,6 +98,15 @@ class TestSubmission:
         assert services.submit_report(workspace, **fields).status_code == 400
         assert not SecurityReport.objects.exists()
 
+    # PostgreSQL text holds no null character, and UTF-8 has no lone surrogate, which JSON can carry.
+    @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+    @pytest.mark.parametrize("field", ["title", "details", "email"])
+    def test_text_the_database_cannot_keep_is_refused_not_a_server_error(self, workspace, field, bad):
+        fields = {"email": "a@example.com", "title": "t", "details": "d"}
+        fields[field] = fields[field] + bad
+        assert services.submit_report(workspace, **fields).status_code == 400
+        assert not SecurityReport.objects.exists()
+
     def test_a_new_report_waits_for_the_agent(self, report):
         assert report.status == Status.NEW
 

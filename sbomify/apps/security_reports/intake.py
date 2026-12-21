@@ -250,7 +250,7 @@ _SUBJECTS = {
 
 def _mail(to: str, kind: str, workspace: Any, link: str) -> None:
     """One researcher email. A failure is logged, not raised: the page already showed the next step."""
-    context = {"workspace_name": workspace.display_name, "link": link}
+    context = {"workspace_name": workspace.display_name, "link": link, "base_url": get_base_url()}
     message = EmailMultiAlternatives(
         subject=_SUBJECTS[kind].format(name=workspace.display_name),
         body=render_to_string(f"security_reports/emails/{kind}.txt", context),

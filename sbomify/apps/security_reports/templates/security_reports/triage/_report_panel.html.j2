@@ -145,6 +145,10 @@ only to someone who may decide; the service checks again either way.
                                   hx-swap="morph">
                                 {% csrf_token %}
                                 <input type="hidden" name="action" value="confirm">
+                                <input type="hidden" name="proposed" value="{{ report.proposed_status }}">
+                                <input type="hidden"
+                                       name="duplicate_of"
+                                       value="{{ report.duplicate_of_id|default_if_none:'' }}">
                                 <c-buttons.primary type="submit" size="sm">Confirm closure</c-buttons.primary>
                             </form>
                             <form method="post"

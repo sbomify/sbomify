@@ -61,7 +61,9 @@ _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
 # A person accepted the report, so it may become an advisory.
 ADVISORY_FROM = frozenset({Status.TRIAGED, Status.RETESTING, Status.RESOLVED})
-# The longest report or message a researcher may send, in characters.
+# PostgreSQL text holds no null character, and UTF-8 encodes no lone surrogate, which JSON can carry.
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+# The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
 RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
 
@@ -117,6 +119,8 @@ def check_report_fields(*, title: str, details: str, email: str, credit_name: st
     """What is wrong with a report's fields, or ``None``."""
     if not (title.strip() and details.strip() and email.strip()):
         return "A report needs a title, details and an email address."
+    if _unstorable(title, details, email, credit_name):
+        return "Remove the null or invalid characters from the report."
     if len(title.strip()) > _TITLE_MAX:
         return f"Keep the title under {_TITLE_MAX} characters."
     if len(credit_name.strip()) > _CREDIT_MAX:
@@ -176,6 +180,9 @@ def change_status(
         if report is None:
             return _not_found()
         allowed = MOVES.get((report.status, to), frozenset())
+        # Report text can steer the agent, so it never overrules a person who reopened the report.
+        if to == Status.SPAM and _reopened(report):
+            allowed -= {Actor.AGENT}
         if Actor.AGENT in allowed:
             permitted = bool(can(request, "security_report:triage", report))
         elif Actor.PERSON in allowed:
@@ -414,10 +421,8 @@ def withdraw(token: str) -> ServiceResult[SecurityReport]:
 
 def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
     """The researcher writes back. An answer to a question sends the report back for review."""
-    if not body.strip():
-        return ServiceResult.failure("A message needs some text.", 400)
-    if len(body) > MAX_TEXT:
-        return ServiceResult.failure(f"Keep a message under {MAX_TEXT:,} characters.", 400)
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
     with transaction.atomic():
         report = _locked_by_token(token)
         if report is None:
@@ -566,6 +571,31 @@ def _years_before(moment: datetime, years: int) -> datetime:
         return moment.replace(year=moment.year - years, day=28)
 
 
+def _unstorable(*texts: str) -> bool:
+    return any(_UNSTORABLE.search(text) for text in texts)
+
+
+def _unfit(body: str) -> str | None:
+    """Why a message cannot be kept, or None."""
+    if not body.strip():
+        return "A message needs some text."
+    if len(body) > MAX_TEXT:
+        return f"Keep a message under {MAX_TEXT:,} characters."
+    if _unstorable(body):
+        return "Remove the null or invalid characters from the message."
+    return None
+
+
+def _reopened(report: SecurityReport) -> bool:
+    """Has a person reopened this report from a closure?"""
+    return report.events.filter(
+        kind=_Kind.STATUS_CHANGED,
+        actor_kind=Actor.PERSON,
+        payload__to=Status.PENDING_REVIEW,
+        payload__from__in=[status for status in Status.values if status not in OPEN],
+    ).exists()
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -652,8 +682,8 @@ def _event(
 
 
 def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> ServiceResult[Any]:
-    if not body.strip():
-        return ServiceResult.failure("A message needs some text.", 400)
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
     actor_kind = _actor_kind(request)
     with transaction.atomic():
         report = _locked(request, report_id)
