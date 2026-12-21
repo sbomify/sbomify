@@ -218,7 +218,8 @@ class TestConfirming:
         token = confirm_token()
         confirm(live, token)
 
-        assert [logo in message.alternatives[0][0] for message in mail.outbox] == [True, True]
+        to_researcher = [message for message in mail.outbox if message.to == [EMAIL]]
+        assert [logo in message.alternatives[0][0] for message in to_researcher] == [True, True]
 
     def test_a_confirmation_link_works_once(self, live, submit, confirm):
         submit(live)
