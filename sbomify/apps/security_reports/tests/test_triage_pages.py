@@ -355,17 +355,19 @@ class TestActions:
 
 class TestNavigation:
     def test_the_sidebar_links_the_queue_on_a_plan_with_the_program(self, workspace, owner):
-        html = owner.get(reverse("core:dashboard")).content.decode()
+        html = owner.get(reverse("core:security_advisories_dashboard")).content.decode()
 
-        assert queue_url(workspace) in html
+        assert 'label="Bug bounty"' not in html
+        assert f'href="{queue_url(workspace)}"' in html
 
     def test_not_on_a_plan_without_it(self, team_with_community_plan, sample_user, settings):
         settings.BILLING = True
         client = Client()
         setup_authenticated_client_session(client, team_with_community_plan, sample_user)
 
-        html = client.get(reverse("core:dashboard")).content.decode()
+        html = client.get(reverse("core:security_advisories_dashboard")).content.decode()
 
+        assert "Security advisories" in html
         assert queue_url(team_with_community_plan) not in html
 
     @pytest.mark.parametrize("words", ["bug bounty", "researcher reports", "vulnerability reports", "disclosure"])
