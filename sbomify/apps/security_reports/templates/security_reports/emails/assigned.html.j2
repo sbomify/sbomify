@@ -1,0 +1,10 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}A report was assigned to you{% endblock %}
+{% block content %}
+    <h1>A report was assigned to you</h1>
+    <p>
+        Bug bounty report {{ report_id }} in <strong>{{ workspace_name }}</strong> is yours to work on. Its status is {{ status }}.
+    </p>
+    {% include "core/emails/button.html.j2" with href=link label="Open the report" %}
+    <p>Reports are read in sbomify. Their text is never sent by email.</p>
+{% endblock %}

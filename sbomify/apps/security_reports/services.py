@@ -26,6 +26,7 @@ from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
 from sbomify.apps.teams.models import Member
 
+from . import notify
 from .models import (
     MOVES,
     OPEN,
@@ -127,6 +128,7 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
         )
         _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)
         _announce(report)
+        notify.notify_new_report(report)
     return ServiceResult.success((report, token))
 
 
@@ -295,6 +297,7 @@ def assign(request: Any, report_id: str, user_id: int | None) -> ServiceResult[S
         report.save(update_fields=["assignee", "updated_at"])
         _event(report, _Kind.ASSIGNED, Actor.PERSON, request.user, {"assignee_id": user_id})
         _announce(report)
+        notify.notify_assigned(report, request.user)
     return ServiceResult.success(report)
 
 
@@ -356,6 +359,7 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
         else:
             _announce(report)
+            notify.notify_researcher_replied(report)
     return ServiceResult.success(reply)
 
 
@@ -379,6 +383,19 @@ def researcher_view(token: str) -> ServiceResult[ResearcherView]:
             withdrawable=Actor.RESEARCHER in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset()),
         )
     )
+
+
+def rotate_link(report: SecurityReport, actor_kind: str, actor: Any, payload: dict[str, Any]) -> str:
+    """Give the report a new private link, for an email to carry. The one before it stops working.
+
+    Only the token's hash is stored, so an email can only carry a link by
+    minting it. Call it with the report locked.
+    """
+    token = secrets.token_urlsafe(32)
+    report.token_hash = _hash(token)
+    report.save(update_fields=["token_hash"])
+    _event(report, _Kind.LINK_SENT, actor_kind, actor, payload)
+    return token
 
 
 def _hash(token: str) -> str:
@@ -421,6 +438,9 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
         payload["duplicate_of"] = duplicate_of.pk
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
     _announce(report)
+    notify.notify_status_changed(report, actor_kind, actor)
+    if actor_kind != Actor.RESEARCHER:
+        notify.notify_researcher(report, actor_kind, actor)
 
 
 def _announce(report: SecurityReport) -> None:
@@ -466,6 +486,8 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
             return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
         message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
         _announce(report)
+        if model is ResearcherReply:
+            notify.notify_researcher(report, actor_kind, request.user)
     return ServiceResult.success(message)
 
 

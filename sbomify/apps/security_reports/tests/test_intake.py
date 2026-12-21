@@ -206,7 +206,7 @@ class TestConfirming:
         assert (report.title, report.details, report.status) == (TITLE, DETAILS, Status.NEW)
         assert not PendingReport.objects.exists()
         assert services.researcher_view(result.value).ok
-        [message] = mail.outbox
+        [message] = [m for m in mail.outbox if m.to == [EMAIL]]
         assert f"/report/r/{result.value}/" in message.body
         assert TITLE not in message.subject + message.body
 

@@ -196,6 +196,8 @@ class SecurityReportEvent(_AppendOnly):
         SEVERITY_SUGGESTED = "severity_suggested", "Severity suggested"
         SEVERITY_SET = "severity_set", "Severity set"
         ASSIGNED = "assigned", "Assigned"
+        # The researcher was emailed a new private link, and the one before it stopped working.
+        LINK_SENT = "link_sent", "Sent the researcher a new link"
 
     class Meta:
         db_table = "security_report_events"

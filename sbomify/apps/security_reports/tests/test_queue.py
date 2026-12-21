@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from django.core import mail
 from django.http import QueryDict
 from django.utils import timezone
 
@@ -225,20 +226,25 @@ class TestBroadcast:
             return [call.args for call in broadcast.call_args_list]
 
         key = workspace.key
-        report, token = services.submit_report(workspace, email="a@example.com", title="T", details="D").value
+        report, first = services.submit_report(workspace, email="a@example.com", title="T", details="D").value
         update = (key, "security_report_updated")
+
+        def token() -> str:
+            """The researcher's link: the one in their latest email, since each email replaces it."""
+            sent = [m.body for m in mail.outbox if m.to == ["a@example.com"]]
+            return sent[-1].split("/report/r/")[1].split("/")[0] if sent else first
 
         steps = [
             lambda: services.submit_report(workspace, email="b@example.com", title="T", details="D"),
             lambda: services.change_status(agent, report.pk, S.NEEDS_MORE_INFO),
             lambda: services.add_reply(agent, report.pk, "Which page?"),
-            lambda: services.researcher_reply(token, "The search page."),
+            lambda: services.researcher_reply(token(), "The search page."),
             lambda: services.add_note(person, report.pk, "Reproduced"),
             lambda: services.suggest_severity(agent, report.pk, "high", confidence=80),
             lambda: services.set_severity(person, report.pk, "high"),
             lambda: services.assign(person, report.pk, teammate.pk),
             lambda: services.propose_closure(agent, report.pk, S.INFORMATIVE),
-            lambda: services.withdraw(token),
+            lambda: services.withdraw(token()),
         ]
         for step in steps:
             calls = announced(step)
