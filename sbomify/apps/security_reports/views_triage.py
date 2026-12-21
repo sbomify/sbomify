@@ -75,7 +75,7 @@ _DONE = {
 }
 _USER_ID = re.compile(r"[1-9][0-9]{0,9}")
 # What a form listens for to empty itself once what it sent was saved, and only then.
-_SENT = {"note": {"report-note-added": {}}, "reply": {"report-reply-sent": {}}}
+_SENT: dict[str, dict[str, Any]] = {"note": {"report-note-added": {}}, "reply": {"report-reply-sent": {}}}
 
 
 def _workspace_for(request: HttpRequest, workspace_key: str) -> Workspace | None:

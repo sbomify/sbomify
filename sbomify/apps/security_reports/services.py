@@ -404,6 +404,8 @@ def _announce(report: SecurityReport) -> None:
     """
     workspace_key = report.team.key
     team_id = report.team_id
+    if not workspace_key:
+        return
 
     def send() -> None:
         from sbomify.apps.core.utils import broadcast_to_workspace
