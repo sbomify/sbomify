@@ -143,6 +143,19 @@ class TestSubmitting:
             assert submit(live, email=f"r{n}@example.com").ok
         assert submit(live, email="another@example.com").status_code == 429
 
+    def test_one_ipv6_network_cannot_flood_the_form_by_changing_address(self, live, submit):
+        """One IPv6 client usually holds a whole /64, so the /64 is what is counted."""
+        for n in range(intake.SUBMITS_PER_IP):
+            assert submit(live, email=f"r{n}@example.com", remote_ip=f"2001:db8:0:1::{n + 1:x}").ok
+        assert submit(live, email="another@example.com", remote_ip="2001:db8:0:1:ffff::1").status_code == 429
+        assert submit(live, email="elsewhere@example.com", remote_ip="2001:db8:0:2::1").ok
+
+    def test_an_ipv4_mapped_address_counts_as_its_ipv4_address(self, live, submit):
+        for n in range(intake.SUBMITS_PER_IP):
+            assert submit(live, email=f"r{n}@example.com", remote_ip="::ffff:203.0.113.5").ok
+        assert submit(live, email="another@example.com", remote_ip="203.0.113.5").status_code == 429
+        assert submit(live, email="elsewhere@example.com", remote_ip="::ffff:203.0.113.6").ok
+
     def test_one_mailbox_cannot_flood_the_form_from_many_addresses(self, live, submit):
         for n in range(intake.SUBMITS_PER_EMAIL):
             assert submit(live, remote_ip=f"203.0.113.{n + 10}").ok
@@ -282,6 +295,18 @@ class TestCredit:
     def test_control_and_direction_characters_are_refused(self, name, live, submit):
         """The name is published as typed, so it may not hide text or turn it around."""
         assert submit(live, credit=True, credit_name=name).status_code == 400
+        assert not PendingReport.objects.exists()
+
+    @pytest.mark.parametrize(
+        "invisible", ["\u200b", "\u200e", "\u200f", "\u061c", "\u2060", "\u2028", "\u2029", "\ufeff"]
+    )
+    def test_invisible_marks_are_refused(self, invisible, live, submit):
+        assert submit(live, credit=True, credit_name=f"Ada{invisible}Lovelace").status_code == 400
+        assert not PendingReport.objects.exists()
+
+    @pytest.mark.parametrize("title", ["Stored\nXSS", "Stored\u202eSSX", "Stored\u200bXSS", "Stored\u2066XSS"])
+    def test_the_title_is_screened_too_since_an_advisory_publishes_it(self, title, live, submit):
+        assert submit(live, title=title).status_code == 400
         assert not PendingReport.objects.exists()
 
     def test_a_lone_surrogate_is_refused_not_a_server_error(self, live, submit):

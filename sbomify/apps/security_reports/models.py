@@ -287,7 +287,7 @@ class BugBountyProgram(models.Model):
         db_column="workspace_id",
     )
     enabled = models.BooleanField(default=False)
-    # Confirmed reports plus unconfirmed submissions in any 24 hours.
+    # Confirmed reports in any 24 hours. Unconfirmed submissions have their own ceiling.
     daily_cap = models.PositiveSmallIntegerField(default=50)
     # Years a closed report is kept before it is deleted. Ten matches the CRA.
     retention_years = models.PositiveSmallIntegerField(default=10)
