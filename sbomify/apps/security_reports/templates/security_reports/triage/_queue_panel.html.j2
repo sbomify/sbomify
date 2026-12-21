@@ -159,7 +159,7 @@ single one could not. Saved filters are links to the queue with their query.
         <c-tables.header-cell>Status</c-tables.header-cell>
         <c-tables.header-cell>Severity</c-tables.header-cell>
         <c-tables.header-cell>Assignee</c-tables.header-cell>
-        <c-tables.header-cell end>Duplicates</c-tables.header-cell>
+        <c-tables.header-cell>Duplicates</c-tables.header-cell>
         <c-tables.header-cell date>Received</c-tables.header-cell>
         </c-tables.head>
         <tbody>
@@ -191,7 +191,7 @@ single one could not. Saved filters are links to the queue with their query.
                 <c-tables.cell muted>
                 {{ row.assignee|default:"Nobody" }}
                 </c-tables.cell>
-                <c-tables.cell end muted>
+                <c-tables.cell muted>
                 {{ row.duplicates|intcomma }}
                 </c-tables.cell>
                 <c-tables.cell date muted>
