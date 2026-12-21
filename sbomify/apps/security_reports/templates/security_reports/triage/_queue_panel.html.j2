@@ -1,0 +1,128 @@
+{% load humanize %}
+{% comment %}
+The queue: the filter bar, one row per report, and the pager. The filters live
+in the URL, so a filtered queue can be linked. Every change to a report is
+announced as security_report_updated, so the panel re-reads itself from the
+URL it is on; liveRegion holds that back while someone is typing in the
+filter bar.
+
+A report's title is the researcher's text, shown as plain text like
+everything else they wrote.
+{% endcomment %}
+<div id="report-queue"
+     class="flex flex-col gap-4"
+     x-data="liveRegion({ refreshAny: ['security_report_updated'], key: 'report_id', id: '' })"
+     hx-get="{{ request.get_full_path }}"
+     hx-select="#report-queue"
+     hx-trigger="live-refresh"
+     hx-swap="morph">
+    <c-tables.shell>
+    <c-tables.toolbar>
+    <form method="get"
+          action="{{ queue_url }}"
+          class="flex flex-wrap items-center gap-3"
+          @change="$el.requestSubmit()">
+        {% if filters.closed %}<input type="hidden" name="view" value="closed">{% endif %}
+        <c-forms.search-input size="sm" id="report-search" name="q" label="Search report titles" placeholder="Search titles" value="{{ filters.q }}" />
+        <c-forms.select size="md" id="report-status" name="status" label="Filter by status">
+        <option value="">
+            {% if filters.closed %}
+                All closed
+            {% else %}
+                All open
+            {% endif %}
+        </option>
+        {% for option in status_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value in filters.statuses %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        <c-forms.select size="md" id="report-severity" name="severity" label="Filter by severity">
+        <option value="">Any severity</option>
+        {% for option in severity_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value == filters.severity %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        <c-forms.select size="md" id="report-assignee" name="assignee" label="Filter by assignee">
+        <option value="">Anyone</option>
+        <option value="me" {% if filters.assignee == "me" %}selected{% endif %}>Assigned to me</option>
+        <option value="none" {% if filters.assignee == "none" %}selected{% endif %}>Unassigned</option>
+        {% for option in assignee_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value == filters.assignee %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        {% if not filters.closed %}
+            <c-forms.checkbox name="proposed" value="1" :checked="filters.proposed">Proposed closures</c-forms.checkbox>
+        {% endif %}
+        <c-buttons.secondary type="submit" size="sm">Apply</c-buttons.secondary>
+    </form>
+    </c-tables.toolbar>
+    {% if rows %}
+        <c-tables.table aria-label="Reports">
+        <c-tables.head>
+        <c-tables.header-cell nowrap>Report</c-tables.header-cell>
+        <c-tables.header-cell>Status</c-tables.header-cell>
+        <c-tables.header-cell>Severity</c-tables.header-cell>
+        <c-tables.header-cell>Assignee</c-tables.header-cell>
+        <c-tables.header-cell end>Duplicates</c-tables.header-cell>
+        <c-tables.header-cell date>Received</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for row in rows %}
+                <c-tables.row>
+                <c-tables.cell nowrap>
+                <c-tables.name>
+                <a href="{{ row.url }}"
+                   class="font-medium text-text hover:text-primary"
+                   title="{{ row.title }}">{{ row.title }}</a>
+                </c-tables.name>
+                </c-tables.cell>
+                <c-tables.cell>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <c-badges.dynamic variant="{{ row.status.variant }}" size="sm">{{ row.status.label }}</c-badges.dynamic>
+                    {% if row.proposed %}<c-badges.violet size="sm">Proposed: {{ row.proposed }}</c-badges.violet>{% endif %}
+                </div>
+                </c-tables.cell>
+                <c-tables.cell>
+                {% if row.severity %}
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <c-badges.severity level="{{ row.severity.level }}">{{ row.severity.label }}</c-badges.severity>
+                        {% if row.severity.confidence is not None %}
+                            <span class="text-xs text-text-muted">Suggested, {{ row.severity.confidence }}%</span>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <span class="text-text-muted">Not set</span>
+                {% endif %}
+                </c-tables.cell>
+                <c-tables.cell muted>
+                {{ row.assignee|default:"Nobody" }}
+                </c-tables.cell>
+                <c-tables.cell end muted>
+                {{ row.duplicates|intcomma }}
+                </c-tables.cell>
+                <c-tables.cell date muted>
+                <time datetime="{{ row.received|date:'c' }}"
+                      title="{{ row.received|date:'j M Y, H:i' }}">{{ row.received|naturaltime }}</time>
+                </c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+        <c-tables.footer>
+        <c-tables.info>
+        <strong>{{ page_obj.paginator.count|intcomma }}</strong> report{{ page_obj.paginator.count|pluralize }}
+        </c-tables.info>
+        {% if page_obj.paginator.num_pages > 1 %}
+            <c-navigation.pagination :current="page_obj.number" :total="page_obj.paginator.num_pages" :page_range="page_range" :query="page_query" label="Report pages" />
+        {% endif %}
+        </c-tables.footer>
+    {% elif filters.closed %}
+        <c-feedback.empty-state icon="fas fa-box-archive" title="No closed reports" message="Resolved, duplicate, informative, not applicable and spam reports appear here." />
+    {% else %}
+        <c-feedback.empty-state icon="fas fa-inbox" title="No open reports" message="Reports researchers send through your Trust Center wait here for the team." />
+    {% endif %}
+    </c-tables.shell>
+</div>

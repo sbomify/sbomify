@@ -1,0 +1,252 @@
+{% load humanize %}
+{% comment %}
+One report: what the researcher sent, the two threads, possible duplicates,
+the history, and the actions a person may take from where the report stands.
+It is the htmx replacement root: each form posts its action and the response
+redraws this panel. Every change to a report is announced as
+security_report_updated, so the panel also re-reads itself, waiting while a
+note or a reply is being typed.
+
+The thread with the researcher and the internal notes are separate sections
+from separate tables, and each has its own form, so a note can never be sent
+by the reply form. Everything people wrote is shown as plain text.
+
+Only the moves MOVES allows a person from the current status are offered, and
+only to someone who may decide; the service checks again either way.
+{% endcomment %}
+<div id="report-panel"
+     class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
+     x-data="liveRegion({ refreshAny: ['security_report_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
+     hx-get="{{ report_url }}"
+     hx-select="#report-panel"
+     hx-trigger="live-refresh"
+     hx-swap="morph">
+    <div class="flex min-w-0 flex-col gap-6">
+        <c-cards.card title="Report" icon="fas fa-file-lines">
+        <div class="flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+                <c-badges.dynamic variant="{{ status.variant }}">{{ status.label }}</c-badges.dynamic>
+                {% if severity %}
+                    <c-badges.severity level="{{ severity.level }}">{{ severity.label }}</c-badges.severity>
+                    {% if severity.confidence is not None %}
+                        <span class="text-xs text-text-muted">Suggested, {{ severity.confidence }}% sure</span>
+                    {% endif %}
+                {% endif %}
+                <span class="text-xs text-text-muted">Received {{ report.created_at|naturaltime }}</span>
+            </div>
+            {% if original and report.status == "duplicate" %}
+                <c-typography.description>
+                Duplicate of <a href="{{ original.url }}">{{ original.title }}</a>.
+                </c-typography.description>
+            {% endif %}
+            <c-typography.plain :text="report.details" />
+        </div>
+        </c-cards.card>
+        <section id="researcher-thread" aria-label="Thread with the researcher">
+            <c-cards.card title="Thread with the researcher" subtitle="The researcher reads this on their private page." icon="fas fa-comments">
+            <div class="flex flex-col gap-4">
+                {% if replies %}
+                    <ol class="m-0 flex list-none flex-col gap-4 p-0">
+                        {% for entry in replies %}
+                            <c-reports.entry :by="entry.by" :at="entry.at" :agent="entry.agent" :body="entry.body" />
+                        {% endfor %}
+                    </ol>
+                {% else %}
+                    <c-typography.description>No messages yet.</c-typography.description>
+                {% endif %}
+                {% if can_act %}
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="reply">
+                        <c-forms.label for="report-reply">Write to the researcher</c-forms.label>
+                        <c-forms.textarea id="report-reply" name="body" rows="3" required />
+                        <div class="flex justify-end">
+                            <c-buttons.primary type="submit" size="sm">Send to the researcher</c-buttons.primary>
+                        </div>
+                    </form>
+                {% endif %}
+            </div>
+            </c-cards.card>
+        </section>
+        <section id="internal-notes" aria-label="Internal notes">
+            <c-cards.card title="Internal notes" subtitle="Only the team sees these. The researcher never does." icon="fas fa-lock">
+            <div class="flex flex-col gap-4">
+                {% if notes %}
+                    <ol class="m-0 flex list-none flex-col gap-4 p-0">
+                        {% for entry in notes %}
+                            <c-reports.entry :by="entry.by" :at="entry.at" :agent="entry.agent" :body="entry.body" />
+                        {% endfor %}
+                    </ol>
+                {% else %}
+                    <c-typography.description>No notes yet.</c-typography.description>
+                {% endif %}
+                {% if can_act %}
+                    <form method="post"
+                          action="{{ act_url }}"
+                          hx-post="{{ act_url }}"
+                          hx-target="#report-panel"
+                          hx-swap="morph"
+                          class="flex flex-col gap-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="note">
+                        <c-forms.label for="report-note">Add a note for the team</c-forms.label>
+                        <c-forms.textarea id="report-note" name="body" rows="3" required />
+                        <div class="flex justify-end">
+                            <c-buttons.secondary type="submit" size="sm">Add note</c-buttons.secondary>
+                        </div>
+                    </form>
+                {% endif %}
+            </div>
+            </c-cards.card>
+        </section>
+    </div>
+    <div class="flex min-w-0 flex-col gap-6">
+        <c-cards.card title="Decision" icon="fas fa-gavel">
+        <div class="flex flex-col gap-4">
+            {% if proposed %}
+                <c-feedback.alert variant="info" title="Closure proposed">
+                Close as {{ proposed }}
+                {% if original %}, a duplicate of <a href="{{ original.url }}">{{ original.title }}</a>{% endif %}
+                .
+                {% if can_act %}
+                    <div class="mt-3 flex flex-wrap gap-2">
+                        <form method="post"
+                              action="{{ act_url }}"
+                              hx-post="{{ act_url }}"
+                              hx-target="#report-panel"
+                              hx-swap="morph">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="confirm">
+                            <c-buttons.primary type="submit" size="sm">Confirm closure</c-buttons.primary>
+                        </form>
+                        <form method="post"
+                              action="{{ act_url }}"
+                              hx-post="{{ act_url }}"
+                              hx-target="#report-panel"
+                              hx-swap="morph">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="reject_proposal">
+                            <c-buttons.secondary type="submit" size="sm">Reject proposal</c-buttons.secondary>
+                        </form>
+                    </div>
+                {% endif %}
+                </c-feedback.alert>
+            {% endif %}
+            {% if can_act and reopen %}
+                <form method="post"
+                      action="{{ act_url }}"
+                      hx-post="{{ act_url }}"
+                      hx-target="#report-panel"
+                      hx-swap="morph"
+                      class="flex flex-col gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="move">
+                    <input type="hidden" name="to" value="pending_review">
+                    {% if closed_by_agent %}
+                        <c-typography.description>The AI agent closed this report.</c-typography.description>
+                    {% endif %}
+                    <c-buttons.secondary type="submit" size="sm">Reopen</c-buttons.secondary>
+                </form>
+            {% elif can_act and move_options %}
+                <form method="post"
+                      action="{{ act_url }}"
+                      hx-post="{{ act_url }}"
+                      hx-target="#report-panel"
+                      hx-swap="morph"
+                      class="flex flex-col gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="move">
+                    <c-forms.label for="report-move">Status</c-forms.label>
+                    <c-forms.select id="report-move" name="to" :options="move_options" placeholder="Choose a status" required />
+                    <c-buttons.secondary type="submit" size="sm">Change status</c-buttons.secondary>
+                </form>
+            {% elif not reopen and not move_options %}
+                <c-typography.description>This report is resolved. Nothing more to decide.</c-typography.description>
+            {% endif %}
+            {% if can_act %}
+                <form method="post"
+                      action="{{ act_url }}"
+                      hx-post="{{ act_url }}"
+                      hx-target="#report-panel"
+                      hx-swap="morph"
+                      class="flex flex-col gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="severity">
+                    <c-forms.label for="report-severity">Final severity</c-forms.label>
+                    <c-forms.select id="report-severity" name="severity" :options="severity_options" selected="{{ report.severity }}" placeholder="Choose a severity" required />
+                    <c-buttons.secondary type="submit" size="sm">Set severity</c-buttons.secondary>
+                </form>
+                <form method="post"
+                      action="{{ act_url }}"
+                      hx-post="{{ act_url }}"
+                      hx-target="#report-panel"
+                      hx-swap="morph"
+                      class="flex flex-col gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="assign">
+                    <c-forms.label for="report-assignee">Assignee</c-forms.label>
+                    <c-forms.select id="report-assignee" name="assignee">
+                    <option value="">Nobody</option>
+                    {% for option in assignee_options %}
+                        <option value="{{ option.value }}"
+                                {% if option.value == report.assignee_id|stringformat:"s" %}selected{% endif %}>
+                            {{ option.label }}
+                        </option>
+                    {% endfor %}
+                    </c-forms.select>
+                    <c-buttons.secondary type="submit" size="sm">Assign</c-buttons.secondary>
+                </form>
+            {% else %}
+                <dl class="m-0 flex flex-col gap-2">
+                    <c-layout.description-row label="Assignee">{{ assignee|default:"Nobody" }}</c-layout.description-row>
+                </dl>
+            {% endif %}
+        </div>
+        </c-cards.card>
+        <section id="possible-duplicates" aria-label="Possible duplicates">
+            <c-cards.card title="Possible duplicates" subtitle="Reports to this workspace that read alike." icon="fas fa-clone">
+            {% if similar %}
+                <ul class="m-0 flex list-none flex-col gap-3 p-0">
+                    {% for other in similar %}
+                        <li class="flex flex-col gap-1">
+                            <a href="{{ other.url }}" class="[overflow-wrap:anywhere]">{{ other.title }}</a>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <c-badges.dynamic variant="{{ other.status.variant }}" size="sm">{{ other.status.label }}</c-badges.dynamic>
+                                {% if can_act and can_mark_duplicate and not other.is_duplicate %}
+                                    <form method="post"
+                                          action="{{ act_url }}"
+                                          hx-post="{{ act_url }}"
+                                          hx-target="#report-panel"
+                                          hx-swap="morph">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="action" value="move">
+                                        <input type="hidden" name="to" value="duplicate">
+                                        <input type="hidden" name="duplicate_of" value="{{ other.id }}">
+                                        <c-buttons.ghost type="submit" size="sm">Close as a duplicate of this</c-buttons.ghost>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <c-typography.description>No similar reports.</c-typography.description>
+            {% endif %}
+            </c-cards.card>
+        </section>
+        <section id="report-history" aria-label="History">
+            <c-cards.card title="History" icon="fas fa-clock-rotate-left">
+            <ol class="m-0 flex list-none flex-col gap-4 p-0">
+                {% for entry in history %}
+                    <c-reports.entry :by="entry.by" :at="entry.at" :agent="entry.agent" :title="entry.title" />
+                {% endfor %}
+            </ol>
+            </c-cards.card>
+        </section>
+    </div>
+</div>

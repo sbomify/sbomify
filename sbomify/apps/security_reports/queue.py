@@ -8,22 +8,26 @@ dropped rather than refused: a stale link still opens the queue.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from django.contrib.auth import get_user_model
 from django.core.paginator import Page, Paginator
 from django.db.models import BooleanField, Count, ExpressionWrapper, Q
 from django.http import QueryDict
 
 from sbomify.apps.security_advisories.models import Severity
 
-from .models import OPEN, SecurityReport, Status
+from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
 
 PAGE_SIZE = 50
 CLOSED = frozenset(Status) - OPEN
 _ID = re.compile(r"[1-9][0-9]{0,9}")
 _PAGE = re.compile(r"[1-9][0-9]{0,5}")
 _Q_MAX = 200
+_Kind = SecurityReportEvent.Kind
 
 
 @dataclass(frozen=True)
@@ -108,3 +112,93 @@ def waiting_count(team_id: int) -> int:
         .filter(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status=""))
         .count()
     )
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One line of a report's history, or one message in a thread, ready to show."""
+
+    by: str
+    at: datetime
+    agent: bool = False
+    title: str = ""
+    body: str = ""
+
+
+def find_report(team: Any, report_id: str) -> SecurityReport | None:
+    """The report, if it belongs to this workspace."""
+    return SecurityReport.objects.filter(team=team, pk=report_id).select_related("assignee", "duplicate_of").first()
+
+
+def history(report: SecurityReport) -> list[Entry]:
+    """What happened to the report, oldest first. Events carry ids, so names are read now."""
+    events = list(report.events.select_related("actor"))
+    assigned = {event.payload.get("assignee_id") for event in events if event.kind == _Kind.ASSIGNED}
+    names = {user.pk: person(user) for user in get_user_model().objects.filter(pk__in=assigned - {None})}
+    return [
+        Entry(
+            _by(event.actor_kind, event.actor),
+            event.created_at,
+            event.actor_kind == Actor.AGENT,
+            title=_describe(event, names),
+        )
+        for event in events
+    ]
+
+
+def threads(report: SecurityReport) -> tuple[list[Entry], list[Entry]]:
+    """The thread with the researcher, then the team's internal notes, each oldest first."""
+    return (
+        _entries(report.researcher_replies.select_related("author")),
+        _entries(report.internal_notes.select_related("author")),
+    )
+
+
+def closed_by_agent(report: SecurityReport) -> bool:
+    """Whether the report is closed, and the AI agent closed it."""
+    last = report.events.filter(kind=_Kind.STATUS_CHANGED).order_by("-created_at").first()
+    return report.status not in OPEN and last is not None and last.actor_kind == Actor.AGENT
+
+
+def person(user: Any) -> str:
+    if user is None:
+        return "A former member"
+    return str(user.get_full_name() or user.email or user.username)
+
+
+def _entries(messages: Iterable[Any]) -> list[Entry]:
+    return [
+        Entry(
+            _by(message.actor_kind, message.author),
+            message.created_at,
+            message.actor_kind == Actor.AGENT,
+            body=message.body,
+        )
+        for message in messages
+    ]
+
+
+def _by(actor_kind: str, user: Any) -> str:
+    return "Researcher" if actor_kind == Actor.RESEARCHER else person(user)
+
+
+def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
+    payload = event.payload
+    match event.kind:
+        case _Kind.SUBMITTED:
+            return "Submitted"
+        case _Kind.STATUS_CHANGED:
+            return f"Moved from {Status(payload['from']).label} to {Status(payload['to']).label}"
+        case _Kind.CLOSURE_PROPOSED:
+            return f"Proposed closing as {Status(payload['to']).label}"
+        case _Kind.CLOSURE_REJECTED:
+            return f"Rejected closing as {Status(payload['to']).label}"
+        case _Kind.SEVERITY_SUGGESTED:
+            return f"Suggested {Severity(payload['severity']).label} severity, {payload['confidence']}% sure"
+        case _Kind.SEVERITY_SET:
+            return f"Set the severity to {Severity(payload['severity']).label}"
+        case _Kind.ASSIGNED if payload.get("assignee_id") is None:
+            return "Unassigned"
+        case _Kind.ASSIGNED:
+            return f"Assigned to {names.get(payload['assignee_id'], 'a former member')}"
+    return str(event.get_kind_display())

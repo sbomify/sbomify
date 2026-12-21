@@ -64,6 +64,15 @@
       "keywords": ["advisory", "cve", "disclosure", "vulnerability disclosure", "psirt"]
     },
     {
+      "title": "Bug bounty",
+      "url_name": "security_reports_triage:queue",
+      "section": "navigate",
+      "icon": "fa-bug",
+      "keywords": ["bug bounty", "researcher reports", "vulnerability reports", "security reports", "triage", "disclosure", "responsible disclosure", "reported vulnerabilities"],
+      "args": ["workspace_key"],
+      "roles": ["owner", "admin", "member", "operator"]
+    },
+    {
       "title": "Plugins",
       "url_name": "plugins:plugins_page",
       "section": "navigate",

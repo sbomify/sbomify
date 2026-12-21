@@ -192,6 +192,7 @@ class SecurityReportEvent(_AppendOnly):
         SUBMITTED = "submitted", "Submitted"
         STATUS_CHANGED = "status_changed", "Status changed"
         CLOSURE_PROPOSED = "closure_proposed", "Closure proposed"
+        CLOSURE_REJECTED = "closure_rejected", "Closure rejected"
         SEVERITY_SUGGESTED = "severity_suggested", "Severity suggested"
         SEVERITY_SET = "severity_set", "Severity set"
         ASSIGNED = "assigned", "Assigned"

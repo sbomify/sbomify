@@ -1,0 +1,27 @@
+{% load humanize %}
+{% comment %}
+One line of a bug bounty report's history, or one message in one of its
+threads: what happened or what was written, who did it, and when.
+
+title is what happened, for a history line. body is what was written, for a
+message, shown as plain text through c-typography.plain; pass it with the
+dynamic prefix (:body="entry.body"). by is a person's name, "Researcher", or
+the person an AI agent acted for, and agent marks that last case with a badge,
+so a reader can always tell an agent's work from a person's.
+
+It renders a list item, so a caller wraps a run of entries in an ol.
+{% endcomment %}
+<c-vars by at agent title body class />
+<li class="flex min-w-0 flex-col gap-1{% if class %} {{ class }}{% endif %}" {{ attrs }}>
+    {% if title %}<p class="m-0 text-sm text-text">{{ title }}</p>{% endif %}
+    <p class="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
+        <span class="font-semibold">{{ by }}</span>
+        {% if agent %}
+            <c-badges.violet size="sm" class="gap-1">
+            <i class="fas fa-robot" aria-hidden="true"></i>AI agent
+            </c-badges.violet>
+        {% endif %}
+        <time datetime="{{ at|date:'c' }}" title="{{ at|date:'j M Y, H:i' }}">{{ at|naturaltime }}</time>
+    </p>
+    {% if body %}<c-typography.plain :text="body" />{% endif %}
+</li>

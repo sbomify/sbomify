@@ -195,6 +195,36 @@ def propose_closure(
     return ServiceResult.success(report)
 
 
+def confirm_proposal(request: Any, report_id: str) -> ServiceResult[SecurityReport]:
+    """Make the closure that was proposed. The move is checked exactly as if it were made by hand."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not report.proposed_status:
+            return _no_proposal()
+        return change_status(request, report_id, report.proposed_status)
+
+
+def reject_proposal(request: Any, report_id: str) -> ServiceResult[SecurityReport]:
+    """Drop a proposed closure. The report stays where it is. Only a person does this."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:decide", report):
+            return ServiceResult.failure("Only a person can reject a proposed closure.", 403)
+        if not report.proposed_status:
+            return _no_proposal()
+        rejected = report.proposed_status
+        report.proposed_status = ""
+        report.duplicate_of = None
+        report.save(update_fields=["proposed_status", "duplicate_of", "updated_at"])
+        _event(report, _Kind.CLOSURE_REJECTED, Actor.PERSON, request.user, {"to": rejected})
+        _announce(report)
+    return ServiceResult.success(report)
+
+
 def suggest_severity(request: Any, report_id: str, severity: str, *, confidence: int) -> ServiceResult[SecurityReport]:
     """Suggest a severity, with how sure of it the suggester is, from 0 to 100."""
     if severity not in Severity.values or not 0 <= confidence <= 100:
@@ -412,6 +442,10 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
 
 def _not_found() -> ServiceResult[Any]:
     return ServiceResult.failure("Report not found.", 404)
+
+
+def _no_proposal() -> ServiceResult[Any]:
+    return ServiceResult.failure("No closure is waiting for a decision.", 409)
 
 
 def _no_such_link() -> ServiceResult[Any]:

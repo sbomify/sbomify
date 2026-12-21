@@ -32,6 +32,7 @@ class Migration(migrations.Migration):
                     ("submitted", "Submitted"),
                     ("status_changed", "Status changed"),
                     ("closure_proposed", "Closure proposed"),
+                    ("closure_rejected", "Closure rejected"),
                     ("severity_suggested", "Severity suggested"),
                     ("severity_set", "Severity set"),
                     ("assigned", "Assigned"),
