@@ -111,6 +111,18 @@ class TestWhoWritesWhere:
         assert services.add_reply(person, report.pk, body).status_code == 400
 
 
+    @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+    def test_text_the_database_cannot_keep_is_refused_not_a_server_error(self, bad, report, person):
+        assert services.add_note(person, report.pk, bad).status_code == 400
+        assert services.add_reply(person, report.pk, bad).status_code == 400
+
+    def test_a_message_past_the_limit_is_refused(self, report, person):
+        too_long = "x" * (services.MAX_TEXT + 1)
+        assert services.add_note(person, report.pk, too_long).status_code == 400
+        assert services.add_reply(person, report.pk, too_long).status_code == 400
+        assert services.add_note(person, report.pk, "x" * services.MAX_TEXT).ok
+
+
 class TestResearcherReplies:
     def test_an_answer_sends_the_report_back_for_review(self, report_and_token, agent):
         report, token = report_and_token
@@ -147,6 +159,11 @@ class TestResearcherReplies:
 
     def test_an_empty_reply_is_refused(self, report_and_token):
         assert services.researcher_reply(report_and_token[1], "  ").status_code == 400
+
+    @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
+    def test_a_reply_the_database_cannot_keep_is_refused_not_a_server_error(self, bad, report_and_token):
+        assert services.researcher_reply(report_and_token[1], bad).status_code == 400
+        assert not ResearcherReply.objects.exists()
 
 
 def test_deleting_a_person_keeps_what_they_wrote(report: SecurityReport, member_of):
