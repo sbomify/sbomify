@@ -444,6 +444,16 @@ class TestAskTheResearcher:
 
         assert 'value="ask"' not in owner.get(report_url(workspace, report)).content.decode()
 
+    def test_the_hint_about_moving_goes_once_the_report_waits_on_the_researcher(self, workspace, owner, report):
+        hint = "Asking moves the report to Needs more info"
+        assert hint in owner.get(report_url(workspace, report)).content.decode()
+
+        post(owner, act_url(workspace, report), action="ask", body="Which build?")
+
+        html = owner.get(report_url(workspace, report)).content.decode()
+        assert 'value="ask"' in html
+        assert hint not in html
+
     def test_writing_to_the_researcher_still_works_on_its_own(self, workspace, owner, report):
         html = owner.get(report_url(workspace, report)).content.decode()
 
