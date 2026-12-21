@@ -108,7 +108,7 @@ def check_report_fields(*, title: str, details: str, email: str, credit_name: st
     """What is wrong with a report's fields, or ``None``."""
     if not (title.strip() and details.strip() and email.strip()):
         return "A report needs a title, details and an email address."
-    if _unstorable(title, details, email):
+    if _unstorable(title, details, email, credit_name):
         return "Remove the null or invalid characters from the report."
     if len(title.strip()) > _TITLE_MAX:
         return f"Keep the title under {_TITLE_MAX} characters."
