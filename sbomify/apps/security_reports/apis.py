@@ -56,6 +56,13 @@ THREAD_LIMIT = 50
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 _FORBIDDEN = 403, ErrorResponse(detail="Forbidden", error_code=ErrorCode.FORBIDDEN)
 _NOT_FOUND = 404, ErrorResponse(detail="Report not found.", error_code=ErrorCode.NOT_FOUND)
+_ASK_INSTEAD = (
+    403,
+    ErrorResponse(
+        detail="Ask the researcher through /questions. That moves the report to Needs more info.",
+        error_code=ErrorCode.FORBIDDEN,
+    ),
+)
 _READ = {200: list[ReportSchema], 403: ErrorResponse, 404: ErrorResponse}
 # Writes one token, or one signed-in person, may send in an hour, refused ones included. Reads are not counted.
 WRITES_PER_HOUR = 300
@@ -336,10 +343,7 @@ def change_status(request: HttpRequest, report_id: str, payload: StatusChangeSch
         return report
     # Needs more info tells the researcher a question is waiting, so the agent never sets it without one.
     if payload.status == Status.NEEDS_MORE_INFO and credential_channel(request) == "agent":
-        return 403, ErrorResponse(
-            detail="Ask the researcher through /questions. That moves the report to Needs more info.",
-            error_code=ErrorCode.FORBIDDEN,
-        )
+        return _ASK_INSTEAD
     return _done(report, services.change_status(request, report.pk, payload.status, duplicate_of=payload.duplicate_of))
 
 
