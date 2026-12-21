@@ -320,7 +320,8 @@ def _report_context(request: HttpRequest, team: Workspace, report: SecurityRepor
         "notes": notes,
         # Display only: every action is decided again by its service.
         "can_act": can_act,
-        "can_ask": can_act and (report.status == Status.NEEDS_MORE_INFO or Status.NEEDS_MORE_INFO in person_moves),
+        # Once the report waits on the researcher, asking again is only a reply.
+        "can_ask": can_act and Status.NEEDS_MORE_INFO in person_moves,
         "can_create_advisory": can_act
         and not report.advisory_id
         and report.status in services.ADVISORY_FROM

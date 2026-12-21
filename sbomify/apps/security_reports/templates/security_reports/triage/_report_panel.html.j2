@@ -16,7 +16,7 @@ only to someone who may decide; the service checks again either way.
 {% endcomment %}
 <div id="report-panel"
      class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
-     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
+     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated', 'advisory_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
      hx-get="{{ report_url }}"
      hx-select="#report-panel"
      hx-trigger="live-refresh"
@@ -69,7 +69,7 @@ only to someone who may decide; the service checks again either way.
                         {% else %}
                             <c-forms.textarea id="report-reply" name="body" rows="3" required />
                         {% endif %}
-                        {% if can_ask and report.status != "needs_more_info" %}
+                        {% if can_ask %}
                             <c-typography.description>Asking moves the report to Needs more info until they answer.</c-typography.description>
                         {% endif %}
                         <div class="flex flex-wrap justify-end gap-2">
@@ -238,35 +238,39 @@ only to someone who may decide; the service checks again either way.
                      tabindex="-1"
                      {% if focus == "advisory" %}data-focus-after-swap{% endif %}>
                 <c-cards.card title="Advisory">
-                {% if advisory_url %}
-                    <div class="flex flex-col gap-3">
-                        <c-typography.description>An advisory was made from this report.</c-typography.description>
+                <div class="flex flex-col gap-3">
+                    <c-typography.description>
+                    {% if advisory_url %}
+                        An advisory was made from this report.
+                    {% elif report.severity %}
+                        Makes a draft with this report's title and severity. You write the rest.
+                    {% else %}
+                        Makes a draft with this report's title. You write the rest.
+                    {% endif %}
+                    </c-typography.description>
+                    <c-typography.description>
+                    {% if report.credit_name %}
+                        Credits the researcher as <span class="[overflow-wrap:anywhere]">{{ report.credit_name }}</span>.
+                    {% else %}
+                        The researcher did not ask for credit.
+                    {% endif %}
+                    </c-typography.description>
+                    {% if advisory_url %}
                         <div>
                             <c-buttons.secondary href="{{ advisory_url }}" size="sm">Open the advisory</c-buttons.secondary>
                         </div>
-                    </div>
-                {% else %}
-                    <form method="post"
-                          action="{{ act_url }}"
-                          hx-post="{{ act_url }}"
-                          hx-target="#report-panel"
-                          hx-swap="morph"
-                          class="flex flex-col gap-3">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="advisory">
-                        <c-typography.description>Makes a draft with this report's title and severity. You write the rest.</c-typography.description>
-                        <c-typography.description>
-                        {% if report.credit_name %}
-                            Credits the researcher as <span class="[overflow-wrap:anywhere]">{{ report.credit_name }}</span>.
-                        {% else %}
-                            The researcher did not ask for credit.
-                        {% endif %}
-                        </c-typography.description>
-                        <div>
+                    {% else %}
+                        <form method="post"
+                              action="{{ act_url }}"
+                              hx-post="{{ act_url }}"
+                              hx-target="#report-panel"
+                              hx-swap="morph">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="advisory">
                             <c-buttons.secondary type="submit" size="sm">Create advisory</c-buttons.secondary>
-                        </div>
-                    </form>
-                {% endif %}
+                        </form>
+                    {% endif %}
+                </div>
                 </c-cards.card>
             </section>
         {% endif %}

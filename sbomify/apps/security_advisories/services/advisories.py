@@ -928,6 +928,11 @@ def update_advisory(
         for field, _old, new in changes:
             setattr(advisory, field, new)
         advisory.save(update_fields=[field for field, _o, _n in changes] + ["updated_at"])
+        # A vulnerability with no id yet goes by the advisory's title, and the
+        # Trust Center and CSAF show that name, so it follows a rename.
+        for field, old, new in changes:
+            if field == "title":
+                advisory.vulnerabilities.filter(title=old).update(title=new, updated_at=timezone.now())
 
     if cvss_changed:
         if holder is None:

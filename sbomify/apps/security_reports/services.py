@@ -45,6 +45,8 @@ from .queue import waiting_count
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
+# Control characters, and the direction overrides and isolates that turn text around.
+_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
 _CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
 # A person accepted the report, so it may become an advisory.
@@ -108,6 +110,9 @@ def check_report_fields(*, title: str, details: str, email: str, credit_name: st
         return f"Keep the title under {_TITLE_MAX} characters."
     if len(credit_name.strip()) > _CREDIT_MAX:
         return f"Keep the name to credit under {_CREDIT_MAX} characters."
+    # The name is published as typed, on the Trust Center and in CSAF.
+    if _HIDDEN.search(credit_name):
+        return "Use only letters, numbers, spaces and punctuation in the name to credit."
     try:
         validate_email(email.strip())
     except ValidationError:
