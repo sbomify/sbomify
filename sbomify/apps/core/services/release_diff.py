@@ -3,8 +3,13 @@
 Derived on read from the stored artifacts, never persisted: component
 adds/removes/bumps from the pinned SBOMs' package lists, and the
 vulnerability delta from the findings snapshot each release's
-Vulnerabilities list reads, so "introduced" and "resolved" mean exactly
-what the release pages show.
+Vulnerabilities list reads, so the delta matches what the release pages show.
+
+A finding one side has and the other lacks is split by its cause. It was
+introduced or resolved when its package version changed, or when a VEX
+decision closed it on one side. When both releases ship that package version
+and no decision explains the difference, only the scans differ: the finding
+was newly reported, or is no longer reported, and the release changed nothing.
 """
 
 from __future__ import annotations
@@ -46,24 +51,41 @@ def sibling_releases_for(release_id: str) -> list[Release]:
     return list(Release.objects.filter(product_id=Subquery(product_id)).exclude(id=release_id).order_by("-created_at"))
 
 
-def _package_versions(sboms: list[SBOM]) -> tuple[dict[str, set[str]], list[str]]:
-    """(package name → versions the release ships, unreadable artifact names).
+class _Packages:
+    """The packages a release ships, keyed by identity, not by bare name.
+
+    ``versions`` maps a package's identity to the versions the release ships,
+    ``names`` to the name it is shown under. ``shipped`` holds every
+    ``(name, version)`` a scanner might report a finding under, so a finding can
+    be told apart from a package version the release changed.
 
     An unreadable pinned SBOM must be reported, not skipped: its absence
     silently deletes every one of its packages from the delta, and a diff
     presenting "no changes" over a hole is worse than an error.
     """
-    versions: dict[str, set[str]] = defaultdict(set)
-    unreadable: list[str] = []
-    for sbom in sboms:
-        payload = csv_exports.load_payload(sbom)
-        if payload is None:
-            unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
-            continue
-        for package in csv_exports.sbom_packages(payload, sbom.format):
-            if package["name"]:
-                versions[package["name"]].add(package["version"] or "")
-    return versions, sorted(unreadable)
+
+    def __init__(self, sboms: list[SBOM]) -> None:
+        self.versions: dict[str, set[str]] = defaultdict(set)
+        self.names: dict[str, str] = {}
+        self.shipped: set[tuple[str, str]] = set()
+        unreadable: list[str] = []
+        for sbom in sboms:
+            payload = csv_exports.load_payload(sbom)
+            if payload is None:
+                unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
+                continue
+            for package in csv_exports.sbom_packages(payload, sbom.format):
+                name, identity, version = package["name"], package["identity"], package["version"] or ""
+                if not name:
+                    continue
+                self.versions[identity].add(version)
+                # The scoped spelling wins over a bare one, whichever SBOM came first.
+                if identity not in self.names or ("/" in name and "/" not in self.names[identity]):
+                    self.names[identity] = name
+                # A scanner may name the package with its scope, without it, or as its purl does.
+                spellings = {name, name.rsplit("/", 1)[-1], identity.split("/", 1)[-1]}
+                self.shipped |= {(spelling.lower(), version.lower()) for spelling in spellings}
+        self.unreadable = sorted(unreadable)
 
 
 class _Scanned:
@@ -80,26 +102,32 @@ class _Scanned:
         # The snapshot the release's Vulnerabilities list reads: each pinned SBOM at
         # the scan that covers this release, with this release's VEX decisions
         # applied. Two releases can pin one SBOM and still hold different decisions.
-        # Suppressed findings are left out, so a finding dispositioned between two
-        # releases reads as resolved, which is what the posture did.
+        # Suppressed findings are not open, so a finding dispositioned between two
+        # releases reads as resolved, which is what the posture did. They are read
+        # all the same, to tell a decision apart from a scan that changed.
         picture = build_component_security_picture(
             list(overrides),
             names,
             team.patch_sla_days or {},
             sbom_overrides=dict(overrides),
             release_id=release.id,
+            include_suppressed=True,
         )
 
         # One entry per vulnerability per package. A vulnerability is matched on any of
         # its ids, since one scanner can report a GHSA alone and another add its CVE.
         self.findings: list[dict[str, Any]] = []
         self.keys: set[tuple[str, str]] = set()
+        self.suppressed: set[tuple[str, str]] = set()
         for row in picture["findings"]:
             finding_id = row.get("id") or ""
             if not finding_id:
                 continue
             package = (row.get("package") or "").lower()
             ids = {alias.lower() for alias in (finding_id, *(row.get("aliases") or [])) if alias}
+            if row.get("suppressed"):
+                self.suppressed |= {(package, alias) for alias in ids}
+                continue
             seen = any((package, alias) in self.keys for alias in ids)
             self.keys |= {(package, alias) for alias in ids}
             if seen:
@@ -117,16 +145,26 @@ class _Scanned:
         self.unscanned = {names[component_id] for component_id in picture["unassessed"] if component_id in names}
         self.failed = {names[component_id] for component_id in picture["failed"] if component_id in names}
 
-    def absent_from(self, other: _Scanned) -> list[dict[str, Any]]:
-        """This side's findings that ``other`` does not report under any of their ids, for the same package."""
-        return sorted(
-            (
-                {key: value for key, value in finding.items() if key != "ids"}
-                for finding in self.findings
-                if not any((finding["package"].lower(), alias) in other.keys for alias in finding["ids"])
-            ),
-            key=lambda finding: (finding["id"], finding["package"]),
-        )
+    def absent_from(
+        self, other: _Scanned, other_packages: _Packages
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """This side's findings that ``other`` does not report under any of their ids, for the same package.
+
+        Split in two: the ones the releases' packages or decisions explain, and
+        the ones on a package version ``other`` ships too, which only its scan
+        did not report.
+        """
+        changed: list[dict[str, Any]] = []
+        rescanned: list[dict[str, Any]] = []
+        for finding in sorted(self.findings, key=lambda finding: (finding["id"], finding["package"])):
+            package = finding["package"].lower()
+            if any((package, alias) in other.keys for alias in finding["ids"]):
+                continue
+            decided = any((package, alias) in other.suppressed for alias in finding["ids"])
+            shipped = (package, finding["version"].lower()) in other_packages.shipped
+            entry = {key: value for key, value in finding.items() if key != "ids"}
+            (rescanned if shipped and not decided else changed).append(entry)
+        return changed, rescanned
 
 
 def _release_summary(release: Release) -> dict[str, Any]:
@@ -152,25 +190,29 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
 
     old_sboms = _release_sboms(from_release)
     new_sboms = _release_sboms(to_release)
-    old_packages, old_unreadable = _package_versions(old_sboms)
-    new_packages, new_unreadable = _package_versions(new_sboms)
+    old_packages = _Packages(old_sboms)
+    new_packages = _Packages(new_sboms)
+    old_versions, new_versions = old_packages.versions, new_packages.versions
+
+    def by_name(identities: set[str], packages: _Packages) -> list[str]:
+        return sorted(identities, key=lambda identity: (packages.names[identity].lower(), identity))
 
     added = [
-        {"name": name, "version": "; ".join(sorted(new_packages[name]))}
-        for name in sorted(set(new_packages) - set(old_packages), key=str.lower)
+        {"name": new_packages.names[identity], "version": "; ".join(sorted(new_versions[identity]))}
+        for identity in by_name(set(new_versions) - set(old_versions), new_packages)
     ]
     removed = [
-        {"name": name, "version": "; ".join(sorted(old_packages[name]))}
-        for name in sorted(set(old_packages) - set(new_packages), key=str.lower)
+        {"name": old_packages.names[identity], "version": "; ".join(sorted(old_versions[identity]))}
+        for identity in by_name(set(old_versions) - set(new_versions), old_packages)
     ]
     changed = [
         {
-            "name": name,
-            "from_version": "; ".join(sorted(old_packages[name])),
-            "to_version": "; ".join(sorted(new_packages[name])),
+            "name": new_packages.names[identity],
+            "from_version": "; ".join(sorted(old_versions[identity])),
+            "to_version": "; ".join(sorted(new_versions[identity])),
         }
-        for name in sorted(set(old_packages) & set(new_packages), key=str.lower)
-        if old_packages[name] != new_packages[name]
+        for identity in by_name(set(old_versions) & set(new_versions), new_packages)
+        if old_versions[identity] != new_versions[identity]
     ]
 
     old_scans = _Scanned(team, from_release, old_sboms)
@@ -179,16 +221,22 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
     # empty, its findings would show as resolved or never introduced.
     unlisted = old_scans.unlisted | new_scans.unlisted
     pending = request_reindex(unlisted) if unlisted else set()
-    introduced = new_scans.absent_from(old_scans)
-    resolved = old_scans.absent_from(new_scans)
+    introduced, newly_reported = new_scans.absent_from(old_scans, old_packages)
+    resolved, no_longer_reported = old_scans.absent_from(new_scans, new_packages)
 
     return ServiceResult.success(
         {
             "from_release": _release_summary(from_release),
             "to_release": _release_summary(to_release),
             "components": {"added": added, "removed": removed, "changed": changed},
-            "vulnerabilities": {"introduced": introduced, "resolved": resolved},
-            "unreadable_artifacts": sorted(set(old_unreadable) | set(new_unreadable)),
+            "vulnerabilities": {
+                "introduced": introduced,
+                "resolved": resolved,
+                # On a package version both releases ship: only the scans differ.
+                "newly_reported": newly_reported,
+                "no_longer_reported": no_longer_reported,
+            },
+            "unreadable_artifacts": sorted(set(old_packages.unreadable) | set(new_packages.unreadable)),
             "pending_artifacts": sorted(pending),
             # No scan covers these yet, or their last one failed: their findings are
             # unknown, not absent, so the page warns instead of reading them as clean.
@@ -200,6 +248,8 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
                 "changed": len(changed),
                 "introduced": len(introduced),
                 "resolved": len(resolved),
+                "newly_reported": len(newly_reported),
+                "no_longer_reported": len(no_longer_reported),
             },
         }
     )

@@ -21,6 +21,7 @@ import io
 import json
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from botocore.exceptions import BotoCoreError, ClientError
 from defusedcsv import csv
@@ -94,24 +95,48 @@ def _spdx_supplier(value: Any) -> str:
     return (name or value).strip()
 
 
+def package_identity(name: str, purl: str) -> str:
+    """What makes two package rows the same package, whatever version each ships.
+
+    The purl without its version, qualifiers and subpath when there is one,
+    else the name. A bare name is not enough: npm's ``@sentry/core`` and
+    ``@babel/core`` are both ``core`` without their scope. The scope is decoded,
+    so ``%40sentry`` and ``@sentry`` agree.
+    """
+    if not purl:
+        return name.lower()
+    base = purl.split("#", 1)[0].split("?", 1)[0]
+    head, _, last = base.rpartition("/")
+    name_part = last.split("@", 1)[0]
+    return unquote(f"{head}/{name_part}" if head else name_part).lower()
+
+
 def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
     """Normalise CycloneDX components / SPDX packages into one row shape.
 
     Name and version are always text: an artifact can carry a number there, and
-    the NOTICE sorts on both."""
+    the NOTICE sorts on both. A CycloneDX ``name`` carries its ``group``
+    (``@sentry/core``), as an SPDX package name already does, and ``identity``
+    is what tells one package from another (see ``package_identity``)."""
     rows: list[dict[str, Any]] = []
     if sbom_format.lower() == "cyclonedx":
         for entry in payload.get("components") or []:
             if not isinstance(entry, dict):
                 continue
             supplier = entry.get("supplier")
+            name = str(entry.get("name") or "")
+            group = str(entry.get("group") or "").strip()
+            if group and name and not name.startswith(f"{group}/"):
+                name = f"{group}/{name}"
+            purl = entry.get("purl") or ""
             rows.append(
                 {
-                    "name": str(entry.get("name") or ""),
+                    "name": name,
                     "version": str(entry.get("version") or ""),
                     "supplier": (supplier or {}).get("name", "") if isinstance(supplier, dict) else "",
                     "licenses": _cyclonedx_licenses(entry),
-                    "purl": entry.get("purl") or "",
+                    "purl": purl,
+                    "identity": package_identity(name, purl if isinstance(purl, str) else ""),
                     "copyright": entry.get("copyright") if isinstance(entry.get("copyright"), str) else "",
                 }
             )
@@ -127,15 +152,17 @@ def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, A
                 if isinstance(ref, dict) and ref.get("referenceType") == "purl":
                     purl = ref.get("referenceLocator") or ""
                     break
+            name = str(entry.get("name") or "")
             rows.append(
                 {
-                    "name": str(entry.get("name") or ""),
+                    "name": name,
                     "version": str(entry.get("versionInfo") or ""),
                     "supplier": _spdx_supplier(entry.get("supplier")),
                     "licenses": (
                         [declared] if isinstance(declared, str) and declared and declared != "NOASSERTION" else []
                     ),
                     "purl": purl,
+                    "identity": package_identity(name, purl if isinstance(purl, str) else ""),
                     "copyright": (
                         entry.get("copyrightText")
                         if isinstance(entry.get("copyrightText"), str) and entry.get("copyrightText") != "NOASSERTION"
@@ -204,7 +231,7 @@ def export_licenses_csv(
             continue
         for package in sbom_packages(payload, sbom.format):
             for label in package["licenses"]:
-                packages_by_license[label].add((package["name"], package["version"]))
+                packages_by_license[label].add((package["identity"], package["version"]))
                 components_by_license[label].add(sbom.component_id)
 
     rows: list[list[Any]] = [
@@ -365,7 +392,7 @@ def _notice_entries(
         for package in sbom_packages(payload, sbom.format):
             if not package["name"]:
                 continue
-            key = (package["name"], package["version"])
+            key = (package["identity"], package["version"])
             entry = seen.setdefault(
                 key,
                 {"name": package["name"], "version": package["version"], "licenses": [], "copyright": ""},
