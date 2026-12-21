@@ -39,6 +39,7 @@ from .models import (
     SecurityReportEvent,
     Status,
 )
+from .queue import waiting_count
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
@@ -125,6 +126,7 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
             token_hash=_hash(token),
         )
         _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)
+        _announce(report)
     return ServiceResult.success((report, token))
 
 
@@ -189,6 +191,7 @@ def propose_closure(
         if original is not None:
             payload["duplicate_of"] = original.pk
         _event(report, _Kind.CLOSURE_PROPOSED, _actor_kind(request), request.user, payload)
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -212,6 +215,7 @@ def suggest_severity(request: Any, report_id: str, severity: str, *, confidence:
             request.user,
             {"severity": severity, "confidence": confidence},
         )
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -228,6 +232,7 @@ def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[S
         report.severity = severity
         report.save(update_fields=["severity", "updated_at"])
         _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -251,6 +256,7 @@ def assign(request: Any, report_id: str, user_id: int | None) -> ServiceResult[S
         report.assignee_id = user_id
         report.save(update_fields=["assignee", "updated_at"])
         _event(report, _Kind.ASSIGNED, Actor.PERSON, request.user, {"assignee_id": user_id})
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -291,6 +297,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
         reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
         if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
+        else:
+            _announce(report)
     return ServiceResult.success(reply)
 
 
@@ -355,6 +363,24 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
+    _announce(report)
+
+
+def _announce(report: SecurityReport) -> None:
+    """Tell the workspace's open queue and report pages that a report changed, once that is committed.
+
+    Every member connected to the workspace receives it, so it carries only the
+    waiting count; each page re-reads what its viewer may see.
+    """
+    workspace_key = report.team.key
+    team_id = report.team_id
+
+    def send() -> None:
+        from sbomify.apps.core.utils import broadcast_to_workspace
+
+        broadcast_to_workspace(workspace_key, "security_report_updated", {"waiting": waiting_count(team_id)})
+
+    transaction.on_commit(send)
 
 
 def _event(
@@ -380,6 +406,7 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
         if model is ResearcherReply and actor_kind == Actor.AGENT and report.status != Status.NEEDS_MORE_INFO:
             return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
         message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
+        _announce(report)
     return ServiceResult.success(message)
 
 
