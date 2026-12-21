@@ -33,6 +33,7 @@ WHEN = datetime(2030, 1, 15, 9, 30, tzinfo=timezone.utc)
 TEAM = {"name": "Example Workspace", "key": "exampleKey01"}
 MEMBER = {"first_name": "Ada", "username": "ada", "email": "ada@example.com", "get_full_name": "Ada Example"}
 INVITATION = {"token": "synthetic-token", "expires_at": WHEN, "role": "member"}
+REPORT = {"workspace_name": "Example Workspace", "report_id": "report000001", "status": "Triaged"}
 BILLING = {
     "user_name": "Ada Example",
     "team_name": "Example Workspace",
@@ -83,6 +84,22 @@ EMAILS: dict[str, tuple[dict[str, object], str | None]] = {
     ),
     "security_reports/emails/link": (
         {"workspace_name": "Example Workspace", "link": f"{BASE_URL}/public/workspace/w/report/r/t/"},
+        "Follow your report",
+    ),
+    "security_reports/emails/new_report": (
+        {**REPORT, "link": f"{BASE_URL}/workspaces/exampleKey01/bug-bounty/report000001/"},
+        "Open the report",
+    ),
+    "security_reports/emails/assigned": (
+        {**REPORT, "link": f"{BASE_URL}/workspaces/exampleKey01/bug-bounty/report000001/"},
+        "Open the report",
+    ),
+    "security_reports/emails/status_changed": (
+        {**REPORT, "replied": False, "link": f"{BASE_URL}/workspaces/exampleKey01/bug-bounty/report000001/"},
+        "Open the report",
+    ),
+    "security_reports/emails/researcher_update": (
+        {**REPORT, "replied": True, "link": f"{BASE_URL}/public/workspace/w/report/r/t/"},
         "Follow your report",
     ),
     "documents/emails/access_approved": (
