@@ -79,10 +79,11 @@ _TOKEN_QUERY_VALUE = re.compile(r"([?&]token=)[^&\s\"]*")
 # keys. ``%2F`` covers the same paths URL-encoded inside a ``next`` parameter,
 # where the key's own characters are percent-encoded too, so the segment ends
 # at the next separator, raw or encoded, rather than at the first ``%``.
+# A bug bounty researcher's confirmation and private links work the same way.
 _SLASH = r"(?:/|%2F)"
 _SECRET_PATH_SEGMENT = re.compile(
     rf"((?:accept_invite|onboarding{_SLASH}unsubscribe|accounts{_SLASH}confirm-email"
-    rf"|accounts{_SLASH}password{_SLASH}reset{_SLASH}key){_SLASH})"
+    rf"|accounts{_SLASH}password{_SLASH}reset{_SLASH}key|report{_SLASH}(?:confirm|r)){_SLASH})"
     rf"(?!done{_SLASH})(?:(?!%2F)[^/?&#\s\"])+",
     re.IGNORECASE,
 )
