@@ -42,6 +42,10 @@ from .models import (
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
+# PostgreSQL text holds no null character, and UTF-8 encodes no lone surrogate, which JSON can carry.
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+# The longest report or message anyone may send, in characters.
+MAX_TEXT = 20_000
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,8 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
     title = title.strip()
     if not (title and details.strip() and email.strip()):
         return ServiceResult.failure("A report needs a title, details and an email address.", 400)
+    if _unstorable(title, details, email):
+        return ServiceResult.failure("Remove the null or invalid characters from the report.", 400)
     if len(title) > _TITLE_MAX:
         return ServiceResult.failure(f"Keep the title under {_TITLE_MAX} characters.", 400)
     try:
@@ -242,8 +248,8 @@ def withdraw(token: str) -> ServiceResult[SecurityReport]:
 
 def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
     """The researcher writes back. An answer to a question sends the report back for review."""
-    if not body.strip():
-        return ServiceResult.failure("A message needs some text.", 400)
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
     with transaction.atomic():
         report = _locked_by_token(token)
         if report is None:
@@ -268,6 +274,21 @@ def researcher_view(token: str) -> ServiceResult[ResearcherView]:
     return ServiceResult.success(
         ResearcherView(report.title, report.details, report.get_status_display(), report.created_at, replies)
     )
+
+
+def _unstorable(*texts: str) -> bool:
+    return any(_UNSTORABLE.search(text) for text in texts)
+
+
+def _unfit(body: str) -> str | None:
+    """Why a message cannot be kept, or None."""
+    if not body.strip():
+        return "A message needs some text."
+    if len(body) > MAX_TEXT:
+        return f"Keep a message under {MAX_TEXT:,} characters."
+    if _unstorable(body):
+        return "Remove the null or invalid characters from the message."
+    return None
 
 
 def _hash(token: str) -> str:
@@ -320,8 +341,8 @@ def _event(
 
 
 def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> ServiceResult[Any]:
-    if not body.strip():
-        return ServiceResult.failure("A message needs some text.", 400)
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
     actor_kind = _actor_kind(request)
     with transaction.atomic():
         report = _locked(request, report_id)
