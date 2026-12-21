@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.core import mail
 from django.utils import timezone
 from freezegun import freeze_time
 
@@ -216,6 +217,56 @@ def test_a_researcher_with_another_report_stays(workspace, person):
 
     assert Researcher.objects.filter(pk=kept.researcher_id).exists()
     assert exists(kept)
+
+
+class TestASubmissionWaitingForConfirmation:
+    """Confirming it files a report for its researcher, so deleting them meanwhile would fail it."""
+
+    @pytest.fixture
+    def waiting(self, live, django_capture_on_commit_callbacks):
+        def send(team) -> str:
+            with django_capture_on_commit_callbacks(execute=True):
+                assert intake.start_submission(
+                    team,
+                    title="Another one",
+                    details="Steps",
+                    email="finder@example.com",
+                    captcha_token="good",
+                    remote_ip="203.0.113.9",
+                ).ok
+            return mail.outbox[-1].body.split("/report/confirm/")[1].split("/")[0]
+
+        return send
+
+    def test_keeps_its_researcher(self, live, person, waiting):
+        expired = closed(person, live, years_ago(11))
+        token = waiting(live)
+
+        assert services.delete_expired(now=NOW) == 1
+
+        assert Researcher.objects.filter(pk=expired.researcher_id).exists()
+        assert intake.confirm_submission(live, token).ok
+        assert SecurityReport.objects.get(team=live).researcher_id == expired.researcher_id
+
+    def test_in_another_workspace_keeps_nobody_here(self, live, person, waiting, team_with_enterprise_plan):
+        elsewhere = team_with_enterprise_plan
+        elsewhere.is_public = True
+        elsewhere.save(update_fields=["is_public"])
+        BugBountyProgram.objects.create(team=elsewhere, enabled=True)
+        expired = closed(person, live, years_ago(11))
+        waiting(elsewhere)
+
+        services.delete_expired(now=NOW)
+
+        assert not Researcher.objects.filter(pk=expired.researcher_id).exists()
+
+    def test_past_its_link_keeps_nobody(self, live, person, waiting):
+        expired = closed(person, live, years_ago(11))
+        waiting(live)
+
+        services.delete_expired(now=NOW + intake.CONFIRM_FOR)
+
+        assert not Researcher.objects.filter(pk=expired.researcher_id).exists()
 
 
 def test_a_report_that_repeats_an_expired_one_stays(workspace, person):
