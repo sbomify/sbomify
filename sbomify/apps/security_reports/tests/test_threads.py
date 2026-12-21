@@ -112,7 +112,6 @@ class TestWhoWritesWhere:
         assert services.add_note(person, report.pk, body).status_code == 400
         assert services.add_reply(person, report.pk, body).status_code == 400
 
-
     @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
     def test_text_the_database_cannot_keep_is_refused_not_a_server_error(self, bad, report, person):
         assert services.add_note(person, report.pk, bad).status_code == 400

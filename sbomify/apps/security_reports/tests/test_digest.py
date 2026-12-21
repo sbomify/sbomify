@@ -47,7 +47,8 @@ def test_each_person_gets_the_counts(
         quiet = submit(workspace, email="d@example.com")
         assert services.ask_researcher(person, quiet.pk, "Which version?").ok
     asked = submit(workspace, email="e@example.com")
-    assert services.ask_researcher(person, asked.pk, "Which page?").ok
+    with django_capture_on_commit_callbacks(execute=True):
+        assert services.ask_researcher(person, asked.pk, "Which page?").ok
     mail.outbox.clear()
 
     send_report_digests()
@@ -167,7 +168,7 @@ def test_no_report_text_reaches_it(workspace):
         assert "<script" not in part
 
 
-def test_a_report_moved_to_needs_more_info_without_a_question_is_not_waiting_on_the_researcher(workspace, person):
+def test_a_report_moved_to_needs_more_info_without_a_question_waits_for_review(workspace, person):
     with freeze_time(timezone.now() - timedelta(days=8)):
         unasked = submit(workspace)
         assert services.change_status(person, unasked.pk, Status.NEEDS_MORE_INFO).ok
@@ -176,14 +177,19 @@ def test_a_report_moved_to_needs_more_info_without_a_question_is_not_waiting_on_
 
     send_report_digests()
 
-    assert "0 waiting on the researcher for over 7 days" in digest_for(person.user.email)
+    body = digest_for(person.user.email)
+    assert "2 waiting for review" in body
+    assert "0 waiting on the researcher for over 7 days" in body
 
 
-def test_waiting_on_the_researcher_counts_from_the_latest_question(workspace, person):
-    with freeze_time(timezone.now() - timedelta(days=8)):
+def test_waiting_on_the_researcher_counts_from_the_latest_question(
+    workspace, person, django_capture_on_commit_callbacks
+):
+    with freeze_time(timezone.now() - timedelta(days=8)), django_capture_on_commit_callbacks(execute=True):
         report = submit(workspace)
         assert services.ask_researcher(person, report.pk, "Which version?").ok
-    assert services.add_reply(person, report.pk, "And which browser?").ok
+    with django_capture_on_commit_callbacks(execute=True):
+        assert services.add_reply(person, report.pk, "And which browser?").ok
     mail.outbox.clear()
 
     send_report_digests()
