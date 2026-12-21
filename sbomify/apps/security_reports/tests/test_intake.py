@@ -143,6 +143,19 @@ class TestSubmitting:
             assert submit(live, email=f"r{n}@example.com").ok
         assert submit(live, email="another@example.com").status_code == 429
 
+    def test_one_ipv6_network_cannot_flood_the_form_by_changing_address(self, live, submit):
+        """One IPv6 client usually holds a whole /64, so the /64 is what is counted."""
+        for n in range(intake.SUBMITS_PER_IP):
+            assert submit(live, email=f"r{n}@example.com", remote_ip=f"2001:db8:0:1::{n + 1:x}").ok
+        assert submit(live, email="another@example.com", remote_ip="2001:db8:0:1:ffff::1").status_code == 429
+        assert submit(live, email="elsewhere@example.com", remote_ip="2001:db8:0:2::1").ok
+
+    def test_an_ipv4_mapped_address_counts_as_its_ipv4_address(self, live, submit):
+        for n in range(intake.SUBMITS_PER_IP):
+            assert submit(live, email=f"r{n}@example.com", remote_ip="::ffff:203.0.113.5").ok
+        assert submit(live, email="another@example.com", remote_ip="203.0.113.5").status_code == 429
+        assert submit(live, email="elsewhere@example.com", remote_ip="::ffff:203.0.113.6").ok
+
     def test_one_mailbox_cannot_flood_the_form_from_many_addresses(self, live, submit):
         for n in range(intake.SUBMITS_PER_EMAIL):
             assert submit(live, remote_ip=f"203.0.113.{n + 10}").ok

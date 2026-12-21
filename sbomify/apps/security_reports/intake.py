@@ -12,6 +12,7 @@ researcher typed goes into one, subject included.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 from datetime import timedelta
 from typing import Any
@@ -88,6 +89,19 @@ def public_url(workspace: Any, path: str) -> str:
     return build_custom_domain_url(workspace, path) or f"{get_base_url()}/public/workspace/{workspace.key}{path}"
 
 
+def address_bucket(ip: str) -> str:
+    """What a per-address limit counts: the IPv4 address, or the IPv6 /64, which one client usually holds whole."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
+
+
 def form_url(workspace: Any) -> str:
     return public_url(workspace, "/report/")
 
@@ -104,7 +118,7 @@ def start_submission(
     if len(details) > MAX_DETAILS:
         return ServiceResult.failure(f"Keep the details under {MAX_DETAILS:,} characters.", 400)
     too_many: ServiceResult[None] = ServiceResult.failure("Too many reports sent from here. Try again in an hour.", 429)
-    if check_rate_limit(f"bounty_submit_ip:{remote_ip}", SUBMITS_PER_IP, _HOUR):
+    if check_rate_limit(f"bounty_submit_ip:{address_bucket(remote_ip)}", SUBMITS_PER_IP, _HOUR):
         return too_many
     if not captcha.verify(captcha_token, remote_ip):
         return ServiceResult.failure("The security check failed. Try again.", 400)
