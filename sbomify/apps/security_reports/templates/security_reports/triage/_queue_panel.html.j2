@@ -21,11 +21,7 @@ single one could not. Saved filters are links to the queue with their query.
      hx-select="#report-queue"
      hx-trigger="live-refresh, report-queue-refresh from:body"
      hx-swap="morph">
-    {% if can_act %}
-        <c-tables.shell x-data="tableSelection">
-    {% else %}
-        <c-tables.shell>
-    {% endif %}
+    <c-tables.shell x-data="tableSelection">
     <c-tables.toolbar>
     <form method="get"
           action="{{ queue_url }}"
