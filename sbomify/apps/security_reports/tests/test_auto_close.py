@@ -217,6 +217,58 @@ def test_it_happens_once_and_the_researcher_hears_once(report, person, django_ca
     assert report.events.filter(kind=SecurityReportEvent.Kind.LINK_SENT).count() == links + 1
 
 
+class TestTheEmailIsRetried:
+    """The email telling the researcher their report closed is retried by the next runs, for three days."""
+
+    CLOSED_AT = T0 + timedelta(days=31)
+
+    @pytest.fixture
+    def closed_while_mail_was_down(self, report, person, asked, mocker, django_capture_on_commit_callbacks):
+        asked(person, report)
+        mail.outbox.clear()
+        down = mocker.patch("django.core.mail.EmailMultiAlternatives.send", side_effect=OSError("mail is down"))
+        with freeze_time(self.CLOSED_AT), django_capture_on_commit_callbacks(execute=True):
+            assert services.close_silent_reports(now=self.CLOSED_AT) == 1
+        mocker.stop(down)
+        return report
+
+    def run(self, days_later: int, capture) -> None:
+        at = self.CLOSED_AT + timedelta(days=days_later)
+        with freeze_time(at), capture(execute=True):
+            services.close_silent_reports(now=at)
+
+    def to_researcher(self) -> list:
+        return [m for m in mail.outbox if m.to == ["finder@example.com"]]
+
+    def test_the_next_run_sends_it(self, closed_while_mail_was_down, django_capture_on_commit_callbacks):
+        self.run(1, django_capture_on_commit_callbacks)
+
+        [message] = self.to_researcher()
+        assert "30 days with no answer" in message.body
+        assert services.researcher_view(_link(message)).ok
+
+    def test_once(self, closed_while_mail_was_down, django_capture_on_commit_callbacks):
+        self.run(1, django_capture_on_commit_callbacks)
+        self.run(2, django_capture_on_commit_callbacks)
+
+        assert len(self.to_researcher()) == 1
+
+    def test_not_after_three_days(self, closed_while_mail_was_down, django_capture_on_commit_callbacks):
+        self.run(4, django_capture_on_commit_callbacks)
+
+        assert self.to_researcher() == []
+
+    def test_an_email_that_went_out_is_not_sent_again(self, report, person, asked, django_capture_on_commit_callbacks):
+        asked(person, report)
+        with freeze_time(self.CLOSED_AT), django_capture_on_commit_callbacks(execute=True):
+            assert services.close_silent_reports(now=self.CLOSED_AT) == 1
+        mail.outbox.clear()
+
+        self.run(1, django_capture_on_commit_callbacks)
+
+        assert self.to_researcher() == []
+
+
 def test_a_closure_by_hand_does_not_say_why(report, person, django_capture_on_commit_callbacks, asked):
     asked(person, report)
     mail.outbox.clear()
