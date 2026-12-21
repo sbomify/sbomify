@@ -503,14 +503,14 @@ def delete_expired(now: datetime | None = None) -> int:
     for team_id, workspace_key in closed.order_by("team_id").values_list("team_id", "team__key").distinct():
         cutoff = _years_before(now, years.get(team_id, RETENTION_YEARS))
         try:
-            deleted += _delete_expired_in(team_id, workspace_key, cutoff)
+            deleted += _delete_expired_in(team_id, workspace_key, cutoff, now)
         except Exception:
             logger.exception("Could not delete expired bug bounty reports in workspace %s", team_id)
     PendingReport.objects.filter(expires_at__lte=now).delete()
     return deleted
 
 
-def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime) -> int:
+def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime, now: datetime) -> int:
     def latest(model: Any) -> Subquery:
         return Subquery(model.objects.filter(report=OuterRef("pk")).order_by("-created_at").values("created_at")[:1])
 
@@ -531,10 +531,14 @@ def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime
         SecurityReport.objects.filter(pk__in=[pk for pk, _ in expired]).delete()
         researchers = {researcher_id for _, researcher_id in expired}
         # Locked first: a report filed for one of them meanwhile cannot commit
-        # until this does, so it is never deleted with them. Its submission
-        # fails instead, and the researcher can confirm it again.
+        # until this does, so it is never deleted with them.
         list(Researcher.objects.select_for_update().filter(pk__in=researchers))
-        Researcher.objects.filter(pk__in=researchers, reports__isnull=True).delete()
+        # Nor is one whose submission waits for confirmation: confirming it
+        # files a report under their row, and would fail if the row went.
+        confirmable = PendingReport.objects.filter(team_id=team_id, expires_at__gt=now).values("email")
+        Researcher.objects.filter(pk__in=researchers, reports__isnull=True).exclude(
+            pgp_fingerprint="", email__in=confirmable
+        ).delete()
         record("security_report.retention_deleted", workspace=team_id, metadata={"count": len(expired)}, system=True)
         _announce_workspace(workspace_key, team_id)
     return len(expired)
