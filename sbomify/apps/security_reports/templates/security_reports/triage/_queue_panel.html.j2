@@ -87,7 +87,7 @@ single one could not. Saved filters are links to the queue with their query.
     <c-slot name="right">
     <form method="post"
           action="{% url 'security_reports_triage:save_filter' team.key %}"
-          class="flex flex-wrap items-center gap-2">
+          class="flex items-center gap-2">
         {% csrf_token %}
         {% if filters.closed %}<input type="hidden" name="view" value="closed">{% endif %}
         {% for status in filters.statuses %}<input type="hidden" name="status" value="{{ status }}">{% endfor %}
@@ -95,7 +95,9 @@ single one could not. Saved filters are links to the queue with their query.
         {% if filters.assignee %}<input type="hidden" name="assignee" value="{{ filters.assignee }}">{% endif %}
         {% if filters.proposed %}<input type="hidden" name="proposed" value="1">{% endif %}
         {% if filters.q %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
-        <c-forms.input size="sm" name="name" placeholder="Name these filters" maxlength="60" required aria-label="Name for the saved filter" />
+        <div class="w-56 max-w-full">
+            <c-forms.input size="sm" name="name" placeholder="Name these filters" maxlength="60" required aria-label="Name for the saved filter" />
+        </div>
         <c-buttons.secondary type="submit" size="sm">Save filter</c-buttons.secondary>
     </form>
     </c-slot>
@@ -153,7 +155,7 @@ single one could not. Saved filters are links to the queue with their query.
         <c-tables.table aria-label="Reports">
         <c-tables.head>
         {% if can_act %}<c-tables.select-cell as="th" label_all="Select every report on this page" />{% endif %}
-        <c-tables.header-cell nowrap>Report</c-tables.header-cell>
+        <c-tables.header-cell>Report</c-tables.header-cell>
         <c-tables.header-cell>Status</c-tables.header-cell>
         <c-tables.header-cell>Severity</c-tables.header-cell>
         <c-tables.header-cell>Assignee</c-tables.header-cell>
@@ -164,12 +166,9 @@ single one could not. Saved filters are links to the queue with their query.
             {% for row in rows %}
                 <c-tables.row>
                 {% if can_act %}<c-tables.select-cell value="{{ row.id }}" :label="row.title" />{% endif %}
-                <c-tables.cell nowrap>
-                <c-tables.name>
+                <c-tables.cell>
                 <a href="{{ row.url }}"
-                   class="font-medium text-text hover:text-primary"
-                   title="{{ row.title }}">{{ row.title }}</a>
-                </c-tables.name>
+                   class="font-medium text-text hover:text-primary [overflow-wrap:anywhere]">{{ row.title }}</a>
                 </c-tables.cell>
                 <c-tables.cell>
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -182,7 +181,7 @@ single one could not. Saved filters are links to the queue with their query.
                     <div class="flex flex-wrap items-center gap-1.5">
                         <c-badges.severity level="{{ row.severity.level }}">{{ row.severity.label }}</c-badges.severity>
                         {% if row.severity.confidence is not None %}
-                            <span class="text-xs text-text-muted">Suggested, {{ row.severity.confidence }}%</span>
+                            <span class="whitespace-nowrap text-xs text-text-muted">Suggested, {{ row.severity.confidence }}%</span>
                         {% endif %}
                     </div>
                 {% else %}
