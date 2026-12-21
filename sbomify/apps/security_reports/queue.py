@@ -111,6 +111,18 @@ def queue(team: Any, filters: QueueFilters, user: Any) -> Page[Any]:
     return Paginator(reports, PAGE_SIZE).get_page(filters.page)
 
 
+def changed(
+    team: Any, *, statuses: Iterable[str] = (), since: datetime | None = None, limit: int = PAGE_SIZE, offset: int = 0
+) -> list[SecurityReport]:
+    """The workspace's reports, the most recently received or changed first."""
+    reports = SecurityReport.objects.filter(team=team)
+    if statuses := tuple(statuses):
+        reports = reports.filter(status__in=statuses)
+    if since is not None:
+        reports = reports.filter(updated_at__gte=since)
+    return list(reports.order_by("-updated_at", "-pk")[offset : offset + limit])
+
+
 def waiting_count(team_id: int) -> int:
     """Reports waiting for a person: new, pending review, or with a closure to confirm."""
     return (
