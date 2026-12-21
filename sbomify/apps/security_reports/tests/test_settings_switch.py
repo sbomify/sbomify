@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
 
@@ -41,6 +42,30 @@ def test_an_owner_turns_the_program_on(ready, sample_user):
     assert response.status_code == 302
     program = BugBountyProgram.objects.get(team=ready)
     assert (program.enabled, program.daily_cap) == (True, 30)
+
+
+def toasts(response) -> list[str]:
+    return [str(message) for message in get_messages(response.wsgi_request)]
+
+
+@pytest.mark.parametrize("enabled", ["false", "true"])
+def test_changing_only_the_limits_says_they_were_saved(enabled, ready, sample_user):
+    client = client_for(ready, sample_user)
+    post(client, ready, bug_bounty_enabled=enabled)
+
+    response = post(client, ready, bug_bounty_enabled=enabled, bug_bounty_retention_years="12")
+
+    assert toasts(response) == ["Bug bounty settings saved."]
+    assert BugBountyProgram.objects.get(team=ready).retention_years == 12
+
+
+def test_turning_it_off_says_so(ready, sample_user):
+    client = client_for(ready, sample_user)
+    post(client, ready, bug_bounty_enabled="true")
+
+    response = post(client, ready, bug_bounty_enabled="false")
+
+    assert toasts(response) == ["The bug bounty program is off. Researchers can still follow reports they sent."]
 
 
 def test_a_member_cannot_turn_it_on(ready, member_of):
