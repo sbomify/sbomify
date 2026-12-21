@@ -130,9 +130,16 @@ def changed(
 
 
 def waiting(team_id: int) -> QuerySet[SecurityReport]:
-    """Reports waiting for a person: new, pending review, or with a closure to confirm."""
-    return SecurityReport.objects.filter(team_id=team_id).filter(
-        Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status="")
+    """Reports waiting for a person: new, pending review, or with a closure to confirm.
+
+    So is a report in needs more info until a question since the move there
+    reaches its researcher, because until then nobody else can act on it.
+    """
+    reports = SecurityReport.objects.filter(team_id=team_id)
+    return reports.filter(
+        Q(status__in=(Status.NEW, Status.PENDING_REVIEW))
+        | ~Q(proposed_status="")
+        | (Q(status=Status.NEEDS_MORE_INFO) & ~Q(pk__in=unanswered(reports).values("pk")))
     )
 
 
@@ -215,7 +222,7 @@ def threads(report: SecurityReport) -> tuple[list[Entry], list[Entry]]:
     )
 
 
-def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime) -> QuerySet[SecurityReport]:
+def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime | None = None) -> QuerySet[SecurityReport]:
     """The reports whose researcher has not answered the team's latest question, asked before ``asked_before``.
 
     A report waits on its researcher once the team writes to them after moving
@@ -237,11 +244,12 @@ def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime) -> Que
     told = SecurityReportEvent.objects.filter(
         report=OuterRef("pk"), kind=_Kind.LINK_SENT, created_at__gte=OuterRef("asked_at")
     )
-    return (
+    waiting_on_them = (
         reports.filter(status=Status.NEEDS_MORE_INFO)
         .annotate(asked_at=Subquery(asked))
-        .filter(Exists(told), asked_at__gte=Subquery(moved), asked_at__lt=asked_before)
+        .filter(Exists(told), asked_at__gte=Subquery(moved))
     )
+    return waiting_on_them if asked_before is None else waiting_on_them.filter(asked_at__lt=asked_before)
 
 
 def closed_by_agent(report: SecurityReport) -> bool:

@@ -18,7 +18,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -30,7 +30,7 @@ from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
 from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
-from .queue import unanswered
+from .queue import unanswered, waiting
 
 logger = getLogger(__name__)
 
@@ -98,13 +98,13 @@ def send_digests() -> None:
 
 def _digest(team: Workspace) -> None:
     reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
-    # Waiting and proposed never overlap, so together they are the bell's count.
-    counts = reports.aggregate(
-        waiting=Count("pk", filter=Q(status__in=(Status.NEW, Status.PENDING_REVIEW), proposed_status="")),
-        proposed=Count("pk", filter=~Q(proposed_status="")),
-    )
-    # The clock auto-close runs on: from the team's latest question.
-    counts["quiet"] = unanswered(reports, timezone.now() - QUIET_FOR).count()
+    counts = {
+        # Waiting and proposed never overlap, so together they are the bell's count.
+        "waiting": waiting(team.pk).filter(proposed_status="").count(),
+        "proposed": reports.exclude(proposed_status="").count(),
+        # The clock auto-close runs on: from the team's latest question.
+        "quiet": unanswered(reports, timezone.now() - QUIET_FOR).count(),
+    }
     if not any(counts.values()):
         return
     assigned = dict(
