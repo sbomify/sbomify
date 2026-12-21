@@ -17,7 +17,7 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from django.db.models.functions import Greatest
 from django.utils import timezone
 
@@ -503,14 +503,18 @@ def delete_expired(now: datetime | None = None) -> int:
     for team_id, workspace_key in closed.order_by("team_id").values_list("team_id", "team__key").distinct():
         cutoff = _years_before(now, years.get(team_id, RETENTION_YEARS))
         try:
-            deleted += _delete_expired_in(team_id, workspace_key, cutoff, now)
+            deleted += _delete_expired_in(team_id, workspace_key, cutoff)
         except Exception:
             logger.exception("Could not delete expired bug bounty reports in workspace %s", team_id)
+    try:
+        _delete_researchers_left_without_reports(now)
+    except Exception:
+        logger.exception("Could not delete bug bounty researchers left without reports")
     PendingReport.objects.filter(expires_at__lte=now).delete()
     return deleted
 
 
-def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime, now: datetime) -> int:
+def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime) -> int:
     def latest(model: Any) -> Subquery:
         return Subquery(model.objects.filter(report=OuterRef("pk")).order_by("-created_at").values("created_at")[:1])
 
@@ -524,24 +528,30 @@ def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime
             # An open report may still be closed as a duplicate of it.
             .exclude(duplicates__status__in=OPEN)
             .select_for_update(of=("self",))
-            .values_list("pk", "researcher_id")
+            .values_list("pk", flat=True)
         )
         if not expired:
             return 0
-        SecurityReport.objects.filter(pk__in=[pk for pk, _ in expired]).delete()
-        researchers = {researcher_id for _, researcher_id in expired}
-        # Locked first: a report filed for one of them meanwhile cannot commit
-        # until this does, so it is never deleted with them.
-        list(Researcher.objects.select_for_update().filter(pk__in=researchers))
-        # Nor is one whose submission waits for confirmation: confirming it
-        # files a report under their row, and would fail if the row went.
-        confirmable = PendingReport.objects.filter(team_id=team_id, expires_at__gt=now).values("email")
-        Researcher.objects.filter(pk__in=researchers, reports__isnull=True).exclude(
-            pgp_fingerprint="", email__in=confirmable
-        ).delete()
+        SecurityReport.objects.filter(pk__in=expired).delete()
         record("security_report.retention_deleted", workspace=team_id, metadata={"count": len(expired)}, system=True)
         _announce_workspace(workspace_key, team_id)
     return len(expired)
+
+
+def _delete_researchers_left_without_reports(now: datetime) -> None:
+    """Delete each researcher with no report left and no submission that could still file one.
+
+    Only retention leaves a researcher without a report, since a report and
+    its researcher are created together. One kept for a submission is
+    deleted by a later run, once it is filed or its link expires.
+    """
+    confirmable = PendingReport.objects.filter(team_id=OuterRef("team_id"), email=OuterRef("email"), expires_at__gt=now)
+    left = Researcher.objects.filter(reports__isnull=True).exclude(Q(pgp_fingerprint="") & Exists(confirmable))
+    with transaction.atomic():
+        # Locked first, then asked again: a report filed for one of them
+        # meanwhile commits before the second look, so it keeps them.
+        locked_ids = list(left.select_for_update(of=("self",)).values_list("pk", flat=True))
+        left.filter(pk__in=locked_ids).delete()
 
 
 def researcher_view(token: str) -> ServiceResult[ResearcherView]:
