@@ -65,7 +65,7 @@ def within_the_job_limit(job, run) -> None:
 def test_the_form_holds_its_limits_under_a_flood(live, team_with_enterprise_plan, django_capture_on_commit_callbacks):
     rng = random.Random(2178)
     attempts = [
-        (f"2001:db8::{skewed(rng, ADDRESSES):x}", f"finder{skewed(rng, MAILBOXES)}@example.com")
+        (f"2001:db8:{skewed(rng, ADDRESSES):x}::1", f"finder{skewed(rng, MAILBOXES)}@example.com")
         for _ in range(SUBMISSIONS)
     ]
 
@@ -98,7 +98,7 @@ def test_the_form_holds_its_limits_under_a_flood(live, team_with_enterprise_plan
     other.is_public = True
     other.save(update_fields=["is_public"])
     BugBountyProgram.objects.create(team=other, enabled=True)
-    assert send(other, "2001:db8:1::1", "someone-new@example.com")
+    assert send(other, "2001:db8:ffff::1", "someone-new@example.com")
 
 
 def test_the_api_takes_its_hourly_writes_and_no_more(workspace, sample_user):
