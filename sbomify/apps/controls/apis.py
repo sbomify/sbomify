@@ -34,6 +34,7 @@ from sbomify.apps.controls.services.automation_service import (
 )
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    activation_refusal,
     broadcast_catalogs_changed,
     delete_catalog,
     get_active_catalogs,
@@ -60,7 +61,7 @@ from sbomify.apps.controls.services.status_service import (
 from sbomify.apps.core.api.errors import CSV_RESPONSE_DOCS
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product, User
-from sbomify.apps.core.schemas import ErrorResponse
+from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.teams.models import Workspace
 from sbomify.logging import getLogger
@@ -291,6 +292,9 @@ def update_catalog(request: HttpRequest, catalog_id: str, payload: CatalogPatchS
         catalog = ControlCatalog.objects.get(id=catalog_id, team=team)
     except ControlCatalog.DoesNotExist:
         return 404, ErrorResponse(detail="Catalog not found")
+
+    if payload.is_active and (refusal := activation_refusal(catalog)):
+        return 403, ErrorResponse(detail=refusal, error_code=ErrorCode.FORBIDDEN)
 
     catalog.is_active = payload.is_active
     catalog.save(update_fields=["is_active", "updated_at"])
