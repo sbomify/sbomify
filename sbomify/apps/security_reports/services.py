@@ -11,7 +11,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.core.exceptions import ValidationError
@@ -66,6 +66,8 @@ _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
 MAX_TEXT = 20_000
 RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
+# How long auto-close keeps retrying the email that tells a researcher why their report closed.
+RESEND_FOR = timedelta(days=3)
 
 
 @dataclass(frozen=True)
@@ -444,10 +446,19 @@ def close_silent_reports(now: datetime | None = None) -> int:
     sbomify closes it as not applicable, and the researcher hears of it as of
     any move. A report with a closure waiting for a person is left for them.
     One report failing does not stop the rest. Returns how many closed.
+
+    First it retries the email for what earlier runs closed in the last few
+    days. The email covers only what the researcher has not heard of, so one
+    that went out is never sent twice.
     """
-    silent = unanswered(SecurityReport.objects.all(), (now or timezone.now()) - AUTO_CLOSE_AFTER).filter(
-        proposed_status=""
-    )
+    now = now or timezone.now()
+    retry = SecurityReportEvent.objects.filter(
+        kind=_Kind.STATUS_CHANGED, actor_kind=Actor.SYSTEM, created_at__gte=now - RESEND_FOR, created_at__lt=now
+    ).values("report_id")
+    for closed_report in SecurityReport.objects.filter(pk__in=retry):
+        notify.notify_researcher(closed_report, Actor.SYSTEM, None)
+
+    silent = unanswered(SecurityReport.objects.all(), now - AUTO_CLOSE_AFTER).filter(proposed_status="")
     closed = 0
     for report_id in list(silent.values_list("pk", flat=True)):
         try:
