@@ -71,7 +71,8 @@ def test_clear_all_cannot_hide_it_while_reports_wait(workspace, signed_in):
     submit(workspace)
     client = signed_in("member")
 
-    client.post("/api/v1/notifications/clear/")
+    assert client.post("/api/v1/notifications/clear/").status_code == 200
+    assert f"security_reports_waiting_{workspace.key}" in client.session["dismissed_notifications"]
 
     assert len(bell(client)) == 1
 

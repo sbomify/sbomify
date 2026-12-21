@@ -73,7 +73,26 @@ def test_the_ceiling_on_unconfirmed_submissions_alerts_too(live, submit, monkeyp
 
     assert submit(live, 2).status_code == 429
 
-    assert len(alerts()) == 1
+    [message] = alerts()
+    # Raising the cap does nothing for this ceiling, so the email does not say to.
+    assert "daily cap" not in message.body
+    assert "confirm" in message.body
+
+
+def test_a_full_day_says_to_raise_the_cap(full, submit):
+    assert submit(full, 1).status_code == 429
+
+    [message] = alerts()
+    assert "raise the daily cap" in message.body
+
+
+def test_an_alert_that_fails_still_turns_the_report_away(full, submit, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ConnectionError("the cache is down")
+
+    monkeypatch.setattr(notify, "alert_cap_reached", broken)
+
+    assert submit(full, 1).status_code == 429
 
 
 def test_a_confirmation_turned_away_alerts_too(live, submit, django_capture_on_commit_callbacks):

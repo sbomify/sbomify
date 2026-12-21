@@ -9,7 +9,7 @@ from django.core import mail
 from django.utils import timezone
 from freezegun import freeze_time
 
-from sbomify.apps.security_reports import services
+from sbomify.apps.security_reports import notify, services
 from sbomify.apps.security_reports.cron import send_report_digests
 from sbomify.apps.security_reports.models import Status
 from sbomify.apps.teams.models import Member
@@ -52,7 +52,8 @@ def test_each_person_gets_the_counts(workspace, person, agent, sample_user, team
 
     for address, assigned in ((sample_user.email, 0), (teammate.email, 1)):
         body = digest_for(address)
-        assert "2 waiting for review" in body
+        # The proposed closure is counted once, on its own line, as the bell counts it.
+        assert "1 waiting for review" in body
         assert "1 proposed closure to confirm" in body
         assert "1 waiting on the researcher for over 7 days" in body
         assert f"{assigned} assigned to you" in body
@@ -97,12 +98,45 @@ def test_only_your_assignments_count_for_you(workspace, person, teammate, sample
     report = submit(workspace)
     assert services.change_status(person, report.pk, Status.TRIAGED).ok
     assert services.assign(person, report.pk, teammate.pk).ok
+    submit(workspace, email="b@example.com")
     mail.outbox.clear()
 
     send_report_digests()
 
     assert "1 assigned to you" in digest_for(teammate.email)
-    assert [m for m in mail.outbox if m.to == [sample_user.email]] == []
+    assert "0 assigned to you" in digest_for(sample_user.email)
+
+
+def test_work_in_progress_alone_sends_nothing(workspace, person, teammate):
+    report = submit(workspace)
+    assert services.change_status(person, report.pk, Status.TRIAGED).ok
+    assert services.assign(person, report.pk, teammate.pk).ok
+    mail.outbox.clear()
+
+    send_report_digests()
+
+    assert mail.outbox == []
+
+
+def test_one_workspace_failing_does_not_stop_the_rest(workspace, team_with_enterprise_plan, monkeypatch):
+    submit(workspace)
+    submit(team_with_enterprise_plan)
+    mail.outbox.clear()
+    real = notify._send
+    names = []
+
+    def flaky(to, name, subject, context):
+        names.append(context["workspace_name"])
+        if len(names) == 1:
+            raise RuntimeError("the database went away")
+        return real(to, name, subject, context)
+
+    monkeypatch.setattr(notify, "_send", flaky)
+
+    send_report_digests()
+
+    assert len(names) == 2
+    assert len(mail.outbox) == 1
 
 
 def test_another_workspaces_reports_stay_out(workspace, team_with_enterprise_plan, sample_user):

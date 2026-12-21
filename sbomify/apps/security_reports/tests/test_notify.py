@@ -7,14 +7,19 @@ link. Never a title, details, a reply or a note.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core import mail
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+from freezegun import freeze_time
 
 from sbomify.apps.core.authz import SCOPE_PRESETS
-from sbomify.apps.security_reports import bulk, services
+from sbomify.apps.security_reports import bulk, notify, services
 from sbomify.apps.security_reports.models import SecurityReportEvent, Status
 from sbomify.apps.teams.models import Member
 
@@ -180,6 +185,7 @@ class TestTheAssignee:
         committed(services.researcher_reply, token, "1.2.3")
 
         [message] = to(assignee.email)
+        assert message.subject == "The researcher replied to a report"
         assert "Pending review" in message.body
 
     def test_hears_of_a_withdrawal(self, report_and_token, assignee, committed):
@@ -191,7 +197,11 @@ class TestTheAssignee:
         assert "Not applicable" in message.body
 
     @pytest.mark.parametrize("change", ["removed", "demoted", "deactivated"])
-    def test_who_can_no_longer_triage_hears_nothing(self, change, report, person, assignee, workspace, committed):
+    def test_who_can_no_longer_triage_hears_nothing(
+        self, change, report, person, assignee, workspace, team_with_enterprise_plan, committed
+    ):
+        # Still able to triage somewhere else, which must not count here.
+        Member.objects.create(team=team_with_enterprise_plan, user=assignee, role="member")
         membership = Member.objects.get(team=workspace, user=assignee)
         if change == "removed":
             membership.delete()
@@ -266,6 +276,52 @@ class TestTheResearcher:
         assert response.status_code == 200, response.content
         [message] = to("finder@example.com")
         assert services.researcher_view(link_in(message)).ok
+
+    def test_a_move_to_needs_more_info_waits_for_the_question(self, report, person, committed):
+        committed(services.change_status, person, report.pk, Status.NEEDS_MORE_INFO)
+        assert to("finder@example.com") == []
+
+        committed(services.add_reply, person, report.pk, "Which version?")
+
+        [message] = to("finder@example.com")
+        assert message.subject == "You have a reply on your report"
+        assert "Needs more info" in message.body
+        assert services.researcher_view(link_in(message)).ok
+
+    def test_the_rotation_locks_only_the_report(self, report, person, committed):
+        with CaptureQueriesContext(connection) as queries:
+            committed(services.change_status, person, report.pk, Status.TRIAGED)
+
+        locks = [q["sql"] for q in queries.captured_queries if "FOR UPDATE" in q["sql"]]
+        assert locks and all('FOR UPDATE OF "security_reports"' in sql for sql in locks), locks
+
+    def test_an_older_link_written_later_does_not_resend(self, report, person, committed):
+        committed(services.change_status, person, report.pk, Status.TRIAGED)
+        # Another host's clock runs ahead and wrote a link event with older counts.
+        with freeze_time(timezone.now() + timedelta(hours=1)):
+            SecurityReportEvent.objects.create(
+                report=report, kind=LINK_SENT, actor_kind="person", payload={"moves": 0, "replies": 0}
+            )
+        mail.outbox.clear()
+
+        committed(notify.notify_researcher, report, "person", person.user)
+
+        assert mail.outbox == []
+
+    def test_a_notice_that_fails_does_not_fail_the_change(
+        self, report_and_token, person, assignee, committed, monkeypatch
+    ):
+        report, old = report_and_token
+
+        def broken(*args: Any, **kwargs: Any) -> bool:
+            raise RuntimeError("template missing")
+
+        monkeypatch.setattr(notify, "_send", broken)
+
+        result = committed(services.change_status, person, report.pk, Status.TRIAGED)
+
+        assert result.ok
+        assert services.researcher_view(old).ok
 
     def test_hears_nothing_of_an_internal_note(self, report, person, committed):
         committed(services.add_note, person, report.pk, NOTE)
