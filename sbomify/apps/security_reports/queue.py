@@ -76,7 +76,8 @@ class QueueFilters:
 
 def queue(team: Any, filters: QueueFilters, user: Any) -> Page:
     """One page of the workspace's reports, proposed closures first, then the newest."""
-    reports = SecurityReport.objects.filter(team=team, status__in=filters.statuses or (CLOSED if filters.closed else OPEN))
+    statuses = filters.statuses or (CLOSED if filters.closed else OPEN)
+    reports = SecurityReport.objects.filter(team=team, status__in=statuses)
     if filters.severity:
         reports = reports.filter(Q(severity=filters.severity) | Q(severity="", suggested_severity=filters.severity))
     if filters.assignee == "me":
