@@ -265,7 +265,12 @@ def test_the_deletion_is_audited_and_no_audit_row_goes(
     team_with_enterprise_plan, sample_user, django_capture_on_commit_callbacks
 ):
     workspace, person = team_with_enterprise_plan, request_for(sample_user)
-    with audit_context(AuditContext(user=sample_user)), django_capture_on_commit_callbacks(execute=True):
+    # Each email goes out with its change, eleven years ago.
+    with (
+        freeze_time(years_ago(11)),
+        audit_context(AuditContext(user=sample_user)),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
         for email in ("a@example.com", "b@example.com"):
             closed(person, workspace, years_ago(11), email=email)
     before = set(AuditEvent.objects.filter(workspace_id=workspace.pk).values_list("pk", flat=True))
