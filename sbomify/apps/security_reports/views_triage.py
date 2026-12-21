@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect, QueryDict
 from django.shortcuts import render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -31,9 +31,22 @@ from sbomify.apps.teams.models import Member, Workspace
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 
 from . import services
+from .bulk import bulk_act
 from .duplicates import similar_reports
 from .models import MOVES, OPEN, Actor, SecurityReport, Status
-from .queue import QueueFilters, closed_by_agent, find_report, history, person, queue, threads, waiting_count
+from .queue import (
+    QueueFilters,
+    closed_by_agent,
+    delete_filter,
+    filters_for,
+    find_report,
+    history,
+    person,
+    queue,
+    save_filter,
+    threads,
+    waiting_count,
+)
 
 QUEUE_TEMPLATE = "security_reports/triage/queue.html.j2"
 REPORT_TEMPLATE = "security_reports/triage/report.html.j2"
@@ -99,6 +112,20 @@ def _severity(report: SecurityReport) -> dict[str, Any]:
     return {}
 
 
+def _assignee_id(raw: str) -> ServiceResult[int | None]:
+    """A user id from a form, or None for nobody. Anything else is refused before it reaches a query."""
+    if not raw:
+        return ServiceResult.success(None)
+    if _USER_ID.fullmatch(raw) and int(raw) < 2**31:
+        return ServiceResult.success(int(raw))
+    return ServiceResult.failure("Choose someone on the team.", 400)
+
+
+def _queue_url(team: Workspace, filters: QueueFilters | None = None) -> str:
+    query = filters.to_query() if filters is not None else ""
+    return reverse("security_reports_triage:queue", args=[team.key]) + (f"?{query}" if query else "")
+
+
 def _assignee_options(team: Workspace) -> list[dict[str, Any]]:
     return [{"value": str(member.user_id), "label": person(member.user)} for member in services.assignees(team.id)]
 
@@ -130,6 +157,7 @@ class QueueView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         tab_statuses = [status for status in Status if (status not in OPEN) == filters.closed]
         rows = [
             {
+                "id": report.pk,
                 "title": report.title,
                 "url": _report_url(team, report.pk),
                 "status": _status(report),
@@ -154,8 +182,87 @@ class QueueView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             "severity_options": [{"value": value, "label": label} for value, label in Severity.choices],
             "assignee_options": _assignee_options(team),
             "queue_url": base,
+            "bulk_url": reverse("security_reports_triage:bulk", args=[team.key]),
+            "saved_filters": filters_for(team, request.user),
+            # Display only: each report in a bulk action is decided again by its service.
+            "can_act": person_can(request, "security_report:decide", team),
+            "bulk_statuses": [
+                {"value": status.value, "label": status.label}
+                for status in Status
+                if status not in (Status.NEW, Status.DUPLICATE)
+            ],
         }
         return render(request, QUEUE_TEMPLATE, context)
+
+
+class BulkActionView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """One action on the selected reports. Each report's own service decides whether it is allowed."""
+
+    def post(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
+        team = _workspace_for(request, workspace_key)
+        if team is None:
+            return _not_found(request)
+        assignee = _assignee_id(request.POST.get("assignee", ""))
+        if not assignee.ok:
+            result: ServiceResult[Any] = assignee
+        else:
+            result = bulk_act(
+                request,
+                team,
+                request.POST.getlist("report_ids"),
+                request.POST.get("action", ""),
+                to=request.POST.get("to", ""),
+                user_id=assignee.value,
+            )
+        ok = result.ok and result.value is not None and result.value.done > 0
+        message = _bulk_message(result)
+        if request.headers.get("HX-Request") != "true":
+            (messages.success if ok else messages.error)(request, message)
+            back = QueueFilters.from_query(QueryDict(request.POST.get("query", "")))
+            return HttpResponseRedirect(_queue_url(team, back), status=303)
+        if not ok:
+            return htmx_error_response(message)
+        return htmx_success_response(message, triggers={"report-queue-refresh": {}})
+
+
+def _bulk_message(result: ServiceResult[Any]) -> str:
+    if not result.ok or result.value is None:
+        return result.error or "That did not work. Try again."
+    outcome = result.value
+    message = (
+        f"{outcome.done} report{'' if outcome.done == 1 else 's'} changed." if outcome.done else "Nothing changed."
+    )
+    if outcome.skipped:
+        reasons = " ".join(dict.fromkeys(reason for _, reason in outcome.skipped))
+        message += f" {len(outcome.skipped)} skipped: {reasons}"
+    return message
+
+
+class SaveFilterView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """Save the queue's current filters under a name, for the person signed in."""
+
+    def post(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
+        team = _workspace_for(request, workspace_key)
+        if team is None:
+            return _not_found(request)
+        filters = QueueFilters.from_query(request.POST)
+        result = save_filter(team, request.user, request.POST.get("name", ""), filters)
+        if result.ok:
+            messages.success(request, "Filter saved.")
+        else:
+            messages.error(request, result.error or "That did not work. Try again.")
+        return HttpResponseRedirect(_queue_url(team, replace(filters, page=1)), status=303)
+
+
+class DeleteFilterView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
+    """Delete one of the signed-in person's saved filters."""
+
+    def post(self, request: HttpRequest, workspace_key: str, filter_id: str) -> HttpResponse:
+        team = _workspace_for(request, workspace_key)
+        if team is None or not delete_filter(team, request.user, filter_id).ok:
+            return _not_found(request)
+        messages.success(request, "Saved filter deleted.")
+        return HttpResponseRedirect(_queue_url(team), status=303)
 
 
 def _report_context(request: HttpRequest, team: Workspace, report: SecurityReport) -> dict[str, Any]:
@@ -255,10 +362,8 @@ def _act(request: HttpRequest, report_id: str, action: str) -> ServiceResult[Any
         case "severity":
             return services.set_severity(request, report_id, data.get("severity", ""))
         case "assign":
-            raw = data.get("assignee", "")
-            if raw and not (_USER_ID.fullmatch(raw) and int(raw) < 2**31):
-                return ServiceResult.failure("Choose someone on the team.", 400)
-            return services.assign(request, report_id, int(raw) if raw else None)
+            assignee = _assignee_id(data.get("assignee", ""))
+            return services.assign(request, report_id, assignee.value) if assignee.ok else assignee
         case "note":
             return services.add_note(request, report_id, data.get("body", ""))
         case "reply":

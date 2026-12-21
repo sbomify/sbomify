@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -18,15 +18,20 @@ from django.core.paginator import Page, Paginator
 from django.db.models import BooleanField, Count, ExpressionWrapper, Q
 from django.http import QueryDict
 
+from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import Severity
 
-from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
+from .models import OPEN, Actor, SavedReportFilter, SecurityReport, SecurityReportEvent, Status
 
 PAGE_SIZE = 50
 CLOSED = frozenset(Status) - OPEN
 _ID = re.compile(r"[1-9][0-9]{0,9}")
 _PAGE = re.compile(r"[1-9][0-9]{0,5}")
 _Q_MAX = 200
+# Saved filters one person may keep in one workspace.
+MAX_SAVED_FILTERS = 20
+_NAME_MAX = SavedReportFilter._meta.get_field("name").max_length or 60
+_QUERY_MAX = SavedReportFilter._meta.get_field("query").max_length or 500
 _Kind = SecurityReportEvent.Kind
 
 
@@ -112,6 +117,35 @@ def waiting_count(team_id: int) -> int:
         .filter(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status=""))
         .count()
     )
+
+
+def save_filter(team: Any, user: Any, name: str, filters: QueueFilters) -> ServiceResult[SavedReportFilter]:
+    """Keep ``filters`` under ``name`` for this person in this workspace. A name already used is replaced."""
+    name = name.strip()
+    if not 0 < len(name) <= _NAME_MAX:
+        return ServiceResult.failure(f"Name the filter in 1 to {_NAME_MAX} characters.", 400)
+    query = replace(filters, page=1).to_query()
+    if len(query) > _QUERY_MAX:
+        return ServiceResult.failure("This filter is too long to save. Shorten the search.", 400)
+    mine = SavedReportFilter.objects.filter(team=team, user=user)
+    if not mine.filter(name=name).exists() and mine.count() >= MAX_SAVED_FILTERS:
+        return ServiceResult.failure(f"You can keep {MAX_SAVED_FILTERS} saved filters. Delete one first.", 400)
+    saved, _ = SavedReportFilter.objects.update_or_create(team=team, user=user, name=name, defaults={"query": query})
+    return ServiceResult.success(saved)
+
+
+def delete_filter(team: Any, user: Any, filter_id: str) -> ServiceResult[None]:
+    """Delete one of this person's own saved filters in this workspace."""
+    saved = SavedReportFilter.objects.filter(pk=filter_id, team=team, user=user).first()
+    if saved is None:
+        return ServiceResult.failure("Saved filter not found.", 404)
+    saved.delete()
+    return ServiceResult.success(None)
+
+
+def filters_for(team: Any, user: Any) -> list[SavedReportFilter]:
+    """This person's saved filters in this workspace, by name."""
+    return list(SavedReportFilter.objects.filter(team=team, user=user).order_by("name"))
 
 
 @dataclass(frozen=True)
