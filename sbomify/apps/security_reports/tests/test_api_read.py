@@ -11,8 +11,8 @@ from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
-from sbomify.apps.security_reports import services
-from sbomify.apps.security_reports.models import SecurityReport, Status
+from sbomify.apps.security_reports import apis, services
+from sbomify.apps.security_reports.models import Actor, ResearcherReply, SecurityReport, Status
 from sbomify.apps.teams.models import Member
 
 from .conftest import api, submit
@@ -118,6 +118,22 @@ class TestShape:
         assert (body["suggested_severity"], body["suggested_severity_confidence"]) == ("high", 70)
         assert (body["proposed_status"], body["duplicate_of"]) == ("duplicate", original.pk)
         assert body["assignee_id"] == person.user.pk
+
+
+class TestThreadsAreBounded:
+    def test_each_thread_holds_its_latest_messages(self, report, person, agent_token):
+        extra = 3
+        for n in range(apis.THREAD_LIMIT + extra):
+            assert services.add_note(person, report.pk, f"note {n}").ok
+            assert services.add_reply(person, report.pk, f"reply {n}").ok
+            ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=f"answer {n}")
+
+        body = get(f"/{report.pk}", agent_token).json()
+
+        expected = [str(n) for n in range(extra, apis.THREAD_LIMIT + extra)]
+        assert [m["body"].split()[1] for m in body["internal_notes"]] == expected
+        assert [m["body"].split()[1] for m in body["team_replies"]] == expected
+        assert [m["body"].split()[1] for m in body["researcher_content"]["replies"]] == expected
 
 
 class TestNotesStayInternal:

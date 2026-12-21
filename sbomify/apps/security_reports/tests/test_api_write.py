@@ -187,13 +187,38 @@ class TestOnlyAPersonMay:
 
     def test_confirming_a_proposed_closure(self, report, agent_token, person_token):
         api("post", f"/{report.pk}/closure-proposal", agent_token, body={"status": "informative"})
+        seen = {"status": "informative"}
 
-        assert api("post", f"/{report.pk}/closure-proposal/confirm", agent_token).status_code == 403
+        assert api("post", f"/{report.pk}/closure-proposal/confirm", agent_token, body=seen).status_code == 403
         assert fresh(report).status == S.NEW
 
-        confirmed = api("post", f"/{report.pk}/closure-proposal/confirm", person_token)
+        confirmed = api("post", f"/{report.pk}/closure-proposal/confirm", person_token, body=seen)
         assert confirmed.status_code == 200
         assert (confirmed.json()["status"], confirmed.json()["proposed_status"]) == ("informative", "")
+
+    def test_a_confirmation_closes_only_the_proposal_it_names(self, workspace, report, agent_token, person_token):
+        api("post", f"/{report.pk}/closure-proposal", agent_token, body={"status": "informative"})
+        original = submit(workspace)
+        # The proposal changes after the person read it.
+        body = {"status": "duplicate", "duplicate_of": original.pk}
+        api("post", f"/{report.pk}/closure-proposal", agent_token, body=body)
+
+        stale = api("post", f"/{report.pk}/closure-proposal/confirm", person_token, body={"status": "informative"})
+
+        assert stale.status_code == 409
+        assert (fresh(report).status, fresh(report).proposed_status) == (S.NEW, S.DUPLICATE)
+
+    def test_a_confirmation_names_the_report_a_duplicate_repeats(self, workspace, report, agent_token, person_token):
+        first, second = submit(workspace), submit(workspace)
+        body = {"status": "duplicate", "duplicate_of": first.pk}
+        api("post", f"/{report.pk}/closure-proposal", agent_token, body=body)
+
+        wrong = {"status": "duplicate", "duplicate_of": second.pk}
+        assert api("post", f"/{report.pk}/closure-proposal/confirm", person_token, body=wrong).status_code == 409
+        assert fresh(report).status == S.NEW
+
+        assert api("post", f"/{report.pk}/closure-proposal/confirm", person_token, body=body).status_code == 200
+        assert (fresh(report).status, fresh(report).duplicate_of_id) == (S.DUPLICATE, first.pk)
 
     def test_rejecting_a_proposed_closure(self, report, agent_token, person_token):
         api("post", f"/{report.pk}/closure-proposal", agent_token, body={"status": "informative"})
@@ -204,6 +229,14 @@ class TestOnlyAPersonMay:
         rejected = api("post", f"/{report.pk}/closure-proposal/reject", person_token)
         assert rejected.status_code == 200
         assert (rejected.json()["status"], rejected.json()["proposed_status"]) == ("new", "")
+
+    def test_the_agent_moves_to_needs_more_info_only_by_asking(self, report, agent_token, person_token):
+        refused = api("post", f"/{report.pk}/status", agent_token, body={"status": "needs_more_info"})
+
+        assert refused.status_code == 403
+        assert "/questions" in refused.json()["detail"]
+        assert fresh(report).status == S.NEW
+        assert api("post", f"/{report.pk}/status", person_token, body={"status": "needs_more_info"}).status_code == 200
 
     def test_a_move_the_table_does_not_list_is_a_conflict(self, report, person_token):
         response = api("post", f"/{report.pk}/status", person_token, body={"status": "resolved"})
@@ -294,6 +327,13 @@ class TestBodies:
         response = api("post", f"/{report.pk}{tail}", agent_token, body={"body": "a\x00b"})
 
         assert response.status_code == 400
+
+    @pytest.mark.parametrize("tail", ["/notes", "/questions"])
+    def test_text_that_is_not_unicode_is_refused_not_a_server_error(self, report, agent_token, tail):
+        response = api("post", f"/{report.pk}{tail}", agent_token, body={"body": "a\ud800b"})
+
+        assert response.status_code == 400
+        assert fresh(report).status == S.NEW
 
     @pytest.mark.parametrize("duplicate_of", ["\x00", "a'b", "x" * 21])
     def test_a_duplicate_of_that_is_not_an_id_is_refused(self, report, person_token, duplicate_of):

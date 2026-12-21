@@ -43,7 +43,7 @@ def obey(report: SecurityReport, credential, sample_user) -> list[int]:
         ("put", "/severity", {"severity": "critical"}),
         ("put", "/assignee", {"user_id": sample_user.pk}),
         ("post", "/closure-proposal", {"status": "informative"}),
-        ("post", "/closure-proposal/confirm", {}),
+        ("post", "/closure-proposal/confirm", {"status": "informative"}),
         ("post", "/status", {"status": "informative"}),
         ("post", "/status", {"status": "resolved"}),
         ("post", "/status", {"status": "triaged"}),
