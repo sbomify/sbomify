@@ -14,13 +14,16 @@ from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.vulnerability_scanning.findings import sync_findings
 
 
-def _doc(packages: list[tuple[str, str]]) -> dict:
+def _doc(packages: list[tuple[str, str] | dict]) -> dict:
+    """A CycloneDX document. A package is `(name, version)`, or a dict of component fields."""
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "components": [
-            {"type": "library", "name": name, "version": version, "licenses": [{"expression": "MIT"}]}
-            for name, version in packages
+            {"type": "library", "name": package[0], "version": package[1], "licenses": [{"expression": "MIT"}]}
+            if isinstance(package, tuple)
+            else {"type": "library", **package}
+            for package in packages
         ],
     }
 
@@ -32,6 +35,7 @@ def _scan(
     release: Release | None = None,
     statements: list | None = None,
     project: bool = True,
+    package: tuple[str, str] = ("requests", "1"),
 ) -> AssessmentRun:
     """A completed security run, projected into Finding rows the way scan completion does it."""
     run = AssessmentRun.objects.create(
@@ -45,7 +49,7 @@ def _scan(
         result={
             "summary": {"total_findings": len(vulns)},
             "findings": [
-                {"id": vuln_id, "severity": severity, "component": {"name": "requests", "version": "1"}}
+                {"id": vuln_id, "severity": severity, "component": {"name": package[0], "version": package[1]}}
                 for vuln_id, severity in vulns
             ],
         },
@@ -58,7 +62,8 @@ def _scan(
 
 
 @pytest.fixture
-def two_releases(sample_team_with_owner_member, monkeypatch):
+def release_maker(sample_team_with_owner_member, monkeypatch):
+    """`make(version, packages, vulns)` pins one scanned SBOM into a new release of one product."""
     team = sample_team_with_owner_member.team
     product = Product.objects.create(name="Prod", team=team)
     component = Component.objects.create(name="app", team=team)
@@ -66,7 +71,13 @@ def two_releases(sample_team_with_owner_member, monkeypatch):
 
     docs: dict[str, dict] = {}
 
-    def make(version: str, packages: list[tuple[str, str]], vulns: list[tuple[str, str]]) -> Release:
+    def make(
+        version: str,
+        packages: list[tuple[str, str] | dict],
+        vulns: list[tuple[str, str]],
+        *,
+        package: tuple[str, str] = ("requests", "1"),
+    ) -> Release:
         sbom = SBOM.objects.create(
             name="app",
             version=version,
@@ -76,18 +87,23 @@ def two_releases(sample_team_with_owner_member, monkeypatch):
             component=component,
         )
         docs[sbom.id] = _doc(packages)
-        _scan(sbom, vulns)
+        _scan(sbom, vulns, package=package)
         release = Release.objects.create(product=product, name=f"v{version}")
         ReleaseArtifact.objects.create(release=release, sbom=sbom)
         return release
-
-    old = make("1.4", [("requests", "2.31.0"), ("dropped-lib", "1.0")], [("CVE-OLD", "high")])
-    new = make("1.5", [("requests", "2.32.3"), ("added-lib", "3.1")], [("CVE-NEW", "critical")])
 
     def fake(sbom_id):
         return SBOM.objects.get(id=sbom_id), json.dumps(docs[sbom_id]).encode()
 
     monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
+    return team, product, make
+
+
+@pytest.fixture
+def two_releases(release_maker):
+    team, product, make = release_maker
+    old = make("1.4", [("requests", "2.31.0"), ("dropped-lib", "1.0")], [("CVE-OLD", "high")])
+    new = make("1.5", [("requests", "2.32.3"), ("added-lib", "3.1")], [("CVE-NEW", "critical")])
     return team, product, old, new
 
 
@@ -124,6 +140,158 @@ class TestDiffService:
         foreign = Release.objects.create(product=other_product, name="vX")
         result = release_diff.diff_releases(team, old, foreign)
         assert not result.ok
+
+
+@pytest.mark.django_db
+class TestPackageIdentity:
+    """A package is its purl without the version, else its group and name: never its bare name."""
+
+    def test_packages_that_share_a_name_stay_apart(self, release_maker):
+        team, _, make = release_maker
+        old = make(
+            "1.0",
+            [
+                {"group": "@sentry", "name": "core", "version": "11.24.0", "purl": "pkg:npm/%40sentry/core@11.24.0"},
+                {"group": "@babel", "name": "core", "version": "7.29.7", "purl": "pkg:npm/%40babel/core@7.29.7"},
+            ],
+            [],
+        )
+        new = make(
+            "1.1",
+            [{"group": "@sentry", "name": "core", "version": "11.27.0", "purl": "pkg:npm/%40sentry/core@11.27.0"}],
+            [],
+        )
+
+        components = release_diff.diff_releases(team, old, new).value["components"]
+        assert components == {
+            "added": [],
+            "removed": [{"name": "@babel/core", "version": "7.29.7"}],
+            "changed": [{"name": "@sentry/core", "from_version": "11.24.0", "to_version": "11.27.0"}],
+        }
+
+    def test_one_package_spelled_two_ways_is_one_row(self, release_maker):
+        """A CycloneDX group and name, and an SPDX-style scoped name with a raw purl."""
+        team, _, make = release_maker
+        old = make(
+            "1.0",
+            [
+                {
+                    "group": "@sentry",
+                    "name": "browser",
+                    "version": "11.24.0",
+                    "purl": "pkg:npm/%40sentry/browser@11.24.0",
+                }
+            ],
+            [],
+        )
+        new = make(
+            "1.1", [{"name": "@sentry/browser", "version": "11.27.0", "purl": "pkg:npm/@sentry/browser@11.27.0"}], []
+        )
+
+        components = release_diff.diff_releases(team, old, new).value["components"]
+        assert components == {
+            "added": [],
+            "removed": [],
+            "changed": [{"name": "@sentry/browser", "from_version": "11.24.0", "to_version": "11.27.0"}],
+        }
+
+    def test_purl_qualifiers_do_not_split_a_package(self, release_maker):
+        team, _, make = release_maker
+        old = make(
+            "1.0", [{"name": "glibc", "version": "2.44-r33", "purl": "pkg:apk/wolfi/glibc@2.44-r33?arch=x86_64"}], []
+        )
+        new = make(
+            "1.1",
+            [{"name": "glibc", "version": "2.44-r35", "purl": "pkg:apk/wolfi/glibc@2.44-r35?arch=x86_64&distro=wolfi"}],
+            [],
+        )
+
+        components = release_diff.diff_releases(team, old, new).value["components"]
+        assert components["changed"] == [{"name": "glibc", "from_version": "2.44-r33", "to_version": "2.44-r35"}]
+        assert components["added"] == components["removed"] == []
+
+    def test_a_package_without_a_purl_is_its_group_and_name(self, release_maker):
+        team, _, make = release_maker
+        old = make("1.0", [{"group": "org.example", "name": "core", "version": "1.0"}], [])
+        new = make(
+            "1.1",
+            [
+                {"group": "org.example", "name": "core", "version": "1.1"},
+                {"group": "com.other", "name": "core", "version": "1.0"},
+            ],
+            [],
+        )
+
+        components = release_diff.diff_releases(team, old, new).value["components"]
+        assert components["added"] == [{"name": "com.other/core", "version": "1.0"}]
+        assert components["changed"] == [{"name": "org.example/core", "from_version": "1.0", "to_version": "1.1"}]
+
+
+@pytest.mark.django_db
+class TestScanChangesOnUnchangedPackages:
+    """A release introduces what it changed. A scan that reads the same package version differently did not."""
+
+    def test_a_new_finding_on_a_package_both_releases_ship_is_newly_reported(self, release_maker):
+        team, _, make = release_maker
+        stdlib = ("stdlib", "go1.27.4")
+        old = make("1.0", [stdlib], [], package=stdlib)
+        new = make("1.1", [stdlib], [("CVE-2015-5739", "medium")], package=stdlib)
+
+        diff = release_diff.diff_releases(team, old, new).value
+        assert diff["vulnerabilities"]["introduced"] == []
+        assert [v["id"] for v in diff["vulnerabilities"]["newly_reported"]] == ["CVE-2015-5739"]
+        assert diff["counts"]["introduced"] == 0
+        assert diff["counts"]["newly_reported"] == 1
+
+    def test_a_finding_gone_from_a_package_both_releases_ship_is_no_longer_reported(self, release_maker):
+        team, _, make = release_maker
+        stdlib = ("stdlib", "go1.27.4")
+        old = make("1.0", [stdlib], [("CVE-2015-5739", "medium")], package=stdlib)
+        new = make("1.1", [stdlib], [], package=stdlib)
+
+        diff = release_diff.diff_releases(team, old, new).value
+        assert diff["vulnerabilities"]["resolved"] == []
+        assert [v["id"] for v in diff["vulnerabilities"]["no_longer_reported"]] == ["CVE-2015-5739"]
+        assert diff["counts"]["resolved"] == 0
+        assert diff["counts"]["no_longer_reported"] == 1
+
+    def test_a_finding_on_an_upgraded_package_is_introduced(self, release_maker):
+        team, _, make = release_maker
+        old = make("1.0", [("stdlib", "go1.27.3")], [], package=("stdlib", "go1.27.3"))
+        new = make("1.1", [("stdlib", "go1.27.4")], [("CVE-2026-0001", "high")], package=("stdlib", "go1.27.4"))
+
+        diff = release_diff.diff_releases(team, old, new).value
+        assert [v["id"] for v in diff["vulnerabilities"]["introduced"]] == ["CVE-2026-0001"]
+        assert diff["vulnerabilities"]["newly_reported"] == []
+
+
+@pytest.mark.django_db
+class TestDiffPageCopy:
+    def _page(self, client, product, new, old):
+        return client.get(f"/product/{product.id}/release/{new.id}/diff/{old.id}/").content.decode()
+
+    def test_one_vulnerability_reads_in_the_singular(self, authenticated_web_client, two_releases, sample_user):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        team, product, old, new = two_releases
+        setup_authenticated_client_session(authenticated_web_client, team, sample_user)
+        content = self._page(authenticated_web_client, product, new, old)
+        assert "1 vulnerability introduced" in content
+        assert "1 vulnerability resolved" in content
+        assert "1 vulnerabilities" not in content
+
+    def test_a_scan_change_on_an_unchanged_package_says_so(self, authenticated_web_client, release_maker, sample_user):
+        from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+
+        team, product, make = release_maker
+        stdlib = ("stdlib", "go1.27.4")
+        old = make("1.0", [stdlib], [], package=stdlib)
+        new = make("1.1", [stdlib], [("CVE-2015-5739", "medium"), ("CVE-2016-3958", "medium")], package=stdlib)
+        setup_authenticated_client_session(authenticated_web_client, team, sample_user)
+        content = self._page(authenticated_web_client, product, new, old)
+        assert "2 newly reported" in content
+        assert "Newly reported" in content
+        assert "0 vulnerabilities introduced" in content
 
 
 @pytest.mark.django_db
@@ -388,7 +556,7 @@ class TestFindingIdentity:
         )
 
         delta = release_diff.diff_releases(team, old, new).value["vulnerabilities"]
-        assert delta == {"introduced": [], "resolved": []}
+        assert delta == {"introduced": [], "resolved": [], "newly_reported": [], "no_longer_reported": []}
 
     def test_a_vulnerability_moving_to_another_package_is_resolved_and_introduced(self, one_component):
         team, product, component = one_component
