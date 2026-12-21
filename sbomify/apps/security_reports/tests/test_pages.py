@@ -81,6 +81,13 @@ class TestTheForm:
         assert not PendingReport.objects.exists()
 
 
+    @pytest.mark.parametrize("field", ["title", "details"])
+    def test_a_null_character_is_refused_not_a_server_error(self, live, client, field):
+        response = send(client, live, **{field: "Stored\x00XSS"})
+        assert response.status_code == 400
+        assert not PendingReport.objects.exists()
+
+
 class TestConfirming:
     def test_opening_the_link_files_nothing(self, live, client, django_capture_on_commit_callbacks):
         with django_capture_on_commit_callbacks(execute=True):
@@ -135,6 +142,12 @@ class TestThePrivatePage:
         report, token = filed
         body = "x" * (intake.MAX_DETAILS + 1)
         response = client.post(url("report_private", live, token=token), {"action": "reply", "body": body})
+        assert response.status_code == 400
+        assert not report.researcher_replies.exists()
+
+    def test_a_null_character_in_a_reply_is_refused_not_a_server_error(self, filed, live, client):
+        report, token = filed
+        response = client.post(url("report_private", live, token=token), {"action": "reply", "body": "a\x00b"})
         assert response.status_code == 400
         assert not report.researcher_replies.exists()
 
