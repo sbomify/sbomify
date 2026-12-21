@@ -17,8 +17,10 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
+from sbomify.apps.audit.recorder import record
 from sbomify.apps.audit.signals import record_update
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
@@ -36,7 +38,9 @@ from .models import (
     PROPOSABLE,
     PROPOSE_FROM,
     Actor,
+    BugBountyProgram,
     InternalNote,
+    PendingReport,
     Researcher,
     ResearcherReply,
     SecurityReport,
@@ -55,6 +59,7 @@ _CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
 ADVISORY_FROM = frozenset({Status.TRIAGED, Status.RETESTING, Status.RESOLVED})
 # The longest report or message a researcher may send, in characters.
 MAX_TEXT = 20_000
+RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
 
 
 @dataclass(frozen=True)
@@ -454,6 +459,48 @@ def close_silent_reports(now: datetime | None = None) -> int:
     return closed
 
 
+def delete_expired(now: datetime | None = None) -> int:
+    """Delete each closed report kept past its workspace's retention period, with everything about it.
+
+    The period runs from the report's latest move, the one that closed it.
+    Its history and both threads go with it, and so does its researcher once
+    they have no report left. An advisory made from it stays: that is its own
+    record. Unconfirmed submissions whose link has expired go too. Returns how
+    many reports were deleted.
+    """
+    now = now or timezone.now()
+    closed_at = (
+        SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    years = dict(BugBountyProgram.objects.values_list("team_id", "retention_years"))
+    closed = SecurityReport.objects.exclude(status__in=OPEN)
+    deleted = 0
+    for team_id in closed.order_by("team_id").values_list("team_id", flat=True).distinct():
+        with transaction.atomic():
+            # Locked, so a report reopened meanwhile drops out rather than going.
+            expired = list(
+                closed.filter(team_id=team_id)
+                .annotate(closed_at=Subquery(closed_at))
+                .filter(closed_at__lt=_years_before(now, years.get(team_id, RETENTION_YEARS)))
+                .select_for_update(of=("self",))
+                .values_list("pk", "researcher_id")
+            )
+            if not expired:
+                continue
+            SecurityReport.objects.filter(pk__in=[pk for pk, _ in expired]).delete()
+            researchers = {researcher_id for _, researcher_id in expired}
+            # Locked first, so a report filed for them meanwhile waits rather than going with them.
+            list(Researcher.objects.select_for_update().filter(pk__in=researchers))
+            Researcher.objects.filter(pk__in=researchers, reports__isnull=True).delete()
+            count = len(expired)
+            record("security_report.retention_deleted", workspace=team_id, metadata={"count": count}, system=True)
+            deleted += count
+    PendingReport.objects.filter(expires_at__lte=now).delete()
+    return deleted
+
+
 def researcher_view(token: str) -> ServiceResult[ResearcherView]:
     """The report as its researcher sees it, through their private link."""
     report = SecurityReport.objects.filter(token_hash=_hash(token)).first()
@@ -487,6 +534,13 @@ def rotate_link(report: SecurityReport, actor_kind: str, actor: Any, payload: di
     report.save(update_fields=["token_hash"])
     _event(report, _Kind.LINK_SENT, actor_kind, actor, payload)
     return token
+
+
+def _years_before(moment: datetime, years: int) -> datetime:
+    try:
+        return moment.replace(year=moment.year - years)
+    except ValueError:  # 29 February, and that year has none
+        return moment.replace(year=moment.year - years, day=28)
 
 
 def _hash(token: str) -> str:

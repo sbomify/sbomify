@@ -38,6 +38,7 @@ logger = getLogger(__name__)
 CONFIRM_FOR = timedelta(hours=24)
 MAX_DETAILS = services.MAX_TEXT
 MAX_DAILY_CAP = 1000
+MAX_RETENTION_YEARS = 30
 SUBMITS_PER_IP = 5
 SUBMITS_PER_EMAIL = 3
 # Across every workspace, so one mailbox cannot be flooded through many programs.
@@ -55,16 +56,24 @@ def program_live(workspace: Any) -> bool:
     return _refusal(workspace) is None and BugBountyProgram.objects.filter(team=workspace, enabled=True).exists()
 
 
-def set_program(request: Any, workspace: Any, *, enabled: bool, daily_cap: int) -> ServiceResult[BugBountyProgram]:
-    """Switch the program on or off. Switching off always works; switching on needs everything in place."""
+def set_program(
+    request: Any, workspace: Any, *, enabled: bool, daily_cap: int, retention_years: int = services.RETENTION_YEARS
+) -> ServiceResult[BugBountyProgram]:
+    """Switch the program on or off, and set its limits.
+
+    Switching off always works; switching on needs everything in place.
+    ``retention_years`` is how long a closed report is kept before it is deleted.
+    """
     if not can(request, "security_report:configure", workspace):
         return ServiceResult.failure("Only owners and admins can change the bug bounty program.", 403)
     if not 1 <= daily_cap <= MAX_DAILY_CAP:
         return ServiceResult.failure(f"Set a daily cap from 1 to {MAX_DAILY_CAP}.", 400)
+    if not 1 <= retention_years <= MAX_RETENTION_YEARS:
+        return ServiceResult.failure(f"Keep closed reports for 1 to {MAX_RETENTION_YEARS} years.", 400)
     if enabled and (refusal := _refusal(workspace)) is not None:
         return ServiceResult.failure(*refusal)
     program, _ = BugBountyProgram.objects.update_or_create(
-        team=workspace, defaults={"enabled": enabled, "daily_cap": daily_cap}
+        team=workspace, defaults={"enabled": enabled, "daily_cap": daily_cap, "retention_years": retention_years}
     )
     return ServiceResult.success(program)
 
@@ -77,6 +86,8 @@ def program_settings(workspace: Any) -> dict[str, Any]:
         "enabled": bool(program and program.enabled),
         "daily_cap": program.daily_cap if program else BugBountyProgram._meta.get_field("daily_cap").default,
         "max_daily_cap": MAX_DAILY_CAP,
+        "retention_years": program.retention_years if program else services.RETENTION_YEARS,
+        "max_retention_years": MAX_RETENTION_YEARS,
         "live": bool(program and program.enabled) and refusal is None,
         "form_url": form_url(workspace),
         "refusal": refusal[0] if refusal else "",

@@ -22,6 +22,9 @@
     <c-forms.field horizontal label="Reports per day" for="bug-bounty-daily-cap" hint="Confirmed reports the form takes in any 24 hours. Past it, the form asks researchers to come back tomorrow.">
     <c-forms.input size="sm" type="number" id="bug-bounty-daily-cap" name="bug_bounty_daily_cap" value="{{ bug_bounty.daily_cap }}" min="1" max="{{ bug_bounty.max_daily_cap }}" required disabled="{{ can_administer|yesno:',1' }}" />
     </c-forms.field>
+    <c-forms.field horizontal label="Years to keep closed reports" for="bug-bounty-retention-years" hint="After this, a closed report is deleted with its messages and history. Ten years matches the CRA.">
+    <c-forms.input size="sm" type="number" id="bug-bounty-retention-years" name="bug_bounty_retention_years" value="{{ bug_bounty.retention_years }}" min="1" max="{{ bug_bounty.max_retention_years }}" required disabled="{{ can_administer|yesno:',1' }}" />
+    </c-forms.field>
     {% if bug_bounty.live %}
         <c-forms.field horizontal wide label="Form address" hint="Researchers find it in your Trust Center menu and in security.txt.">
         <c-forms.static>{{ bug_bounty.form_url }}</c-forms.static>
