@@ -18,6 +18,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
 from django.db.models import OuterRef, Subquery
+from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from sbomify.apps.audit.recorder import record
@@ -30,6 +31,7 @@ from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
 from sbomify.apps.security_advisories.services.advisories import create_advisory
 from sbomify.apps.teams.models import Member
+from sbomify.logging import getLogger
 
 from . import notify
 from .models import (
@@ -48,6 +50,8 @@ from .models import (
     Status,
 )
 from .queue import AUTO_CLOSE_AFTER, NO_REPLY, unanswered, waiting_count
+
+logger = getLogger(__name__)
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
@@ -433,72 +437,91 @@ def close_silent_reports(now: datetime | None = None) -> int:
     """Close each report whose researcher left the team's latest question unanswered for 30 days.
 
     sbomify closes it as not applicable, and the researcher hears of it as of
-    any move. Returns how many closed.
+    any move. A report with a closure waiting for a person is left for them.
+    One report failing does not stop the rest. Returns how many closed.
     """
-    silent = unanswered(SecurityReport.objects.all(), (now or timezone.now()) - AUTO_CLOSE_AFTER)
+    silent = unanswered(SecurityReport.objects.all(), (now or timezone.now()) - AUTO_CLOSE_AFTER).filter(
+        proposed_status=""
+    )
     closed = 0
     for report_id in list(silent.values_list("pk", flat=True)):
-        with transaction.atomic():
-            report = locked(SecurityReport.objects.all(), report_id)
-            # Every reply and move locks the report, so asking again under the lock sees the last word.
-            if (
-                report is None
-                or Actor.SYSTEM not in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset())
-                or not silent.filter(pk=report_id).exists()
-            ):
-                continue
-            before = {
-                "status": report.status,
-                "proposed_status": report.proposed_status,
-                "duplicate_of_id": report.duplicate_of_id,
-            }
-            _move(report, Status.NOT_APPLICABLE, Actor.SYSTEM, None, reason=NO_REPLY)
-            # No request runs this, so the audit signals skip it: record it as sbomify's own change.
-            record_update(report, before, system={"reason": NO_REPLY})
+        try:
+            with transaction.atomic():
+                report = locked(SecurityReport.objects.all(), report_id)
+                # Every reply and move locks the report, so asking again under the lock sees the last word.
+                if (
+                    report is None
+                    or Actor.SYSTEM not in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset())
+                    or not silent.filter(pk=report_id).exists()
+                ):
+                    continue
+                before = {
+                    "status": report.status,
+                    "proposed_status": report.proposed_status,
+                    "duplicate_of_id": report.duplicate_of_id,
+                }
+                why = {"reason": NO_REPLY, "after_days": AUTO_CLOSE_AFTER.days}
+                _move(report, Status.NOT_APPLICABLE, Actor.SYSTEM, None, why=why)
+                # No request runs this, so the audit signals skip it: record it as sbomify's own change.
+                record_update(report, before, system={"reason": NO_REPLY})
             closed += 1
+        except Exception:
+            logger.exception("Could not close bug bounty report %s", report_id)
     return closed
 
 
 def delete_expired(now: datetime | None = None) -> int:
     """Delete each closed report kept past its workspace's retention period, with everything about it.
 
-    The period runs from the report's latest move, the one that closed it.
-    Its history and both threads go with it, and so does its researcher once
-    they have no report left. An advisory made from it stays: that is its own
-    record. Unconfirmed submissions whose link has expired go too. Returns how
-    many reports were deleted.
+    The period runs from the last change to the report: the move that closed
+    it, or any note, reply or edit since. Its history and both threads go with
+    it, and so does its researcher once they have no report left. An advisory
+    made from it stays: that is its own record. Unconfirmed submissions whose
+    link has expired go too. One workspace failing does not stop the rest.
+    Returns how many reports were deleted.
     """
     now = now or timezone.now()
-    closed_at = (
-        SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
-        .order_by("-created_at")
-        .values("created_at")[:1]
-    )
     years = dict(BugBountyProgram.objects.values_list("team_id", "retention_years"))
     closed = SecurityReport.objects.exclude(status__in=OPEN)
     deleted = 0
-    for team_id in closed.order_by("team_id").values_list("team_id", flat=True).distinct():
-        with transaction.atomic():
-            # Locked, so a report reopened meanwhile drops out rather than going.
-            expired = list(
-                closed.filter(team_id=team_id)
-                .annotate(closed_at=Subquery(closed_at))
-                .filter(closed_at__lt=_years_before(now, years.get(team_id, RETENTION_YEARS)))
-                .select_for_update(of=("self",))
-                .values_list("pk", "researcher_id")
-            )
-            if not expired:
-                continue
-            SecurityReport.objects.filter(pk__in=[pk for pk, _ in expired]).delete()
-            researchers = {researcher_id for _, researcher_id in expired}
-            # Locked first, so a report filed for them meanwhile waits rather than going with them.
-            list(Researcher.objects.select_for_update().filter(pk__in=researchers))
-            Researcher.objects.filter(pk__in=researchers, reports__isnull=True).delete()
-            count = len(expired)
-            record("security_report.retention_deleted", workspace=team_id, metadata={"count": count}, system=True)
-            deleted += count
+    for team_id, workspace_key in closed.order_by("team_id").values_list("team_id", "team__key").distinct():
+        cutoff = _years_before(now, years.get(team_id, RETENTION_YEARS))
+        try:
+            deleted += _delete_expired_in(team_id, workspace_key, cutoff)
+        except Exception:
+            logger.exception("Could not delete expired bug bounty reports in workspace %s", team_id)
     PendingReport.objects.filter(expires_at__lte=now).delete()
     return deleted
+
+
+def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime) -> int:
+    def latest(model: Any) -> Subquery:
+        return Subquery(model.objects.filter(report=OuterRef("pk")).order_by("-created_at").values("created_at")[:1])
+
+    with transaction.atomic():
+        # Locked, so a report reopened meanwhile drops out rather than going.
+        expired = list(
+            SecurityReport.objects.filter(team_id=team_id)
+            .exclude(status__in=OPEN)
+            .annotate(changed_at=Greatest(latest(SecurityReportEvent), latest(InternalNote), latest(ResearcherReply)))
+            .filter(changed_at__lt=cutoff)
+            # An open report may still be closed as a duplicate of it.
+            .exclude(duplicates__status__in=OPEN)
+            .select_for_update(of=("self",))
+            .values_list("pk", "researcher_id")
+        )
+        if not expired:
+            return 0
+        SecurityReport.objects.filter(pk__in=[pk for pk, _ in expired]).delete()
+        researchers = {researcher_id for _, researcher_id in expired}
+        # Locked first: a report filed for one of them meanwhile cannot commit
+        # until this does, so it is never deleted with them. Its submission
+        # fails instead, and the researcher can confirm it again.
+        list(Researcher.objects.select_for_update().filter(pk__in=researchers))
+        Researcher.objects.filter(pk__in=researchers, reports__isnull=True).delete()
+        record("security_report.retention_deleted", workspace=team_id, metadata={"count": len(expired)}, system=True)
+        _announce_workspace(workspace_key, team_id)
+    return len(expired)
 
 
 def researcher_view(token: str) -> ServiceResult[ResearcherView]:
@@ -573,7 +596,13 @@ def _original(report: SecurityReport, original_id: str | None) -> SecurityReport
 
 
 def _move(
-    report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None, reason: str = ""
+    report: SecurityReport,
+    to: str,
+    actor_kind: str,
+    actor: Any,
+    *,
+    duplicate_of: Any = None,
+    why: dict[str, Any] | None = None,
 ) -> None:
     previous = report.status
     report.status = to
@@ -583,8 +612,7 @@ def _move(
     payload: dict[str, Any] = {"from": previous, "to": to}
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
-    if reason:
-        payload["reason"] = reason
+    payload.update(why or {})
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
     _announce(report)
     notify.notify_status_changed(report, actor_kind, actor)
@@ -595,13 +623,15 @@ def _move(
 
 
 def _announce(report: SecurityReport) -> None:
-    """Tell the workspace's open queue and report pages that a report changed, once that is committed.
+    _announce_workspace(report.team.key, report.team_id)
+
+
+def _announce_workspace(workspace_key: str | None, team_id: int) -> None:
+    """Tell the workspace's open queue and report pages that its reports changed, once that is committed.
 
     Every member connected to the workspace receives it, so it carries only the
     waiting count; each page re-reads what its viewer may see.
     """
-    workspace_key = report.team.key
-    team_id = report.team_id
     if not workspace_key:
         return
 

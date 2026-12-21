@@ -30,7 +30,7 @@ from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
 from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
-from .queue import AUTO_CLOSE_AFTER, NO_REPLY, unanswered
+from .queue import unanswered
 
 logger = getLogger(__name__)
 
@@ -194,7 +194,8 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
             return
         replied = heard["replies"] > before["replies"]
         last_move = report.events.filter(kind=_Kind.STATUS_CHANGED).order_by("-created_at").first()
-        closed_silent = not replied and last_move is not None and last_move.payload.get("reason") == NO_REPLY
+        # Set only on a report sbomify closed because the question went unanswered.
+        closed_after_days = 0 if replied or last_move is None else last_move.payload.get("after_days", 0)
         token = rotate_link(report, actor_kind, actor, heard)
         sent = _send(
             [report.researcher.email],
@@ -205,7 +206,7 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
                 "report_id": report.pk,
                 "status": report.get_status_display(),
                 "replied": replied,
-                "closed_after_days": AUTO_CLOSE_AFTER.days if closed_silent else 0,
+                "closed_after_days": closed_after_days,
                 "link": public_url(report.team, f"/report/r/{token}/"),
             },
         )

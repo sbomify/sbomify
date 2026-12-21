@@ -1,7 +1,8 @@
 """Bug bounty reports: what a researcher sent a workspace, and what became of it.
 
 A report has ten states. ``MOVES`` lists every move between them and who may
-make it: the workspace's AI agent alone, only a person, or the researcher.
+make it: the workspace's AI agent alone, only a person, the researcher, or
+sbomify itself on a schedule.
 Anything not listed is refused. The history is append-only, and the two
 threads, internal notes and replies to the researcher, are separate tables so
 that no query for one can return the other.
@@ -43,6 +44,9 @@ class Actor(models.TextChoices):
     # sbomify itself, on a schedule: closing a report whose question went unanswered.
     SYSTEM = "system", "sbomify"
 
+
+# The longest a workspace may keep its closed reports, in years.
+MAX_RETENTION_YEARS = 30
 
 OPEN = frozenset({Status.NEW, Status.PENDING_REVIEW, Status.NEEDS_MORE_INFO, Status.TRIAGED, Status.RETESTING})
 
@@ -270,7 +274,8 @@ class BugBountyProgram(models.Model):
         db_table = "security_report_programs"
         constraints = [
             models.CheckConstraint(
-                condition=Q(retention_years__gte=1, retention_years__lte=30), name="bug_bounty_retention_in_bounds"
+                condition=Q(retention_years__gte=1, retention_years__lte=MAX_RETENTION_YEARS),
+                name="bug_bounty_retention_in_bounds",
             )
         ]
 

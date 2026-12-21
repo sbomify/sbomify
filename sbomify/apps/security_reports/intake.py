@@ -31,14 +31,13 @@ from sbomify.apps.core.url_utils import build_custom_domain_url, get_base_url
 from sbomify.logging import getLogger
 
 from . import notify, services
-from .models import BugBountyProgram, PendingReport, SecurityReport
+from .models import MAX_RETENTION_YEARS, BugBountyProgram, PendingReport, SecurityReport
 
 logger = getLogger(__name__)
 
 CONFIRM_FOR = timedelta(hours=24)
 MAX_DETAILS = services.MAX_TEXT
 MAX_DAILY_CAP = 1000
-MAX_RETENTION_YEARS = 30
 SUBMITS_PER_IP = 5
 SUBMITS_PER_EMAIL = 3
 # Across every workspace, so one mailbox cannot be flooded through many programs.
@@ -57,24 +56,26 @@ def program_live(workspace: Any) -> bool:
 
 
 def set_program(
-    request: Any, workspace: Any, *, enabled: bool, daily_cap: int, retention_years: int = services.RETENTION_YEARS
+    request: Any, workspace: Any, *, enabled: bool, daily_cap: int, retention_years: int | None = None
 ) -> ServiceResult[BugBountyProgram]:
     """Switch the program on or off, and set its limits.
 
     Switching off always works; switching on needs everything in place.
-    ``retention_years`` is how long a closed report is kept before it is deleted.
+    ``retention_years`` is how long a closed report is kept before it is
+    deleted. Left out, the period stays as it is.
     """
     if not can(request, "security_report:configure", workspace):
         return ServiceResult.failure("Only owners and admins can change the bug bounty program.", 403)
     if not 1 <= daily_cap <= MAX_DAILY_CAP:
         return ServiceResult.failure(f"Set a daily cap from 1 to {MAX_DAILY_CAP}.", 400)
-    if not 1 <= retention_years <= MAX_RETENTION_YEARS:
+    if retention_years is not None and not 1 <= retention_years <= MAX_RETENTION_YEARS:
         return ServiceResult.failure(f"Keep closed reports for 1 to {MAX_RETENTION_YEARS} years.", 400)
     if enabled and (refusal := _refusal(workspace)) is not None:
         return ServiceResult.failure(*refusal)
-    program, _ = BugBountyProgram.objects.update_or_create(
-        team=workspace, defaults={"enabled": enabled, "daily_cap": daily_cap, "retention_years": retention_years}
-    )
+    values: dict[str, Any] = {"enabled": enabled, "daily_cap": daily_cap}
+    if retention_years is not None:
+        values["retention_years"] = retention_years
+    program, _ = BugBountyProgram.objects.update_or_create(team=workspace, defaults=values)
     return ServiceResult.success(program)
 
 

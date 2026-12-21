@@ -15,7 +15,7 @@ from typing import Any
 
 from django.contrib.auth import get_user_model
 from django.core.paginator import Page, Paginator
-from django.db.models import BooleanField, Count, ExpressionWrapper, OuterRef, Q, QuerySet, Subquery
+from django.db.models import BooleanField, Count, Exists, ExpressionWrapper, OuterRef, Q, QuerySet, Subquery
 from django.http import QueryDict
 
 from sbomify.apps.core.authz import can
@@ -219,9 +219,9 @@ def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime) -> Que
     """The reports whose researcher has not answered the team's latest question, asked before ``asked_before``.
 
     A report waits on its researcher once the team writes to them after moving
-    it to needs more info. One moved there with no question since waits on the
-    team. Every move records an event, so a report's latest is the move into
-    the state it is in.
+    it to needs more info, and the email carrying the question went out. One
+    moved there with no question since waits on the team. Every move records an
+    event, so a report's latest is the move into the state it is in.
     """
     moved = (
         SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
@@ -234,10 +234,13 @@ def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime) -> Que
         .order_by("-created_at")
         .values("created_at")[:1]
     )
+    told = SecurityReportEvent.objects.filter(
+        report=OuterRef("pk"), kind=_Kind.LINK_SENT, created_at__gte=OuterRef("asked_at")
+    )
     return (
         reports.filter(status=Status.NEEDS_MORE_INFO)
         .annotate(asked_at=Subquery(asked))
-        .filter(asked_at__gte=Subquery(moved), asked_at__lt=asked_before)
+        .filter(Exists(told), asked_at__gte=Subquery(moved), asked_at__lt=asked_before)
     )
 
 
@@ -275,7 +278,7 @@ def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
         case _Kind.SUBMITTED:
             return "Submitted"
         case _Kind.STATUS_CHANGED if payload.get("reason") == NO_REPLY:
-            return f"Closed as {Status(payload['to']).label} after {AUTO_CLOSE_AFTER.days} days with no answer"
+            return f"Closed as {Status(payload['to']).label} after {payload['after_days']} days with no answer"
         case _Kind.STATUS_CHANGED:
             return f"Moved from {Status(payload['from']).label} to {Status(payload['to']).label}"
         case _Kind.CLOSURE_PROPOSED:
