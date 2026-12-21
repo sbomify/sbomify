@@ -137,6 +137,9 @@ def change_status(
         if report is None:
             return _not_found()
         allowed = MOVES.get((report.status, to), frozenset())
+        # Report text can steer the agent, so it never overrules a person who reopened the report.
+        if to == Status.SPAM and _reopened(report):
+            allowed -= {Actor.AGENT}
         if Actor.AGENT in allowed:
             permitted = bool(can(request, "security_report:triage", report))
         elif Actor.PERSON in allowed:
@@ -289,6 +292,16 @@ def _unfit(body: str) -> str | None:
     if _unstorable(body):
         return "Remove the null or invalid characters from the message."
     return None
+
+
+def _reopened(report: SecurityReport) -> bool:
+    """Has a person reopened this report from a closure?"""
+    return report.events.filter(
+        kind=_Kind.STATUS_CHANGED,
+        actor_kind=Actor.PERSON,
+        payload__to=Status.PENDING_REVIEW,
+        payload__from__in=[status for status in Status.values if status not in OPEN],
+    ).exists()
 
 
 def _hash(token: str) -> str:
