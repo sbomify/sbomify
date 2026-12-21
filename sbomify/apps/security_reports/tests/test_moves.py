@@ -198,6 +198,13 @@ class TestDuplicates:
         assert result.status_code == 400
         assert services.change_status(person, original.pk, S.DUPLICATE, duplicate_of=first.pk).status_code == 400
 
+    @pytest.mark.parametrize("original_id", ["a\x00b", "a\ud800", "x" * 21, "a'b"])
+    def test_an_id_that_is_not_an_id_is_refused_not_a_server_error(self, original_id, workspace, person, agent):
+        report = submit(workspace)
+        assert services.change_status(person, report.pk, S.DUPLICATE, duplicate_of=original_id).status_code == 400
+        assert services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=original_id).status_code == 400
+        assert status_of(report) == S.NEW
+
     def test_reopening_a_duplicate_drops_the_link(self, workspace, person):
         original, report = submit(workspace), submit(workspace)
         services.change_status(person, report.pk, S.DUPLICATE, duplicate_of=original.pk)
