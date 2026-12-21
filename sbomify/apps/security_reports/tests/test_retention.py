@@ -8,7 +8,7 @@ deleted, whatever their age.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.utils import timezone
@@ -83,9 +83,8 @@ def test_every_closed_state_expires(status, workspace, person):
 
 @pytest.mark.parametrize("status", sorted(OPEN))
 def test_an_open_report_of_any_age_stays(status, workspace, person):
-    with freeze_time(years_ago(40)):
-        report = submit(workspace)
-        assert services.add_reply(person, report.pk, "Thanks").ok
+    # Everything else about it would delete it: only the state differs.
+    report = closed(person, workspace, years_ago(40))
     SecurityReport.objects.filter(pk=report.pk).update(status=status)
 
     assert services.delete_expired(now=NOW) == 0
@@ -111,6 +110,80 @@ def test_the_window_runs_from_the_latest_closure(workspace, person):
     assert services.delete_expired(now=NOW) == 0
 
     assert exists(report)
+
+
+@pytest.mark.parametrize("activity", ["note", "reply", "severity"])
+def test_work_on_a_closed_report_restarts_the_period(activity, workspace, person):
+    report = closed(person, workspace, years_ago(11))
+    with freeze_time(years_ago(1)):
+        match activity:
+            case "note":
+                assert services.add_note(person, report.pk, "Still drafting the advisory").ok
+            case "reply":
+                assert services.add_reply(person, report.pk, "The fix ships next week").ok
+            case "severity":
+                assert services.set_severity(person, report.pk, "high").ok
+
+    assert services.delete_expired(now=NOW) == 0
+
+    assert exists(report)
+
+
+def test_an_original_an_open_report_may_repeat_stays(workspace, person, agent):
+    original = closed(person, workspace, years_ago(11))
+    repeat = submit(workspace, email="second@example.com")
+    assert services.propose_closure(agent, repeat.pk, Status.DUPLICATE, duplicate_of=original.pk).ok
+
+    assert services.delete_expired(now=NOW) == 0
+
+    assert exists(original)
+    repeat.refresh_from_db()
+    assert (repeat.proposed_status, repeat.duplicate_of_id) == (Status.DUPLICATE, original.pk)
+
+
+def test_one_workspace_failing_does_not_stop_the_rest(
+    workspace, person, team_with_enterprise_plan, sample_user, mocker
+):
+    ours = closed(person, workspace, years_ago(11))
+    theirs = closed(request_for(sample_user), team_with_enterprise_plan, years_ago(11))
+    stale = PendingReport.objects.create(
+        team=workspace, email="a@example.com", title="T", details="D", token_hash="c" * 64, expires_at=NOW
+    )
+    real = services.record
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(kwargs["workspace"])
+        if len(calls) == 1:
+            raise RuntimeError("the database went away")
+        return real(*args, **kwargs)
+
+    mocker.patch.object(services, "record", flaky)
+
+    assert services.delete_expired(now=NOW) == 1
+
+    # The failed workspace's deletion rolled back whole; the other one went.
+    assert sorted([exists(ours), exists(theirs)]) == [False, True]
+    assert SecurityReportEvent.objects.filter(report_id__in=[ours.pk, theirs.pk]).exists()
+    assert not PendingReport.objects.filter(pk=stale.pk).exists()
+
+
+def test_the_queue_hears_of_it(workspace, person, mocker, django_capture_on_commit_callbacks):
+    closed(person, workspace, years_ago(11))
+    submit(workspace, email="new@example.com")
+    broadcast = mocker.patch("sbomify.apps.core.utils.broadcast_to_workspace")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        services.delete_expired(now=NOW)
+
+    assert [c.args for c in broadcast.call_args_list] == [(workspace.key, "security_report_updated", {"waiting": 1})]
+
+
+def test_a_leap_day_counts_back_to_the_28th():
+    leap = datetime(2028, 2, 29, 12, tzinfo=UTC)
+
+    assert services._years_before(leap, 10) == datetime(2018, 2, 28, 12, tzinfo=UTC)
+    assert services._years_before(leap, 4) == datetime(2024, 2, 29, 12, tzinfo=UTC)
 
 
 def test_each_workspace_keeps_its_own_period(workspace, person, team_with_enterprise_plan, sample_user):
@@ -238,6 +311,16 @@ class TestTheSetting:
         assert BugBountyProgram.objects.get(team=ready).retention_years == 15
         assert 'name="bug_bounty_retention_years"' in tab(client_for(ready, sample_user), ready)
         assert 'value="15"' in tab(client_for(ready, sample_user), ready)
+
+    def test_leaving_it_out_keeps_it(self, ready, person):
+        BugBountyProgram.objects.create(team=ready, retention_years=30)
+
+        assert intake.set_program(person, ready, enabled=False, daily_cap=40).ok
+
+        assert BugBountyProgram.objects.get(team=ready).retention_years == 30
+
+    def test_the_card_warns_that_lowering_it_deletes(self, ready, sample_user):
+        assert "Lowering it deletes older closed reports within a day." in tab(client_for(ready, sample_user), ready)
 
     @pytest.mark.parametrize("years", [0, 31, -1])
     def test_outside_1_to_30_is_refused(self, years, ready, person):

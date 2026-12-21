@@ -18,7 +18,7 @@ from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.security_reports import cron, queue, services
 from sbomify.apps.security_reports.models import MOVES, Actor, SecurityReport, SecurityReportEvent, Status
 
-from .conftest import request_for
+from .conftest import request_for, submit
 
 pytestmark = pytest.mark.django_db
 
@@ -49,7 +49,12 @@ def test_31_days_without_an_answer_closes_it(report, person, asked):
     assert status_of(report) == Status.NOT_APPLICABLE
     event = report.events.filter(kind=STATUS_CHANGED).latest("created_at")
     assert (event.actor_kind, event.actor) == (Actor.SYSTEM, None)
-    assert event.payload == {"from": Status.NEEDS_MORE_INFO, "to": Status.NOT_APPLICABLE, "reason": "no_reply"}
+    assert event.payload == {
+        "from": Status.NEEDS_MORE_INFO,
+        "to": Status.NOT_APPLICABLE,
+        "reason": "no_reply",
+        "after_days": 30,
+    }
 
 
 def test_29_days_stays_open(report, person, asked):
@@ -72,9 +77,9 @@ def test_an_answer_on_day_20_keeps_it_open(report_and_token, person, asked):
     assert status_of(report) == Status.PENDING_REVIEW
 
 
-def test_a_follow_up_question_restarts_the_clock(report, person, asked):
+def test_a_follow_up_question_restarts_the_clock(report, person, asked, django_capture_on_commit_callbacks):
     asked(person, report)
-    with freeze_time(T0 + timedelta(days=20)):
+    with freeze_time(T0 + timedelta(days=20)), django_capture_on_commit_callbacks(execute=True):
         assert services.add_reply(person, report.pk, "And which browser?").ok
 
     assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 0
@@ -105,14 +110,87 @@ def test_a_question_from_before_the_latest_move_does_not_count(report_and_token,
 
 
 @pytest.mark.parametrize("status", [Status.NEW, Status.PENDING_REVIEW, Status.TRIAGED, Status.RETESTING])
-def test_other_states_are_left_alone(status, report, person):
-    with freeze_time(T0):
-        assert services.add_reply(person, report.pk, "Thanks, looking into it").ok
+def test_other_states_are_left_alone(status, report, person, asked):
+    # Everything else about it would close it: only the state differs.
+    asked(person, report)
     SecurityReport.objects.filter(pk=report.pk).update(status=status)
 
     assert services.close_silent_reports(now=T0 + timedelta(days=99)) == 0
 
     assert status_of(report) == status
+
+
+def test_a_question_that_never_reached_the_researcher_does_not_count(report, person):
+    # The question's email is sent after commit; here it never went.
+    with freeze_time(T0):
+        assert services.ask_researcher(person, report.pk, "Which version?").ok
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=99)) == 0
+
+    assert status_of(report) == Status.NEEDS_MORE_INFO
+
+
+def test_a_closure_waiting_for_a_person_is_left_for_them(report, person, agent, asked):
+    asked(person, report)
+    assert services.propose_closure(agent, report.pk, Status.INFORMATIVE).ok
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 0
+
+    report.refresh_from_db()
+    assert (report.status, report.proposed_status) == (Status.NEEDS_MORE_INFO, Status.INFORMATIVE)
+
+
+def test_a_question_asked_while_it_is_being_closed_wins(report, person, asked, mocker):
+    asked(person, report)
+    real = services.locked
+    raced = []
+
+    def racing(queryset, pk):
+        # The team asks again just before the job takes the lock.
+        if not raced:
+            raced.append(pk)
+            assert services.add_reply(person, pk, "One more thing?").ok
+        return real(queryset, pk)
+
+    mocker.patch.object(services, "locked", racing)
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 0
+
+    assert raced == [report.pk]
+    assert status_of(report) == Status.NEEDS_MORE_INFO
+
+
+def test_one_failure_does_not_stop_the_rest(workspace, person, asked, mocker):
+    first, second = submit(workspace), submit(workspace, email="b@example.com")
+    for report in (first, second):
+        asked(person, report)
+    real = services._move
+    calls = []
+
+    def flaky(report, *args, **kwargs):
+        calls.append(report.pk)
+        if len(calls) == 1:
+            raise RuntimeError("the database went away")
+        return real(report, *args, **kwargs)
+
+    mocker.patch.object(services, "_move", flaky)
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 1
+
+    assert sorted(status_of(r) for r in (first, second)) == [Status.NEEDS_MORE_INFO, Status.NOT_APPLICABLE]
+
+
+def test_the_assignee_hears_of_it(report, person, member_of, asked, django_capture_on_commit_callbacks):
+    assignee = member_of("member").user
+    assert services.assign(person, report.pk, assignee.pk).ok
+    asked(person, report)
+    mail.outbox.clear()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        services.close_silent_reports(now=T0 + timedelta(days=31))
+
+    [message] = [m for m in mail.outbox if m.to == [assignee.email]]
+    assert message.subject == "A report changed status"
 
 
 def test_a_question_the_agent_asked_counts_too(report, agent, asked):

@@ -34,14 +34,16 @@ def digest_for(address: str) -> str:
     return message.body
 
 
-def test_each_person_gets_the_counts(workspace, person, agent, sample_user, teammate):
+def test_each_person_gets_the_counts(
+    workspace, person, agent, sample_user, teammate, django_capture_on_commit_callbacks
+):
     submit(workspace)
     proposed = submit(workspace, email="b@example.com")
     assert services.propose_closure(agent, proposed.pk, Status.INFORMATIVE).ok
     mine = submit(workspace, email="c@example.com")
     assert services.change_status(person, mine.pk, Status.TRIAGED).ok
     assert services.assign(person, mine.pk, teammate.pk).ok
-    with freeze_time(timezone.now() - timedelta(days=8)):
+    with freeze_time(timezone.now() - timedelta(days=8)), django_capture_on_commit_callbacks(execute=True):
         quiet = submit(workspace, email="d@example.com")
         assert services.ask_researcher(person, quiet.pk, "Which version?").ok
     asked = submit(workspace, email="e@example.com")
