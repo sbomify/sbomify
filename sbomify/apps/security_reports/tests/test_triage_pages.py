@@ -319,14 +319,26 @@ class TestActions:
         assert response["HX-Reswap"] == "none"
 
     def test_note(self, workspace, owner, report):
-        post(owner, act_url(workspace, report), action="note", body=INTERNAL_ONLY)
+        response = post(owner, act_url(workspace, report), action="note", body=INTERNAL_ONLY)
 
         assert InternalNote.objects.get(report=report).body == INTERNAL_ONLY
+        # The note form empties itself on this event, and only on a note that was saved.
+        assert "report-note-added" in json.loads(response["HX-Trigger"])
+        assert 'report-note-added.window="$el.reset()"' in response.content.decode()
 
     def test_reply(self, workspace, owner, report):
-        post(owner, act_url(workspace, report), action="reply", body=TO_RESEARCHER)
+        response = post(owner, act_url(workspace, report), action="reply", body=TO_RESEARCHER)
 
         assert ResearcherReply.objects.get(report=report).body == TO_RESEARCHER
+        assert "report-reply-sent" in json.loads(response["HX-Trigger"])
+        assert 'report-reply-sent.window="$el.reset()"' in response.content.decode()
+
+    def test_a_refused_message_keeps_its_text(self, workspace, signed_in, report):
+        client, _ = signed_in("operator")
+
+        response = post(client, act_url(workspace, report), action="note", body="typed")
+
+        assert "report-note-added" not in json.loads(response["HX-Trigger"])
 
     def test_an_unknown_action_changes_nothing(self, workspace, owner, report):
         response = post(owner, act_url(workspace, report), action="delete")
