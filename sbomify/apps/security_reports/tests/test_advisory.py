@@ -63,7 +63,11 @@ class TestTheDraft:
         assert (advisory.title, advisory.severity) == (report.title, "critical")
         assert (advisory.description, advisory.summary) == ("", "")
         everything = json.dumps(
-            [list(SecurityAdvisory.objects.filter(pk=advisory.pk).values())[0], list(advisory.events.values())],
+            [
+                list(SecurityAdvisory.objects.filter(pk=advisory.pk).values())[0],
+                list(advisory.events.values()),
+                list(advisory.vulnerabilities.values()),
+            ],
             default=str,
         )
         assert SECRET not in everything
@@ -76,6 +80,34 @@ class TestTheDraft:
 
         event = report.events.get(kind=SecurityReportEvent.Kind.ADVISORY_CREATED)
         assert (event.actor_kind, event.payload) == ("person", {"advisory_id": advisory_id})
+
+    def test_renaming_the_draft_leaves_no_trace_of_the_researchers_title(self, workspace, person, sample_user):
+        """The draft's vulnerability starts out named after the report, and is what the Trust Center and CSAF show."""
+        from sbomify.apps.security_advisories.services.advisories import update_advisory
+
+        report = accepted(workspace, person, title="RCE via /upload?path=../../etc, PoC inside")
+        advisory_id = services.create_advisory_from_report(person, report.pk).value
+
+        assert update_advisory(workspace, sample_user, advisory_id, title="Path traversal in uploads").ok
+
+        advisory = SecurityAdvisory.objects.get(pk=advisory_id)
+        assert [v.title for v in advisory.vulnerabilities.all()] == ["Path traversal in uploads"]
+
+    def test_a_failed_create_changes_nothing(self, workspace, person, mocker, django_capture_on_commit_callbacks):
+        from sbomify.apps.core.services.results import ServiceResult
+
+        report = accepted(workspace, person)
+        mocker.patch.object(services, "create_advisory", return_value=ServiceResult.failure("Nope.", 400))
+        broadcast = mocker.patch("sbomify.apps.core.utils.broadcast_to_workspace", return_value=True)
+
+        with django_capture_on_commit_callbacks(execute=True):
+            result = services.create_advisory_from_report(person, report.pk)
+
+        assert (result.status_code, result.error) == (400, "Nope.")
+        report.refresh_from_db()
+        assert report.advisory_id is None
+        assert not report.events.filter(kind=SecurityReportEvent.Kind.ADVISORY_CREATED).exists()
+        broadcast.assert_not_called()
 
     @pytest.mark.parametrize("status", [S.RETESTING, S.RESOLVED])
     def test_it_works_after_triage_too(self, status, workspace, person):

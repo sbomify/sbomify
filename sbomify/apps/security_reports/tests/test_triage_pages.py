@@ -444,15 +444,14 @@ class TestAskTheResearcher:
 
         assert 'value="ask"' not in owner.get(report_url(workspace, report)).content.decode()
 
-    def test_the_hint_about_moving_goes_once_the_report_waits_on_the_researcher(self, workspace, owner, report):
-        hint = "Asking moves the report to Needs more info"
-        assert hint in owner.get(report_url(workspace, report)).content.decode()
-
+    def test_ask_goes_once_the_report_waits_on_the_researcher(self, workspace, owner, report):
+        """Asking again would only send a reply, which the other button already does."""
         post(owner, act_url(workspace, report), action="ask", body="Which build?")
 
         html = owner.get(report_url(workspace, report)).content.decode()
-        assert 'value="ask"' in html
-        assert hint not in html
+        assert 'value="ask"' not in html
+        assert "Asking moves the report to Needs more info" not in html
+        assert 'value="reply"' in html
 
     def test_writing_to_the_researcher_still_works_on_its_own(self, workspace, owner, report):
         html = owner.get(report_url(workspace, report)).content.decode()
@@ -518,6 +517,35 @@ class TestCreateAdvisory:
 
         assert "&lt;b&gt;Ada&lt;/b&gt;" in html
         assert "<b>Ada</b>" not in html
+
+    def test_the_credit_stays_in_view_once_the_advisory_exists(self, workspace, owner, person):
+        result = services.submit_report(
+            workspace, email="finder@example.com", title="T", details="D", credit_name="Ada Lovelace"
+        )
+        assert result.value is not None
+        credited = result.value[0]
+        assert services.change_status(person, credited.pk, S.TRIAGED).ok
+        assert services.create_advisory_from_report(person, credited.pk).ok
+
+        html = between(
+            owner.get(report_url(workspace, credited)).content.decode(), "report-advisory", "possible-duplicates"
+        )
+
+        assert "Open the advisory" in html
+        assert "Credits the researcher as" in html and "Ada Lovelace" in html
+
+    def test_the_copy_names_the_severity_only_when_one_is_set(self, workspace, owner, report, person):
+        assert "title and severity" not in owner.get(report_url(workspace, report)).content.decode()
+
+        assert services.set_severity(person, report.pk, "high").ok
+
+        assert "title and severity" in owner.get(report_url(workspace, report)).content.decode()
+
+    def test_the_panel_follows_a_change_to_its_advisory(self, workspace, owner, report):
+        """Deleting the advisory unlinks it without touching the report, so the panel listens for advisories too."""
+        html = owner.get(report_url(workspace, report)).content.decode()
+
+        assert "refreshAny: ['security_report_updated', 'advisory_updated']" in html
 
     def test_the_panel_says_when_nobody_is_credited(self, workspace, owner, report):
         assert "did not ask for credit" in owner.get(report_url(workspace, report)).content.decode()

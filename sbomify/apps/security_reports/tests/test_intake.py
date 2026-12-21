@@ -267,6 +267,17 @@ class TestCredit:
         assert submit(live, credit=True, credit_name="x" * 101).status_code == 400
         assert not PendingReport.objects.exists()
 
+    @pytest.mark.parametrize("name", ["Ada\nLovelace", "Ada\x00", "\u202eecalevoL adA", "Ada \u2066Lovelace"])
+    def test_control_and_direction_characters_are_refused(self, name, live, submit):
+        """The name is published as typed, so it may not hide text or turn it around."""
+        assert submit(live, credit=True, credit_name=name).status_code == 400
+        assert not PendingReport.objects.exists()
+
+    @pytest.mark.parametrize("name", ["Zoë Đurić", "علي", "Mehr\u200cnaz", "李雷"])
+    def test_names_in_any_script_are_taken(self, name, live, submit):
+        assert submit(live, credit=True, credit_name=name).ok
+        assert PendingReport.objects.get(team=live).credit_name == name
+
     def test_a_report_filed_directly_carries_its_name_too(self, live):
         result = services.submit_report(live, email=EMAIL, title=TITLE, details=DETAILS, credit_name="Ada")
         assert result.ok and result.value is not None
