@@ -112,7 +112,6 @@ class TestWhoWritesWhere:
         assert services.add_note(person, report.pk, body).status_code == 400
         assert services.add_reply(person, report.pk, body).status_code == 400
 
-
     @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
     def test_text_the_database_cannot_keep_is_refused_not_a_server_error(self, bad, report, person):
         assert services.add_note(person, report.pk, bad).status_code == 400
@@ -161,6 +160,18 @@ class TestResearcherReplies:
 
     def test_an_empty_reply_is_refused(self, report_and_token):
         assert services.researcher_reply(report_and_token[1], "  ").status_code == 400
+
+    def test_a_report_takes_a_bounded_number_of_replies_from_its_researcher(self, report_and_token, person):
+        report, token = report_and_token
+        ResearcherReply.objects.bulk_create(
+            ResearcherReply(report=report, actor_kind=Actor.RESEARCHER, body="more")
+            for _ in range(services.MAX_RESEARCHER_REPLIES)
+        )
+
+        assert services.researcher_reply(token, "one more").status_code == 429
+        assert report.researcher_replies.count() == services.MAX_RESEARCHER_REPLIES
+        # The team can still write.
+        assert services.add_reply(person, report.pk, REPLY).ok
 
     @pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"])
     def test_a_reply_the_database_cannot_keep_is_refused_not_a_server_error(self, bad, report_and_token):
