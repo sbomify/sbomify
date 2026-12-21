@@ -264,7 +264,7 @@ class TestASubmissionWaitingForConfirmation:
         expired = closed(person, live, years_ago(11))
         waiting(live)
 
-        services.delete_expired(now=NOW + intake.CONFIRM_FOR)
+        services.delete_expired(now=timezone.now() + intake.CONFIRM_FOR + timedelta(minutes=1))
 
         assert not Researcher.objects.filter(pk=expired.researcher_id).exists()
 
