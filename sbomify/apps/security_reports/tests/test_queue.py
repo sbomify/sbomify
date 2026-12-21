@@ -164,6 +164,15 @@ class TestFilters:
         assert filters("status=spam").statuses == ()
         assert filters("view=closed&status=spam&status=triaged").statuses == (S.SPAM,)
 
+    def test_a_null_character_never_reaches_the_database(self, workspace, sample_user):
+        """psycopg refuses a NUL in a parameter, so one left in the search would be a 500."""
+        report = submit(workspace, title="SQL injection")
+
+        parsed = filters("q=%00injection%00")
+
+        assert parsed.q == "injection"
+        assert ids(queue(workspace, filters("q=%00"), sample_user)) == [report.pk]
+
     def test_the_query_round_trips(self):
         original = QueueFilters(
             statuses=(S.NEW, S.TRIAGED), severity="high", assignee="me", proposed=True, q="sql & <b>", page=3
@@ -267,6 +276,10 @@ class TestSavedFilters:
         assert QueueFilters.from_query(QueryDict(saved.query)) == QueueFilters(
             statuses=(S.TRIAGED,), assignee="me", q="sql"
         )
+
+    def test_a_null_character_is_dropped_from_a_name(self, workspace, sample_user):
+        assert save_filter(workspace, sample_user, "Mi\x00ne", QueueFilters()).ok
+        assert [saved.name for saved in filters_for(workspace, sample_user)] == ["Mine"]
 
     def test_the_same_name_overwrites(self, workspace, sample_user):
         save_filter(workspace, sample_user, "Mine", QueueFilters(q="old"))

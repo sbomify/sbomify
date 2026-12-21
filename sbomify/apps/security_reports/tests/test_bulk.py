@@ -56,6 +56,14 @@ class TestMove:
             done=0, skipped=[("nosuchreport", "Report not found.")]
         )
 
+    @pytest.mark.parametrize("bad_id", ["\x00", "a'b", "x" * 21, ""])
+    def test_an_id_that_is_not_an_id_is_skipped_as_not_found(self, workspace, person, bad_id):
+        report = submit(workspace)
+
+        result = bulk_act(person, workspace, [report.pk, bad_id], "move", to=S.SPAM)
+
+        assert result.value == BulkOutcome(done=1, skipped=[(bad_id, "Report not found.")])
+
     def test_a_repeated_id_is_acted_on_once(self, workspace, person):
         report = submit(workspace)
 

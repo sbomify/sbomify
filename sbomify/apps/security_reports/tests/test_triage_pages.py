@@ -152,7 +152,7 @@ class TestTheQueue:
         html = owner.get(queue_url(workspace)).content.decode()
 
         assert 'id="report-queue"' in html
-        assert "liveRegion({ refreshAny: ['security_report_updated']" in html
+        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated']" in html
 
     def test_filters_come_from_the_url(self, workspace, owner):
         submit(workspace, title="SQL injection in search")
@@ -186,6 +186,14 @@ class TestTheQueue:
         submit(workspace)
 
         assert owner.get(queue_url(workspace, "assignee=x&page=zz&status=nope&severity=%00")).status_code == 200
+        assert owner.get(queue_url(workspace, "q=%00")).status_code == 200
+
+    def test_a_null_character_in_a_path_is_a_404(self, workspace, owner):
+        base = queue_url(workspace)
+
+        assert owner.get(f"{base}%00/").status_code == 404
+        assert owner.post(f"{base}%00/act/", {"action": "note", "body": "x"}).status_code == 404
+        assert owner.post(f"{base}filters/%00/delete/").status_code == 404
 
 
 class TestTheReportPage:
@@ -242,7 +250,19 @@ class TestTheReportPage:
         html = owner.get(report_url(workspace, submit(workspace))).content.decode()
 
         assert 'id="report-panel"' in html
-        assert "liveRegion({ refreshAny: ['security_report_updated']" in html
+        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated']" in html
+
+    def test_an_assignee_who_can_no_longer_triage_still_shows(self, workspace, owner, person, signed_in):
+        _, user = signed_in("member")
+        report = submit(workspace)
+        services.assign(person, report.pk, user.pk)
+        Member.objects.filter(team=workspace, user=user).update(role="operator")
+
+        html = owner.get(report_url(workspace, report)).content.decode()
+
+        option = html.split(f'<option value="{user.pk}"', 1)[1].split("</option>", 1)[0]
+        assert "selected" in option
+        assert "can no longer triage" in option
 
 
 class TestPlainText:
