@@ -15,13 +15,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from ninja import Query, Router
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.billing.billing_helpers import check_rate_limit
-from sbomify.apps.core.authz import can
+from sbomify.apps.core.authz import can, credential_channel
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.mcp.limits import untrusted
@@ -29,7 +30,7 @@ from sbomify.apps.teams.models import Workspace
 
 from . import services
 from .duplicates import search_reports, similar_reports
-from .models import Actor, SecurityReport
+from .models import Actor, SecurityReport, Status
 from .queue import changed, find_report
 from .schemas import (
     UNTRUSTED_NOTICE,
@@ -49,6 +50,8 @@ AUTH = (PersonalAccessTokenAuth(), django_auth)
 
 # The most of one researcher-written text an agent is handed, in characters.
 UNTRUSTED_LIMIT = 20_000
+# The most messages one report's response carries from each thread: the latest ones.
+THREAD_LIMIT = 50
 # What a report id can look like. Anything else is not looked up at all.
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 _FORBIDDEN = 403, ErrorResponse(detail="Forbidden", error_code=ErrorCode.FORBIDDEN)
@@ -111,16 +114,20 @@ def _summary(report: SecurityReport) -> dict[str, Any]:
 
 
 def _detail(report: SecurityReport) -> dict[str, Any]:
-    replies = list(report.researcher_replies.all())
+    replies = report.researcher_replies.all()
     shape = _summary(report)
     shape["researcher_content"]["replies"] = [
         {"at": reply.created_at, "body": _untrusted(reply.body)}
-        for reply in replies
-        if reply.actor_kind == Actor.RESEARCHER
+        for reply in _latest(replies.filter(actor_kind=Actor.RESEARCHER))
     ]
-    shape["team_replies"] = [_message(reply) for reply in replies if reply.actor_kind != Actor.RESEARCHER]
-    shape["internal_notes"] = [_message(note) for note in report.internal_notes.all()]
+    shape["team_replies"] = [_message(reply) for reply in _latest(replies.exclude(actor_kind=Actor.RESEARCHER))]
+    shape["internal_notes"] = [_message(note) for note in _latest(report.internal_notes.all())]
     return shape
+
+
+def _latest(messages: QuerySet[Any]) -> list[Any]:
+    """A thread's latest messages, oldest first."""
+    return list(messages.order_by("-created_at")[:THREAD_LIMIT])[::-1]
 
 
 def _message(message: Any) -> dict[str, Any]:
@@ -155,6 +162,7 @@ def search(request: HttpRequest, q: str = "") -> tuple[int, Any]:
     response={200: ReportDetailSchema, 403: ErrorResponse, 404: ErrorResponse},
     auth=AUTH,
     summary="Get one report, with both threads",
+    description=f"Each thread holds its latest {THREAD_LIMIT} messages, oldest first.",
 )
 def get_report(request: HttpRequest, report_id: str) -> tuple[int, Any]:
     team = _workspace(request)
@@ -198,9 +206,20 @@ def _unfit(body: str) -> tuple[int, ErrorResponse] | None:
         detail = f"Keep a message under {services.MAX_TEXT:,} characters."
     elif "\x00" in body:
         detail = "Remove the null character from the message."
+    elif not body.isascii() and not _encodes(body):
+        detail = "Send the message as valid Unicode text."
     else:
         return None
     return 400, ErrorResponse(detail=detail, error_code=ErrorCode.BAD_REQUEST)
+
+
+def _encodes(text: str) -> bool:
+    """False for a lone surrogate, which JSON can carry and the database cannot store."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _done(report: SecurityReport, result: ServiceResult[Any]) -> tuple[int, Any]:
@@ -274,13 +293,17 @@ def propose_closure(request: HttpRequest, report_id: str, payload: StatusChangeS
     response=_WRITE,
     auth=AUTH,
     summary="Confirm a proposed closure",
-    description="A person only.",
+    description=(
+        "A person only. Name the closure you read, with duplicate_of for a duplicate. "
+        "If the proposal changed since, nothing is closed and the answer is 409."
+    ),
 )
-def confirm_proposal(request: HttpRequest, report_id: str) -> tuple[int, Any]:
+def confirm_proposal(request: HttpRequest, report_id: str, payload: StatusChangeSchema) -> tuple[int, Any]:
     report = _writable(request, report_id)
     if isinstance(report, tuple):
         return report
-    return _done(report, services.confirm_proposal(request, report.pk))
+    seen = (payload.status, payload.duplicate_of)
+    return _done(report, services.confirm_proposal(request, report.pk, seen=seen))
 
 
 @router.post(
@@ -303,14 +326,20 @@ def reject_proposal(request: HttpRequest, report_id: str) -> tuple[int, Any]:
     auth=AUTH,
     summary="Move a report to another state",
     description=(
-        "An AI agent token may move a new report to pending review or needs more info, and close spam. "
-        "Every other move needs a person."
+        "An AI agent token may move a new report to pending review and close spam. It moves a report to "
+        "needs more info only by asking a question, through /questions. Every other move needs a person."
     ),
 )
 def change_status(request: HttpRequest, report_id: str, payload: StatusChangeSchema) -> tuple[int, Any]:
     report = _writable(request, report_id)
     if isinstance(report, tuple):
         return report
+    # Needs more info tells the researcher a question is waiting, so the agent never sets it without one.
+    if payload.status == Status.NEEDS_MORE_INFO and credential_channel(request) == "agent":
+        return 403, ErrorResponse(
+            detail="Ask the researcher through /questions. That moves the report to Needs more info.",
+            error_code=ErrorCode.FORBIDDEN,
+        )
     return _done(report, services.change_status(request, report.pk, payload.status, duplicate_of=payload.duplicate_of))
 
 

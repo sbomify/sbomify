@@ -195,14 +195,22 @@ def propose_closure(
     return ServiceResult.success(report)
 
 
-def confirm_proposal(request: Any, report_id: str) -> ServiceResult[SecurityReport]:
-    """Make the closure that was proposed. The move is checked exactly as if it were made by hand."""
+def confirm_proposal(
+    request: Any, report_id: str, *, seen: tuple[str, str | None] | None = None
+) -> ServiceResult[SecurityReport]:
+    """Make the closure that was proposed. The move is checked exactly as if it were made by hand.
+
+    ``seen`` is the proposal the person read, as its status and the report a
+    duplicate repeats. If the proposal changed since, nothing is closed.
+    """
     with transaction.atomic():
         report = _locked(request, report_id)
         if report is None:
             return _not_found()
         if not report.proposed_status:
             return _no_proposal()
+        if seen is not None and seen != (report.proposed_status, report.duplicate_of_id):
+            return ServiceResult.failure("The proposed closure changed. Read the report again.", 409)
         return change_status(request, report_id, report.proposed_status)
 
 
