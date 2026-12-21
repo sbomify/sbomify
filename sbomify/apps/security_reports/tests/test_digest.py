@@ -163,3 +163,27 @@ def test_no_report_text_reaches_it(workspace):
     html = message.alternatives[0][0]
     for part in (message.subject, message.body, html):
         assert "<script" not in part
+
+
+def test_a_report_moved_to_needs_more_info_without_a_question_is_not_waiting_on_the_researcher(workspace, person):
+    with freeze_time(timezone.now() - timedelta(days=8)):
+        unasked = submit(workspace)
+        assert services.change_status(person, unasked.pk, Status.NEEDS_MORE_INFO).ok
+        submit(workspace, email="b@example.com")
+    mail.outbox.clear()
+
+    send_report_digests()
+
+    assert "0 waiting on the researcher for over 7 days" in digest_for(person.user.email)
+
+
+def test_waiting_on_the_researcher_counts_from_the_latest_question(workspace, person):
+    with freeze_time(timezone.now() - timedelta(days=8)):
+        report = submit(workspace)
+        assert services.ask_researcher(person, report.pk, "Which version?").ok
+    assert services.add_reply(person, report.pk, "And which browser?").ok
+    mail.outbox.clear()
+
+    send_report_digests()
+
+    assert mail.outbox == []
