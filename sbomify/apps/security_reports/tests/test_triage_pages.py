@@ -365,8 +365,12 @@ class TestBulk:
         member, _ = signed_in("member")
         operator, _ = signed_in("operator")
 
-        assert "data-row-select" in member.get(queue_url(workspace)).content.decode()
-        assert "data-row-select" not in operator.get(queue_url(workspace)).content.decode()
+        member_html = member.get(queue_url(workspace)).content.decode()
+        operator_html = operator.get(queue_url(workspace)).content.decode()
+
+        for marker in ("Select every report on this page", 'name="report_ids"'):
+            assert marker in member_html
+            assert marker not in operator_html
 
     def test_a_bulk_move_reports_what_it_did_and_what_it_skipped(self, workspace, owner):
         first, second, resolved = submit(workspace), submit(workspace), submit(workspace)
