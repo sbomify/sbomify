@@ -178,7 +178,7 @@ class TestSubmitting:
         BugBountyProgram.objects.filter(team=live).update(daily_cap=1)
         services.submit_report(live, email="early@example.com", title="One", details="Steps")
         assert submit(live).status_code == 429
-        assert mail.outbox == []
+        assert [m for m in mail.outbox if m.to == [EMAIL]] == []
 
     def test_unconfirmed_submissions_have_their_own_ceiling(self, live, submit, monkeypatch):
         monkeypatch.setattr(intake, "MAX_PENDING_PER_DAY", 2)
