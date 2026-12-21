@@ -20,15 +20,28 @@ from ninja import Query, Router
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
+from sbomify.apps.billing.billing_helpers import check_rate_limit
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
+from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.mcp.limits import untrusted
 from sbomify.apps.teams.models import Workspace
 
+from . import services
 from .duplicates import search_reports, similar_reports
 from .models import Actor, SecurityReport
 from .queue import changed, find_report
-from .schemas import UNTRUSTED_NOTICE, ReportDetailSchema, ReportFilters, ReportSchema
+from .schemas import (
+    UNTRUSTED_NOTICE,
+    AssigneeSchema,
+    MessageSchema,
+    ReportDetailSchema,
+    ReportFilters,
+    ReportSchema,
+    SeveritySchema,
+    SeveritySuggestionSchema,
+    StatusChangeSchema,
+)
 
 router = Router(tags=["Bug Bounty"])
 
@@ -41,6 +54,17 @@ _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 _FORBIDDEN = 403, ErrorResponse(detail="Forbidden", error_code=ErrorCode.FORBIDDEN)
 _NOT_FOUND = 404, ErrorResponse(detail="Report not found.", error_code=ErrorCode.NOT_FOUND)
 _READ = {200: list[ReportSchema], 403: ErrorResponse, 404: ErrorResponse}
+# Writes one token, or one signed-in person, may send in an hour, refused ones included. Reads are not counted.
+WRITES_PER_HOUR = 300
+_WRITE = {
+    200: ReportDetailSchema,
+    400: ErrorResponse,
+    403: ErrorResponse,
+    404: ErrorResponse,
+    409: ErrorResponse,
+    429: ErrorResponse,
+}
+_FAILURE_CODES = {403: ErrorCode.FORBIDDEN, 404: ErrorCode.NOT_FOUND, 409: ErrorCode.CONFLICT}
 
 
 def _workspace(request: HttpRequest) -> Workspace | tuple[int, ErrorResponse]:
@@ -151,3 +175,156 @@ def similar(request: HttpRequest, report_id: str) -> tuple[int, Any]:
     if report is None:
         return _NOT_FOUND
     return 200, [_summary(other) for other in similar_reports(report)]
+
+
+def _writable(request: HttpRequest, report_id: str) -> SecurityReport | tuple[int, ErrorResponse]:
+    """The report a write names, once the caller's hourly budget allows one more write."""
+    token = getattr(request, "access_token_record", None)
+    caller = f"token:{token.pk}" if token is not None else f"user:{request.user.pk}"
+    if check_rate_limit(f"security_report_api:{caller}", limit=WRITES_PER_HOUR, period=3600):
+        return 429, ErrorResponse(
+            detail=f"At most {WRITES_PER_HOUR} changes an hour. Try again later.",
+            error_code=ErrorCode.TOO_MANY_REQUESTS,
+        )
+    team = _workspace(request)
+    if isinstance(team, tuple):
+        return team
+    return _report(team, report_id) or _NOT_FOUND
+
+
+def _unfit(body: str) -> tuple[int, ErrorResponse] | None:
+    """Why a message cannot be kept, or None."""
+    if len(body) > services.MAX_TEXT:
+        detail = f"Keep a message under {services.MAX_TEXT:,} characters."
+    elif "\x00" in body:
+        detail = "Remove the null character from the message."
+    else:
+        return None
+    return 400, ErrorResponse(detail=detail, error_code=ErrorCode.BAD_REQUEST)
+
+
+def _done(report: SecurityReport, result: ServiceResult[Any]) -> tuple[int, Any]:
+    """The report as it now stands, or the service's refusal at the status it chose."""
+    if not result.ok:
+        status = result.status_code or 400
+        code = _FAILURE_CODES.get(status, ErrorCode.BAD_REQUEST)
+        return status, ErrorResponse(detail=result.error or "Request failed", error_code=code)
+    report.refresh_from_db()
+    return 200, _detail(report)
+
+
+@router.post("/{report_id}/notes", response=_WRITE, auth=AUTH, summary="Add an internal note")
+def add_note(request: HttpRequest, report_id: str, payload: MessageSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    if problem := _unfit(payload.body):
+        return problem
+    return _done(report, services.add_note(request, report.pk, payload.body))
+
+
+@router.post(
+    "/{report_id}/severity-suggestion",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Suggest a severity",
+    description="A suggestion with how sure it is. Only a person sets the final severity.",
+)
+def suggest_severity(request: HttpRequest, report_id: str, payload: SeveritySuggestionSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.suggest_severity(request, report.pk, payload.severity, confidence=payload.confidence))
+
+
+@router.post(
+    "/{report_id}/questions",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Ask the researcher for more information",
+    description="Sends the question and moves the report to needs more info. Both happen, or neither does.",
+)
+def ask_researcher(request: HttpRequest, report_id: str, payload: MessageSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    if problem := _unfit(payload.body):
+        return problem
+    return _done(report, services.ask_researcher(request, report.pk, payload.body))
+
+
+@router.post(
+    "/{report_id}/closure-proposal",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Propose closing a report",
+    description="As duplicate, informative or not applicable. The report stays open until a person confirms.",
+)
+def propose_closure(request: HttpRequest, report_id: str, payload: StatusChangeSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(
+        report, services.propose_closure(request, report.pk, payload.status, duplicate_of=payload.duplicate_of)
+    )
+
+
+@router.post(
+    "/{report_id}/closure-proposal/confirm",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Confirm a proposed closure",
+    description="A person only.",
+)
+def confirm_proposal(request: HttpRequest, report_id: str) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.confirm_proposal(request, report.pk))
+
+
+@router.post(
+    "/{report_id}/closure-proposal/reject",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Reject a proposed closure",
+    description="A person only. The report stays where it is.",
+)
+def reject_proposal(request: HttpRequest, report_id: str) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.reject_proposal(request, report.pk))
+
+
+@router.post(
+    "/{report_id}/status",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Move a report to another state",
+    description=(
+        "An AI agent token may move a new report to pending review or needs more info, and close spam. "
+        "Every other move needs a person."
+    ),
+)
+def change_status(request: HttpRequest, report_id: str, payload: StatusChangeSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.change_status(request, report.pk, payload.status, duplicate_of=payload.duplicate_of))
+
+
+@router.put("/{report_id}/severity", response=_WRITE, auth=AUTH, summary="Set the final severity (a person only)")
+def set_severity(request: HttpRequest, report_id: str, payload: SeveritySchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.set_severity(request, report.pk, payload.severity))
+
+
+@router.put("/{report_id}/assignee", response=_WRITE, auth=AUTH, summary="Assign a report (a person only)")
+def assign(request: HttpRequest, report_id: str, payload: AssigneeSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.assign(request, report.pk, payload.user_id))

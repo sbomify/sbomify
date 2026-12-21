@@ -63,3 +63,27 @@ class ReportFilters(Schema):
     since: datetime | None = Field(None, description="Reports received or changed at or after this time.")
     limit: int = Field(50, ge=1, le=100)
     offset: int = Field(0, ge=0, le=1_000_000_000)
+
+
+class MessageSchema(Schema):
+    body: str
+
+
+class SeveritySuggestionSchema(Schema):
+    severity: str
+    confidence: int = Field(..., description="How sure the suggestion is, from 0 to 100.")
+
+
+class StatusChangeSchema(Schema):
+    status: str
+    duplicate_of: str | None = Field(
+        None, pattern=r"^[A-Za-z0-9]{1,20}$", description="For a duplicate: the earlier report it repeats."
+    )
+
+
+class SeveritySchema(Schema):
+    severity: str
+
+
+class AssigneeSchema(Schema):
+    user_id: int | None = Field(..., ge=1, lt=2**31, description="Someone who can triage reports, or null for nobody.")

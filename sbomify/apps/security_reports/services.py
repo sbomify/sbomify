@@ -300,6 +300,25 @@ def add_reply(request: Any, report_id: str, body: str) -> ServiceResult[Research
     return _post(request, report_id, body, ResearcherReply, "security_report:reply")
 
 
+def ask_researcher(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply]:
+    """Ask the researcher for more information: the question and the move to needs more info.
+
+    Both happen or neither does. A report already waiting on the researcher gets only the question.
+    """
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if report.status != Status.NEEDS_MORE_INFO:
+            moved = change_status(request, report_id, Status.NEEDS_MORE_INFO)
+            if not moved.ok:
+                return ServiceResult.failure(moved.error or "The report was not moved.", moved.status_code)
+        asked = add_reply(request, report_id, body)
+        if not asked.ok:
+            transaction.set_rollback(True)
+    return asked
+
+
 def withdraw(token: str) -> ServiceResult[SecurityReport]:
     """The researcher takes their report back. Possible until it is triaged."""
     with transaction.atomic():
