@@ -659,7 +659,9 @@
                         <c-forms.field label="Product" for="addProduct" required>
                         <c-forms.select id="addProduct" name="product" x-model="productId" required hx-get="{% url 'core:security_advisory_product_releases' advisory.id %}" hx-trigger="change" hx-target="#addProductReleases" hx-swap="innerHTML">
                         <option value="">Choose a product</option>
-                        {% for product in product_choices %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
+                        {% for product in product_choices %}
+                            <option value="{{ product.id }}">{{ product.name }}</option>
+                        {% endfor %}
                         </c-forms.select>
                         </c-forms.field>
                         <div id="addProductReleases"></div>
@@ -776,5 +778,4 @@
     {% endif %}
     </c-layout.frame>
 {% endblock %}
-{% block scripts %}
-{% endblock %}
+{% block scripts %}{% endblock %}
