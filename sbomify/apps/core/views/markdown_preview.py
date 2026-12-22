@@ -23,4 +23,4 @@ class MarkdownPreviewView(LoginRequiredMixin, View):
         text = request.POST.get(field) or ""
         if note_too_long(text):
             return render(request, "core/components/markdown_preview.html.j2", {"error": NOTE_TOO_LONG})
-        return render(request, "core/components/markdown_preview.html.j2", {"text": text})
+        return render(request, "core/components/markdown_preview.html.j2", {"text": text.strip()})
