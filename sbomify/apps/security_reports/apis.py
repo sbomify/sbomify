@@ -249,7 +249,8 @@ def suggest_severity(request: HttpRequest, report_id: str, payload: SeveritySugg
     description=(
         "From a person: sends the question and moves the report to needs more info. Both happen, or neither does. "
         "From an AI agent token: nothing reaches the researcher. The question waits on the report, as "
-        "proposed_question, for a person to send or discard, and the answer is 202. A second one replaces it."
+        "proposed_question, for a person to send or discard, and the answer is 202. While it waits, a different "
+        "one is refused with 409."
     ),
 )
 def ask_researcher(request: HttpRequest, report_id: str, payload: MessageSchema) -> tuple[int, Any]:
