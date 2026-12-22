@@ -719,8 +719,8 @@ def create_advisory(
     vulnerability as the single entry the form manages.
 
     Every product gets an ``in_triage`` status per the vulnerability from
-    birth, which is the shape :func:`~..models.validate_publishable` will
-    demand at publish time. Each affected release becomes a single-version
+    birth, or ``resolved`` when the advisory opens resolved, which is the shape
+    :func:`~..models.validate_publishable` will demand at publish time. Each affected release becomes a single-version
     range pinned to that release, so the advisory keeps naming the version
     after the release row is ever deleted.
     """
@@ -728,13 +728,15 @@ def create_advisory(
     # actually at, and its first timeline entry records that rather than a
     # fictional "identified" the team would have to correct.
     opening_status = remediation_status or SecurityAdvisory.RemediationStatus.IDENTIFIED.value
-    # Every product opens under investigation, and a resolved advisory must not
-    # say that about any of them.
-    if opening_status == SecurityAdvisory.RemediationStatus.RESOLVED and products:
-        return ServiceResult.failure(
-            "An advisory with products cannot open as resolved. Create it, set each product's status, then resolve it.",
-            status_code=400,
-        )
+    # A post-mortem is written after the fix. Its products open fixed rather
+    # than under investigation, which a resolved advisory must not say about
+    # any of them. Each row still needs its version, or how it was fixed,
+    # before it can publish.
+    opening_row_status = (
+        AdvisoryProductStatus.Status.RESOLVED
+        if opening_status == SecurityAdvisory.RemediationStatus.RESOLVED
+        else AdvisoryProductStatus.Status.IN_TRIAGE
+    )
 
     advisory = SecurityAdvisory.objects.create(
         team=team,
@@ -769,7 +771,7 @@ def create_advisory(
     for product in products or []:
         advisory_product = AdvisoryProduct.objects.create(advisory=advisory, product=product)
         status_by_product[product.id] = AdvisoryProductStatus.objects.create(
-            vulnerability=vulnerability, advisory_product=advisory_product
+            vulnerability=vulnerability, advisory_product=advisory_product, status=opening_row_status
         )
     # Cross-tenant products need no check here: AdvisoryProduct.clean rejects
     # them, and a foreign release falls out of status_by_product below. The

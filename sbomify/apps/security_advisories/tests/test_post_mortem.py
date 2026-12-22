@@ -53,3 +53,22 @@ class TestFixWithNoVersion:
         result = publish_advisory(team, user, created.value, visibility=SecurityAdvisory.Visibility.PUBLIC)
 
         assert result.ok, result.error
+
+
+class TestOpenResolved:
+    def test_a_post_mortem_opens_resolved_and_publishes_once_it_says_how(self, team, user, product):
+        created = create_advisory(
+            team, user, title="Attempted attack", remediation_status="resolved", products=[product]
+        )
+        assert created.ok, created.error
+        row = _only_row(created.value)
+        assert row.status == AdvisoryProductStatus.Status.RESOLVED
+        assert update_product_status(
+            team, user, created.value, row.id, changes={"action_statement": "Blocked at the WAF."}
+        ).ok
+
+        result = publish_advisory(team, user, created.value, visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        assert result.ok, result.error
+        advisory = SecurityAdvisory.objects.get(pk=created.value)
+        assert advisory.remediation_status == SecurityAdvisory.RemediationStatus.RESOLVED

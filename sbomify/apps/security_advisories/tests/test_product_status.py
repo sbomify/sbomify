@@ -421,11 +421,13 @@ class TestTheAdvisoryIsCheckedAgainstItsRows:
         assert result.status_code == 409
         assert "Reopen it first" in (result.error or "")
 
-    def test_an_advisory_with_products_cannot_open_as_resolved(self, team, user, action):
+    def test_an_advisory_with_products_opens_resolved_with_its_products_fixed(self, team, user, action):
         result = create_advisory(team, user, title="Born resolved", remediation_status="resolved", products=[action])
 
-        assert result.status_code == 400
-        assert not SecurityAdvisory.objects.filter(title="Born resolved").exists()
+        assert result.ok, result.error
+        advisory = SecurityAdvisory.objects.get(pk=result.value)
+        assert advisory.remediation_status == "resolved"
+        assert _row(advisory, action).status == "resolved"
 
     def test_a_published_advisory_keeps_its_publish_rules(self, team, user, drafted, action):
         publish(drafted, visibility=SecurityAdvisory.Visibility.PUBLIC)
@@ -1050,7 +1052,7 @@ class TestTheReviewFindings:
 
         assert _mentions_version(action_statement, recommended) is named
 
-    def test_the_new_advisory_form_does_not_offer_resolved(self, client, sample_team_with_owner_member):
+    def test_the_new_advisory_form_offers_resolved(self, client, sample_team_with_owner_member):
         setup_authenticated_client_session(
             client, sample_team_with_owner_member.team, sample_team_with_owner_member.user
         )
@@ -1058,17 +1060,16 @@ class TestTheReviewFindings:
         content = client.get(reverse("core:security_advisory_new")).content.decode()
 
         assert 'value="fix_in_progress"' in content
-        assert 'value="resolved"' not in content
+        assert 'value="resolved"' in content
 
-    def test_the_create_form_refuses_resolved_with_products(self, team, action):
+    def test_the_create_form_accepts_resolved_with_products(self, team, action):
         from sbomify.apps.security_advisories.forms import AdvisoryCreateForm
 
         form = AdvisoryCreateForm(
             team, {"title": "Born resolved", "remediation_status": "resolved", "products": [action.id]}
         )
 
-        assert not form.is_valid()
-        assert "remediation_status" in form.errors
+        assert form.is_valid(), form.errors
 
     def test_the_page_carries_only_the_advisorys_own_releases(
         self, client, sample_team_with_owner_member, team, drafted

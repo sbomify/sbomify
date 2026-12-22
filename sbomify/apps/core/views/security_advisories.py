@@ -264,11 +264,8 @@ class SecurityAdvisoryCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "severity_options": SEVERITY_OPTIONS,
                 # From REMEDIATION_META so the form, the badges and the timeline
                 # read the same vocabulary, in the same order, with the same icon
-                # and colour on each value.
-                #
-                # Not "resolved": every product opens under investigation, and
-                # a resolved advisory may not say that about any of them. It is
-                # resolved from its page once each product has a status.
+                # and colour on each value. "Resolved" is there for a
+                # post-mortem: its products open fixed.
                 "status_options": [
                     {
                         "value": value,
@@ -277,7 +274,6 @@ class SecurityAdvisoryCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                         "variant": meta["variant"],
                     }
                     for value, meta in REMEDIATION_META.items()
-                    if value != SecurityAdvisory.RemediationStatus.RESOLVED
                 ],
             },
         )
