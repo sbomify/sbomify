@@ -34,7 +34,7 @@ from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.htmx import HtmxFragmentMixin, htmx_error_response, htmx_success_response
 from sbomify.apps.core.models import User
 from sbomify.apps.security_advisories.forms import AdvisoryAddProductForm, AdvisoryCreateForm
-from sbomify.apps.security_advisories.models import AdvisoryProductStatus
+from sbomify.apps.security_advisories.models import AdvisoryProductStatus, SecurityAdvisory
 from sbomify.apps.security_advisories.services.advisories import (
     PRODUCT_STATUS_FIELDS,
     PUBLISHABLE_VISIBILITIES,
@@ -79,6 +79,13 @@ UPDATE_KINDS[NOTE_ONLY_KIND] = {
     "icon": "fas fa-comment",
     "sets_status": False,
 }
+# What the composer's select offers, in order: a note, then each status the
+# advisory can move to. Not "identified", which is where every advisory starts.
+UPDATE_KIND_OPTIONS = [{"value": NOTE_ONLY_KIND, "label": UPDATE_KINDS[NOTE_ONLY_KIND]["label"]}] + [
+    {"value": kind, "label": meta["label"]}
+    for kind, meta in REMEDIATION_META.items()
+    if kind != SecurityAdvisory.RemediationStatus.IDENTIFIED
+]
 
 
 # The product status dialog's choices, from the model so the page and the
@@ -411,6 +418,8 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "timeline": advisory["timeline"],
                 "review": review,
                 "update_kinds": UPDATE_KINDS,
+                "update_kind_options": UPDATE_KIND_OPTIONS,
+                "today": timezone.localdate(),
                 "publish_visibilities": PUBLISHABLE_VISIBILITIES,
                 # Real VEX candidates need the linking pass; an empty list renders
                 # the section's own empty state rather than inventing documents.

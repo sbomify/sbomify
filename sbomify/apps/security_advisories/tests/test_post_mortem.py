@@ -200,3 +200,34 @@ class TestBackdating:
 
         assert response.status_code == 201, response.content
         assert response.json()["timeline"][0]["occurred_at"].startswith(day.isoformat())
+
+
+class TestTimelineEditor:
+    def test_the_page_offers_a_full_editor_with_a_preview_and_a_date(self, client, sample_team_with_owner_member):
+        team, user = sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        setup_authenticated_client_session(client, team, user)
+        created = create_advisory(team, user, title="Attempted attack")
+        assert post_update(team, user, created.value, kind="update", note="Blocked at the WAF.").ok
+
+        html = client.get(reverse("core:security_advisory_detail", args=[created.value])).content.decode()
+
+        assert 'id="timelineEditorModal"' in html
+        assert 'id="timelineEditorNote"' in html
+        assert 'id="timelineEditorDate"' in html
+        assert f'hx-post="{reverse("core:markdown_preview")}"' in html
+        # The quick composer and the dialog offer the same kinds, in one order.
+        assert html.count('<option value="fix_in_progress">Fix in progress</option>') == 2
+        assert '<option value="identified">' not in html
+        # Editing an existing update gets the same editor.
+        assert 'id="editUpdate1-preview"' in html
+
+    def test_a_backdated_entry_says_when_it_was_recorded(self, client, sample_team_with_owner_member):
+        team, user = sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        setup_authenticated_client_session(client, team, user)
+        created = create_advisory(
+            team, user, title="Attempted attack", occurred_on=timezone.localdate() - timedelta(days=3)
+        )
+
+        html = client.get(reverse("core:security_advisory_detail", args=[created.value])).content.decode()
+
+        assert 'title="Recorded ' in html

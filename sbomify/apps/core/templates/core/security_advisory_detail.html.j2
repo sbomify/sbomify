@@ -234,9 +234,11 @@
                 <h2 class="text-lg font-semibold text-text">Timeline</h2>
                 <span class="text-xs text-text-muted">{{ advisory.updates_count|intcomma }} update{{ advisory.updates_count|pluralize }}</span>
             </div>
-            {# Always-visible composer as the top node — a quick addition. #}
+            {% comment %}Always-visible composer as the top node, for a quick addition. "Open editor" moves the same draft into a dialog with room to write, a Markdown preview and a date, for a post-mortem written up after the fact. Both forms bind one draft, so nothing typed is lost moving between them. The dialog is not teleported, because HTMX wires its preview when the page loads.{% endcomment %}
             {% if has_crud_permissions %}
-                <div class="flex gap-4">
+                {% url 'core:markdown_preview' as markdown_preview_url %}
+                <div class="flex gap-4"
+                     x-data="{ expanded: false, note: '', kind: 'update', occurredOn: '' }">
                     <div class="flex flex-col items-center">
                         <c-chips.icon-chip size="sm" circle>
                         <i class="fas fa-pen text-xs" aria-hidden="true"></i>
@@ -247,26 +249,30 @@
                         <form method="post"
                               action="{% url 'core:security_advisory_detail' advisory.id %}">
                             {% csrf_token %}
+                            <input type="hidden" name="occurred_on" x-model="occurredOn" />
                             <div class="rounded-xl border border-border bg-surface overflow-hidden transition-colors focus-within:border-primary/60">
                                 <label for="composerNote" class="sr-only">Add an update</label>
                                 <textarea id="composerNote"
                                           name="note"
-                                          rows="2"
+                                          rows="4"
                                           required
+                                          x-model="note"
                                           aria-describedby="composerNoteHint"
                                           placeholder="Add an update…"
-                                          class="w-full bg-transparent border-0 px-4 pt-3 pb-2 text-sm text-text placeholder:text-text-muted resize-none focus:outline-none focus:ring-0"></textarea>
+                                          class="w-full bg-transparent border-0 px-4 pt-3 pb-2 text-sm text-text placeholder:text-text-muted resize-y focus:outline-none focus:ring-0"></textarea>
                                 <div class="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border-t border-border/50 bg-background/30">
-                                    <div>
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <label for="composerKind" class="sr-only">Update type</label>
                                         {# The field sizes to its content here, so width is the caller's layout. #}
-                                        <c-forms.select id="composerKind" name="kind" class="!w-auto min-w-[190px]">
-                                        <option value="update">Note only</option>
-                                        <option value="investigating">Investigating</option>
-                                        <option value="fix_in_progress">Fix in progress</option>
-                                        <option value="resolved">Resolved</option>
-                                        <option value="wont_fix">Won't fix</option>
+                                        <c-forms.select id="composerKind" name="kind" class="!w-auto min-w-[190px]" x-model="kind">
+                                        {% for option in update_kind_options %}
+                                            <option value="{{ option.value }}">{{ option.label }}</option>
+                                        {% endfor %}
                                         </c-forms.select>
+                                        <c-buttons.ghost size="sm" @click="expanded = true">
+                                        <i class="fas fa-up-right-and-down-left-from-center mr-2"
+                                           aria-hidden="true"></i>Open editor
+                                        </c-buttons.ghost>
                                     </div>
                                     <c-buttons.primary type="submit" size="sm">
                                     <i class="fas fa-paper-plane mr-2"></i>Post update
@@ -276,6 +282,32 @@
                             <c-forms.hint id="composerNoteHint">Supports Markdown: **bold**, *italic*, `code`, lists, headings and [links](https://example.com).</c-forms.hint>
                         </form>
                     </div>
+                    <c-modal id="timelineEditorModal" show="expanded" title="Add an update" icon="fas fa-pen" size="lg" teleport="false">
+                    <form id="timelineEditorForm"
+                          method="post"
+                          action="{% url 'core:security_advisory_detail' advisory.id %}">
+                        {% csrf_token %}
+                        <div class="space-y-4">
+                            <c-forms.markdown-editor id="timelineEditorNote" model="note" rows="14" required="true" describedby="composerNoteHint" placeholder="What happened, and what readers should do." preview_url="{{ markdown_preview_url }}" />
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <c-forms.field label="Update type" for="timelineEditorKind">
+                                <c-forms.select id="timelineEditorKind" name="kind" x-model="kind">
+                                {% for option in update_kind_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+                                </c-forms.select>
+                                </c-forms.field>
+                                <c-forms.field label="When it happened" for="timelineEditorDate" hint="Leave blank for now.">
+                                <c-forms.input id="timelineEditorDate" name="occurred_on" type="date" max="{{ today|date:'Y-m-d' }}" x-model="occurredOn" />
+                                </c-forms.field>
+                            </div>
+                        </div>
+                    </form>
+                    <c-slot name="footer">
+                    <c-buttons.ghost @click="expanded = false">Cancel</c-buttons.ghost>
+                    <c-buttons.primary type="submit" form="timelineEditorForm">
+                    <i class="fas fa-paper-plane mr-2"></i>Post update
+                    </c-buttons.primary>
+                    </c-slot>
+                    </c-modal>
                 </div>
             {% endif %}
             {# Updates an agent proposed, where they would land once approved. #}
@@ -311,7 +343,8 @@
                                 {% endif %}
                             </span>
                             <div class="flex items-center gap-3 shrink-0">
-                                <span class="text-xs text-text-muted">{{ u.date_display }}</span>
+                                <span class="text-xs text-text-muted"
+                                      {% if u.recorded_display %}title="Recorded {{ u.recorded_display }}"{% endif %}>{{ u.date_display }}</span>
                                 {% if has_crud_permissions and u.is_editable %}
                                     <button type="button"
                                             x-show="!editing"
@@ -347,7 +380,7 @@
                                 <input type="hidden" name="intent" value="edit_update" />
                                 <input type="hidden" name="update_id" value="{{ u.id }}" />
                                 <label class="sr-only" for="editUpdate{{ forloop.counter }}">Edit update note</label>
-                                <c-forms.textarea id="editUpdate{{ forloop.counter }}" name="note" rows="2" value="{{ u.note }}" required aria-describedby="composerNoteHint" />
+                                <c-forms.markdown-editor id="editUpdate{{ forloop.counter }}" rows="8" value="{{ u.note }}" required="true" describedby="composerNoteHint" preview_url="{% url 'core:markdown_preview' %}" />
                                 <div class="flex items-center gap-2 mt-2">
                                     <c-buttons.primary type="submit" size="sm">Save</c-buttons.primary>
                                     <c-buttons.ghost size="sm" @click.stop="editing = false">Cancel</c-buttons.ghost>
