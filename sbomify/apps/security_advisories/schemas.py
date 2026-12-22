@@ -293,6 +293,7 @@ class AdvisoryProposalSchema(Schema):
     )
     status: str = Field(description="pending, approved, rejected or superseded.")
     summary: str = Field(description="The change in one line.")
+    occurred_on: date | None = Field(None, description="Proposed UTC occurrence date for a timeline post.")
     note: str = Field("", description="The text of a new or edited update, as it was applied when approved.")
     changes: list[AdvisoryProposalChangeSchema] = Field(
         default_factory=list, description="Each value it changes, as it stood when sent and as proposed."

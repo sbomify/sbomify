@@ -100,14 +100,20 @@ class TestAnAgentOnAPublishedAdvisory:
         client, headers = agent
         day = timezone.localdate() - timedelta(days=2)
         sent = _post(
-            client, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Blocked.", "occurred_on": str(day)}
+            client,
+            headers,
+            _url(published.id, "/updates"),
+            {"kind": "update", "note": "Blocked.", "occurred_on": str(day)},
         )
         assert sent.status_code == 202, sent.content
+        assert sent.json()["occurred_on"] == str(day)
+        assert sent.json()["changes"][0]["after"] == str(day)
 
         reviewer, reviewer_headers = person
         decided = _post(reviewer, reviewer_headers, _url(published.id, f"/proposals/{sent.json()['id']}/approve"), {})
 
         assert decided.status_code == 200, decided.content
+        assert decided.json()["occurred_on"] == str(day)
         update = published.events.get(event_type=AdvisoryEvent.EventType.UPDATE)
         assert timezone.localtime(update.occurred_at).date() == day
 
@@ -116,7 +122,10 @@ class TestAnAgentOnAPublishedAdvisory:
         tomorrow = timezone.localdate() + timedelta(days=1)
 
         sent = _post(
-            client, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Soon.", "occurred_on": str(tomorrow)}
+            client,
+            headers,
+            _url(published.id, "/updates"),
+            {"kind": "update", "note": "Soon.", "occurred_on": str(tomorrow)},
         )
 
         assert sent.status_code == 400, sent.content
@@ -177,7 +186,9 @@ class TestAnAgentOnAPublishedAdvisory:
         response = _patch(client, headers, _url(published.id, f"/updates/{event.id}"), {"note": "Fixed in 1.4.3."})
 
         assert response.status_code == 202, response.content
-        assert response.json()["changes"] == [{"label": "Update", "before": "Fixed in 1.4.2.", "after": "Fixed in 1.4.3."}]
+        assert response.json()["changes"] == [
+            {"label": "Update", "before": "Fixed in 1.4.2.", "after": "Fixed in 1.4.3."}
+        ]
         timeline = client.get(_url(published.id), **headers).json()["timeline"]
         assert next(e for e in timeline if e["id"] == event.id)["body"] == "Fixed in 1.4.2."
 
@@ -426,7 +437,12 @@ class TestTheReviewPage:
         client.post(url, {"intent": "approve_proposal", "proposal_id": update["id"], "note": "Fixed."})
         client.post(
             url,
-            {"intent": "reject_proposal", "proposal_id": title["id"], "reason": "duplicate", "decision_note": "Keep it."},
+            {
+                "intent": "reject_proposal",
+                "proposal_id": title["id"],
+                "reason": "duplicate",
+                "decision_note": "Keep it.",
+            },
         )
 
         assert published.events.get(event_type=AdvisoryEvent.EventType.UPDATE).body == "Fixed."

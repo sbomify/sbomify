@@ -183,6 +183,7 @@ def _proposal_shape(row: dict[str, Any]) -> dict[str, Any]:
         "kind": row["kind"],
         "status": row["status"],
         "summary": row["headline"],
+        "occurred_on": row["occurred_on"],
         "note": row["note"],
         "changes": [{"label": c["label"], "before": c["before"], "after": c["after"]} for c in row["changes"]],
         "context": row["context"],
