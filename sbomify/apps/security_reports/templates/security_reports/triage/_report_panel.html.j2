@@ -45,6 +45,41 @@ only to someone who may decide; the service checks again either way.
         <section id="researcher-thread" aria-label="Thread with the researcher">
             <c-cards.card title="Thread with the researcher" subtitle="The researcher reads this on their private page.">
             <div class="flex flex-col gap-4">
+                {% if question %}
+                    <c-feedback.alert variant="warning" title="The agent drafted a question" standing>
+                    <c-slot name="body">
+                    <div class="flex flex-col gap-3">
+                        <c-typography.plain :text="question" />
+                        <c-typography.description>
+                        The researcher sees nothing of it until it is sent. Check it quotes nothing from other reports or internal notes.
+                        </c-typography.description>
+                        {% if can_act %}
+                            <div class="flex flex-wrap gap-2">
+                                <form method="post"
+                                      action="{{ act_url }}"
+                                      hx-post="{{ act_url }}"
+                                      hx-target="#report-panel"
+                                      hx-swap="morph">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="send_question">
+                                    <input type="hidden" name="question" value="{{ question }}">
+                                    <c-buttons.primary type="submit" size="sm">Send to the researcher</c-buttons.primary>
+                                </form>
+                                <form method="post"
+                                      action="{{ act_url }}"
+                                      hx-post="{{ act_url }}"
+                                      hx-target="#report-panel"
+                                      hx-swap="morph">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="discard_question">
+                                    <c-buttons.secondary type="submit" size="sm">Discard</c-buttons.secondary>
+                                </form>
+                            </div>
+                        {% endif %}
+                    </div>
+                    </c-slot>
+                    </c-feedback.alert>
+                {% endif %}
                 {% if replies %}
                     <ol class="m-0 flex list-none flex-col gap-4 p-0">
                         {% for entry in replies %}

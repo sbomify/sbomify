@@ -5,7 +5,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("security_advisories", "0013_status_applies_to"),
-        ("security_reports", "0004_securityreportevent_link_sent"),
+        ("security_reports", "0005_securityreportevent_link_sent"),
     ]
 
     operations = [
@@ -42,6 +42,9 @@ class Migration(migrations.Migration):
                     ("severity_suggested", "Severity suggested"),
                     ("severity_set", "Severity set"),
                     ("assigned", "Assigned"),
+                    ("question_proposed", "Question drafted"),
+                    ("question_sent", "Question sent"),
+                    ("question_discarded", "Question discarded"),
                     ("link_sent", "Sent the researcher a new link"),
                     ("advisory_created", "Created a draft advisory"),
                 ],
