@@ -70,26 +70,6 @@ class TestEitherMay:
         assert shown["severity"] == ""
         assert last_event(report).actor_kind == kind
 
-    def test_a_question_moves_the_report_to_needs_more_info(self, report, caller):
-        kind, credential = caller
-
-        response = api("post", f"/{report.pk}/questions", credential, body={"body": "Which browser?"})
-
-        assert response.status_code == 200, response.content
-        body = response.json()
-        assert body["status"] == S.NEEDS_MORE_INFO
-        assert [(m["body"], m["actor_kind"]) for m in body["team_replies"]] == [("Which browser?", kind)]
-
-    def test_a_second_question_while_waiting_adds_only_the_question(self, report, caller):
-        _, credential = caller
-        api("post", f"/{report.pk}/questions", credential, body={"body": "Which browser?"})
-
-        response = api("post", f"/{report.pk}/questions", credential, body={"body": "And which version?"})
-
-        assert response.status_code == 200, response.content
-        assert len(response.json()["team_replies"]) == 2
-        assert SecurityReportEvent.objects.filter(report=report, kind="status_changed").count() == 1
-
     def test_a_closure_proposal(self, workspace, report, caller):
         _, credential = caller
         original = submit(workspace)
@@ -112,6 +92,33 @@ class TestEitherMay:
 
         assert response.status_code == 200, response.content
         assert fresh(report).status == S.SPAM
+
+
+class TestQuestions:
+    def test_a_persons_question_moves_the_report_to_needs_more_info(self, report, person_token):
+        response = api("post", f"/{report.pk}/questions", person_token, body={"body": "Which browser?"})
+
+        assert response.status_code == 200, response.content
+        body = response.json()
+        assert body["status"] == S.NEEDS_MORE_INFO
+        assert [(m["body"], m["actor_kind"]) for m in body["team_replies"]] == [("Which browser?", "person")]
+
+    def test_a_second_question_while_waiting_adds_only_the_question(self, report, person_token):
+        api("post", f"/{report.pk}/questions", person_token, body={"body": "Which browser?"})
+
+        response = api("post", f"/{report.pk}/questions", person_token, body={"body": "And which version?"})
+
+        assert response.status_code == 200, response.content
+        assert len(response.json()["team_replies"]) == 2
+        assert SecurityReportEvent.objects.filter(report=report, kind="status_changed").count() == 1
+
+    def test_an_agents_question_waits_for_a_person_to_send_it(self, report, agent_token):
+        response = api("post", f"/{report.pk}/questions", agent_token, body={"body": "Which browser?"})
+
+        assert response.status_code == 202, response.content
+        body = response.json()
+        assert (body["status"], body["proposed_question"], body["team_replies"]) == (S.NEW, "Which browser?", [])
+        assert not ResearcherReply.objects.filter(report=report).exists()
 
 
 class TestQuestionsAreAllOrNothing:

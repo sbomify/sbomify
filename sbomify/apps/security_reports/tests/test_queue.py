@@ -267,7 +267,7 @@ class TestBroadcast:
         steps = [
             lambda: services.submit_report(workspace, email="b@example.com", title="T", details="D"),
             lambda: services.change_status(agent, report.pk, S.NEEDS_MORE_INFO),
-            lambda: services.add_reply(agent, report.pk, "Which page?"),
+            lambda: services.add_reply(person, report.pk, "Which page?"),
             lambda: services.researcher_reply(token(), "The search page."),
             lambda: services.add_note(person, report.pk, "Reproduced"),
             lambda: services.suggest_severity(agent, report.pk, "high", confidence=80),

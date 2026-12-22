@@ -66,7 +66,7 @@ class TestShape:
 
         assert response.status_code == 200, response.content
         body = response.json()
-        assert set(body) == REPORT_KEYS | {"team_replies", "internal_notes"}
+        assert set(body) == REPORT_KEYS | {"team_replies", "internal_notes", "proposed_question"}
         content = body["researcher_content"]
         assert content["notice"] == NOTICE
         assert content["title"] == "Stored XSS in the search box"

@@ -169,6 +169,8 @@ class SecurityReport(models.Model):
     duplicate_of = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="duplicates"
     )
+    # A question an AI agent drafted for the researcher. It reaches them only once a person sends it.
+    proposed_question = models.TextField(blank=True, default="")
     # Who on the team is working on it: someone who could triage it when it was assigned.
     assignee = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
@@ -214,6 +216,9 @@ class SecurityReportEvent(_AppendOnly):
         SEVERITY_SUGGESTED = "severity_suggested", "Severity suggested"
         SEVERITY_SET = "severity_set", "Severity set"
         ASSIGNED = "assigned", "Assigned"
+        QUESTION_PROPOSED = "question_proposed", "Question drafted"
+        QUESTION_SENT = "question_sent", "Question sent"
+        QUESTION_DISCARDED = "question_discarded", "Question discarded"
         # The researcher was emailed a new private link, and the one before it stopped working.
         LINK_SENT = "link_sent", "Sent the researcher a new link"
         ADVISORY_CREATED = "advisory_created", "Created a draft advisory"

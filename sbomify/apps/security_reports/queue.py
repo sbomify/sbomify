@@ -130,7 +130,7 @@ def changed(
 
 
 def waiting(team_id: int) -> QuerySet[SecurityReport]:
-    """Reports waiting for a person: new, pending review, or with a closure to confirm.
+    """Reports waiting for a person: new, pending review, or with a closure to confirm or a question to send.
 
     So is a report in needs more info until a question since the move there
     reaches its researcher, because until then nobody else can act on it.
@@ -139,6 +139,7 @@ def waiting(team_id: int) -> QuerySet[SecurityReport]:
     return reports.filter(
         Q(status__in=(Status.NEW, Status.PENDING_REVIEW))
         | ~Q(proposed_status="")
+        | ~Q(proposed_question="")
         | (Q(status=Status.NEEDS_MORE_INFO) & ~Q(pk__in=unanswered(reports).values("pk")))
     )
 
@@ -301,4 +302,10 @@ def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
             return "Unassigned"
         case _Kind.ASSIGNED:
             return f"Assigned to {names.get(payload['assignee_id'], 'a former member')}"
+        case _Kind.QUESTION_PROPOSED:
+            return "Drafted a question for the researcher"
+        case _Kind.QUESTION_SENT:
+            return "Sent the agent's question to the researcher"
+        case _Kind.QUESTION_DISCARDED:
+            return "Discarded the agent's question"
     return str(event.get_kind_display())

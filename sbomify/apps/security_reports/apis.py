@@ -59,7 +59,8 @@ _NOT_FOUND = 404, ErrorResponse(detail="Report not found.", error_code=ErrorCode
 _ASK_INSTEAD = (
     403,
     ErrorResponse(
-        detail="Ask the researcher through /questions. That moves the report to Needs more info.",
+        detail="Ask the researcher through /questions. Once a person sends the question, the report moves to "
+        "Needs more info.",
         error_code=ErrorCode.FORBIDDEN,
     ),
 )
@@ -129,6 +130,7 @@ def _detail(report: SecurityReport) -> dict[str, Any]:
     ]
     shape["team_replies"] = [_message(reply) for reply in _latest(replies.exclude(actor_kind=Actor.RESEARCHER))]
     shape["internal_notes"] = [_message(note) for note in _latest(report.internal_notes.all())]
+    shape["proposed_question"] = report.proposed_question
     return shape
 
 
@@ -241,16 +243,55 @@ def suggest_severity(request: HttpRequest, report_id: str, payload: SeveritySugg
 
 @router.post(
     "/{report_id}/questions",
-    response=_WRITE,
+    response={**_WRITE, 202: ReportDetailSchema},
     auth=AUTH,
     summary="Ask the researcher for more information",
-    description="Sends the question and moves the report to needs more info. Both happen, or neither does.",
+    description=(
+        "From a person: sends the question and moves the report to needs more info. Both happen, or neither does. "
+        "From an AI agent token: nothing reaches the researcher. The question waits on the report, as "
+        "proposed_question, for a person to send or discard, and the answer is 202. A second one replaces it."
+    ),
 )
 def ask_researcher(request: HttpRequest, report_id: str, payload: MessageSchema) -> tuple[int, Any]:
     report = _writable(request, report_id)
     if isinstance(report, tuple):
         return report
-    return _done(report, services.ask_researcher(request, report.pk, payload.body))
+    result = services.ask_researcher(request, report.pk, payload.body)
+    if result.ok and result.value is None:
+        report.refresh_from_db()
+        return 202, _detail(report)
+    return _done(report, result)
+
+
+@router.post(
+    "/{report_id}/proposed-question/send",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Send the agent's question to the researcher",
+    description=(
+        "A person only. Send body as the question you read. If it changed since, nothing is sent and the answer "
+        "is 409. The report moves to needs more info."
+    ),
+)
+def send_question(request: HttpRequest, report_id: str, payload: MessageSchema) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.send_question(request, report.pk, seen=payload.body))
+
+
+@router.post(
+    "/{report_id}/proposed-question/discard",
+    response=_WRITE,
+    auth=AUTH,
+    summary="Discard the agent's question",
+    description="A person only. Nothing reaches the researcher.",
+)
+def discard_question(request: HttpRequest, report_id: str) -> tuple[int, Any]:
+    report = _writable(request, report_id)
+    if isinstance(report, tuple):
+        return report
+    return _done(report, services.discard_question(request, report.pk))
 
 
 @router.post(
