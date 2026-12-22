@@ -482,6 +482,7 @@ def _public_event(
         "gap": _gap_phrase(previous.happened_at if previous is not None else None, event.happened_at),
         "created_at": event.created_at,
         "happened_at": event.happened_at,
+        "occurred_at": event.occurred_at,
     }
 
 

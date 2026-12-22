@@ -969,7 +969,13 @@ def _public_shape(projection: dict[str, Any]) -> dict[str, Any]:
             for row in projection["statuses"]
         ]
         shape["timeline"] = [
-            {"id": e["id"], "kind": e["kind"], "note": e.get("note", ""), "created_at": e["created_at"]}
+            {
+                "id": e["id"],
+                "kind": e["kind"],
+                "note": e.get("note", ""),
+                "created_at": e["created_at"],
+                "occurred_at": e["occurred_at"],
+            }
             for e in projection.get("timeline", [])
         ]
     return shape

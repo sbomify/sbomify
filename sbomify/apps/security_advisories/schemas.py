@@ -367,6 +367,7 @@ class PublicAdvisoryEventSchema(Schema):
     kind: str
     note: str = ""
     created_at: datetime
+    occurred_at: datetime | None = Field(None, description="UTC occurrence time, or null to use created_at.")
 
 
 class PublicAdvisorySchema(Schema):
