@@ -63,7 +63,7 @@ only to someone who may decide; the service checks again either way.
                                     {% csrf_token %}
                                     <input type="hidden" name="action" value="send_question">
                                     <input type="hidden" name="question" value="{{ question }}">
-                                    <c-buttons.primary type="submit" size="sm">Send to the researcher</c-buttons.primary>
+                                    <c-buttons.primary type="submit" size="sm">Send this question</c-buttons.primary>
                                 </form>
                                 <form method="post"
                                       action="{{ act_url }}"
