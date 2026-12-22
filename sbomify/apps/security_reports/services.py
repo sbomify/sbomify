@@ -539,7 +539,10 @@ def close_silent_reports(now: datetime | None = None) -> int:
     for closed_report in SecurityReport.objects.filter(pk__in=retry):
         notify.notify_researcher(closed_report, Actor.SYSTEM, None)
 
-    silent = unanswered(SecurityReport.objects.all(), now - AUTO_CLOSE_AFTER).filter(proposed_status="")
+    # A closure or a question waiting for a person leaves the report for them.
+    silent = unanswered(SecurityReport.objects.all(), now - AUTO_CLOSE_AFTER).filter(
+        proposed_status="", proposed_question=""
+    )
     closed = 0
     for report_id in list(silent.values_list("pk", flat=True)):
         try:
