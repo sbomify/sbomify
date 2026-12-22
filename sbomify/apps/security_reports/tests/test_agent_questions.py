@@ -106,11 +106,17 @@ class TestNothingTheAgentWritesReachesTheResearcher:
         assert services.add_reply(agent, report.pk, OTHER_REPORT).status_code == 403
         assert not ResearcherReply.objects.filter(report=report).exists()
 
-    def test_a_second_question_replaces_the_first(self, drafted, agent):
-        assert services.ask_researcher(agent, drafted.pk, "Which version?").ok
+    def test_a_second_question_waits_until_a_person_settles_the_first(self, drafted, agent, person):
+        """Otherwise a new draft could replace the one a person is reading, just before they send it."""
+        assert services.ask_researcher(agent, drafted.pk, "Which version?").status_code == 409
+        assert fresh(drafted).proposed_question == QUESTION
 
+        assert services.ask_researcher(agent, drafted.pk, QUESTION).ok
+        assert kinds(drafted).count("question_proposed") == 1
+
+        assert services.discard_question(person, drafted.pk).ok
+        assert services.ask_researcher(agent, drafted.pk, "Which version?").ok
         assert fresh(drafted).proposed_question == "Which version?"
-        assert kinds(drafted).count("question_proposed") == 2
 
     def test_the_history_says_a_question_waits_and_never_what_it_says(self, drafted):
         assert kinds(drafted)[-1] == "question_proposed"
@@ -130,13 +136,21 @@ class TestNothingTheAgentWritesReachesTheResearcher:
             "\ue000",
             # Characters that draw nothing, and spaces other than the plain one.
             *["\u034f", "\u115f", "\u3164", "\uffa0", "\u17b4", "\u180b", "\u2800", "\u2028", "\u2029"],
-            *["\u00a0", "\u2003", "\u3000"],
+            *["\U00013441", "\U00013442", "\U00016fe4", "\U0001d159"],
         ],
     )
     def test_a_question_holding_what_a_reader_cannot_see_is_refused(self, hidden, report, agent):
         """The person who sends it must be able to read all of it."""
         assert services.ask_researcher(agent, report.pk, f"Which{hidden}browser?").status_code == 400
         assert fresh(report).proposed_question == ""
+
+    def test_the_refusal_names_the_character(self, report, agent):
+        assert "U+200B" in (services.ask_researcher(agent, report.pk, "Which\u200bbrowser?").error or "")
+
+    def test_other_spaces_become_plain_ones(self, report, agent):
+        assert services.ask_researcher(agent, report.pk, "Which\u00a0browser\u202fand\u3000\u2003version?").ok
+
+        assert fresh(report).proposed_question == "Which browser and version?"
 
     def test_blanks_carry_nothing_a_reader_cannot_see(self, report, agent):
         """Runs of spaces and tabs become one space, and a line ends with no blank after it."""
@@ -177,6 +191,7 @@ class TestAPersonSendsIt:
         assert kinds(report).count("status_changed") == 1
 
     def test_the_question_the_person_read_or_nothing(self, drafted, agent, person):
+        assert services.discard_question(person, drafted.pk).ok
         assert services.ask_researcher(agent, drafted.pk, "Something else").ok
 
         refused = services.send_question(person, drafted.pk, seen=QUESTION)
@@ -297,7 +312,8 @@ class TestOnTheReportPage:
         assert fresh(drafted).status == S.NEEDS_MORE_INFO
         assert ResearcherReply.objects.filter(report=drafted).count() == 1
 
-    def test_a_changed_question_is_not_sent_from_the_page(self, drafted, agent, owner_client):
+    def test_a_changed_question_is_not_sent_from_the_page(self, drafted, agent, person, owner_client):
+        assert services.discard_question(person, drafted.pk).ok
         assert services.ask_researcher(agent, drafted.pk, "Something else").ok
 
         response = act(owner_client, drafted, action="send_question", question=QUESTION)
