@@ -26,8 +26,9 @@ page loads, so a dialog holding this field must not teleport.
     Preview
     </c-navigation.segment>
     </c-navigation.segmented>
-    <div x-show="!previewing"
-         @invalid.capture="if (previewing) { $event.preventDefault(); previewing = false; const field = $event.target; $nextTick(() => { field.focus(); field.reportValidity() }) }">
+    {# Native validation focuses the field synchronously. Reveal it before the invalid event returns. #}
+    <div x-bind:hidden="previewing"
+         @invalid.capture="if (previewing) { $el.hidden = false; previewing = false; $event.target.focus() }">
         {% if model %}
             <c-forms.textarea id="{{ id }}" name="{{ name }}" rows="{{ rows }}" placeholder="{{ placeholder|default:'' }}" required="{{ required|default:'' }}" aria-describedby="{{ describedby|default:'' }}" x-model="{{ model }}" />
         {% else %}
