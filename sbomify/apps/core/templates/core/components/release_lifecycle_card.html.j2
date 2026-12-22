@@ -83,7 +83,11 @@ withdrawal and no archiving shows the card only to managers, for the actions.
         {% endif %}
         {% if release.archived_at %}
             <c-forms.field horizontal label="Archived">
-            <c-forms.static>{{ release.archived_at|date:"j M Y" }}</c-forms.static>
+            {% if lifecycle.archived_for_plan_limit %}
+                <c-forms.static>{{ release.archived_at|date:"j M Y" }}, to stay within the plan's limit on active releases.</c-forms.static>
+            {% else %}
+                <c-forms.static>{{ release.archived_at|date:"j M Y" }}</c-forms.static>
+            {% endif %}
             </c-forms.field>
         {% endif %}
         {% if lifecycle.can_manage %}
