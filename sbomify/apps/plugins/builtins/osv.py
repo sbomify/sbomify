@@ -97,6 +97,10 @@ _UNSUPPORTED_SPEC_VERSION_PHRASES = (
 #: How Go names a release, past the "go": 1.22.3, 1.20, 1.24rc1. A toolchain can add text of its own after it.
 _GO_RELEASE = re.compile(r"([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?(?:(beta|rc)([0-9]+))?")
 
+#: How many ways of writing one Go version get their own copy of its findings. An SBOM writes one or two.
+#: Without a limit, a small document of invented suffixes grows into millions of findings.
+_MAX_GO_SPELLINGS = 10
+
 
 def _go_stdlib_version(purl: Any) -> str | None:
     """The version in a Go standard library purl, empty when it has none. None for any other package."""
@@ -139,7 +143,8 @@ def _normalize_go_stdlib(data: bytes) -> tuple[bytes, dict[str, list[str]]]:
             major, minor, patch, stage, number = release.groups()
             version = f"{major}.{minor}.{patch or 0}" + (f"-{stage}.{number}" if stage else "")
         written = spellings.setdefault(version, [])
-        if given[0] not in written:
+        # One past the limit is kept, which is how the reader knows it was passed.
+        if len(written) <= _MAX_GO_SPELLINGS and given[0] not in written:
             written.append(given[0])
         if version == given[0]:
             return None
@@ -175,14 +180,18 @@ def _as_the_sbom_wrote_them(findings: list[Finding], spellings: dict[str, list[s
 
     Recorded VEX rulings name that version, and Dependency-Track's findings carry it, so one
     package would otherwise read as two. The scanner folds components that now share a version
-    into one package, so each spelling gets its own copy.
+    into one package, so each spelling gets its own copy. Past the limit there is one copy, under
+    the version the scanner reported.
     """
     restored: list[Finding] = []
     for finding in findings:
         component = finding.component or {}
         is_go_stdlib = (component.get("ecosystem"), component.get("name")) == ("Go", "stdlib")
         written = spellings.get(component.get("version") or "", []) if is_go_stdlib else []
-        restored += [replace(finding, component={**component, "version": version}) for version in written] or [finding]
+        if not written or len(written) > _MAX_GO_SPELLINGS:
+            restored.append(finding)
+            continue
+        restored += [replace(finding, component={**component, "version": version}) for version in written]
     return restored
 
 

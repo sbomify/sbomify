@@ -238,6 +238,24 @@ class TestTheVersionAFindingCarries:
         assert reported(result) == {(advisory, version) for advisory in ids for version in ("go1.20", "1.20.0")}
         assert result.summary.total_findings == 4
 
+    @both_formats
+    def test_a_document_full_of_spellings_does_not_multiply_the_findings(
+        self, scanner: FakeScanner, tmp_path: Path, make_sbom: Any
+    ) -> None:
+        """Anyone can invent suffixes, and each one would copy every finding on the version."""
+        document = make_sbom("pkg:golang/stdlib@go1.22.2", "go1.22.2")
+        rows = document["components" if make_sbom is cyclonedx else "packages"]
+        for number in range(500):
+            spelling = f"go1.22.2-{number}"
+            for more in make_sbom(f"pkg:golang/stdlib@{spelling}", spelling).values():
+                if isinstance(more, list):
+                    rows += more
+
+        result = scan(scanner, document, tmp_path)
+
+        assert reported(result) == {("GO-0000-0002", "1.22.2"), ("GO-0000-0003", "1.22.2")}
+        assert result.summary.total_findings == 2
+
     def test_it_folds_with_dependency_track_on_the_same_package(self, scanner: FakeScanner, tmp_path: Path) -> None:
         """Dependency-Track keeps the version field as the SBOM wrote it, and the lists fold on that."""
         purl = "pkg:golang/stdlib@1.22.2"
