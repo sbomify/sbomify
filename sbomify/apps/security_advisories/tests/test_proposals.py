@@ -9,9 +9,12 @@ Center shows either side of the decision.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
@@ -92,6 +95,31 @@ class TestAnAgentOnAPublishedAdvisory:
         assert body["note"] == "Patch merged."
         assert body["context"] == "Saw the fix land in main."
         assert not published.events.filter(event_type=AdvisoryEvent.EventType.UPDATE).exists()
+
+    def test_a_backdated_update_keeps_its_date_through_review(self, agent, person, published) -> None:
+        client, headers = agent
+        day = timezone.localdate() - timedelta(days=2)
+        sent = _post(
+            client, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Blocked.", "occurred_on": str(day)}
+        )
+        assert sent.status_code == 202, sent.content
+
+        reviewer, reviewer_headers = person
+        decided = _post(reviewer, reviewer_headers, _url(published.id, f"/proposals/{sent.json()['id']}/approve"), {})
+
+        assert decided.status_code == 200, decided.content
+        update = published.events.get(event_type=AdvisoryEvent.EventType.UPDATE)
+        assert timezone.localtime(update.occurred_at).date() == day
+
+    def test_a_future_dated_update_is_refused_before_review(self, agent, published) -> None:
+        client, headers = agent
+        tomorrow = timezone.localdate() + timedelta(days=1)
+
+        sent = _post(
+            client, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Soon.", "occurred_on": str(tomorrow)}
+        )
+
+        assert sent.status_code == 400, sent.content
 
     def test_a_status_move_is_held(self, agent, published) -> None:
         client, headers = agent

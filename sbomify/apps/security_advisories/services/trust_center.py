@@ -475,11 +475,13 @@ def _public_event(
         "edited_display": display_date(edit.created_at) if edit else "",
         # Three complementary readings of the same instant: the date to cite,
         # the time for same-day ordering, and the relative age to feel.
-        "date_display": display_date(event.created_at),
-        "time_display": f"{event.created_at:%H:%M}",
-        "age": _age_phrase(event.created_at),
-        "gap": _gap_phrase(previous.created_at if previous is not None else None, event.created_at),
+        "date_display": display_date(event.happened_at),
+        # A backdated entry knows its day, not its hour.
+        "time_display": "" if event.occurred_at else f"{event.created_at:%H:%M}",
+        "age": _age_phrase(event.happened_at),
+        "gap": _gap_phrase(previous.happened_at if previous is not None else None, event.happened_at),
         "created_at": event.created_at,
+        "happened_at": event.happened_at,
     }
 
 
@@ -760,7 +762,7 @@ def _public_projection(advisory: SecurityAdvisory, scope: ViewerScope, *, detail
         # Newest first, which is what a reader checking "where is this now"
         # wants. Each entry's gap is measured against the next *older* one, so
         # the pairing walks the reversed list one step behind.
-        newest_first = sorted(events, key=lambda e: e.created_at, reverse=True)
+        newest_first = sorted(events, key=lambda e: (e.happened_at, e.created_at), reverse=True)
         projection["timeline"] = [
             _public_event(
                 event,

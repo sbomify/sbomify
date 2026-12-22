@@ -12,6 +12,7 @@ which builds the whole initial graph in a transaction.
 from __future__ import annotations
 
 import re
+from datetime import date, datetime, time
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -142,6 +143,22 @@ def _advisory_type(vulnerabilities: list[AdvisoryVulnerability], references: lis
     if not types:
         return "internal"
     return "other"
+
+
+def occurred_at(day: date | None) -> datetime | None:
+    """The instant a backdated entry happened, or None for one that happened now.
+
+    Only a day is asked for, so it lands at the start of that day. Today is
+    not backdating at all, and keeps the real time so it sorts with the rest
+    of today's entries.
+    """
+    if day is None or day == timezone.localdate():
+        return None
+    return datetime.combine(day, time.min, tzinfo=timezone.get_current_timezone())
+
+
+def _future_day(day: date | None) -> bool:
+    return day is not None and day > timezone.localdate()
 
 
 def display_date(value: Any) -> str:
@@ -400,7 +417,10 @@ def _event_projection(event: AdvisoryEvent, edit: AdvisoryEvent | None = None) -
         # "body" and "created_at" are the model's own names, kept for callers
         # that want the raw values. Both carry the newest edit, if any.
         "note": edit.body if edit else event.body,
-        "date_display": display_date(event.created_at),
+        "date_display": display_date(event.happened_at),
+        # Set only for an entry written up after the fact, so a reader can tell
+        # when it happened from when someone recorded it.
+        "recorded_display": display_date(event.created_at) if event.occurred_at else "",
         "body": edit.body if edit else event.body,
         "is_editable": event.event_type in AdvisoryEvent.EDITABLE_EVENT_TYPES,
         "edited_at": edit.created_at if edit else None,
@@ -423,6 +443,7 @@ def _event_projection(event: AdvisoryEvent, edit: AdvisoryEvent | None = None) -
         "edit_approved_by": ((edit.payload or {}).get("via") or {}).get("approved_by", "") if edit else "",
         "is_internal": event.event_type == AdvisoryEvent.EventType.COMMENT,
         "created_at": event.created_at,
+        "occurred_at": event.occurred_at,
     }
 
 
@@ -502,7 +523,7 @@ def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) ->
         projection["open_status_count"] = sum(1 for row in projection["statuses"] if row["is_open"])
         projection["references"] = [_reference_projection(r) for r in references]
         # Newest first: the current state is the thing being looked for.
-        newest_first = sorted(events, key=lambda e: e.created_at, reverse=True)
+        newest_first = sorted(events, key=lambda e: (e.happened_at, e.created_at), reverse=True)
         projection["timeline"] = [_event_projection(e, edits.get(e.id)) for e in newest_first]
         # The first event is the creation, so its channel says who drafted it.
         first_via = (events[0].payload or {}).get("via") if events else None
@@ -707,6 +728,7 @@ def create_advisory(
     cvss_vector: str = "",
     products: list[Product] | None = None,
     affected_releases: list[Release] | None = None,
+    occurred_on: date | None = None,
     via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """The New Advisory modal's write: the whole initial graph, atomically.
@@ -723,7 +745,15 @@ def create_advisory(
     :func:`~..models.validate_publishable` will demand at publish time. Each affected release becomes a single-version
     range pinned to that release, so the advisory keeps naming the version
     after the release row is ever deleted.
+
+    ``occurred_on`` backdates an advisory written up after the fact: the
+    opening timeline entry and the vulnerability's discovery date say when it
+    happened, while every recorded timestamp stays the real one.
     """
+    if _future_day(occurred_on):
+        return ServiceResult.failure("The date cannot be in the future.", status_code=400)
+    happened = occurred_at(occurred_on)
+
     # An advisory written up after the work began opens at the status it is
     # actually at, and its first timeline entry records that rather than a
     # fictional "identified" the team would have to correct.
@@ -758,6 +788,7 @@ def create_advisory(
         cve_id=identifier if is_cve else "",
         title="" if is_cve else advisory.title,
         cvss_scores=[cvss_entry(cvss_score, cvss_vector)] if cvss_score is not None else [],
+        discovery_date=happened,
     )
     if identifier and not is_cve:
         is_url = identifier.lower().startswith(("http://", "https://"))
@@ -799,6 +830,7 @@ def create_advisory(
         advisory=advisory,
         event_type=AdvisoryEvent.EventType.STATUS_CHANGE,
         actor=user,
+        occurred_at=happened,
         payload=_stamped({"to": opening_status}, via),
     )
     _announce(team, advisory.id, "created")
@@ -1764,7 +1796,14 @@ def withdraw_advisory(
 
 @transaction.atomic
 def post_update(
-    team: Any, user: Any, advisory_id: str, *, kind: str, note: str = "", via: dict[str, str] | None = None
+    team: Any,
+    user: Any,
+    advisory_id: str,
+    *,
+    kind: str,
+    note: str = "",
+    occurred_on: date | None = None,
+    via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """The timeline composer's write: a note, or a status move with commentary.
 
@@ -1772,7 +1811,14 @@ def post_update(
     remediation status. Status kinds append the ``status_change`` event and
     keep the advisory's denormalised ``remediation_status`` in step with it,
     which is the invariant that field's help text promises.
+
+    ``occurred_on`` dates an entry written up after the fact, such as one
+    step of a post-mortem's timeline.
     """
+    if _future_day(occurred_on):
+        return ServiceResult.failure("The date cannot be in the future.", status_code=400)
+    happened = occurred_at(occurred_on)
+
     # Locked for the read-modify-write below: payload["from"] and the
     # denormalised status both come from the row as read, so two concurrent
     # posts without the lock could record the same "from" and lose a
@@ -1791,6 +1837,7 @@ def post_update(
             event_type=AdvisoryEvent.EventType.UPDATE,
             actor=user,
             body=note,
+            occurred_at=happened,
             payload=_stamped({}, via),
         )
         _announce(team, advisory.id, "updated")
@@ -1815,6 +1862,7 @@ def post_update(
         event_type=AdvisoryEvent.EventType.STATUS_CHANGE,
         actor=user,
         body=note,
+        occurred_at=happened,
         payload=_stamped({"from": advisory.remediation_status, "to": kind}, via),
     )
     advisory.remediation_status = kind

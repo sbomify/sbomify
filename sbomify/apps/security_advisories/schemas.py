@@ -15,7 +15,7 @@ decided before anything here is built.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from ninja import Schema
@@ -78,6 +78,9 @@ class AdvisoryEventSchema(Schema):
     from_status: str | None = None
     to_status: str | None = None
     created_at: datetime
+    occurred_at: datetime | None = Field(
+        None, description="When it happened, for an entry recorded after the fact. Null means at created_at."
+    )
     edited_at: datetime | None = Field(None, description="When the body was last edited, if it was.")
 
 
@@ -149,6 +152,9 @@ class CreateAdvisorySchema(Schema):
     affected_release_ids: list[str] = Field(
         default_factory=list,
         description="Releases of the named products that carry the vulnerability; each becomes an affected version.",
+    )
+    occurred_on: date | None = Field(
+        None, description="When it happened, for an advisory written up after the fact. Omit for today."
     )
 
 
@@ -246,6 +252,9 @@ class AdvisoryUpdateSchema(Schema):
         "",
         description="Markdown. Headings, lists, tables, bold, italic, code spans and http(s) or mailto links "
         "are rendered; raw HTML is shown as text.",
+    )
+    occurred_on: date | None = Field(
+        None, description="When it happened, for an entry written up after the fact. Omit for today."
     )
     context: str = Field(
         "",

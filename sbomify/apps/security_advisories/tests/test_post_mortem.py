@@ -7,11 +7,19 @@ advisory has to say so and still publish.
 
 from __future__ import annotations
 
-import pytest
+from datetime import timedelta
 
-from sbomify.apps.security_advisories.models import AdvisoryProductStatus, SecurityAdvisory
+import pytest
+from django.urls import reverse
+from django.utils import timezone
+
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
+from sbomify.apps.security_advisories.forms import AdvisoryCreateForm
+from sbomify.apps.security_advisories.models import AdvisoryEvent, AdvisoryProductStatus, SecurityAdvisory
 from sbomify.apps.security_advisories.services.advisories import (
     create_advisory,
+    get_advisory,
+    post_update,
     publish_advisory,
     update_product_status,
 )
@@ -72,3 +80,123 @@ class TestOpenResolved:
         assert result.ok, result.error
         advisory = SecurityAdvisory.objects.get(pk=created.value)
         assert advisory.remediation_status == SecurityAdvisory.RemediationStatus.RESOLVED
+
+
+class TestBackdating:
+    def test_an_advisory_can_be_dated_when_it_happened(self, team, user):
+        day = timezone.localdate() - timedelta(days=10)
+
+        created = create_advisory(team, user, title="Attempted attack", occurred_on=day)
+
+        assert created.ok, created.error
+        advisory = SecurityAdvisory.objects.get(pk=created.value)
+        opening = advisory.events.get()
+        assert timezone.localtime(opening.occurred_at).date() == day
+        # Recording time is never rewritten: it is the evidence of when it was written.
+        assert timezone.localtime(opening.created_at).date() == timezone.localdate()
+        assert timezone.localtime(advisory.vulnerabilities.get().discovery_date).date() == day
+
+    def test_today_is_not_backdating(self, team, user):
+        created = create_advisory(team, user, title="Today", occurred_on=timezone.localdate())
+
+        assert SecurityAdvisory.objects.get(pk=created.value).events.get().occurred_at is None
+
+    def test_a_future_date_is_refused(self, team, user):
+        result = create_advisory(team, user, title="Tomorrow", occurred_on=timezone.localdate() + timedelta(days=1))
+
+        assert result.status_code == 400
+        assert not SecurityAdvisory.objects.filter(title="Tomorrow").exists()
+
+    def test_the_timeline_reads_in_the_order_things_happened(self, team, user):
+        created = create_advisory(
+            team, user, title="Attempted attack", occurred_on=timezone.localdate() - timedelta(days=5)
+        )
+        assert post_update(
+            team,
+            user,
+            created.value,
+            kind="update",
+            note="Blocked at the WAF.",
+            occurred_on=timezone.localdate() - timedelta(days=4),
+        ).ok
+        assert post_update(team, user, created.value, kind="update", note="Post-mortem published.").ok
+        # Recorded last, happened second.
+        assert post_update(
+            team,
+            user,
+            created.value,
+            kind="investigating",
+            note="Logs reviewed.",
+            occurred_on=timezone.localdate() - timedelta(days=3),
+        ).ok
+
+        timeline = get_advisory(team, created.value).value["timeline"]
+
+        assert [entry["note"] for entry in timeline] == [
+            "Post-mortem published.",
+            "Logs reviewed.",
+            "Blocked at the WAF.",
+            "",
+        ]
+        assert timeline[1]["recorded_display"]
+        assert not timeline[0]["recorded_display"]
+
+    def test_an_update_cannot_be_dated_in_the_future(self, team, user):
+        created = create_advisory(team, user, title="Attempted attack")
+
+        result = post_update(
+            team, user, created.value, kind="update", note="Soon.", occurred_on=timezone.localdate() + timedelta(days=1)
+        )
+
+        assert result.status_code == 400
+
+    def test_the_form_refuses_a_future_date(self, team):
+        form = AdvisoryCreateForm(
+            team, {"title": "Tomorrow", "occurred_on": (timezone.localdate() + timedelta(days=1)).isoformat()}
+        )
+
+        assert not form.is_valid()
+        assert "occurred_on" in form.errors
+
+    def test_the_new_advisory_page_backdates(self, client, sample_team_with_owner_member):
+        team, user = sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        setup_authenticated_client_session(client, team, user)
+        day = timezone.localdate() - timedelta(days=7)
+
+        response = client.post(
+            reverse("core:security_advisory_new"),
+            {"title": "Attempted attack", "remediation_status": "resolved", "occurred_on": day.isoformat()},
+        )
+
+        assert response.status_code == 302
+        advisory = SecurityAdvisory.objects.get(title="Attempted attack")
+        assert advisory.remediation_status == "resolved"
+        assert timezone.localtime(advisory.events.get().occurred_at).date() == day
+
+    def test_the_composer_backdates_an_update(self, client, sample_team_with_owner_member):
+        team, user = sample_team_with_owner_member.team, sample_team_with_owner_member.user
+        setup_authenticated_client_session(client, team, user)
+        created = create_advisory(team, user, title="Attempted attack")
+        day = timezone.localdate() - timedelta(days=2)
+
+        client.post(
+            reverse("core:security_advisory_detail", args=[created.value]),
+            {"kind": "update", "note": "Blocked at the WAF.", "occurred_on": day.isoformat()},
+        )
+
+        update = AdvisoryEvent.objects.get(advisory_id=created.value, event_type="update")
+        assert timezone.localtime(update.occurred_at).date() == day
+
+    def test_the_api_backdates_and_reports_when(self, authenticated_api_client, sample_team_with_owner_member):
+        client, token = authenticated_api_client
+        day = timezone.localdate() - timedelta(days=3)
+
+        response = client.post(
+            "/api/v2/advisories/",
+            data={"title": "Attempted attack", "occurred_on": day.isoformat()},
+            content_type="application/json",
+            **get_api_headers(token),
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.json()["timeline"][0]["occurred_at"].startswith(day.isoformat())

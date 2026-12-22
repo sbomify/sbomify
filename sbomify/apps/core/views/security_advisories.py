@@ -20,19 +20,21 @@ otherwise.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.views import View
 
 from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.htmx import HtmxFragmentMixin, htmx_error_response, htmx_success_response
 from sbomify.apps.core.models import User
 from sbomify.apps.security_advisories.forms import AdvisoryAddProductForm, AdvisoryCreateForm
-from sbomify.apps.security_advisories.models import AdvisoryProductStatus, SecurityAdvisory
+from sbomify.apps.security_advisories.models import AdvisoryProductStatus
 from sbomify.apps.security_advisories.services.advisories import (
     PRODUCT_STATUS_FIELDS,
     PUBLISHABLE_VISIBILITIES,
@@ -262,6 +264,7 @@ class SecurityAdvisoryCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "creation_products": products,
                 "preselected_product_ids": preselected,
                 "severity_options": SEVERITY_OPTIONS,
+                "today": timezone.localdate(),
                 # From REMEDIATION_META so the form, the badges and the timeline
                 # read the same vocabulary, in the same order, with the same icon
                 # and colour on each value. "Resolved" is there for a
@@ -308,6 +311,7 @@ def _create_advisory(request: HttpRequest, *, on_error: str) -> HttpResponse:
         cvss_vector=form.cleaned_data.get("cvss_vector") or "",
         products=list(form.cleaned_data.get("products") or []),
         affected_releases=list(form.cleaned_data.get("affected_releases") or []),
+        occurred_on=form.cleaned_data.get("occurred_on"),
     )
     if not result.ok or result.value is None:
         messages.error(request, f"Advisory not created: {result.error or 'unknown error'}")
@@ -566,7 +570,19 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
             return redirect("core:security_advisory_detail", advisory_id=advisory_id)
 
         kind = (request.POST.get("kind") or NOTE_ONLY_KIND).strip()
-        result = post_update(team, cast(User, request.user), advisory_id, kind=kind, note=request.POST.get("note", ""))
+        try:
+            occurred_on = date.fromisoformat(request.POST["occurred_on"]) if request.POST.get("occurred_on") else None
+        except ValueError:
+            messages.error(request, "Update not posted: enter a valid date.")
+            return redirect("core:security_advisory_detail", advisory_id=advisory_id)
+        result = post_update(
+            team,
+            cast(User, request.user),
+            advisory_id,
+            kind=kind,
+            note=request.POST.get("note", ""),
+            occurred_on=occurred_on,
+        )
         if not result.ok and result.status_code == 404:
             raise Http404("Advisory not found")
         if result.ok:

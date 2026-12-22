@@ -51,6 +51,8 @@ from sbomify.apps.core.utils import generate_id
 from sbomify.apps.security_advisories.expressions import csaf_filename_expression
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from datetime import datetime
+
     from sbomify.apps.teams.models import Workspace
 
 # CVE ID syntax: the sequence part is four or more digits and has no upper bound.
@@ -1149,11 +1151,20 @@ class AdvisoryEvent(models.Model):
     )
     # A real column rather than a payload key: messages are searchable.
     body = models.TextField(blank=True, default="")
+    # When it happened, for an entry written up after the fact: a post-mortem
+    # records the incident's own timeline days later. ``created_at`` stays the
+    # time it was recorded, which is what the CSAF revision history cites.
+    occurred_at = models.DateTimeField(null=True, blank=True)
     payload = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:
         return f"{self.event_type} @ {self.created_at:%Y-%m-%d}"
+
+    @property
+    def happened_at(self) -> datetime:
+        """When the entry happened, which is when it was recorded unless it says otherwise."""
+        return self.occurred_at or self.created_at
 
     def clean(self) -> None:
         super().clean()
@@ -1161,6 +1172,8 @@ class AdvisoryEvent(models.Model):
             # Plural and the human label: "A update event" reads wrong, and the
             # raw value is an internal token.
             raise ValidationError({"body": f"{self.get_event_type_display()} events need a body."})
+        if self.occurred_at and self.occurred_at > timezone.now():
+            raise ValidationError({"occurred_at": "An entry cannot happen in the future."})
         if self.event_type == self.EventType.FIELD_CHANGE:
             missing = {"field", "old", "new"} - set(self.payload or {})
             if missing:

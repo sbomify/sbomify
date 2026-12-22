@@ -7,13 +7,21 @@ is no single model to bind.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from django import forms
+from django.utils import timezone
 
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.security_advisories.models import CVE_ID_RE, SecurityAdvisory, Severity
 from sbomify.apps.teams.models import Workspace
+
+
+def clean_past_day(day: date | None) -> date | None:
+    if day is not None and day > timezone.localdate():
+        raise forms.ValidationError("The date cannot be in the future.")
+    return day
 
 
 class AdvisoryCreateForm(forms.Form):
@@ -48,6 +56,8 @@ class AdvisoryCreateForm(forms.Form):
     )
     cvss_vector = forms.CharField(max_length=255, required=False)
     description = forms.CharField(required=False, widget=forms.Textarea)
+    # Blank is today. An earlier day backdates a write-up made after the fact.
+    occurred_on = forms.DateField(required=False)
     products = forms.ModelMultipleChoiceField(queryset=Product.objects.none(), required=False)
     affected_releases = forms.ModelMultipleChoiceField(queryset=Release.objects.none(), required=False)
 
@@ -59,6 +69,9 @@ class AdvisoryCreateForm(forms.Form):
         self.fields["affected_releases"].queryset = Release.objects.filter(  # type: ignore[attr-defined]
             product__team=team, is_latest=False
         )
+
+    def clean_occurred_on(self) -> date | None:
+        return clean_past_day(self.cleaned_data.get("occurred_on"))
 
     def clean_vulnerability_id(self) -> str:
         identifier = (self.cleaned_data.get("vulnerability_id") or "").strip()

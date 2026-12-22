@@ -23,6 +23,7 @@ the same thing since.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from django.db import transaction
@@ -275,6 +276,8 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
         elif update_kind == advisory.remediation_status:
             label = REMEDIATION_META.get(update_kind, {}).get("label", update_kind)
             raise _Invalid(f"The advisory is already {label}.")
+        if (occurred_on := payload.get("occurred_on")) and date.fromisoformat(occurred_on) > timezone.localdate():
+            raise _Invalid("The date cannot be in the future.")
         return "", {"remediation_status": advisory.remediation_status}
 
     if kind == Kind.EDIT_UPDATE:
@@ -403,8 +406,15 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
     payload = proposal.payload or {}
 
     if proposal.kind == Kind.POST_UPDATE:
+        occurred_on = payload.get("occurred_on")
         return advisory_service.post_update(
-            team, actor, advisory_id, kind=payload.get("kind", ""), note=payload.get("note", ""), via=via
+            team,
+            actor,
+            advisory_id,
+            kind=payload.get("kind", ""),
+            note=payload.get("note", ""),
+            occurred_on=date.fromisoformat(occurred_on) if occurred_on else None,
+            via=via,
         )
     if proposal.kind == Kind.EDIT_UPDATE:
         return advisory_service.edit_message(
