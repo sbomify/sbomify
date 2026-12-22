@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -273,6 +274,32 @@ def _trim_autolink(url: str) -> str:
     return url
 
 
+def _replace_links(text: str, opener: str, render: Callable[[str, str], str]) -> str:
+    """Scan each label once, including when its closing bracket is missing."""
+    parts = []
+    cursor = copied = 0
+    while (start := text.find(opener, cursor)) != -1:
+        label = start + len(opener)
+        close = text.find("]", label)
+        if close == -1:
+            break
+        # Every opener inside this label shares the same closing bracket.
+        cursor = close + 1
+        if (close == label and opener == "[") or not text.startswith("(", cursor):
+            continue
+        target = cursor + 1
+        end = text.find(")", target)
+        if end == -1:
+            break
+        if end == target:
+            continue
+        parts.append(text[copied:start])
+        parts.append(render(text[label:close], text[target:end]))
+        copied = cursor = end + 1
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
 def inline_markup(text: str) -> str:
     """Convert inline Markdown: bold, italic, links, bare URLs, code spans.
 
@@ -323,16 +350,16 @@ def inline_markup(text: str) -> str:
     # ``inline_markup`` is exported (test suite + future callers
     # could pass raw markdown), and an attribute-context attacker
     # could otherwise break out via a literal ``"`` or ``>``.
-    def _safe_image(m: re.Match[str]) -> str:
-        alt = html.escape(m.group(1), quote=True)
-        url = _safe_image_url(m.group(2))
+    def _safe_image(label: str, target: str) -> str:
+        alt = html.escape(label, quote=True)
+        url = _safe_image_url(target)
         if url is None:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
             return alt
         return f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
 
-    text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _safe_image, text)
+    text = _replace_links(text, "![", _safe_image)
 
     # Links: [text](url) — sanitize URL scheme + escape attributes.
     #
@@ -340,15 +367,14 @@ def inline_markup(text: str) -> str:
     # ``markdown_to_html`` already escaped is not escaped twice: a query
     # string's ``&`` would otherwise reach the ``href`` as ``&amp;amp;`` and
     # the link would point somewhere else.
-    def _safe_link(m: re.Match[str]) -> str:
-        label = m.group(1)
+    def _safe_link(label: str, target: str) -> str:
         for slot, url in autolinks.items():
             label = label.replace(slot, url)
         link_text = html.escape(html.unescape(label), quote=True)
-        url = html.escape(sanitize_url(html.unescape(m.group(2))), quote=True)
+        url = html.escape(sanitize_url(html.unescape(target)), quote=True)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _safe_link, text)
+    text = _replace_links(text, "[", _safe_link)
     # Bold: **text**
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     # Italic: *text*

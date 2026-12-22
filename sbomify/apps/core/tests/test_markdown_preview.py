@@ -52,3 +52,12 @@ def test_oversize_preview_reports_the_limit_instead_of_truncating(signed_in):
 
     response = signed_in.post(reverse("core:markdown_preview"), {"text": "a" * (MAX_NOTE_LENGTH + 1)})
     assert NOTE_TOO_LONG in response.content.decode()
+
+
+@pytest.mark.parametrize("opener", ["[", "!["])
+def test_unclosed_labels_remain_literal_at_the_preview_limit(signed_in, opener):
+    from sbomify.apps.core.markdown_limits import MAX_NOTE_LENGTH
+
+    draft = opener * (MAX_NOTE_LENGTH // len(opener))
+    response = signed_in.post(reverse("core:markdown_preview"), {"text": draft})
+    assert draft in response.content.decode()
