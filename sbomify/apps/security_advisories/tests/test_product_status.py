@@ -439,6 +439,23 @@ class TestTheAdvisoryIsCheckedAgainstItsRows:
         assert row.status == "in_triage"
         assert not AdvisoryEvent.objects.filter(advisory=drafted, event_type="field_change").exists()
 
+    def test_a_published_advisory_accepts_a_fix_with_no_version_that_says_how(self, team, user, drafted, action):
+        publish(drafted, visibility=SecurityAdvisory.Visibility.PUBLIC)
+        row = _row(drafted, action)
+
+        result = update_product_status(
+            team,
+            user,
+            drafted.id,
+            row.id,
+            changes={"status": "resolved", "action_statement": "Mitigated at the WAF. No action needed."},
+        )
+
+        assert result.ok, result.error
+        row.refresh_from_db()
+        assert row.status == "resolved"
+        assert not row.names_fix
+
     def test_a_withdrawn_advisory_is_final(self, team, user, drafted, action):
         publish(drafted)
         drafted.status = SecurityAdvisory.Status.WITHDRAWN

@@ -212,7 +212,7 @@
                                 {% for option in response_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
                                 </c-forms.select>
                                 </c-forms.field>
-                                <c-forms.field label="What users should do" for="productStatusAction" hint="Shown on your Trust Center.">
+                                <c-forms.field label="What users should do" for="productStatusAction" hint="Shown on your Trust Center. For a fix with no new version, say how it was fixed.">
                                 <c-forms.textarea id="productStatusAction" name="action_statement" rows="2" placeholder="Upgrade to 1.4.3." x-model="form.action_statement" />
                                 </c-forms.field>
                                 <c-forms.field label="Impact" for="productStatusImpact">

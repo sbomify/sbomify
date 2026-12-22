@@ -1328,8 +1328,17 @@ def validate_publishable(advisory: SecurityAdvisory) -> list[str]:
             if status.applies_to:
                 subject = f"{subject} ({status.applies_to})"
             label = f"{vulnerability} / {subject}"
-            if status.status == AdvisoryProductStatus.Status.RESOLVED and not status.names_fix:
-                problems.append(f"{label} is fixed but names no fixed version.")
+            # A fix that shipped in no version (a WAF rule, a server-side
+            # change) still tells a reader what happened, in the action
+            # statement. Only a fixed row that says neither is incomplete.
+            if (
+                status.status == AdvisoryProductStatus.Status.RESOLVED
+                and not status.names_fix
+                and not status.action_statement.strip()
+            ):
+                problems.append(
+                    f"{label} is fixed but names no fixed version. Add the version, or say how it was fixed."
+                )
             if status.status == AdvisoryProductStatus.Status.NOT_AFFECTED:
                 if not status.justification and not status.impact_statement.strip():
                     problems.append(f"{label} is not_affected without a justification or impact statement.")
