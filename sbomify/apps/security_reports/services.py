@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -584,6 +585,9 @@ def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[
     """Keep the agent's question on the report for a person. A second one replaces the first."""
     if problem := _unfit(body):
         return ServiceResult.failure(problem, 400)
+    # The person who sends it must be able to read every character of it.
+    if _unseen(body):
+        return ServiceResult.failure("Use only characters a reader can see in the question.", 400)
     with transaction.atomic():
         report = _locked(request, report_id)
         if report is None:
@@ -598,6 +602,21 @@ def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[
         _event(report, _Kind.QUESTION_PROPOSED, Actor.AGENT, request.user)
         _announce(report)
     return ServiceResult.success(None)
+
+
+def _unseen(text: str) -> bool:
+    """Does ``text`` hold a character a person reading it would not see?
+
+    Format characters (zero-width, direction, invisible tags), private-use and
+    unassigned ones, variation selectors, and controls other than line breaks and tabs.
+    """
+    for char in text:
+        category = unicodedata.category(char)
+        if category in ("Cf", "Co", "Cn") or (category == "Cc" and char not in "\n\r\t"):
+            return True
+        if "\ufe00" <= char <= "\ufe0f" or "\U000e0100" <= char <= "\U000e01ef":
+            return True
+    return False
 
 
 def _askable(status: str) -> bool:
