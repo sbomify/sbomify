@@ -107,7 +107,8 @@ def _digest(team: Workspace) -> None:
     counts = reports.annotate(moved=Subquery(moved)).aggregate(
         waiting=Count(
             "pk",
-            filter=(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_question="")) & Q(proposed_status=""),
+            filter=Q(proposed_status="")
+            & (Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_question="")),
         ),
         proposed=Count("pk", filter=~Q(proposed_status="")),
         quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=timezone.now() - QUIET_FOR)),
