@@ -390,6 +390,17 @@ class TestTheReviewPage:
         setup_authenticated_client_session(client, member.team, member.user)
         return client, reverse("core:security_advisory_detail", args=[published.id])
 
+    def test_proposed_date_is_visible_on_card_and_pending_entry(self, page, agent, published):
+        api, headers = agent
+        day = str(timezone.localdate() - timedelta(days=3))
+        payload = {"kind": "update", "note": "Blocked.", "occurred_on": day}
+        assert _post(api, headers, _url(published.id, "/updates"), payload).status_code == 202
+        client, url = page
+        html = client.get(url).content.decode()
+        assert "When it happened (UTC)" in html
+        assert f"Occurred on {day} (UTC)" in html
+        assert html.count(day) >= 2
+
     def test_it_shows_what_is_waiting_where_it_would_land(self, page, agent, published) -> None:
         api, headers = agent
         sent = _post(api, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Patch **merged**."})

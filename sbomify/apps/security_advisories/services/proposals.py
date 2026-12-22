@@ -592,6 +592,8 @@ def _change(label: str, before: Any, after: Any) -> dict[str, Any]:
 def _changes(proposal: AdvisoryProposal, baseline: dict[str, Any]) -> list[dict[str, Any]]:
     """Each value the proposal changes, before and after, worded for a reader."""
     payload = proposal.payload or {}
+    if proposal.kind == Kind.POST_UPDATE and payload.get("occurred_on"):
+        return [_change("When it happened (UTC)", "On approval", payload["occurred_on"])]
     if proposal.kind == Kind.EDIT_UPDATE:
         return [_change("Update", baseline.get("note"), payload.get("note"))]
     if proposal.kind == Kind.EDIT_ADVISORY:
@@ -765,6 +767,7 @@ def proposal_row(
         "proposed_note": payload.get("proposed_note", ""),
         "moves_to": moves_to,
         "update_kind": update_kind,
+        "occurred_on": payload.get("occurred_on"),
         # An edit to an update: which one, so the timeline can show it in place.
         "event_id": payload.get("event_id", ""),
         "changes": _changes(proposal, current if current is not None else baseline),
