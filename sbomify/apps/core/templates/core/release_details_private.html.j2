@@ -20,6 +20,9 @@
         </c-slot>
     {% endif %}
     {# Download Buttons - Desktop; the mobile card below repeats them #}
+    {% if compare_options %}
+        <c-forms.select size="md" id="release-compare" label="Compare this release with another release" placeholder="Compare with…" :options="compare_options" onchange="if (this.value) window.location.href = this.value" />
+    {% endif %}
     {% if release.has_sboms or release.has_vex or release.has_cbom %}
         <div class="hidden lg:flex gap-2">
             {% if release.has_sboms %}

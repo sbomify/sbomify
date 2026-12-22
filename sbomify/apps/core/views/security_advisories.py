@@ -38,6 +38,7 @@ from sbomify.apps.security_advisories.services.advisories import (
     PUBLISHABLE_VISIBILITIES,
     REMEDIATION_META,
     add_advisory_product,
+    advisories_named,
     advisory_counts,
     create_advisory,
     creation_options,
@@ -157,6 +158,24 @@ def _writable_team(request: HttpRequest) -> Workspace | None:
         .first()
     )
     return membership.team if membership else None
+
+
+def _advisory_team(request: HttpRequest, advisory_id: str, action: str) -> Workspace | None:
+    """The workspace of the advisory in the URL, for someone who may ``action`` it there.
+
+    Resolved from the advisory rather than the selected workspace, so its link
+    opens whichever workspace is selected, as a component's does. A tracking id
+    is unique only per workspace, so the advisory is the first one this person
+    may read, the selected workspace's tried first, and a write acts on the
+    advisory a read shows or on none. Anyone who may not ``action`` it gets
+    None, the 404 a missing advisory gets.
+    """
+    key = (request.session.get("current_workspace") or {}).get("key")
+    named = advisories_named(cast(User, request.user), advisory_id, first_team_key=key)
+    advisory = next((each for each in named if can(request, "advisory:read", each)), None)
+    if advisory is None or not can(request, action, advisory):
+        return None
+    return advisory.team
 
 
 def _advisories_context(request: HttpRequest) -> dict[str, Any]:
@@ -333,7 +352,7 @@ class SecurityAdvisoryProductReleasesView(HtmxFragmentMixin, GuestAccessBlockedM
     """The "Add product" dialog's release checkboxes, for the product just picked."""
 
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _writable_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
         product_id = request.GET.get("product", "")
@@ -346,7 +365,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
     """One advisory: its vulnerabilities, affected products and event timeline."""
 
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _current_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:read")
         if team is None:
             raise Http404("Advisory not found")
 
@@ -357,8 +376,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         from sbomify.apps.compliance.services.report_service import advisory_reporting
 
         advisory = result.value
-        current_team = request.session.get("current_workspace") or {}
-        can_write = _can_write_advisories(request)
+        can_write = bool(can(request, "advisory:manage", team))
         review = advisory_proposals(team, advisory["pk"]).value or {}
         # A pending edit is pointed at from the update it would change, so the
         # reader of that update knows its wording may be about to move.
@@ -369,7 +387,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
             request,
             "core/security_advisory_detail.html.j2",
             {
-                "current_team": current_team,
+                "advisory_workspace_key": team.key,
                 "has_crud_permissions": can_write,
                 "advisory": advisory,
                 # A withdrawn advisory is final, so its rows are shown, not offered for editing.
@@ -403,7 +421,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         )
 
     def post(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _writable_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
 

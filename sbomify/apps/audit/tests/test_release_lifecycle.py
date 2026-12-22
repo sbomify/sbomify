@@ -15,6 +15,7 @@ import pytest
 from django.db import transaction
 
 from sbomify.apps.audit.models import ActorType
+from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.models import Product, Release, ReleaseSupersession
 from sbomify.apps.core.services.cle import create_release_cle_event, set_product_dates
 from sbomify.apps.core.services.release_lifecycle import set_release_state
@@ -217,3 +218,33 @@ def test_a_system_task_still_retires_releases_without_linking_them(product):
     assert {_state(old), _state(new)} == {Release.LifecycleState.END_OF_LIFE}
     assert Release.objects.get(pk=spare.pk).archived_at is not None
     assert not ReleaseSupersession.objects.exists()
+
+
+def test_a_plan_limit_archive_is_recorded_as_sbomify_s_own_action(
+    owner_client, enterprise, product, sample_user, mocker, django_capture_on_commit_callbacks
+):
+    """The person whose create took the workspace over its limit did not archive anything: sbomify did."""
+    mocker.patch("sbomify.apps.core.services.release_limit.notify_releases_archived")
+    old, _head = _release(product, "1.0.0"), _release(product, "2.0.0")
+    assert create_release_cle_event(
+        old, "supersededBy", PAST, superseded_by_version="2.0.0", drop_in=False, actor_id=sample_user.pk
+    ).ok
+    BillingPlan.objects.filter(key=enterprise.billing_plan).update(max_active_releases=2)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = _post(
+            owner_client, "/api/v1/releases", {"product_id": product.pk, "name": "3.0.0", "version": "3.0.0"}
+        )
+    assert response.status_code == 201, response.content
+
+    [event] = events(enterprise, action="release.updated", target_id=old.pk)
+    assert (event.actor_type, event.actor_user_id, event.actor_label, event.actor_role) == (
+        ActorType.SYSTEM,
+        None,
+        "sbomify",
+        "",
+    )
+    assert event.credential_kind == event.credential_id == ""
+    assert event.metadata["changes"]["archived_at"]["from"] is None
+    assert event.metadata["changes"]["archived_at"]["to"]
+    assert (event.metadata["reason"], event.metadata["limit"], event.metadata["active"]) == ("plan_limit", 2, 3)
