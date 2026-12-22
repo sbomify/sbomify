@@ -288,7 +288,7 @@ class TestOnTheReportPage:
         assert 'value="send_question"' in html
         assert 'value="discard_question"' in html
         # Its own label: the reply form below already has "Send to the researcher".
-        assert html.count(">Send this question<") == 1
+        assert html.count("Send this question") == 1
 
     def test_a_person_sends_it_from_the_page(self, drafted, owner_client):
         response = act(owner_client, drafted, action="send_question", question=QUESTION)
