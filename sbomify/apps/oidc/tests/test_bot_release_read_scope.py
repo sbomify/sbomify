@@ -276,3 +276,17 @@ def test_bot_sees_why_a_release_was_withdrawn_only_on_a_product_it_publishes_to(
     assert listed(f"/api/v1/releases?product_id={public_other_release.product_id}")[public_other_release.id] is None
     assert listed(f"/api/v1/components/{bound_component.id}/releases")[own_release.id] == "compromised"
     assert listed(f"/api/v1/components/{other_component.id}/releases")[public_other_release.id] is None
+
+
+def test_bot_reads_a_release_diff_only_on_a_product_it_publishes_to(bot_token, own_release, other_release, mocker):
+    """The diff lists what two releases contain, so it follows the same rule."""
+    mocker.patch("sbomify.apps.core.services.csv_exports.load_payload", return_value=None)
+    own_next = Release.objects.create(product=own_release.product, name="v2")
+    other_next = Release.objects.create(product=other_release.product, name="v2")
+
+    def diff(old: Release, new: Release) -> int:
+        url = f"/api/v1/release-diff?from_release_id={old.id}&to_release_id={new.id}"
+        return _get(url, bot_token).status_code
+
+    assert diff(own_release, own_next) == 200
+    assert diff(other_release, other_next) == 404

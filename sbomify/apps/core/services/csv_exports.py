@@ -51,7 +51,7 @@ def _latest_sboms(team: Workspace, product: Product | None = None) -> list[SBOM]
     )
 
 
-def _load_payload(sbom: SBOM) -> dict[str, Any] | None:
+def load_payload(sbom: SBOM) -> dict[str, Any] | None:
     """The parsed document, or ``None`` for anything unreadable."""
     try:
         _, raw = get_sbom_data_bytes(sbom.id)
@@ -94,7 +94,7 @@ def _spdx_supplier(value: Any) -> str:
     return (name or value).strip()
 
 
-def _packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
+def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
     """Normalise CycloneDX components / SPDX packages into one row shape.
 
     Name and version are always text: an artifact can carry a number there, and
@@ -158,11 +158,11 @@ def export_inventory_csv(team: Workspace, product: Product | None = None) -> Ser
     """Package inventory across the newest SBOM per component."""
     rows: list[list[Any]] = []
     for sbom in _latest_sboms(team, product):
-        payload = _load_payload(sbom)
+        payload = load_payload(sbom)
         if payload is None:
             rows.append([sbom.component.name, sbom.version or "", UNREADABLE, "", "", "", ""])
             continue
-        for package in _packages(payload, sbom.format):
+        for package in sbom_packages(payload, sbom.format):
             rows.append(
                 [
                     sbom.component.name,
@@ -198,11 +198,11 @@ def export_licenses_csv(
     components_by_license: dict[str, set[str]] = defaultdict(set)
     unreadable_components: set[str] = set()
     for sbom in sboms:
-        payload = _load_payload(sbom)
+        payload = load_payload(sbom)
         if payload is None:
             unreadable_components.add(sbom.component_id)
             continue
-        for package in _packages(payload, sbom.format):
+        for package in sbom_packages(payload, sbom.format):
             for label in package["licenses"]:
                 packages_by_license[label].add((package["name"], package["version"]))
                 components_by_license[label].add(sbom.component_id)
@@ -358,12 +358,12 @@ def _notice_entries(
     seen: dict[tuple[str, str], dict[str, Any]] = {}
     unreadable: list[str] = []
     for sbom in sboms:
-        payload = _load_payload(sbom)
+        payload = load_payload(sbom)
         if payload is None:
             artifact = f"{sbom.name} {sbom.version or ''}".strip()
             unreadable.append(f"{sbom.component.name} ({artifact})")
             continue
-        for package in _packages(payload, sbom.format):
+        for package in sbom_packages(payload, sbom.format):
             if not package["name"]:
                 continue
             key = (package["name"], package["version"])
@@ -430,15 +430,15 @@ def export_notice_html(
     parts = [
         "<!doctype html><html><head><meta charset='utf-8'>",
         f"<title>Third-Party Notices for {escape(scope_name)}</title>",
-        "<style>body{font-family:sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem;color:#1a1a2e}"
+        "<style>body{font-family:sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}"
         "h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:2rem}"
-        "li{margin-bottom:.6rem}.c{color:#555;font-size:.9rem}</style></head><body>",
+        "li{margin-bottom:.6rem}.c{opacity:.75;font-size:.9rem}</style></head><body>",
         f"<h1>Third-Party Notices for {escape(scope_name)}</h1><ul>",
     ]
     for entry in attributed:
         parts.append(
             f"<li><strong>{escape(entry['name'])} {escape(entry['version'])}</strong>"
-            f" — {escape('; '.join(entry['licenses']))}"
+            f": {escape('; '.join(entry['licenses']))}"
         )
         if entry["copyright"]:
             parts.append(f"<div class='c'>{escape(entry['copyright'])}</div>")

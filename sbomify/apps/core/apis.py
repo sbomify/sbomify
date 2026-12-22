@@ -5845,7 +5845,7 @@ def export_inventory(request: HttpRequest, product_id: str | None = None) -> Htt
     if not result.ok:
         return result.status_code or 400, ErrorResponse(detail=result.error or "Export failed")
     scope = product.name if product else team.name
-    safe = re.sub(r"[^a-zA-Z0-9\-]+", "-", scope.lower()).strip("-")
+    safe = re.sub(r"[^a-zA-Z0-9\-]+", "-", scope.lower()).strip("-") or "workspace"
     return _csv_response(result.value or "", f"{safe}-inventory.csv")
 
 
@@ -5997,3 +5997,40 @@ def export_notice(
     # The same workspace-scoped data as the CSV exports: keep it out of shared caches.
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+@router.get(
+    "/release-diff",
+    response={200: dict[str, Any], 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse},
+    summary="Diff two releases of a product",
+    tags=["Releases"],
+)
+def get_release_diff(
+    request: HttpRequest, from_release_id: str, to_release_id: str
+) -> dict[str, Any] | tuple[int, ErrorResponse]:
+    """Components added, removed and version-changed plus vulnerabilities
+    introduced and resolved between two releases of one product."""
+    from sbomify.apps.core.services import release_diff
+
+    # Resolved from the releases, as the release endpoints are, and readable by the
+    # same identities their content endpoints serve: CI bots included, an OIDC bot
+    # only on the products it publishes to. Anyone who may not read either release
+    # gets the 404 a missing one gets.
+    releases = {
+        release.id: release
+        for release in Release.objects.filter(id__in=[from_release_id, to_release_id]).select_related("product__team")
+    }
+    from_release = releases.get(from_release_id)
+    to_release = releases.get(to_release_id)
+    if (
+        from_release is None
+        or to_release is None
+        or not _can_read_release(request, from_release.product)
+        or not _can_read_release(request, to_release.product)
+    ):
+        return 404, ErrorResponse(detail="Release not found")
+
+    result = release_diff.diff_releases(to_release.product.team, from_release, to_release)
+    if not result.ok:
+        return result.status_code or 400, ErrorResponse(detail=result.error or "Diff failed")
+    return result.value or {}
