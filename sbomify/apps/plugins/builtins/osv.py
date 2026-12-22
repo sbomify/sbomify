@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from sbomify.apps.sboms.conversion import (
     ConversionFailed,
     to_cyclonedx,
 )
+from sbomify.apps.vulnerability_scanning.vex_formats import pkg_from_purl
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -92,19 +94,60 @@ _UNSUPPORTED_SPEC_VERSION_PHRASES = (
 )
 
 
-def _normalize_go_stdlib(data: bytes) -> bytes:
-    """Align Syft's Go display version with its numeric PURL for OSV only."""
+#: How Go names a release, past the "go": 1.22.3, 1.20, 1.24rc1. A toolchain can add text of its own after it.
+_GO_RELEASE = re.compile(r"([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?(?:(beta|rc)([0-9]+))?")
+
+
+def _go_stdlib_version(purl: Any) -> str | None:
+    """The version in a Go standard library purl, empty when it has none. None for any other package."""
+    if not isinstance(purl, str) or not purl.startswith("pkg:"):
+        return None
+    purl_type, name, version = pkg_from_purl(purl)
+    return (version or "") if (purl_type, name) == ("golang", "stdlib") else None
+
+
+def _normalize_go_stdlib(data: bytes) -> tuple[bytes, dict[str, list[str]]]:
+    """Write the Go standard library's version the way OSV orders it, in the scanner's copy only.
+
+    OSV answers a version it cannot order, as ``go1.27.5``, with every advisory the package has.
+    Dropping the ``go`` is not always enough: osv-scanner reads a bare 1.20 as the last 1.20 patch,
+    which hides what the patches fixed, and OSV reads ``1.22.3-X:boringcrypto`` as a pre-release,
+    older than 1.22.3.
+
+    Also returns, for each version the scanner will report, how the SBOM wrote it.
+    """
     try:
         bom = json.loads(data)
     except (ValueError, RecursionError):
-        return data
-    if not isinstance(bom, dict) or bom.get("bomFormat") != "CycloneDX":
-        return data
+        return data, {}
+    if not isinstance(bom, dict):
+        return data, {}
     changed = False
-    components = bom.get("components")
-    if not isinstance(components, list):
-        return data
-    pending = components.copy()
+    spellings: dict[str, list[str]] = {}
+
+    def orderable(read: Any, other: Any) -> str | None:
+        """What to put in place of ``read``, the version the scanner takes unless it is empty. None to leave it."""
+        nonlocal changed
+        given = [version for version in (read, other) if isinstance(version, str) and version]
+        if not given:
+            return None
+        names = {re.sub(r"^go(?=[0-9])", "", version) for version in given}
+        # Only a Go release name is rewritten, and only when the SBOM's two versions do not disagree.
+        release = _GO_RELEASE.match(min(names)) if len(names) == 1 and names != set(given) else None
+        version = given[0]
+        if release:
+            major, minor, patch, stage, number = release.groups()
+            version = f"{major}.{minor}.{patch or 0}" + (f"-{stage}.{number}" if stage else "")
+        written = spellings.setdefault(version, [])
+        if given[0] not in written:
+            written.append(given[0])
+        if version == given[0]:
+            return None
+        changed = True
+        return version
+
+    components = bom.get("components") if bom.get("bomFormat") == "CycloneDX" else None
+    pending = components.copy() if isinstance(components, list) else []
     while pending:
         component = pending.pop()
         if not isinstance(component, dict):
@@ -112,14 +155,35 @@ def _normalize_go_stdlib(data: bytes) -> bytes:
         children = component.get("components")
         if isinstance(children, list):
             pending.extend(children)
-        version = component.get("version")
-        if not isinstance(version, str) or not re.fullmatch(r"go[0-9]+[.][0-9]+(?:[.][0-9]+)?", version):
-            continue
-        purl = component.get("purl")
-        if isinstance(purl, str) and re.split(r"[?#]", purl, maxsplit=1)[0] == f"pkg:golang/stdlib@{version[2:]}":
-            component["version"] = version[2:]
-            changed = True
-    return json.dumps(bom).encode() if changed else data
+        in_purl = _go_stdlib_version(component.get("purl"))
+        if in_purl is not None and (version := orderable(component.get("version"), in_purl)):
+            component["version"] = version
+
+    packages = bom.get("packages") if "spdxVersion" in bom else None
+    for package in packages if isinstance(packages, list) else []:
+        refs = package.get("externalRefs") if isinstance(package, dict) else None
+        for ref in refs if isinstance(refs, list) else []:
+            in_purl = _go_stdlib_version(ref.get("referenceLocator")) if isinstance(ref, dict) else None
+            # The other way round from CycloneDX: the scanner takes the purl's version first.
+            if in_purl is not None and (version := orderable(in_purl, package.get("versionInfo"))):
+                ref["referenceLocator"] = f"pkg:golang/stdlib@{version}"
+    return (json.dumps(bom).encode() if changed else data), spellings
+
+
+def _as_the_sbom_wrote_them(findings: list[Finding], spellings: dict[str, list[str]]) -> list[Finding]:
+    """Findings on the Go standard library under the SBOM's own version.
+
+    Recorded VEX rulings name that version, and Dependency-Track's findings carry it, so one
+    package would otherwise read as two. The scanner folds components that now share a version
+    into one package, so each spelling gets its own copy.
+    """
+    restored: list[Finding] = []
+    for finding in findings:
+        component = finding.component or {}
+        is_go_stdlib = (component.get("ecosystem"), component.get("name")) == ("Go", "stdlib")
+        written = spellings.get(component.get("version") or "", []) if is_go_stdlib else []
+        restored += [replace(finding, component={**component, "version": version}) for version in written] or [finding]
+    return restored
 
 
 def _declared_spec_version(sbom_bytes: bytes) -> str:
@@ -248,7 +312,7 @@ class OSVPlugin(AssessmentPlugin):
             converted_from = "SPDX-3.0"
             logger.info(f"[OSV] Scanning SBOM {sbom_id} through a derived CycloneDX copy")
 
-        scan_bytes = _normalize_go_stdlib(sbom_bytes)
+        scan_bytes, go_spellings = _normalize_go_stdlib(sbom_bytes)
         # Determine correct file suffix and create temp copy if needed
         suffix = self._determine_file_suffix(sbom_bytes)
         scan_path = sbom_path
@@ -325,7 +389,7 @@ class OSVPlugin(AssessmentPlugin):
                 )
 
             # Parse results into findings
-            findings = self._parse_scan_output(stdout, returncode)
+            findings = _as_the_sbom_wrote_them(self._parse_scan_output(stdout, returncode), go_spellings)
 
             # No findings can mean two opposite things: nothing was vulnerable,
             # or nothing was recognised. A Yocto SPDX document carries
