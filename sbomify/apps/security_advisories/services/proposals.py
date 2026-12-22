@@ -30,6 +30,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
+from sbomify.apps.core.markdown_limits import NOTE_TOO_LONG, note_too_long
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.review_queue import locked, record_decision
@@ -265,6 +266,8 @@ def _prepared(team: Any, advisory: SecurityAdvisory, kind: str, payload: dict[st
     publication rules included, is left to the write itself at approval,
     which is where the advisory's state at that moment is known.
     """
+    if kind in (Kind.POST_UPDATE, Kind.EDIT_UPDATE) and note_too_long(payload.get("note") or ""):
+        raise _Invalid(NOTE_TOO_LONG)
     if kind == Kind.POST_UPDATE:
         update_kind = (payload.get("kind") or "").strip()
         note = (payload.get("note") or "").strip()

@@ -255,3 +255,15 @@ def test_historical_status_cannot_reopen_a_resolved_advisory(team, user, product
     assert SecurityAdvisory.objects.get(id=advisory_id).remediation_status == "resolved"
     assert post_update(team, user, advisory_id, kind="update", note="Initial investigation", occurred_on=day).ok
     assert [e["kind"] for e in get_advisory(team, advisory_id).value["timeline"]] == ["status_change", "update"]
+
+
+def test_timeline_write_and_edit_share_preview_limit(team, user):
+    from sbomify.apps.core.markdown_limits import MAX_NOTE_LENGTH, NOTE_TOO_LONG
+    from sbomify.apps.security_advisories.services.advisories import edit_message
+
+    advisory_id = create_advisory(team, user, title="Incident").value
+    note = "a" * MAX_NOTE_LENGTH
+    assert post_update(team, user, advisory_id, kind="update", note=note).ok
+    event = AdvisoryEvent.objects.get(advisory_id=advisory_id, event_type="update")
+    assert post_update(team, user, advisory_id, kind="update", note=note + "!").error == NOTE_TOO_LONG
+    assert edit_message(team, user, advisory_id, event.id, note=note + "!").error == NOTE_TOO_LONG

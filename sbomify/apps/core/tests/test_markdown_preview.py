@@ -45,3 +45,10 @@ def test_it_needs_a_signed_in_user(client):
     response = client.post(reverse("core:markdown_preview"), {"field": "note", "note": "Hi"})
 
     assert response.status_code == 302
+
+
+def test_oversize_preview_reports_the_limit_instead_of_truncating(signed_in):
+    from sbomify.apps.core.markdown_limits import MAX_NOTE_LENGTH, NOTE_TOO_LONG
+
+    response = signed_in.post(reverse("core:markdown_preview"), {"text": "a" * (MAX_NOTE_LENGTH + 1)})
+    assert NOTE_TOO_LONG in response.content.decode()

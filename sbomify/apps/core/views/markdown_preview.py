@@ -7,9 +7,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.views import View
 
-# Longer than any note the editor serves, so a pasted log cannot be used to
-# make the server render something unbounded.
-MAX_PREVIEW_LENGTH = 100_000
+from sbomify.apps.core.markdown_limits import NOTE_TOO_LONG, note_too_long
 
 
 class MarkdownPreviewView(LoginRequiredMixin, View):
@@ -22,5 +20,7 @@ class MarkdownPreviewView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest) -> HttpResponse:
         field = request.POST.get("field") or "text"
-        text = (request.POST.get(field) or "")[:MAX_PREVIEW_LENGTH]
+        text = request.POST.get(field) or ""
+        if note_too_long(text):
+            return render(request, "core/components/markdown_preview.html.j2", {"error": NOTE_TOO_LONG})
         return render(request, "core/components/markdown_preview.html.j2", {"text": text})

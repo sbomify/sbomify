@@ -21,6 +21,7 @@ from django.db.models import Prefetch, Q, QuerySet, Value
 from django.db.models.functions import Coalesce, Lower
 from django.utils import timezone
 
+from sbomify.apps.core.markdown_limits import NOTE_TOO_LONG, note_too_long
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import (
@@ -1842,6 +1843,8 @@ def post_update(
         return ServiceResult.failure("Advisory not found", status_code=404)
 
     kind = (kind or "").strip()
+    if note_too_long(note):
+        return ServiceResult.failure(NOTE_TOO_LONG, status_code=400)
     note = note.strip()
     if kind == "update":
         if not note:
@@ -1925,6 +1928,8 @@ def edit_message(
     event, current = current_message(advisory, event_id)
     if event is None:
         return ServiceResult.failure("Update not found", status_code=404)
+    if note_too_long(note):
+        return ServiceResult.failure(NOTE_TOO_LONG, status_code=400)
     note = (note or "").strip()
     if not note:
         return ServiceResult.failure("An update needs a note.", status_code=400)
