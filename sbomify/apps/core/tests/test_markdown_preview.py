@@ -61,3 +61,11 @@ def test_unclosed_labels_remain_literal_at_the_preview_limit(signed_in, opener):
     draft = opener * (MAX_NOTE_LENGTH // len(opener))
     response = signed_in.post(reverse("core:markdown_preview"), {"text": draft})
     assert draft in response.content.decode()
+
+
+def test_many_code_spans_and_trailing_punctuation_keep_their_content(signed_in):
+    draft = "`word` " * 5000 + "https://example.org/a(b)" + ")" * 5000
+    html = signed_in.post(reverse("core:markdown_preview"), {"text": draft}).content.decode()
+    assert html.count("<code>word</code>") == 5000
+    assert 'href="https://example.org/a(b)"' in html
+    assert "</a>" + ")" * 5000 in html

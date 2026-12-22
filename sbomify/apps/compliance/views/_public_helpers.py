@@ -263,15 +263,23 @@ def _trim_autolink(url: str) -> str:
     A closing parenthesis stays when the URL opened one itself, as
     Wikipedia-style links do.
     """
-    while url:
-        last = url[-1]
-        if last in ".,;:!?'" or (last == ")" and url.count(")") > url.count("(")):
-            url = url[:-1]
-        elif url.endswith(("&quot;", "&#x27;")):
-            url = url[: url.rindex("&")]
+    excess = url.count(")") - url.count("(")
+    end = len(url)
+    while end:
+        last = url[end - 1]
+        if url.endswith(("&quot;", "&#x27;"), 0, end):
+            end -= 6
+        elif last in ".,;:!?'":
+            end -= 1
+        elif last == ")" and excess > 0:
+            excess -= 1
+            end -= 1
         else:
             break
-    return url
+    return url[:end]
+
+
+_SLOT = re.compile(r"\x00[0-9]+\x00")
 
 
 def _replace_links(text: str, opener: str, render: Callable[[str, str], str]) -> str:
@@ -314,14 +322,17 @@ def inline_markup(text: str) -> str:
     matches Markdown's "code spans win over other inline constructs"
     precedence.
     """
-    stash: list[str] = []
+    # Reserve NUL for internal placeholders, never for user-supplied references.
+    text = text.replace("\x00", "\ufffd")
+    stash: dict[str, str] = {}
     # Bare URLs by stash slot, so a link whose text holds one shows it as text
     # rather than nesting one anchor inside another.
     autolinks: dict[str, str] = {}
 
     def _put(value: str) -> str:
-        stash.append(value)
-        return f"\x00{len(stash) - 1}\x00"
+        slot = f"\x00{len(stash)}\x00"
+        stash[slot] = value
+        return slot
 
     # Stash code spans first so their contents are not re-parsed.
     text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>"), text)
@@ -368,8 +379,7 @@ def inline_markup(text: str) -> str:
     # string's ``&`` would otherwise reach the ``href`` as ``&amp;amp;`` and
     # the link would point somewhere else.
     def _safe_link(label: str, target: str) -> str:
-        for slot, url in autolinks.items():
-            label = label.replace(slot, url)
+        label = _SLOT.sub(lambda m: autolinks.get(m[0], m[0]), label)
         link_text = html.escape(html.unescape(label), quote=True)
         url = html.escape(sanitize_url(html.unescape(target)), quote=True)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
@@ -380,11 +390,8 @@ def inline_markup(text: str) -> str:
     # Italic: *text*
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
 
-    # Restore the stash now that the other inline passes have run. Newest
-    # first, so a code span inside link text is restored after its link.
-    for i in reversed(range(len(stash))):
-        text = text.replace(f"\x00{i}\x00", stash[i])
-    return text
+    # Each placeholder is independent. Avoid rescanning the entire draft per span.
+    return _SLOT.sub(lambda m: stash[m[0]], text)
 
 
 def get_document_content(product: Any, document_kind: str, *, fresh_only: bool = False) -> str | None:
