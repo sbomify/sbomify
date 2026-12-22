@@ -124,10 +124,10 @@ def changed(
 
 
 def waiting_count(team_id: int) -> int:
-    """Reports waiting for a person: new, pending review, or with a closure to confirm."""
+    """Reports waiting for a person: new, pending review, or with a closure to confirm or a question to send."""
     return (
         SecurityReport.objects.filter(team_id=team_id)
-        .filter(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status=""))
+        .filter(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status="") | ~Q(proposed_question=""))
         .count()
     )
 
@@ -248,4 +248,10 @@ def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
             return "Unassigned"
         case _Kind.ASSIGNED:
             return f"Assigned to {names.get(payload['assignee_id'], 'a former member')}"
+        case _Kind.QUESTION_PROPOSED:
+            return "Drafted a question for the researcher"
+        case _Kind.QUESTION_SENT:
+            return "Sent the agent's question to the researcher"
+        case _Kind.QUESTION_DISCARDED:
+            return "Discarded the agent's question"
     return str(event.get_kind_display())
