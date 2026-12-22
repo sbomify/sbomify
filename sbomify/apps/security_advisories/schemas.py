@@ -154,7 +154,8 @@ class CreateAdvisorySchema(Schema):
         description="Releases of the named products that carry the vulnerability; each becomes an affected version.",
     )
     occurred_on: date | None = Field(
-        None, description="When it happened, for an advisory written up after the fact. Omit for today."
+        None,
+        description="UTC calendar date. Omit for today. Future dates are rejected at the UTC day boundary.",
     )
 
 
@@ -254,7 +255,8 @@ class AdvisoryUpdateSchema(Schema):
         "are rendered; raw HTML is shown as text.",
     )
     occurred_on: date | None = Field(
-        None, description="When it happened, for an entry written up after the fact. Omit for today."
+        None,
+        description="UTC calendar date. Omit for today. Future dates are rejected at the UTC day boundary.",
     )
     context: str = Field(
         "",

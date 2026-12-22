@@ -12,13 +12,13 @@ which builds the whole initial graph in a transaction.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Prefetch, Q, QuerySet, Value
-from django.db.models.functions import Lower
+from django.db.models.functions import Coalesce, Lower
 from django.utils import timezone
 
 from sbomify.apps.core.models import Product, Release
@@ -1845,6 +1845,16 @@ def post_update(
 
     if kind not in SecurityAdvisory.RemediationStatus.values:
         return ServiceResult.failure("Unknown update type.", status_code=400)
+    if (
+        happened
+        and advisory.events.alias(effective=Coalesce("occurred_at", "created_at"))
+        .filter(event_type=AdvisoryEvent.EventType.STATUS_CHANGE, effective__gte=happened + timedelta(days=1))
+        .exists()
+    ):
+        return ServiceResult.failure(
+            "A later status change already exists. Choose that day or a later date, or post a note instead.",
+            status_code=400,
+        )
     if kind == advisory.remediation_status:
         label = REMEDIATION_META.get(kind, {}).get("label", kind)
         return ServiceResult.failure(f"The advisory is already {label}.", status_code=400)

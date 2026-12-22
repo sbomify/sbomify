@@ -231,3 +231,14 @@ class TestTimelineEditor:
         html = client.get(reverse("core:security_advisory_detail", args=[created.value])).content.decode()
 
         assert 'title="Recorded ' in html
+
+
+def test_historical_status_cannot_reopen_a_resolved_advisory(team, user, product):
+    advisory_id = create_advisory(team, user, title="Incident", products=[product], remediation_status="resolved").value
+    day = timezone.localdate() - timedelta(days=2)
+    result = post_update(team, user, advisory_id, kind="investigating", occurred_on=day)
+    assert not result.ok
+    assert "later status change" in result.error
+    assert SecurityAdvisory.objects.get(id=advisory_id).remediation_status == "resolved"
+    assert post_update(team, user, advisory_id, kind="update", note="Initial investigation", occurred_on=day).ok
+    assert [e["kind"] for e in get_advisory(team, advisory_id).value["timeline"]] == ["status_change", "update"]
