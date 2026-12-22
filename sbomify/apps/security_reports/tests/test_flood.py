@@ -101,17 +101,21 @@ def test_the_form_holds_its_limits_under_a_flood(live, team_with_enterprise_plan
     assert send(other, "2001:db8:ffff::1", "someone-new@example.com")
 
 
-def test_the_api_takes_its_hourly_writes_and_no_more(workspace, sample_user):
+def test_the_api_takes_its_hourly_writes_and_no_more(workspace, sample_user, django_capture_on_commit_callbacks):
     report = services.submit_report(workspace, email="finder@example.com", title="T", details="D").value[0]
     token = api_token(sample_user, workspace)
+    # Notes and questions, alternately. Every question waits for a person, so none reaches the researcher.
+    writes = [("/notes", f"Note {n}") if n % 2 == 0 else ("/questions", f"Question {n}?") for n in range(400)]
 
-    answers = [
-        api("post", f"/{report.pk}/notes", token, body={"body": "Reproduced."}).status_code
-        for _ in range(WRITES_PER_HOUR + 100)
-    ]
+    with django_capture_on_commit_callbacks(execute=True):
+        answers = [api("post", f"/{report.pk}{tail}", token, body={"body": body}).status_code for tail, body in writes]
 
-    assert answers == [200] * WRITES_PER_HOUR + [429] * 100
-    assert InternalNote.objects.filter(report=report).count() == WRITES_PER_HOUR
+    expected = [200 if tail == "/notes" else 202 for tail, _ in writes[:WRITES_PER_HOUR]]
+    assert answers == expected + [429] * (len(writes) - WRITES_PER_HOUR)
+    assert InternalNote.objects.filter(report=report).count() == expected.count(200)
+    assert SecurityReport.objects.get(pk=report.pk).proposed_question == f"Question {WRITES_PER_HOUR - 1}?"
+    assert not ResearcherReply.objects.filter(report=report).exists()
+    assert [m for m in mail.outbox if m.to == ["finder@example.com"]] == []
 
 
 class TestTheJobsKeepUp:
