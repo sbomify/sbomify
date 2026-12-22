@@ -56,6 +56,11 @@ class ReportDetailSchema(ReportSchema):
     researcher_content: ResearcherContentSchema
     team_replies: list[TeamMessageSchema] = Field(..., description="What the team wrote to the researcher.")
     internal_notes: list[TeamMessageSchema] = Field(..., description="The team's thread. Never shown outside it.")
+    proposed_question: str = Field(
+        ...,
+        description="A question an AI agent drafted for the researcher, waiting for a person to send or discard, "
+        "or empty. The researcher sees nothing of it until a person sends it.",
+    )
 
 
 class ReportFilters(Schema):
