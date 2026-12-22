@@ -267,3 +267,20 @@ def test_timeline_write_and_edit_share_preview_limit(team, user):
     event = AdvisoryEvent.objects.get(advisory_id=advisory_id, event_type="update")
     assert post_update(team, user, advisory_id, kind="update", note=note + "!").error == NOTE_TOO_LONG
     assert edit_message(team, user, advisory_id, event.id, note=note + "!").error == NOTE_TOO_LONG
+
+
+def test_backdated_midnight_cannot_precede_a_live_status_on_the_same_day(team, user):
+    from freezegun import freeze_time
+
+    recorded = timezone.now().replace(hour=15, minute=0) - timedelta(days=2)
+    day = recorded.date()
+    with freeze_time(recorded):
+        advisory_id = create_advisory(team, user, title="Incident", remediation_status="investigating").value
+
+    result = post_update(team, user, advisory_id, kind="resolved", occurred_on=day)
+    assert not result.ok
+    assert "midnight UTC" in result.error
+    assert SecurityAdvisory.objects.get(id=advisory_id).remediation_status == "investigating"
+    assert post_update(team, user, advisory_id, kind="update", note="First report", occurred_on=day).ok
+    events = get_advisory(team, advisory_id).value["timeline"]
+    assert [event["kind"] for event in events] == ["status_change", "update"]

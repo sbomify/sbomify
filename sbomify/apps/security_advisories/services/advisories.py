@@ -12,7 +12,7 @@ which builds the whole initial graph in a transaction.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -1865,11 +1865,12 @@ def post_update(
     if (
         happened
         and advisory.events.alias(effective=Coalesce("occurred_at", "created_at"))
-        .filter(event_type=AdvisoryEvent.EventType.STATUS_CHANGE, effective__gte=happened + timedelta(days=1))
+        .filter(event_type=AdvisoryEvent.EventType.STATUS_CHANGE, effective__gt=happened)
         .exists()
     ):
         return ServiceResult.failure(
-            "A later status change already exists. Choose that day or a later date, or post a note instead.",
+            "A later status change already exists. Backdated entries start at midnight UTC. "
+            "Choose a later day or post a note instead.",
             status_code=400,
         )
     if kind == advisory.remediation_status:
