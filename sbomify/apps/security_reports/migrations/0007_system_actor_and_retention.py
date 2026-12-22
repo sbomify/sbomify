@@ -5,7 +5,7 @@ ACTORS = [("person", "Person"), ("agent", "Agent"), ("researcher", "Researcher")
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("security_reports", "0005_credit_and_advisory"),
+        ("security_reports", "0006_credit_and_advisory"),
     ]
 
     operations = [

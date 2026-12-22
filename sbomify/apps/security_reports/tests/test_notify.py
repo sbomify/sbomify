@@ -268,14 +268,23 @@ class TestTheResearcher:
         assert services.researcher_view(link_in(message)).ok
         assert report.events.filter(kind=LINK_SENT).count() == 1
 
-    def test_the_agent_asking_through_the_api_sends_one_email(self, report, workspace, sample_user, committed):
+    def test_the_agents_question_emails_nobody_until_a_person_sends_it(
+        self, report, workspace, sample_user, person, committed
+    ):
         token = api_token(sample_user, workspace)
 
         response = committed(api, "post", f"/{report.pk}/questions", token, body={"body": "Which version?"})
 
-        assert response.status_code == 200, response.content
+        assert response.status_code == 202, response.content
+        assert mail.outbox == []
+        assert not report.events.filter(kind=SecurityReportEvent.Kind.LINK_SENT).exists()
+
+        assert committed(services.send_question, person, report.pk, seen="Which version?").ok
+
         [message] = to("finder@example.com")
+        assert message.subject == "You have a reply on your report"
         assert services.researcher_view(link_in(message)).ok
+        assert report.researcher_replies.count() == 1
 
     def test_a_move_to_needs_more_info_waits_for_the_question(self, report, person, committed):
         committed(services.change_status, person, report.pk, Status.NEEDS_MORE_INFO)

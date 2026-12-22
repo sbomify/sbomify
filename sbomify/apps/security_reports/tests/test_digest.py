@@ -77,6 +77,17 @@ def test_operators_guests_and_former_members_get_nothing(workspace, django_user_
     assert {address for m in mail.outbox for address in m.to} == {sample_user.email}
 
 
+def test_a_question_waiting_to_be_sent_waits_for_review(workspace, person, agent):
+    report = submit(workspace)
+    assert services.ask_researcher(person, report.pk, "Which version?").ok
+    assert services.ask_researcher(agent, report.pk, "And which browser?").ok
+    mail.outbox.clear()
+
+    send_report_digests()
+
+    assert "1 waiting for review" in digest_for(person.user.email)
+
+
 def test_nothing_waiting_sends_nothing(workspace, person):
     report = submit(workspace)
     assert services.change_status(person, report.pk, Status.TRIAGED).ok

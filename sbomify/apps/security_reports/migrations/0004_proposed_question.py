@@ -7,6 +7,11 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.AddField(
+            model_name="securityreport",
+            name="proposed_question",
+            field=models.TextField(blank=True, default=""),
+        ),
         migrations.AlterField(
             model_name="securityreportevent",
             name="kind",
@@ -19,7 +24,9 @@ class Migration(migrations.Migration):
                     ("severity_suggested", "Severity suggested"),
                     ("severity_set", "Severity set"),
                     ("assigned", "Assigned"),
-                    ("link_sent", "Sent the researcher a new link"),
+                    ("question_proposed", "Question drafted"),
+                    ("question_sent", "Question sent"),
+                    ("question_discarded", "Question discarded"),
                 ],
                 max_length=30,
             ),
