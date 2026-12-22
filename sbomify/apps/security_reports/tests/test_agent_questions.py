@@ -122,6 +122,18 @@ class TestNothingTheAgentWritesReachesTheResearcher:
         assert services.ask_researcher(agent, report.pk, QUESTION).status_code == 409
         assert fresh(report).proposed_question == ""
 
+    @pytest.mark.parametrize(
+        "hidden",
+        ["\u200b", "\u200d", "\u2063", "\u202e", "\u00ad", "\U000e0041", "\ufe0f", "\U000e0100", "\x07", "\ue000"],
+    )
+    def test_a_question_holding_what_a_reader_cannot_see_is_refused(self, hidden, report, agent):
+        """The person who sends it must be able to read all of it."""
+        assert services.ask_researcher(agent, report.pk, f"Which{hidden} browser?").status_code == 400
+        assert fresh(report).proposed_question == ""
+
+    def test_line_breaks_and_tabs_are_fine(self, report, agent):
+        assert services.ask_researcher(agent, report.pk, "Which browser?\n\tAnd which version?\r\n").ok
+
     def test_an_unfit_question_is_refused(self, report, agent):
         for body in ("  ", "a\x00b", "x" * (services.MAX_TEXT + 1)):
             assert services.ask_researcher(agent, report.pk, body).status_code == 400
