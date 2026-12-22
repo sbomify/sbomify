@@ -105,7 +105,10 @@ def _digest(team: Workspace) -> None:
     reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
     # Waiting and proposed never overlap, so together they are the bell's count.
     counts = reports.annotate(moved=Subquery(moved)).aggregate(
-        waiting=Count("pk", filter=Q(status__in=(Status.NEW, Status.PENDING_REVIEW), proposed_status="")),
+        waiting=Count(
+            "pk",
+            filter=(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_question="")) & Q(proposed_status=""),
+        ),
         proposed=Count("pk", filter=~Q(proposed_status="")),
         quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=timezone.now() - QUIET_FOR)),
     )
