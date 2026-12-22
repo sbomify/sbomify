@@ -130,6 +130,16 @@ def test_a_question_that_never_reached_the_researcher_does_not_count(report, per
     assert status_of(report) == Status.NEEDS_MORE_INFO
 
 
+def test_a_question_waiting_for_a_person_is_left_for_them(report, person, agent, asked):
+    asked(person, report)
+    assert services.ask_researcher(agent, report.pk, "And which browser?").ok
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 0
+
+    report.refresh_from_db()
+    assert (report.status, report.proposed_question) == (Status.NEEDS_MORE_INFO, "And which browser?")
+
+
 def test_a_closure_waiting_for_a_person_is_left_for_them(report, person, agent, asked):
     asked(person, report)
     assert services.propose_closure(agent, report.pk, Status.INFORMATIVE).ok
@@ -193,10 +203,24 @@ def test_the_assignee_hears_of_it(report, person, member_of, asked, django_captu
     assert message.subject == "A report changed status"
 
 
-def test_a_question_the_agent_asked_counts_too(report, agent, asked):
-    asked(agent, report)
+def test_an_agents_question_nobody_sent_starts_nothing(report, agent):
+    with freeze_time(T0):
+        assert services.ask_researcher(agent, report.pk, "Which version?").ok
 
-    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 1
+    assert services.close_silent_reports(now=T0 + timedelta(days=31)) == 0
+    assert status_of(report) == Status.NEW
+
+
+def test_an_agents_question_counts_from_when_a_person_sent_it(
+    report, agent, person, django_capture_on_commit_callbacks
+):
+    with freeze_time(T0):
+        assert services.ask_researcher(agent, report.pk, "Which version?").ok
+    with freeze_time(T0 + timedelta(days=10)), django_capture_on_commit_callbacks(execute=True):
+        assert services.send_question(person, report.pk, seen="Which version?").ok
+
+    assert services.close_silent_reports(now=T0 + timedelta(days=39)) == 0
+    assert services.close_silent_reports(now=T0 + timedelta(days=41)) == 1
 
 
 def test_it_happens_once_and_the_researcher_hears_once(report, person, django_capture_on_commit_callbacks, asked):
