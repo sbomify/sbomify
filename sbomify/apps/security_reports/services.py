@@ -73,7 +73,8 @@ _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
 # How long auto-close keeps retrying the email that tells a researcher why their report closed.
 RESEND_FOR = timedelta(days=3)
-# Unicode's default ignorable code points, which draw nothing, and the blank Braille pattern.
+# Unicode's default ignorable code points, and other characters that draw nothing: the blank
+# Braille pattern, the Egyptian blanks, the Khitan filler and the null notehead.
 _DRAWS_NOTHING = (
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
@@ -90,7 +91,10 @@ _DRAWS_NOTHING = (
     (0xFEFF, 0xFEFF),
     (0xFFA0, 0xFFA0),
     (0xFFF0, 0xFFF8),
+    (0x13441, 0x13442),
+    (0x16FE4, 0x16FE4),
     (0x1BCA0, 0x1BCA3),
+    (0x1D159, 0x1D159),
     (0x1D173, 0x1D17A),
     (0xE0000, 0xE0FFF),
 )
@@ -814,13 +818,15 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
 
 
 def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply | None]:
-    """Keep the agent's question on the report for a person. A second one replaces the first."""
+    """Keep the agent's question on the report for a person, one at a time."""
     body = _tidy(body)
     if problem := _unfit(body):
         return ServiceResult.failure(problem, 400)
     # The person who sends it must be able to read every character of it.
-    if _unseen(body):
-        return ServiceResult.failure("Use only characters a reader can see in the question.", 400)
+    if (hidden := _unseen(body)) is not None:
+        return ServiceResult.failure(
+            f"Use only characters a reader can see in the question. U+{ord(hidden):04X} is not one.", 400
+        )
     with transaction.atomic():
         report = _locked(request, report_id)
         if report is None:
@@ -829,6 +835,11 @@ def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[
             return ServiceResult.failure("You cannot write in this thread.", 403)
         if not _askable(report.status):
             return _cannot_move(report.status, Status.NEEDS_MORE_INFO)
+        if report.proposed_question == body:
+            return ServiceResult.success(None)
+        # A new draft would change the one a person may be reading, just before they send it.
+        if report.proposed_question:
+            return ServiceResult.failure("A question already waits for a person to send or discard.", 409)
         report.proposed_question = body
         report.save(update_fields=["proposed_question", "updated_at"])
         # The text stays off the history: the history is shown to everyone who reads the report.
@@ -837,8 +848,8 @@ def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[
     return ServiceResult.success(None)
 
 
-def _unseen(text: str) -> bool:
-    """Does ``text`` hold anything but plain spaces, line breaks and characters that draw something?
+def _unseen(text: str) -> str | None:
+    """The first character in ``text`` other than plain spaces, line breaks and characters that draw something.
 
     Letters, marks, numbers, punctuation and symbols pass, except the default
     ignorable code points (zero-width and direction characters, fillers,
@@ -849,13 +860,14 @@ def _unseen(text: str) -> bool:
             continue
         code = ord(char)
         if unicodedata.category(char)[0] not in "LMNPS" or any(low <= code <= high for low, high in _DRAWS_NOTHING):
-            return True
-    return False
+            return char
+    return None
 
 
 def _tidy(text: str) -> str:
-    """One space for each run of spaces and tabs, no blank at a line's ends, at most one empty line in a row."""
-    lines = (re.sub(r"[ \t]+", " ", line).strip(" ") for line in _lines(text).split("\n"))
+    """One plain space for each run of spaces and tabs, no blank at a line's ends, at most one empty line in a row."""
+    plain = "".join(" " if unicodedata.category(char) == "Zs" else char for char in _lines(text))
+    lines = (re.sub(r"[ \t]+", " ", line).strip(" ") for line in plain.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
