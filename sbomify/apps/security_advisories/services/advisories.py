@@ -1203,6 +1203,9 @@ def _apply_status_changes(
     """Write ``changes`` to one row and its fixed range. Raises ``_Refused``."""
     choices = AdvisoryProductStatus
     original = None if status._state.adding else {column: getattr(status, column) for column in _STATUS_COLUMNS}
+    was_fixed = status.status == choices.Status.RESOLVED
+    previous_advice = status.action_statement.strip()
+    had_version = was_fixed and original is not None and status.names_fix
     if "applies_to" in changes:
         line = (changes["applies_to"] or "").strip()
         siblings = AdvisoryProductStatus.objects.filter(
@@ -1258,9 +1261,20 @@ def _apply_status_changes(
 
     if changes.keys() & {"introduced_version", "fixed_version", "fixed_release_id"}:
         _apply_bounds(team, status, original, changes)
-        return
+    else:
+        _save_status(status, original)
 
-    _save_status(status, original)
+    # Check after saving bounds so a fixed release supplied in this edit counts.
+    # The dialog submits the old advice even when the author never touched it.
+    if (
+        status.status == choices.Status.RESOLVED
+        and (not was_fixed or had_version)
+        and not status.names_fix
+        and (not status.action_statement or status.action_statement == previous_advice)
+    ):
+        raise _Refused(
+            "This product names no fixed version. Add a version or write a new explanation of how it was fixed."
+        )
 
 
 def _apply_bounds(

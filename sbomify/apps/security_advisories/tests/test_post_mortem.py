@@ -38,14 +38,27 @@ def _only_row(advisory_id: str) -> AdvisoryProductStatus:
 
 class TestFixWithNoVersion:
     def test_a_fixed_row_with_no_version_or_explanation_blocks_publishing(self, team, user, product):
-        created = create_advisory(team, user, title="Attempted attack", products=[product])
-        row = _only_row(created.value)
-        assert update_product_status(team, user, created.value, row.id, changes={"status": "resolved"}).ok
+        created = create_advisory(
+            team, user, title="Attempted attack", products=[product], remediation_status="resolved"
+        )
 
         result = publish_advisory(team, user, created.value, visibility=SecurityAdvisory.Visibility.PUBLIC)
 
         assert not result.ok
         assert "Acme Gateway is fixed but names no fixed version" in (result.error or "")
+
+    @pytest.mark.parametrize("resubmit", [False, True])
+    def test_moving_to_fixed_requires_new_advice_without_a_version(self, team, user, product, resubmit):
+        advisory_id = create_advisory(team, user, title="Incident", products=[product]).value
+        row = _only_row(advisory_id)
+        advice = {"action_statement": "No fix available. Disable uploads."}
+        assert update_product_status(team, user, advisory_id, row.id, changes=advice).ok
+        changes = {"status": "resolved", **(advice if resubmit else {})}
+        result = update_product_status(team, user, advisory_id, row.id, changes=changes)
+        assert not result.ok
+        assert "new explanation" in result.error
+        row.refresh_from_db()
+        assert row.status != "resolved"
 
     def test_a_fixed_row_that_says_how_it_was_fixed_publishes(self, team, user, product):
         created = create_advisory(team, user, title="Attempted attack", products=[product])
