@@ -53,6 +53,27 @@ MAX_TEXT = 20_000
 # The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
 MAX_RESEARCHER_REPLIES = 200
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
+# Unicode's default ignorable code points, which draw nothing, and the blank Braille pattern.
+_DRAWS_NOTHING = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
 
 
 @dataclass(frozen=True)
@@ -583,6 +604,7 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
 
 def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply | None]:
     """Keep the agent's question on the report for a person. A second one replaces the first."""
+    body = _tidy(body)
     if problem := _unfit(body):
         return ServiceResult.failure(problem, 400)
     # The person who sends it must be able to read every character of it.
@@ -605,18 +627,25 @@ def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[
 
 
 def _unseen(text: str) -> bool:
-    """Does ``text`` hold a character a person reading it would not see?
+    """Does ``text`` hold anything but plain spaces, line breaks and characters that draw something?
 
-    Format characters (zero-width, direction, invisible tags), private-use and
-    unassigned ones, variation selectors, and controls other than line breaks and tabs.
+    Letters, marks, numbers, punctuation and symbols pass, except the default
+    ignorable code points (zero-width and direction characters, fillers,
+    variation selectors, invisible tags) and the blank Braille pattern.
     """
     for char in text:
-        category = unicodedata.category(char)
-        if category in ("Cf", "Co", "Cn") or (category == "Cc" and char not in "\n\r\t"):
-            return True
-        if "\ufe00" <= char <= "\ufe0f" or "\U000e0100" <= char <= "\U000e01ef":
+        if char in " \n":
+            continue
+        code = ord(char)
+        if unicodedata.category(char)[0] not in "LMNPS" or any(low <= code <= high for low, high in _DRAWS_NOTHING):
             return True
     return False
+
+
+def _tidy(text: str) -> str:
+    """One space for each run of spaces and tabs, no blank at a line's ends, at most one empty line in a row."""
+    lines = (re.sub(r"[ \t]+", " ", line).strip(" ") for line in _lines(text).split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
 def _askable(status: str) -> bool:

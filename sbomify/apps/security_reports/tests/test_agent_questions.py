@@ -124,15 +124,30 @@ class TestNothingTheAgentWritesReachesTheResearcher:
 
     @pytest.mark.parametrize(
         "hidden",
-        ["\u200b", "\u200d", "\u2063", "\u202e", "\u00ad", "\U000e0041", "\ufe0f", "\U000e0100", "\x07", "\ue000"],
+        [
+            # Format characters, invisible tags, variation selectors, controls, private use.
+            *["\u200b", "\u200d", "\u2063", "\u202e", "\u00ad", "\U000e0041", "\ufe0f", "\U000e0100", "\x07"],
+            "\ue000",
+            # Characters that draw nothing, and spaces other than the plain one.
+            *["\u034f", "\u115f", "\u3164", "\uffa0", "\u17b4", "\u180b", "\u2800", "\u2028", "\u2029"],
+            *["\u00a0", "\u2003", "\u3000"],
+        ],
     )
     def test_a_question_holding_what_a_reader_cannot_see_is_refused(self, hidden, report, agent):
         """The person who sends it must be able to read all of it."""
-        assert services.ask_researcher(agent, report.pk, f"Which{hidden} browser?").status_code == 400
+        assert services.ask_researcher(agent, report.pk, f"Which{hidden}browser?").status_code == 400
         assert fresh(report).proposed_question == ""
 
-    def test_line_breaks_and_tabs_are_fine(self, report, agent):
-        assert services.ask_researcher(agent, report.pk, "Which browser?\n\tAnd which version?\r\n").ok
+    def test_blanks_carry_nothing_a_reader_cannot_see(self, report, agent):
+        """Runs of spaces and tabs become one space, and a line ends with no blank after it."""
+        messy = "  Which   browser?\t \r\n\r\n\r\n\r\nAnd\t\twhich  version?   \n  "
+        assert services.ask_researcher(agent, report.pk, messy).ok
+
+        assert fresh(report).proposed_question == "Which browser?\n\nAnd which version?"
+
+    @pytest.mark.parametrize("text", ["Zoë Đurić", "علي", "李雷", "CVE-2026-1234 (CVSS 9.8) 🙂"])
+    def test_text_in_any_script_is_taken(self, text, report, agent):
+        assert services.ask_researcher(agent, report.pk, f"Is {text} right?").ok
 
     def test_an_unfit_question_is_refused(self, report, agent):
         for body in ("  ", "a\x00b", "x" * (services.MAX_TEXT + 1)):
