@@ -16,17 +16,18 @@ page loads, so a dialog holding this field must not teleport.
 {% endcomment %}
 <c-vars id name="note" rows="12" value placeholder preview_url model required describedby class />
 <div class="flex flex-col gap-2{% if class %} {{ class }}{% endif %}"
-     x-data="{ previewing: false }">
+     x-data="{ previewing: false }"
+     {% if model %}x-init="$watch('{{ model }}', () => previewing = false)"{% endif %}>
     <c-navigation.segmented aria-label="Editor view">
     <c-navigation.segment ::data-active="!previewing" ::aria-pressed="!previewing" @click="previewing = false">
     Write
     </c-navigation.segment>
-    <c-navigation.segment ::data-active="previewing" ::aria-pressed="previewing" @click="previewing = true" hx-post="{{ preview_url }}" hx-include="#{{ id }}" hx-vals='{"field": "{{ name }}"}' hx-target="#{{ id }}-preview" hx-swap="innerHTML">
+    <c-navigation.segment ::data-active="previewing" ::aria-pressed="previewing" @click="$refs.preview.textContent = ''; previewing = true" hx-sync="this:replace" hx-post="{{ preview_url }}" hx-include="#{{ id }}" hx-vals='{"field": "{{ name }}"}' hx-target="#{{ id }}-preview" hx-swap="innerHTML">
     Preview
     </c-navigation.segment>
     </c-navigation.segmented>
     <div x-show="!previewing"
-         @invalid.capture="if (previewing) { $event.preventDefault(); previewing = false; const field = $event.target; $nextTick(() => field.reportValidity()) }">
+         @invalid.capture="if (previewing) { $event.preventDefault(); previewing = false; const field = $event.target; $nextTick(() => { field.focus(); field.reportValidity() }) }">
         {% if model %}
             <c-forms.textarea id="{{ id }}" name="{{ name }}" rows="{{ rows }}" placeholder="{{ placeholder|default:'' }}" required="{{ required|default:'' }}" aria-describedby="{{ describedby|default:'' }}" x-model="{{ model }}" />
         {% else %}
@@ -34,6 +35,7 @@ page loads, so a dialog holding this field must not teleport.
         {% endif %}
     </div>
     <div id="{{ id }}-preview"
+         x-ref="preview"
          x-show="previewing"
          x-cloak
          aria-live="polite"
