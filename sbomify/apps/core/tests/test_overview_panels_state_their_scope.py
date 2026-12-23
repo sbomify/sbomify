@@ -54,9 +54,7 @@ def product(name: str, **overrides: Any) -> dict[str, Any]:
         "security_component_count": 2,
         "counts": {"total": 3, "critical": 1, "high": 1, "medium": 1, "low": 0, "other": 1, "unknown": 0},
         "unassessed": 0,
-        "stale": 0,
         "missing_sboms": 0,
-        "no_policy": 0,
         "past_sla": 0,
     }
     row.update(overrides)

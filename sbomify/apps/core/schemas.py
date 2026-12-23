@@ -377,7 +377,7 @@ class ComponentResponseSchema(BaseModel):
     custom_metadata: dict[str, str] = Field(default_factory=dict, description="String key/value pairs")
     sbom_count: int | None = None
     document_count: int | None = None
-    # None when no freshness window is configured or the component has no SBOM.
+    # Always None: freshness was removed and the field stays for the frozen response contract.
     freshness: dict[str, Any] | None = None
 
 
