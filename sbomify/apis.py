@@ -258,6 +258,7 @@ MOUNTS: tuple[tuple[str, str], ...] = (
     ("/advisories", "sbomify.apps.security_advisories.apis.router"),
     ("/tea-subscriptions", "sbomify.apps.tea.subscriptions_api.router"),
     ("/audit", "sbomify.apps.audit.apis.router"),
+    ("/security-reports", "sbomify.apps.security_reports.apis.router"),
     ("/internal", "sbomify.apps.teams.apis.internal_router"),
     ("/auth/oidc", "sbomify.apps.oidc.apis.router"),
 )

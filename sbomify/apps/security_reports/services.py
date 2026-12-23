@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -51,6 +52,31 @@ MAX_TEXT = 20_000
 # The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
 MAX_RESEARCHER_REPLIES = 200
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
+# Unicode's default ignorable code points, and other characters that draw nothing: the blank
+# Braille pattern, the Egyptian blanks, the Khitan filler and the null notehead.
+_DRAWS_NOTHING = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x13441, 0x13442),
+    (0x16FE4, 0x16FE4),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D159, 0x1D159),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
 
 
 @dataclass(frozen=True)
@@ -318,6 +344,75 @@ def add_reply(request: Any, report_id: str, body: str) -> ServiceResult[Research
     return _post(request, report_id, body, ResearcherReply, "security_report:reply")
 
 
+def ask_researcher(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply | None]:
+    """Ask the researcher for more information: the question and the move to needs more info.
+
+    Both happen or neither does. A report already waiting on the researcher gets only the question.
+
+    The workspace's AI agent only drafts its question. Report text can steer
+    the agent, and what reaches the researcher leaves the workspace, so the
+    draft waits on the report for a person to send or discard. The value is
+    then None.
+    """
+    if _actor_kind(request) == Actor.AGENT:
+        return _propose_question(request, report_id, body)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if report.status != Status.NEEDS_MORE_INFO:
+            moved = change_status(request, report_id, Status.NEEDS_MORE_INFO)
+            if not moved.ok:
+                return ServiceResult.failure(moved.error or "The report was not moved.", moved.status_code)
+        asked = _post(request, report_id, body, ResearcherReply, "security_report:reply")
+        if not asked.ok:
+            transaction.set_rollback(True)
+    return asked
+
+
+def send_question(request: Any, report_id: str, *, seen: str) -> ServiceResult[ResearcherReply | None]:
+    """Send the agent's drafted question to the researcher, as the person who read it. Only a person does this.
+
+    ``seen`` is the question as the person read it. If the draft changed since, nothing is sent.
+    """
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:decide", report):
+            return ServiceResult.failure("Only a person can send the agent's question.", 403)
+        if not report.proposed_question:
+            return _no_question()
+        if _lines(seen) != _lines(report.proposed_question):
+            return ServiceResult.failure("The question changed. Read it again.", 409)
+        question = report.proposed_question
+        report.proposed_question = ""
+        report.save(update_fields=["proposed_question", "updated_at"])
+        asked = ask_researcher(request, report_id, question)
+        if not asked.ok:
+            transaction.set_rollback(True)
+            return asked
+        _event(report, _Kind.QUESTION_SENT, Actor.PERSON, request.user, {"drafted_by": Actor.AGENT})
+    return asked
+
+
+def discard_question(request: Any, report_id: str) -> ServiceResult[SecurityReport]:
+    """Drop the agent's drafted question. Nothing reaches the researcher. Only a person does this."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:decide", report):
+            return ServiceResult.failure("Only a person can discard the agent's question.", 403)
+        if not report.proposed_question:
+            return _no_question()
+        report.proposed_question = ""
+        report.save(update_fields=["proposed_question", "updated_at"])
+        _event(report, _Kind.QUESTION_DISCARDED, Actor.PERSON, request.user)
+        _announce(report)
+    return ServiceResult.success(report)
+
+
 def withdraw(token: str) -> ServiceResult[SecurityReport]:
     """The researcher takes their report back. Possible until it is triaged."""
     with transaction.atomic():
@@ -431,7 +526,9 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     report.status = to
     report.proposed_status = ""
     report.duplicate_of = duplicate_of
-    report.save(update_fields=["status", "proposed_status", "duplicate_of", "updated_at"])
+    if not _askable(to):
+        report.proposed_question = ""
+    report.save(update_fields=["status", "proposed_status", "duplicate_of", "proposed_question", "updated_at"])
     payload: dict[str, Any] = {"from": previous, "to": to}
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
@@ -477,12 +574,80 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
         if not can(request, action, report):
             return ServiceResult.failure("You cannot write in this thread.", 403)
         # Report text can steer an agent, and the researcher is outside the
-        # workspace, so the agent writes to them only to ask its question.
-        if model is ResearcherReply and actor_kind == Actor.AGENT and report.status != Status.NEEDS_MORE_INFO:
-            return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
+        # workspace, so the agent never writes to them: a person sends its questions.
+        if model is ResearcherReply and actor_kind == Actor.AGENT:
+            return ServiceResult.failure("An agent's question waits for a person to send it. Use ask_researcher.", 403)
         message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
         _announce(report)
     return ServiceResult.success(message)
+
+
+def _propose_question(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply | None]:
+    """Keep the agent's question on the report for a person, one at a time."""
+    body = _tidy(body)
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
+    # The person who sends it must be able to read every character of it.
+    if (hidden := _unseen(body)) is not None:
+        return ServiceResult.failure(
+            f"Use only characters a reader can see in the question. U+{ord(hidden):04X} is not one.", 400
+        )
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not can(request, "security_report:reply", report):
+            return ServiceResult.failure("You cannot write in this thread.", 403)
+        if not _askable(report.status):
+            return _cannot_move(report.status, Status.NEEDS_MORE_INFO)
+        if report.proposed_question == body:
+            return ServiceResult.success(None)
+        # A new draft would change the one a person may be reading, just before they send it.
+        if report.proposed_question:
+            return ServiceResult.failure("A question already waits for a person to send or discard.", 409)
+        report.proposed_question = body
+        report.save(update_fields=["proposed_question", "updated_at"])
+        # The text stays off the history: the history is shown to everyone who reads the report.
+        _event(report, _Kind.QUESTION_PROPOSED, Actor.AGENT, request.user)
+        _announce(report)
+    return ServiceResult.success(None)
+
+
+def _unseen(text: str) -> str | None:
+    """The first character in ``text`` other than plain spaces, line breaks and characters that draw something.
+
+    Letters, marks, numbers, punctuation and symbols pass, except the default
+    ignorable code points (zero-width and direction characters, fillers,
+    variation selectors, invisible tags) and the blank Braille pattern.
+    """
+    for char in text:
+        if char in " \n":
+            continue
+        code = ord(char)
+        if unicodedata.category(char)[0] not in "LMNPS" or any(low <= code <= high for low, high in _DRAWS_NOTHING):
+            return char
+    return None
+
+
+def _tidy(text: str) -> str:
+    """One plain space for each run of spaces and tabs, no blank at a line's ends, at most one empty line in a row."""
+    plain = "".join(" " if unicodedata.category(char) == "Zs" else char for char in _lines(text))
+    lines = (re.sub(r"[ \t]+", " ", line).strip(" ") for line in plain.split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+def _askable(status: str) -> bool:
+    """Can a person ask the researcher from ``status``, so the report waits on them?"""
+    return status == Status.NEEDS_MORE_INFO or Actor.PERSON in MOVES.get((status, Status.NEEDS_MORE_INFO), frozenset())
+
+
+def _lines(text: str) -> str:
+    """``text`` with its line endings made one kind, as a browser sends any kind back as CRLF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _no_question() -> ServiceResult[Any]:
+    return ServiceResult.failure("No question is waiting to be sent.", 409)
 
 
 def _not_found() -> ServiceResult[Any]:
