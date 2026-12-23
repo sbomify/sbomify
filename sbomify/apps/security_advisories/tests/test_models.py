@@ -916,6 +916,29 @@ def test_fixed_status_must_name_a_fixed_version(advisory, advisory_product, vuln
     assert any("names no fixed version" in problem for problem in validate_publishable(advisory))
 
 
+def test_fixed_status_without_a_version_may_say_how_it_was_fixed(advisory, advisory_product, vulnerability) -> None:
+    # An attack blocked at the WAF is fixed in no version of anything shipped.
+    AdvisoryProductStatus.objects.create(
+        vulnerability=vulnerability,
+        advisory_product=advisory_product,
+        status=AdvisoryProductStatus.Status.RESOLVED,
+        action_statement="Blocked at the WAF. No action needed.",
+    )
+    assert not any("names no fixed version" in problem for problem in validate_publishable(advisory))
+
+
+def test_a_blank_action_statement_does_not_stand_in_for_a_fixed_version(
+    advisory, advisory_product, vulnerability
+) -> None:
+    AdvisoryProductStatus.objects.create(
+        vulnerability=vulnerability,
+        advisory_product=advisory_product,
+        status=AdvisoryProductStatus.Status.RESOLVED,
+        action_statement="   ",
+    )
+    assert any("names no fixed version" in problem for problem in validate_publishable(advisory))
+
+
 def test_fixed_status_satisfied_by_a_range(advisory, advisory_product, vulnerability) -> None:
     status = AdvisoryProductStatus.objects.create(
         vulnerability=vulnerability,
