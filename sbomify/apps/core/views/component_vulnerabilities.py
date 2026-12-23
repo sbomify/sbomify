@@ -35,6 +35,7 @@ from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.htmx import HtmxFragmentMixin, htmx_error_response
 from sbomify.apps.core.services.component_security import build_component_vulnerabilities, viewer_rights
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
+from sbomify.apps.vulnerability_scanning.product_triage import triage_products
 from sbomify.apps.vulnerability_scanning.services.finding_browse import FindingQuery
 from sbomify.apps.vulnerability_scanning.services.workspace_vulnerabilities import build_component_vulnerability_list
 
@@ -149,6 +150,7 @@ class ComponentTriageModalView(HtmxFragmentMixin, GuestAccessBlockedMixin, Login
             {
                 "component_id": component_id,
                 "team_key": rights.team_key,
+                "triage_products": triage_products(component_id),
                 "triage_payload": {
                     "id": finding["triage_id"],
                     "purl": finding["triage_purl"],
@@ -159,6 +161,7 @@ class ComponentTriageModalView(HtmxFragmentMixin, GuestAccessBlockedMixin, Login
                     "aliases": ",".join(finding["triage_aliases"]),
                     "accepted_until": finding["triage_accepted_until"],
                     "risk_owner": finding["triage_risk_owner"],
+                    "product": finding["triage_product_id"],
                 },
             },
         )
