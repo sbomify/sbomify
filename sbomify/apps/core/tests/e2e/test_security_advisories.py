@@ -341,3 +341,35 @@ class TestSecurityAdvisoryNewSnapshot:
         current = snapshot.take_screenshot(authenticated_page, width=width)
 
         snapshot.assert_screenshot(baseline.as_posix(), current.as_posix())
+
+
+@pytest.mark.django_db
+def test_empty_preview_returns_to_write_and_matches_saved_markdown(authenticated_page: Page, advisory_detail):
+    page = authenticated_page
+    page.goto(f"/security-advisories/{advisory_detail.id}/")
+    page.wait_for_load_state("networkidle")
+    page.bring_to_front()
+    page.get_by_text("Open editor", exact=True).click()
+    editor = page.locator("#timelineEditorForm")
+    preview = editor.get_by_text("Preview", exact=True)
+    note = editor.locator("#timelineEditorNote")
+    submit = page.locator('button[form="timelineEditorForm"]')
+    preview.click()
+    expect(editor.get_by_text("Nothing to preview.")).to_be_visible()
+    submit.click()
+    expect(note).to_be_focused()
+    note.fill("Initial draft")
+    preview.click()
+    expect(editor.get_by_text("Initial draft", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator("#composerNote").fill("Revised draft")
+    page.get_by_text("Open editor", exact=True).click()
+    expect(note).to_be_visible()
+    expect(note).to_have_value("Revised draft")
+    heading = "Mitigation verified"
+    note.fill(f"    # {heading}   ")
+    preview.click()
+    expect(editor.locator("strong").filter(has_text=heading)).to_be_visible()
+    submit.click()
+    expect(editor).to_be_hidden()
+    expect(page.locator("strong").filter(has_text=heading)).to_be_visible()
