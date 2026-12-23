@@ -6009,7 +6009,9 @@ def get_release_diff(
     request: HttpRequest, from_release_id: str, to_release_id: str
 ) -> dict[str, Any] | tuple[int, ErrorResponse]:
     """Components added, removed and version-changed plus vulnerabilities
-    introduced and resolved between two releases of one product."""
+    introduced and resolved between two releases of one product. Vulnerabilities
+    on a package version both releases ship, where only the scans differ, are
+    listed apart as newly reported or no longer reported."""
     from sbomify.apps.core.services import release_diff
 
     # Resolved from the releases, as the release endpoints are, and readable by the

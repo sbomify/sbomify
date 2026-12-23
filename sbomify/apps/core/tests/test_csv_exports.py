@@ -331,6 +331,61 @@ class TestEndpoints:
             assert response.status_code in (401, 403)
 
 
+SCOPED = {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "components": [
+        {
+            "type": "library",
+            "group": "@sentry",
+            "name": "core",
+            "version": "11.27.0",
+            "purl": "pkg:npm/%40sentry/core@11.27.0",
+            "licenses": [{"license": {"id": "MIT"}}],
+        },
+        {
+            "type": "library",
+            "group": "@babel",
+            "name": "core",
+            "version": "11.27.0",
+            "purl": "pkg:npm/%40babel/core@11.27.0",
+            "licenses": [{"license": {"id": "MIT"}}],
+        },
+    ],
+}
+
+
+@pytest.fixture
+def scoped_packages(inventory, monkeypatch):
+    """Two unrelated npm packages that share a bare name and a version."""
+    monkeypatch.setattr(
+        csv_exports, "get_sbom_data_bytes", lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(SCOPED).encode())
+    )
+    return inventory
+
+
+@pytest.mark.django_db
+class TestPackageIdentity:
+    """A package is its group and name, not its bare name: `@sentry/core` is not `@babel/core`."""
+
+    def test_the_notice_names_each_package_with_its_group(self, scoped_packages):
+        team, _, _ = scoped_packages
+        body = csv_exports.export_notice_text(team).value
+        assert "@sentry/core 11.27.0" in body
+        assert "@babel/core 11.27.0" in body
+
+    def test_the_inventory_names_each_package_with_its_group(self, scoped_packages):
+        team, _, _ = scoped_packages
+        body = csv_exports.export_inventory_csv(team).value
+        assert "@sentry/core,11.27.0" in body
+        assert "@babel/core,11.27.0" in body
+
+    def test_the_licence_count_keeps_same_named_packages_apart(self, scoped_packages):
+        team, _, _ = scoped_packages
+        body = csv_exports.export_licenses_csv(team).value
+        assert "MIT,2,1" in body
+
+
 @pytest.mark.django_db
 class TestNoticeReport:
     def test_text_notice_groups_and_flags_unknown(self, inventory, stub_sbom_bytes):
