@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp.server.fastmcp.exceptions import ToolError
+
+from sbomify.apps.sboms.packages import iter_declared_packages
 
 from .. import serializers
 from ..auth import Principal, require
 from ..limits import MAX_ARTIFACT_PARSE_BYTES, enforce_parse_size, enforce_stored_size, untrusted
-from ._base import DETAIL_COLLECTION_LIMIT, clamp_page, mcp_tool, narrow, not_found, resolve_workspace, run_db
+from ._base import (
+    DETAIL_COLLECTION_LIMIT,
+    clamp_page,
+    mcp_tool,
+    narrow,
+    not_found,
+    resolve_workspace,
+    run_db,
+    unwrap_view,
+    workspace_key,
+)
 from .catalog import _lookup_component
 
 if TYPE_CHECKING:
@@ -70,7 +82,7 @@ def _bounded(value: Any, *, limit: int = 1024, depth: int = 0) -> Any:
     artifact (a package name, a licence id) would otherwise carry unbounded
     attacker text straight past the value-side cap.
 
-    Depth is bounded for the same reason ``_cyclonedx_components`` bounds it:
+    Depth is bounded for the same reason ``sboms.packages.cyclonedx_components`` bounds it:
     the input is supplier-controlled, and a pathologically nested summary would
     otherwise raise ``RecursionError`` rather than ``ToolError``. That lands in
     the wrapper's bare ``except Exception``, which audits with no detail by
@@ -99,67 +111,21 @@ def _bounded(value: Any, *, limit: int = 1024, depth: int = 0) -> Any:
     return value
 
 
-def _field(entry: Any, key: str, *, limit: int = 512) -> str | None:
-    """One string field from an uploaded artifact, bounded in length.
+def _shown(value: str, limit: int) -> str | None:
+    """One supplier string bounded for the agent, or ``None`` when the artifact gave none.
 
     Everything inside an SBOM is supplier-controlled and reaches the agent
     verbatim, so a package "name" is a plausible carrier for prompt injection.
     Truncating each field caps how much injected text can ride along; the
     server instructions tell the model to treat these values as data.
     """
-    value = entry.get(key)
-    return untrusted(value, limit=limit) if isinstance(value, str) else None
+    return untrusted(value, limit=limit) if value else None
 
 
-def _license_label(entry: dict[str, Any]) -> str | None:
-    """The display label for one CycloneDX ``licenses[]`` entry.
-
-    The nested ``license`` key is optional and, in real-world documents, is
-    sometimes present but null or a bare string. A chained
-    ``entry.get("license", {}).get("id")`` raises AttributeError on those,
-    because the default only applies when the key is *absent* — so a
-    syntactically valid SBOM could crash `get_sbom_packages`.
-    """
-    nested = entry.get("license")
-    if isinstance(nested, dict):
-        label = nested.get("id") or nested.get("name")
-        if isinstance(label, str):
-            return label
-    elif isinstance(nested, str):
-        return nested
-
-    expression = entry.get("expression")
-    return expression if isinstance(expression, str) else None
-
-
-#: How far down a components tree to walk. Deep enough for the nesting real
-#: generators emit, shallow enough that a hostile document cannot make the walk
-#: the expensive part of the request.
-_MAX_COMPONENT_DEPTH = 12
-
-#: The same ceiling for a plugin summary, and for the same reason: the JSON is
-#: derived from supplier-supplied SBOM content, so its nesting is theirs to
-#: choose. Real summaries are two or three deep.
+#: How deep a plugin summary may nest before it is cut. The JSON is derived
+#: from supplier-supplied SBOM content, so its nesting is theirs to choose.
+#: Real summaries are two or three deep.
 _MAX_SUMMARY_DEPTH = 12
-
-
-def _cyclonedx_components(entries: Any, *, depth: int = 0) -> Iterator[dict[str, Any]]:
-    """Every component in a CycloneDX tree, nested ones included.
-
-    CycloneDX lets a component carry its own ``components``, and syft emits
-    exactly that for a container image: the layers hold the packages. Reading
-    only the top level answered "is log4j in here?" with a confident no for a
-    document that contains it, which is the worst shape a wrong answer can take
-    on this tool, since the server instructions send agents to name_filter
-    rather than paging.
-    """
-    if depth > _MAX_COMPONENT_DEPTH or not isinstance(entries, list):
-        return
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        yield entry
-        yield from _cyclonedx_components(entry.get("components"), depth=depth + 1)
 
 
 def _extract_packages(payload: dict[str, Any], artifact_format: str) -> list[dict[str, Any]]:
@@ -168,78 +134,27 @@ def _extract_packages(payload: dict[str, Any], artifact_format: str) -> list[dic
 
 
 def _iter_packages(payload: dict[str, Any], artifact_format: str) -> Iterator[dict[str, Any]]:
-    """Normalise CycloneDX components / SPDX packages into one shape.
+    """The artifact's packages as ``{name, version, purl, licenses}``, bounded for an agent.
 
-    Yields ``{name, version, purl, licenses}`` per package so an agent can
-    compare across formats without knowing which it is looking at.
+    The walk is ``sboms.packages``, the one the package index reads, so an agent
+    listing an artifact and a search over the workspace see the same packages.
 
     A generator because the caller wants one page: a maximum-sized artifact
     holds tens of thousands of packages, and building the whole list to slice
     a hundred rows out of it is a second full copy of the document in Python
     objects, on top of the parsed JSON.
     """
-
-    if artifact_format.lower() == "cyclonedx":
-        for entry in _cyclonedx_components(payload.get("components")):
-            licenses = [_license_label(lic) for lic in entry.get("licenses", []) or [] if isinstance(lic, dict)]
-            # Cut per package because a page of packages multiplies whatever one carries.
-            yield serializers.cut(
-                {
-                    "name": _field(entry, "name"),
-                    "version": _field(entry, "version"),
-                    "purl": _field(entry, "purl"),
-                    "licenses": [untrusted(lic, limit=256) for lic in licenses if isinstance(lic, str)],
-                },
-                "licenses",
-            )
-    elif isinstance(payload.get("@graph"), list):
-        # SPDX 3.0: packages are software_Package elements in the graph
-        # (mirrors sboms.schemas.SPDX3Package, minus its strict validation —
-        # a stored artifact must degrade per element, not fail whole).
-        for entry in payload["@graph"]:
-            if not isinstance(entry, dict) or entry.get("type") != "software_Package":
-                continue
-            purl = None
-            for ext in entry.get("externalIdentifiers", []) or []:
-                if isinstance(ext, dict) and ext.get("externalIdentifierType") in ("purl", "packageURL"):
-                    purl = ext.get("identifier")
-                    break
-            yield (
-                {
-                    "name": _field(entry, "name"),
-                    "version": _field(entry, "software_packageVersion"),
-                    "purl": untrusted(purl, limit=512) if isinstance(purl, str) else None,
-                    # SPDX 3.0 carries licensing via relationships, not package
-                    # fields; omitted rather than guessed.
-                    "licenses": [],
-                }
-            )
-    else:
-        for entry in payload.get("packages", []) or []:
-            if not isinstance(entry, dict):
-                continue
-            # Prefer licenseDeclared, but NOASSERTION carries no information —
-            # fall through to licenseConcluded, matching SPDXPackage.license.
-            declared = entry.get("licenseDeclared")
-            if not isinstance(declared, str) or not declared or declared == "NOASSERTION":
-                declared = entry.get("licenseConcluded")
-            purl = None
-            for ref in entry.get("externalRefs", []) or []:
-                if isinstance(ref, dict) and ref.get("referenceType") == "purl":
-                    purl = ref.get("referenceLocator")
-                    break
-            yield (
-                {
-                    "name": _field(entry, "name"),
-                    "version": _field(entry, "versionInfo"),
-                    "purl": untrusted(purl, limit=512) if isinstance(purl, str) else None,
-                    "licenses": (
-                        [untrusted(declared, limit=256)]
-                        if isinstance(declared, str) and declared and declared != "NOASSERTION"
-                        else []
-                    ),
-                }
-            )
+    for package in iter_declared_packages(payload, artifact_format):
+        # Cut per package because a page of packages multiplies whatever one carries.
+        yield serializers.cut(
+            {
+                "name": _shown(package.name, 512),
+                "version": _shown(package.version, 512),
+                "purl": _shown(package.purl, 512),
+                "licenses": [untrusted(label, limit=256) for label in package.licenses],
+            },
+            "licenses",
+        )
 
 
 def register_tools(mcp: FastMCP) -> None:
@@ -291,6 +206,41 @@ def register_tools(mcp: FastMCP) -> None:
             )
 
         return await run_db(query)
+
+    @mcp_tool(mcp, "search_packages", "sbom:read")
+    async def search_packages(principal: Principal, query: str, page: int = 1, page_size: int = 25) -> dict[str, Any]:
+        """Find which components, releases and products in the workspace ship a package.
+
+        Answers "do we ship log4j 2.14?" across the workspace in one call.
+        `query` is a package name matched from its start ("log4j"), a name and
+        a version ("log4j-core 2.14" finds 2.14.1 but not 2.140), a
+        `namespace/name` or `group:name` form ("@angular/core"), or a purl.
+        Each package lists the versions found and, per version, the
+        components (`latest` is true when it is in the component's newest
+        artifact), the releases with their lifecycle state, and the products.
+
+        Each component's newest artifact per format and every artifact a
+        release pins are searched, not older uploads. `not_searched` counts
+        artifacts not read yet: above zero, "not found" may be incomplete.
+        For the packages of one artifact, use `get_artifact_packages`.
+        """
+
+        def find() -> dict[str, Any]:
+            from sbomify.apps.teams import apis as workspace_apis
+
+            team = resolve_workspace(principal)
+            require(principal, "sbom:read", team)
+            safe_page, safe_size = clamp_page(page, page_size)
+            result = unwrap_view(
+                workspace_apis.search_workspace_packages(
+                    principal.request, workspace_key(team), q=query, page=safe_page, page_size=safe_size
+                ),
+                action="Package search",
+            )
+            # Package names, versions and licences are artifact content.
+            return cast(dict[str, Any], _bounded(result, limit=256))
+
+        return await run_db(find)
 
     @mcp_tool(mcp, "get_artifact", "sbom:read")
     async def get_artifact(principal: Principal, artifact_id: str) -> dict[str, Any]:
