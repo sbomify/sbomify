@@ -5960,7 +5960,7 @@ def export_notice(
     release_id: str | None = None,
     format: str = "text",
 ) -> HttpResponse | tuple[int, ErrorResponse]:
-    """Attribution document derived from stored artifacts — name, version,
+    """Attribution document derived from stored artifacts: name, version,
     licenses and copyright, with license-less components in their own section.
     `format` is "text" or "html"."""
     from sbomify.apps.core.services import csv_exports
