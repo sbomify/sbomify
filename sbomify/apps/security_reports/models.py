@@ -238,3 +238,46 @@ class ResearcherReply(_Message):
     class Meta(_Message.Meta):
         db_table = "security_report_replies"
         verbose_name_plural = "researcher replies"
+
+
+class BugBountyProgram(models.Model):
+    """A workspace's program switch. No row is the same as switched off."""
+
+    class Meta:
+        db_table = "security_report_programs"
+
+    team = models.OneToOneField(
+        "teams.Workspace",
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="bug_bounty_program",
+        db_column="workspace_id",
+    )
+    enabled = models.BooleanField(default=False)
+    # Confirmed reports in any 24 hours. Unconfirmed submissions have their own ceiling.
+    daily_cap = models.PositiveSmallIntegerField(default=50)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PendingReport(models.Model):
+    """A submission whose email address is not confirmed yet.
+
+    It becomes a report only when the researcher confirms, so an unconfirmed
+    submission never reaches the team, the queue or the audit log. Like the
+    report's link, the confirmation link is stored only as a SHA-256.
+    """
+
+    class Meta:
+        db_table = "security_report_pending"
+        indexes = [models.Index(fields=["team", "created_at"], name="security_report_pending_idx")]
+
+    id = models.CharField(max_length=20, primary_key=True, default=generate_id, editable=False)
+    team = models.ForeignKey(
+        "teams.Workspace", on_delete=models.CASCADE, related_name="pending_security_reports", db_column="workspace_id"
+    )
+    email = models.EmailField()
+    title = models.CharField(max_length=200)
+    details = models.TextField()
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)

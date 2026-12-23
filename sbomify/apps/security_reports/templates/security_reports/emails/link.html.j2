@@ -1,0 +1,10 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}Your security report{% endblock %}
+{% block content %}
+    <h1>Your security report is confirmed</h1>
+    <p>
+        Your security report to <strong>{{ workspace_name }}</strong> is confirmed. Its status is New.
+    </p>
+    {% include "core/emails/button.html.j2" with href=link label="Follow your report" %}
+    <p>Keep this link private. Anyone with it can read the report and reply as you.</p>
+{% endblock %}

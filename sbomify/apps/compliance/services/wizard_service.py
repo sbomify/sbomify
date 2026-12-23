@@ -141,6 +141,11 @@ def _auto_fill_from_contacts(assessment: CRAAssessment) -> None:
         assessment.csirt_contact_email = security_txt_config["csirt_email"]
     if not assessment.vdp_url and security_txt_config.get("policy_url"):
         assessment.vdp_url = security_txt_config["policy_url"]
+    if not assessment.security_contact_url:
+        from sbomify.apps.security_reports.intake import form_url, program_live
+
+        if program_live(team):
+            assessment.security_contact_url = form_url(team)
     if not assessment.security_contact_url and security_txt_config.get("report_url"):
         assessment.security_contact_url = security_txt_config["report_url"]
 
