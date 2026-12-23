@@ -9,6 +9,7 @@ from django.forms import inlineformset_factory
 from sbomify.apps.core.authz import ROLE_BOT, ROLE_GUEST, ROLE_OWNER
 from sbomify.apps.security_advisories.models import normalize_advisory_id_prefix
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact, Member, Workspace
+from sbomify.apps.teams.schemas import _web_urls_only
 
 if TYPE_CHECKING:
     _TeamFormBase = forms.ModelForm[Workspace]
@@ -516,7 +517,14 @@ class ContactEntityModelForm(DeleteAwareModelFormMixin, _ContactEntityFormBase):
         text = self.cleaned_data.get("website_urls_text")
         if not text:
             return []
-        return [url.strip() for url in text.split("\n") if url.strip()]
+        urls = [url.strip() for url in text.split("\n") if url.strip()]
+        # The same rule the contact-profile schemas enforce, applied here so a bad
+        # URL comes back as a form error instead of a pydantic error at save time.
+        try:
+            _web_urls_only(urls)
+        except ValueError as e:
+            raise forms.ValidationError(str(e)) from e
+        return urls
 
     def save(self, commit: bool = True) -> ContactEntity:
         instance = super().save(commit=False)

@@ -60,6 +60,25 @@ def _announce_decision(access_request: AccessRequest, status: str) -> None:
     broadcast_to_user(access_request.user_id, "access_request_updated", data)
 
 
+def _lock_access_request(request_id: str) -> AccessRequest | None:
+    """Lock the request's workspace and then the request, for a moderation decision.
+
+    The order NDA acceptance and the queue take them in. A select_for_update joined to the
+    workspace locks both rows in one statement, in no particular order, and could deadlock
+    against them.
+    """
+    team_id = AccessRequest.objects.filter(id=request_id).values_list("team_id", flat=True).first()
+    if team_id is None:
+        return None
+    Workspace.objects.select_for_update().filter(pk=team_id).exists()
+    return (
+        AccessRequest.objects.select_for_update(of=("self",))
+        .select_related("team", "user")
+        .filter(id=request_id, team_id=team_id)
+        .first()
+    )
+
+
 def _invalidate_access_requests_cache(team: Workspace) -> None:
     """Invalidate cache for pending access requests count for all owners/admins of the team."""
     admin_members = Member.objects.filter(team=team, role__in=("owner", "admin")).values_list("user_id", flat=True)
@@ -403,6 +422,16 @@ def sign_nda(request: HttpRequest, team_key: str, request_id: str, payload: NDAS
 
         # Create NDA signature
         with transaction.atomic():
+            # A signature on a rejected or revoked request would still let an existing guest
+            # through gated access, so refuse it before it is written. Workspace first, then
+            # the request, the order every moderation path locks them in.
+            Workspace.objects.select_for_update().filter(pk=team.pk).exists()
+            status = (
+                AccessRequest.objects.select_for_update().values_list("status", flat=True).get(pk=access_request.pk)
+            )
+            if status in (AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED):
+                return 400, {"detail": "Access request was declined"}
+
             nda_signature = NDASignature.objects.create(
                 access_request=access_request,
                 nda_document=company_nda,
@@ -542,10 +571,8 @@ def approve_access_request(request: HttpRequest, request_id: str) -> Any:
         return 403, {"detail": "Authentication required"}
 
     with transaction.atomic():
-        # Lock the access request row to prevent race conditions
-        try:
-            access_request = AccessRequest.objects.select_for_update().select_related("team", "user").get(id=request_id)
-        except AccessRequest.DoesNotExist:
+        access_request = _lock_access_request(request_id)
+        if access_request is None:
             return 404, {"detail": "Access request not found"}
 
         if not can(request, "access_request:decide", access_request.team):
@@ -609,10 +636,8 @@ def reject_access_request(request: HttpRequest, request_id: str) -> Any:
         return 403, {"detail": "Authentication required"}
 
     with transaction.atomic():
-        # Lock the access request row to prevent race conditions
-        try:
-            access_request = AccessRequest.objects.select_for_update().select_related("team", "user").get(id=request_id)
-        except AccessRequest.DoesNotExist:
+        access_request = _lock_access_request(request_id)
+        if access_request is None:
             return 404, {"detail": "Access request not found"}
 
         if not can(request, "access_request:decide", access_request.team):
@@ -668,10 +693,8 @@ def revoke_access_request(request: HttpRequest, request_id: str) -> Any:
         return 403, {"detail": "Authentication required"}
 
     with transaction.atomic():
-        # Lock the access request row to prevent race conditions
-        try:
-            access_request = AccessRequest.objects.select_for_update().select_related("team", "user").get(id=request_id)
-        except AccessRequest.DoesNotExist:
+        access_request = _lock_access_request(request_id)
+        if access_request is None:
             return 404, {"detail": "Access request not found"}
 
         if not can(request, "access_request:decide", access_request.team):

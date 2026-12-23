@@ -174,6 +174,9 @@ class OSVPlugin(AssessmentPlugin):
 
     VERSION = "1.0.0"
     DEFAULT_TIMEOUT = 300
+    # Upper bound on ``timeout`` whatever the config says: one scan must not be
+    # able to hold a shared worker for an unbounded time.
+    MAX_TIMEOUT = 1800
     DEFAULT_SCANNER_PATH = "/usr/local/bin/osv-scanner"
     # osv-scanner exits 0 when it matched nothing and 1 when it found
     # vulnerabilities. Every other code means the scan itself did not run to
@@ -223,7 +226,7 @@ class OSVPlugin(AssessmentPlugin):
         """
         logger.info(f"[OSV] Starting vulnerability scan for SBOM {sbom_id}")
 
-        timeout = self.config.get("timeout", self.DEFAULT_TIMEOUT)
+        timeout = self._bounded_timeout(self.config.get("timeout", self.DEFAULT_TIMEOUT))
         scanner_path = self.config.get("scanner_path", self.DEFAULT_SCANNER_PATH)
 
         # Read SBOM content for format detection
@@ -478,6 +481,16 @@ class OSVPlugin(AssessmentPlugin):
                 "conversion_error": detail[:500],
             },
         )
+
+    def _bounded_timeout(self, raw: Any) -> int:
+        """``raw`` as a whole number of seconds in ``1..MAX_TIMEOUT``, else the default."""
+        try:
+            timeout = int(raw)
+        except (TypeError, ValueError):
+            return self.DEFAULT_TIMEOUT
+        if timeout <= 0:
+            return self.DEFAULT_TIMEOUT
+        return min(timeout, self.MAX_TIMEOUT)
 
     def _execute_scanner(
         self,

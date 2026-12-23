@@ -328,14 +328,23 @@ def inline_markup(text: str) -> str:
     # Bare URLs by stash slot, so a link whose text holds one shows it as text
     # rather than nesting one anchor inside another.
     autolinks: dict[str, str] = {}
+    # Every slot's source text. A slot that lands in an attribute value (an
+    # image's alt or src, a link's href) is put back as this plain text, never
+    # as its stored markup: that markup's quotes would close the attribute.
+    plain: dict[str, str] = {}
 
-    def _put(value: str) -> str:
+    def _put(value: str, source: str) -> str:
         slot = f"\x00{len(stash)}\x00"
         stash[slot] = value
+        plain[slot] = source
         return slot
 
+    def _as_text(value: str) -> str:
+        """``value`` with every stash slot replaced by its plain source text."""
+        return _SLOT.sub(lambda m: plain.get(m[0], ""), value)
+
     # Stash code spans first so their contents are not re-parsed.
-    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>"), text)
+    text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>", m.group(0)), text)
 
     # Bare URLs. One that is a link or image target ``](url)``, opens link
     # text ``[url``, or sits inside a word or path is left for the passes
@@ -344,7 +353,7 @@ def inline_markup(text: str) -> str:
         url = _trim_autolink(m.group(0))
         trailing = m.group(0)[len(url) :]
         href = html.escape(sanitize_url(html.unescape(url)), quote=True)
-        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>')
+        slot = _put(f'<a href="{href}" rel="{_LINK_REL}" class="text-primary hover:underline">{url}</a>', url)
         autolinks[slot] = url
         return slot + trailing
 
@@ -362,13 +371,18 @@ def inline_markup(text: str) -> str:
     # could pass raw markdown), and an attribute-context attacker
     # could otherwise break out via a literal ``"`` or ``>``.
     def _safe_image(label: str, target: str) -> str:
-        alt = html.escape(label, quote=True)
-        url = _safe_image_url(target)
+        alt = html.escape(_as_text(label), quote=True)
+        url = _safe_image_url(_as_text(target))
         if url is None:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
             return alt
-        return f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        # The finished tag is stashed, so the link, bold and italic passes
+        # below never see its attribute values. Otherwise a code span in the
+        # alt, put back as its source text, could hold link syntax that the
+        # link pass turns into an ``<a>`` whose quotes close ``alt``.
+        tag = f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
+        return _put(tag, alt)
 
     text = _replace_links(text, "![", _safe_image)
 
@@ -381,7 +395,10 @@ def inline_markup(text: str) -> str:
     def _safe_link(label: str, target: str) -> str:
         label = _SLOT.sub(lambda m: autolinks.get(m[0], m[0]), label)
         link_text = html.escape(html.unescape(label), quote=True)
-        url = html.escape(sanitize_url(html.unescape(target)), quote=True)
+        url = html.escape(sanitize_url(html.unescape(_as_text(target))), quote=True)
+        # The href is stashed so the bold and italic passes cannot add tags
+        # inside it; the link text stays in place for them.
+        url = _put(url, url)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
     text = _replace_links(text, "[", _safe_link)
@@ -390,8 +407,13 @@ def inline_markup(text: str) -> str:
     # Italic: *text*
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
 
-    # Each placeholder is independent. Avoid rescanning the entire draft per span.
-    return _SLOT.sub(lambda m: stash[m[0]], text)
+    # One pass over the text, not one per slot: that rescanned the whole draft
+    # for every span. A stashed value can hold slots of its own, which are
+    # restored with it.
+    def _restore(m: re.Match[str]) -> str:
+        return _SLOT.sub(_restore, stash[m[0]])
+
+    return _SLOT.sub(_restore, text)
 
 
 def get_document_content(product: Any, document_kind: str, *, fresh_only: bool = False) -> str | None:

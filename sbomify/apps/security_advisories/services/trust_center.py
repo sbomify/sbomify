@@ -203,7 +203,9 @@ def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
     re-derived, so an advisory and a component cannot disagree about who is
     inside the NDA.
     """
-    from sbomify.apps.core.authz import can
+    from django.http import HttpRequest
+
+    from sbomify.apps.core.authz import can, scope_permits
     from sbomify.apps.core.models import Product
     from sbomify.apps.core.services.access_control import _check_gated_access
     from sbomify.apps.sboms.models import Component
@@ -211,11 +213,26 @@ def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
     user = getattr(request, "user", None)
     is_authenticated = user is not None and bool(user.is_authenticated)
 
+    # A credential bound to one workspace (an API token's workspace pin, or a
+    # Trust Center session's host) reads any other workspace as the public does,
+    # the same rule check_component_access applies to a gated component.
+    bound_elsewhere = any(
+        bound is not None and bound.pk != team.pk
+        for bound in (getattr(request, "token_team", None), getattr(request, "trust_center_scope_team", None))
+    )
+    token = getattr(request, "access_token_record", None)
+    token_may_read_gated = token is None or any(
+        scope_permits(token.scopes, action) for action in ("component:access", "advisory:read")
+    )
+
     has_gated_grant = False
     is_insider = False
-    if user is not None and is_authenticated:
-        has_gated_grant, _needs_nda = _check_gated_access(user, team)
-        is_insider = can(user, "product:read", team).allowed
+    if user is not None and is_authenticated and not bound_elsewhere:
+        if token_may_read_gated:
+            has_gated_grant, _needs_nda = _check_gated_access(user, team)
+        # The request, not the bare user, so can() applies the token's scopes
+        # and workspace pin.
+        is_insider = can(request if isinstance(request, HttpRequest) else user, "product:read", team).allowed
 
     if is_insider:
         products = Product.objects.filter(team=team)
@@ -302,24 +319,29 @@ def _readable_queryset(team: Any) -> Any:
     Private advisories are excluded in SQL rather than in Python: they must not
     reach the process that renders the page, so a template bug cannot leak one.
     """
+    return _readable_base(team).prefetch_related(
+        Prefetch("vulnerabilities", queryset=AdvisoryVulnerability.objects.order_by("cve_id")),
+        Prefetch("products", queryset=AdvisoryProduct.objects.select_related("product")),
+        Prefetch("references", queryset=AdvisoryReference.objects.order_by("reference_type")),
+        # The list renders per-product version rows, not just the detail
+        # page, so the status graph is prefetched for both. Without it every
+        # row on a 25-advisory page costs a query per product status.
+        "vulnerabilities__product_statuses__advisory_product__product",
+        "vulnerabilities__product_statuses__version_ranges",
+        Prefetch(
+            "events",
+            queryset=AdvisoryEvent.objects.filter(_PUBLIC_EVENTS).order_by("created_at"),
+            to_attr="public_events",
+        ),
+    )
+
+
+def _readable_base(team: Any) -> Any:
+    """:func:`_readable_queryset` without the prefetches, for passes that only
+    decide which advisories a reader may see."""
     return (
         SecurityAdvisory.objects.filter(team=team, status__in=_READABLE_STATUSES)
         .exclude(visibility=SecurityAdvisory.Visibility.PRIVATE)
-        .prefetch_related(
-            Prefetch("vulnerabilities", queryset=AdvisoryVulnerability.objects.order_by("cve_id")),
-            Prefetch("products", queryset=AdvisoryProduct.objects.select_related("product")),
-            Prefetch("references", queryset=AdvisoryReference.objects.order_by("reference_type")),
-            # The list renders per-product version rows, not just the detail
-            # page, so the status graph is prefetched for both. Without it every
-            # row on a 25-advisory page costs a query per product status.
-            "vulnerabilities__product_statuses__advisory_product__product",
-            "vulnerabilities__product_statuses__version_ranges",
-            Prefetch(
-                "events",
-                queryset=AdvisoryEvent.objects.filter(_PUBLIC_EVENTS).order_by("created_at"),
-                to_attr="public_events",
-            ),
-        )
         # Newest disclosure first, which is the order a reader scans a feed in.
         # ``published_at`` rather than ``created_at``: when a workspace drafts an
         # advisory for weeks, the date that matters outside is the one it went out.
@@ -860,24 +882,50 @@ def list_public_advisories(
     """
     scope = resolve_viewer_scope(request, team)
 
-    queryset = _readable_queryset(team)
+    base = _readable_base(team)
+    # The search narrows only what the reader may read. ``hidden`` counts every
+    # restricted advisory whatever was typed, or the count would answer "does a
+    # restricted advisory mention X?" one search at a time.
+    matching: set[Any] | None = None
     if search := (search or "").strip():
-        queryset = queryset.filter(
-            Q(title__icontains=search) | Q(tracking_id__icontains=search) | Q(vulnerabilities__cve_id__icontains=search)
-        ).distinct()
+        matching = set(
+            base.filter(
+                Q(title__icontains=search)
+                | Q(tracking_id__icontains=search)
+                | Q(vulnerabilities__cve_id__icontains=search)
+            ).values_list("pk", flat=True)
+        )
 
-    visible: list[dict[str, Any]] = []
+    # Deciding visibility needs only each advisory's visibility and product ids.
+    # The full graph a projection reads is loaded afterwards, for the rows that
+    # will actually be shown, so a search that matches nothing loads nothing.
+    shown_ids: list[Any] = []
     hidden = 0
-    for advisory in queryset:
+    light = base.only("pk", "visibility").prefetch_related(
+        Prefetch("products", queryset=AdvisoryProduct.objects.only("pk", "advisory_id", "product_id"))
+    )
+    for advisory in light:
+        product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
+        if not scope.may_read(advisory.visibility, product_ids):
+            hidden += 1
+        elif matching is None or advisory.pk in matching:
+            shown_ids.append(advisory.pk)
+
+    total = len(shown_ids)
+    if limit is not None:
+        shown_ids = shown_ids[:limit]
+    position = {pk: i for i, pk in enumerate(shown_ids)}
+    loaded = sorted(_readable_queryset(team).filter(pk__in=shown_ids), key=lambda a: position[a.pk])
+    # An advisory can be made gated between the pass above and this load, so
+    # what is projected is authorized again on the row as loaded.
+    visible = []
+    for advisory in loaded:
         product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
         if scope.may_read(advisory.visibility, product_ids):
             visible.append(_public_projection(advisory, scope))
         else:
             hidden += 1
-
-    total = len(visible)
-    if limit is not None:
-        visible = visible[:limit]
+            total -= 1
 
     return ServiceResult.success(
         {
