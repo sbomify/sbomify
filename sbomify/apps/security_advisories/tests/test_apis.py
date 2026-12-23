@@ -11,16 +11,18 @@ contract says a field means, and whether one workspace can see another's.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
-from django.urls import reverse
-
 from sbomify.apps.core import authz
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
-from sbomify.apps.security_advisories.models import SecurityAdvisory
+from sbomify.apps.security_advisories.models import AdvisoryEvent, SecurityAdvisory
 
 from .conftest import publish
 
@@ -1130,3 +1132,15 @@ class TestTheCsafSelfReferenceIsAbsolute:
         self_urls = [r["url"] for r in body["document"]["references"] if r.get("category") == "self"]
         assert self_urls, "the document names no self reference"
         assert self_urls[0].startswith(("http://", "https://")), f"relative self reference: {self_urls[0]}"
+
+
+def test_public_timeline_preserves_occurrence_and_recording_order(client, team, public_product):
+    advisory = _publish_for(team, [public_product], visibility=SecurityAdvisory.Visibility.PUBLIC)
+    earlier = timezone.now() - timedelta(days=3)
+    AdvisoryEvent.objects.create(advisory=advisory, event_type="update", body="Today")
+    AdvisoryEvent.objects.create(advisory=advisory, event_type="update", body="Earlier", occurred_at=earlier)
+
+    today, historical = client.get(_public(team.key, advisory.tracking_id)).json()["timeline"]
+    assert today["occurred_at"] is None
+    assert historical["occurred_at"].startswith(earlier.date().isoformat())
+    assert today["created_at"] <= historical["created_at"]
