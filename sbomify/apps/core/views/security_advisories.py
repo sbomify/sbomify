@@ -20,12 +20,14 @@ otherwise.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.views import View
 
 from sbomify.apps.core.authz import ADMINISTER, can
@@ -38,6 +40,7 @@ from sbomify.apps.security_advisories.services.advisories import (
     PUBLISHABLE_VISIBILITIES,
     REMEDIATION_META,
     add_advisory_product,
+    advisories_named,
     advisory_counts,
     create_advisory,
     creation_options,
@@ -76,6 +79,13 @@ UPDATE_KINDS[NOTE_ONLY_KIND] = {
     "icon": "fas fa-comment",
     "sets_status": False,
 }
+# What the composer's select offers, in order: a note, then each status the
+# advisory can move to. Not "identified", which is where every advisory starts.
+UPDATE_KIND_OPTIONS = [{"value": NOTE_ONLY_KIND, "label": UPDATE_KINDS[NOTE_ONLY_KIND]["label"]}] + [
+    {"value": kind, "label": meta["label"]}
+    for kind, meta in REMEDIATION_META.items()
+    if kind != SecurityAdvisory.RemediationStatus.IDENTIFIED
+]
 
 
 # The product status dialog's choices, from the model so the page and the
@@ -157,6 +167,24 @@ def _writable_team(request: HttpRequest) -> Workspace | None:
         .first()
     )
     return membership.team if membership else None
+
+
+def _advisory_team(request: HttpRequest, advisory_id: str, action: str) -> Workspace | None:
+    """The workspace of the advisory in the URL, for someone who may ``action`` it there.
+
+    Resolved from the advisory rather than the selected workspace, so its link
+    opens whichever workspace is selected, as a component's does. A tracking id
+    is unique only per workspace, so the advisory is the first one this person
+    may read, the selected workspace's tried first, and a write acts on the
+    advisory a read shows or on none. Anyone who may not ``action`` it gets
+    None, the 404 a missing advisory gets.
+    """
+    key = (request.session.get("current_workspace") or {}).get("key")
+    named = advisories_named(cast(User, request.user), advisory_id, first_team_key=key)
+    advisory = next((each for each in named if can(request, "advisory:read", each)), None)
+    if advisory is None or not can(request, action, advisory):
+        return None
+    return advisory.team
 
 
 def _advisories_context(request: HttpRequest) -> dict[str, Any]:
@@ -243,13 +271,11 @@ class SecurityAdvisoryCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "creation_products": products,
                 "preselected_product_ids": preselected,
                 "severity_options": SEVERITY_OPTIONS,
+                "today": timezone.localdate(),
                 # From REMEDIATION_META so the form, the badges and the timeline
                 # read the same vocabulary, in the same order, with the same icon
-                # and colour on each value.
-                #
-                # Not "resolved": every product opens under investigation, and
-                # a resolved advisory may not say that about any of them. It is
-                # resolved from its page once each product has a status.
+                # and colour on each value. "Resolved" is there for a
+                # post-mortem: its products open fixed.
                 "status_options": [
                     {
                         "value": value,
@@ -258,7 +284,6 @@ class SecurityAdvisoryCreateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                         "variant": meta["variant"],
                     }
                     for value, meta in REMEDIATION_META.items()
-                    if value != SecurityAdvisory.RemediationStatus.RESOLVED
                 ],
             },
         )
@@ -293,6 +318,7 @@ def _create_advisory(request: HttpRequest, *, on_error: str) -> HttpResponse:
         cvss_vector=form.cleaned_data.get("cvss_vector") or "",
         products=list(form.cleaned_data.get("products") or []),
         affected_releases=list(form.cleaned_data.get("affected_releases") or []),
+        occurred_on=form.cleaned_data.get("occurred_on"),
     )
     if not result.ok or result.value is None:
         messages.error(request, f"Advisory not created: {result.error or 'unknown error'}")
@@ -333,7 +359,7 @@ class SecurityAdvisoryProductReleasesView(HtmxFragmentMixin, GuestAccessBlockedM
     """The "Add product" dialog's release checkboxes, for the product just picked."""
 
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _writable_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
         product_id = request.GET.get("product", "")
@@ -346,7 +372,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
     """One advisory: its vulnerabilities, affected products and event timeline."""
 
     def get(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _current_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:read")
         if team is None:
             raise Http404("Advisory not found")
 
@@ -357,8 +383,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         from sbomify.apps.compliance.services.report_service import advisory_reporting
 
         advisory = result.value
-        current_team = request.session.get("current_workspace") or {}
-        can_write = _can_write_advisories(request)
+        can_write = bool(can(request, "advisory:manage", team))
         review = advisory_proposals(team, advisory["pk"]).value or {}
         # A pending edit is pointed at from the update it would change, so the
         # reader of that update knows its wording may be about to move.
@@ -369,7 +394,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
             request,
             "core/security_advisory_detail.html.j2",
             {
-                "current_team": current_team,
+                "advisory_workspace_key": team.key,
                 "has_crud_permissions": can_write,
                 "advisory": advisory,
                 # A withdrawn advisory is final, so its rows are shown, not offered for editing.
@@ -393,6 +418,8 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 "timeline": advisory["timeline"],
                 "review": review,
                 "update_kinds": UPDATE_KINDS,
+                "update_kind_options": UPDATE_KIND_OPTIONS,
+                "today": timezone.localdate(),
                 "publish_visibilities": PUBLISHABLE_VISIBILITIES,
                 # Real VEX candidates need the linking pass; an empty list renders
                 # the section's own empty state rather than inventing documents.
@@ -403,7 +430,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
         )
 
     def post(self, request: HttpRequest, advisory_id: str) -> HttpResponse:
-        team = _writable_team(request)
+        team = _advisory_team(request, advisory_id, "advisory:manage")
         if team is None:
             raise Http404("Advisory not found")
 
@@ -552,7 +579,19 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
             return redirect("core:security_advisory_detail", advisory_id=advisory_id)
 
         kind = (request.POST.get("kind") or NOTE_ONLY_KIND).strip()
-        result = post_update(team, cast(User, request.user), advisory_id, kind=kind, note=request.POST.get("note", ""))
+        try:
+            occurred_on = date.fromisoformat(request.POST["occurred_on"]) if request.POST.get("occurred_on") else None
+        except ValueError:
+            messages.error(request, "Update not posted: enter a valid date.")
+            return redirect("core:security_advisory_detail", advisory_id=advisory_id)
+        result = post_update(
+            team,
+            cast(User, request.user),
+            advisory_id,
+            kind=kind,
+            note=request.POST.get("note", ""),
+            occurred_on=occurred_on,
+        )
         if not result.ok and result.status_code == 404:
             raise Http404("Advisory not found")
         if result.ok:

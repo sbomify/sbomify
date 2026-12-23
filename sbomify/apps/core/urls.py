@@ -10,6 +10,7 @@ from sbomify.apps.tea.views import TeaSubscribeView, TeaSubscriptionCheckView
 from . import views
 from .views.component_metadata import ComponentMetadataFormView
 from .views.component_vulnerabilities import ComponentTriageModalView
+from .views.markdown_preview import MarkdownPreviewView
 from .views.package_search import PackageSearchView
 from .views.repository_setup import RepositorySetupInstructionsView, RepositorySetupTokenView
 from .views.trust_center_access import TrustCenterAccessView
@@ -17,6 +18,7 @@ from .views.trust_center_session import TrustCenterSessionView, TrustCenterSignI
 
 app_name = "core"
 urlpatterns = [
+    path("markdown/preview/", MarkdownPreviewView.as_view(), name="markdown_preview"),
     path(
         "component/<str:component_id>/triage/modal/", ComponentTriageModalView.as_view(), name="component_triage_modal"
     ),
@@ -228,6 +230,11 @@ urlpatterns = [
         "product/<str:product_id>/release/<str:release_id>/",
         views.ReleaseDetailsPrivateView.as_view(),
         name="release_details",
+    ),
+    path(
+        "product/<str:product_id>/release/<str:release_id>/diff/<str:other_release_id>/",
+        views.ReleaseDiffView.as_view(),
+        name="release_diff",
     ),
     path(
         "product/<str:product_id>/release/<str:release_id>/lifecycle/",

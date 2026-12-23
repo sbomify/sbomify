@@ -54,6 +54,9 @@ class ActorType(models.TextChoices):
     AGENT = "agent", "Agent"
     # OIDC trusted publishing: a CI pipeline, not a person.
     BOT = "bot", "CI"
+    # sbomify acting on its own account, such as a plan limit archiving a
+    # release. Nobody is behind it, even when a person's request set it off.
+    SYSTEM = "system", "System"
 
 
 class Channel(models.TextChoices):
