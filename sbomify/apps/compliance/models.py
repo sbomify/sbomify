@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
+from sbomify.apps.core.append_only import AppendOnlyQuerySet
 from sbomify.apps.core.utils import generate_id
 
 
@@ -783,16 +784,6 @@ class CRAReport(models.Model):
         return "final_report" in self.filed_stages()
 
 
-class _AppendOnlyQuerySet(models.QuerySet["CRAReportFiling"]):
-    """Bulk ``update()`` and ``delete()`` bypass the model methods, so they refuse too."""
-
-    def update(self, **kwargs: Any) -> int:
-        raise ValidationError("Filings are append-only.")
-
-    def delete(self, *args: Any, **kwargs: Any) -> Any:
-        raise ValidationError("Filings are append-only.")
-
-
 class CRAReportFiling(models.Model):
     """What was filed in ENISA's portal, at which stage, with its reference. Append-only."""
 
@@ -803,7 +794,7 @@ class CRAReportFiling(models.Model):
         FINAL_REPORT = "final_report", "Final report"
         USERS_INFORMED = "users_informed", "Users informed"
 
-    objects = _AppendOnlyQuerySet.as_manager()
+    objects = AppendOnlyQuerySet["CRAReportFiling"].as_manager()
 
     class Meta:
         db_table = "compliance_cra_report_filings"

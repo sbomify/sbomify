@@ -342,6 +342,7 @@ class BillingPlan(models.Model):
 
     # Plan keys eligible for CRA Compliance — single source of truth
     CRA_ELIGIBLE_PLAN_KEYS: frozenset[str] = frozenset({"business", "enterprise"})
+    BUG_BOUNTY_PLAN_KEYS: frozenset[str] = frozenset({"business", "enterprise"})
 
     @property
     def has_cra_compliance(self) -> bool:
