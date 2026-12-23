@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from django.utils import timezone
@@ -145,7 +145,7 @@ class TestScanFromTheTree:
             outcome = _assess(scan, _client())
 
         assert isinstance(outcome, RetryLaterError)
-        send.assert_called_with(str(scan.team.id))
+        send.assert_called_with(str(scan.team.id), generation=ANY)
 
     def test_an_untracked_sbom_outside_the_tree_is_not_monitored(self, scan):
         result = _assess(scan, _client(), sbom=scan.old)
