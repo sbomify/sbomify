@@ -15,7 +15,7 @@ from typing import Any
 
 from django.contrib.auth import get_user_model
 from django.core.paginator import Page, Paginator
-from django.db.models import BooleanField, Count, ExpressionWrapper, Q
+from django.db.models import BooleanField, Count, ExpressionWrapper, Q, QuerySet
 from django.http import QueryDict
 
 from sbomify.apps.core.services.results import ServiceResult
@@ -123,13 +123,15 @@ def changed(
     return list(reports.order_by("-updated_at", "-pk")[offset : offset + limit])
 
 
-def waiting_count(team_id: int) -> int:
+def waiting(team_id: int) -> QuerySet[SecurityReport]:
     """Reports waiting for a person: new, pending review, or with a closure to confirm or a question to send."""
-    return (
-        SecurityReport.objects.filter(team_id=team_id)
-        .filter(Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status="") | ~Q(proposed_question=""))
-        .count()
+    return SecurityReport.objects.filter(team_id=team_id).filter(
+        Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status="") | ~Q(proposed_question="")
     )
+
+
+def waiting_count(team_id: int) -> int:
+    return waiting(team_id).count()
 
 
 def save_filter(team: Any, user: Any, name: str, filters: QueueFilters) -> ServiceResult[SavedReportFilter]:

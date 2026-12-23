@@ -1,0 +1,23 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}
+    {% if replied %}
+        The researcher replied to a report
+    {% else %}
+        A report changed status
+    {% endif %}
+{% endblock %}
+{% block content %}
+    {% if replied %}
+        <h1>The researcher replied to a report</h1>
+        <p>
+            The researcher wrote back on bug bounty report {{ report_id }} in <strong>{{ workspace_name }}</strong>. Its status is {{ status }}.
+        </p>
+    {% else %}
+        <h1>A report changed status</h1>
+        <p>
+            Bug bounty report {{ report_id }} in <strong>{{ workspace_name }}</strong> changed status. Its status is now {{ status }}.
+        </p>
+    {% endif %}
+    {% include "core/emails/button.html.j2" with href=link label="Open the report" %}
+    <p>You get this because the report is assigned to you. Reports are read in sbomify, never by email.</p>
+{% endblock %}

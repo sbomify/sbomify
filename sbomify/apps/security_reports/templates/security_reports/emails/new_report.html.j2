@@ -1,0 +1,10 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}New bug bounty report{% endblock %}
+{% block content %}
+    <h1>New bug bounty report</h1>
+    <p>
+        <strong>{{ workspace_name }}</strong> has a new bug bounty report, {{ report_id }}. Its status is {{ status }}.
+    </p>
+    {% include "core/emails/button.html.j2" with href=link label="Open the report" %}
+    <p>Reports are read in sbomify. Their text is never sent by email.</p>
+{% endblock %}

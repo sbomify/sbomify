@@ -1,0 +1,11 @@
+Today in the bug bounty queue of {{ workspace_name }}:
+
+{{ waiting }} waiting for review
+{{ proposed }} proposed closure{{ proposed|pluralize }} to confirm
+{{ quiet }} waiting on the researcher for over 7 days
+{{ assigned }} assigned to you
+
+Open the queue:
+{{ link }}
+
+We send this each morning while something in the queue waits for your team.
