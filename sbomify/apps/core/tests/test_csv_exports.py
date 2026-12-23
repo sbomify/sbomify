@@ -473,6 +473,17 @@ class TestUnreadableSurfacing:
         result = csv_exports.export_notice_text(team)
         assert "Artifacts that could not be read" in result.value
 
+    def test_an_unreadable_artifact_with_no_version_has_no_stray_space(self, inventory, monkeypatch):
+        team, _, _ = inventory
+        SBOM.objects.filter(name="frontend").update(version="")
+
+        def broken(sbom_id):
+            raise csv_exports.SBOMDataError("gone")
+
+        monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
+        result = csv_exports.export_notice_text(team)
+        assert "frontend (frontend)" in result.value
+
     def test_unknown_notice_format_is_rejected(self, authenticated_api_client, inventory, stub_sbom_bytes):
         client, token = authenticated_api_client
         from sbomify.apps.core.tests.shared_fixtures import get_api_headers
