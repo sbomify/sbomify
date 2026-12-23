@@ -23,6 +23,23 @@ _BUILTIN_CATALOGS: dict[str, str] = {
 }
 
 
+def activation_refusal(catalog: ControlCatalog) -> str | None:
+    """Why ``catalog`` may not be activated on its workspace's plan, or None when it may.
+
+    A catalogue that mirrors CRA assessments needs a plan that includes them. A
+    workspace that left such a plan keeps the catalogue, but its statuses are
+    frozen at the downgrade, so it must not reach the Trust Center.
+    """
+    from sbomify.apps.compliance.permissions import check_cra_access
+
+    if catalog.is_assessment_owned and not check_cra_access(catalog.team):
+        return (
+            f"{catalog.name} comes from CRA assessments, which need a Business plan or higher. "
+            "Change your plan to activate it."
+        )
+    return None
+
+
 def broadcast_catalogs_changed(catalog: ControlCatalog) -> None:
     """Tell open Controls tabs, once it commits, that a catalogue was added, removed, activated or deactivated."""
     from sbomify.apps.teams.broadcasts import broadcast_on_commit

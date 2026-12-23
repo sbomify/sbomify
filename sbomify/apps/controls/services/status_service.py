@@ -13,7 +13,18 @@ if TYPE_CHECKING:
 
 _VALID_STATUSES = {choice[0] for choice in ControlStatus.Status.choices}
 
-_ASSESSMENT_OWNED_ERROR = "This control is set by the product's CRA assessment. Change it there."
+
+def _assessment_owned_error(catalog: ControlCatalog) -> str:
+    """Why a control a CRA assessment sets cannot be edited here, and what the user can do instead."""
+    from sbomify.apps.compliance.permissions import check_cra_access
+
+    if check_cra_access(catalog.team):
+        return "This control is set by the product's CRA assessment. Change it there."
+    return (
+        "This control is set by the product's CRA assessment, which needs a Business plan or higher. "
+        "Change your plan to edit it."
+    )
+
 
 # Fallback icons for known group names
 _GROUP_ICONS: dict[str, str] = {
@@ -142,7 +153,7 @@ def upsert_status(
         )
 
     if control.catalog.is_assessment_owned:
-        return ServiceResult.failure(_ASSESSMENT_OWNED_ERROR, status_code=409)
+        return ServiceResult.failure(_assessment_owned_error(control.catalog), status_code=409)
 
     # Capture old status before the upsert
     old_status = ""
@@ -206,7 +217,7 @@ def bulk_update_statuses(
                 except Control.DoesNotExist:
                     raise ValueError(f"Control '{update['control_id']}' not found")
                 if control.catalog.is_assessment_owned:
-                    raise ValueError(_ASSESSMENT_OWNED_ERROR)
+                    raise ValueError(_assessment_owned_error(control.catalog))
 
                 product = None
                 product_id = update.get("product_id")

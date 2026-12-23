@@ -44,6 +44,7 @@ messages.
         {{ framework.name }}
         {% if framework.catalog.source == 'custom' %}<c-badges.secondary>Imported</c-badges.secondary>{% endif %}
         {% if framework.catalog.source == 'cra' %}<c-badges.secondary>From CRA assessments</c-badges.secondary>{% endif %}
+        {% if framework.needs_plan %}<c-badges.warning>Needs a Business plan</c-badges.warning>{% endif %}
         </c-tables.cell>
         <c-tables.cell>
         {% if framework.catalog.is_active %}
@@ -54,18 +55,22 @@ messages.
         </c-tables.cell>
         <c-tables.actions-cell>
         <div class="flex items-center justify-end gap-2">
-            <form method="post" action="{% url 'controls:catalog_action' team.key %}">
-                {% csrf_token %}
-                <input type="hidden" name="catalog_name" value="{{ framework.key }}">
-                <input type="hidden" name="catalog_id" value="{{ framework.catalog.id }}">
-                {% if framework.catalog.is_active %}
-                    <input type="hidden" name="controls_catalog_action" value="deactivate">
-                    <c-buttons.secondary size="sm" type="submit" aria-label="Deactivate {{ framework.name }}">Deactivate</c-buttons.secondary>
-                {% else %}
-                    <input type="hidden" name="controls_catalog_action" value="activate">
-                    <c-buttons.secondary size="sm" type="submit" aria-label="Activate {{ framework.name }}">Activate</c-buttons.secondary>
-                {% endif %}
-            </form>
+            {% if framework.needs_plan %}
+                <c-buttons.secondary size="sm" href="{% url 'billing:select_plan' team.key %}" aria-label="Change plan to activate {{ framework.name }}">Change plan</c-buttons.secondary>
+            {% else %}
+                <form method="post" action="{% url 'controls:catalog_action' team.key %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="catalog_name" value="{{ framework.key }}">
+                    <input type="hidden" name="catalog_id" value="{{ framework.catalog.id }}">
+                    {% if framework.catalog.is_active %}
+                        <input type="hidden" name="controls_catalog_action" value="deactivate">
+                        <c-buttons.secondary size="sm" type="submit" aria-label="Deactivate {{ framework.name }}">Deactivate</c-buttons.secondary>
+                    {% else %}
+                        <input type="hidden" name="controls_catalog_action" value="activate">
+                        <c-buttons.secondary size="sm" type="submit" aria-label="Activate {{ framework.name }}">Activate</c-buttons.secondary>
+                    {% endif %}
+                </form>
+            {% endif %}
             {% if framework.catalog.source == 'custom' %}
                 <c-buttons.icon label="Delete {{ framework.name }}" @click="deleteCatalog = { id: '{{ framework.catalog.id|escapejs }}', name: '{{ framework.name|escapejs }}' }"><i class="fas fa-trash" aria-hidden="true"></i></c-buttons.icon>
             {% endif %}
