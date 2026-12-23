@@ -731,6 +731,7 @@ def create_advisory(
     affected_releases: list[Release] | None = None,
     occurred_on: date | None = None,
     via: dict[str, str] | None = None,
+    acknowledgments: list[dict[str, Any]] | None = None,
 ) -> ServiceResult[str]:
     """The New Advisory modal's write: the whole initial graph, atomically.
 
@@ -775,6 +776,7 @@ def create_advisory(
         severity=severity,
         description=description.strip(),
         remediation_status=opening_status,
+        acknowledgments=acknowledgments or [],
         created_by=user,
     )
 
@@ -961,6 +963,11 @@ def update_advisory(
         for field, _old, new in changes:
             setattr(advisory, field, new)
         advisory.save(update_fields=[field for field, _o, _n in changes] + ["updated_at"])
+        # A vulnerability with no id yet goes by the advisory's title, and the
+        # Trust Center and CSAF show that name, so it follows a rename.
+        for field, old, new in changes:
+            if field == "title":
+                advisory.vulnerabilities.filter(title=old).update(title=new, updated_at=timezone.now())
 
     if cvss_changed:
         if holder is None:

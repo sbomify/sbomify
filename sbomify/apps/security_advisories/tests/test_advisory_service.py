@@ -19,6 +19,7 @@ from sbomify.apps.security_advisories.models import (
 )
 from sbomify.apps.security_advisories.services.advisories import (
     advisory_counts,
+    create_advisory,
     delete_advisory,
     get_advisory,
     list_advisories,
@@ -317,6 +318,19 @@ class TestUpdateAdvisory:
 
         assert result.ok
         assert not AdvisoryEvent.objects.filter(advisory=advisory).exists()
+
+    def test_a_new_title_renames_the_vulnerability_named_after_it(self, sample_team, sample_user):
+        """A vulnerability with no id yet goes by the advisory's title, and the Trust Center and
+        CSAF show that name, so a rename has to reach it or the old wording is published."""
+        advisory_id = create_advisory(sample_team, sample_user, title="Working name").value
+        named = AdvisoryVulnerability.objects.get(advisory_id=advisory_id)
+        own = AdvisoryVulnerability.objects.create(advisory_id=advisory_id, title="Its own name")
+
+        assert update_advisory(sample_team, sample_user, advisory_id, title="Final name").ok
+
+        named.refresh_from_db()
+        own.refresh_from_db()
+        assert (named.title, own.title) == ("Final name", "Its own name")
 
     def test_an_omitted_severity_is_left_alone(self, sample_team, sample_user):
         """A <select> always posts something, so "not submitted" has to be

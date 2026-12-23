@@ -16,7 +16,7 @@ only to someone who may decide; the service checks again either way.
 {% endcomment %}
 <div id="report-panel"
      class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
-     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
+     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated', 'advisory_updated'], key: 'report_id', id: '{{ report.pk|escapejs }}' })"
      hx-get="{{ report_url }}"
      hx-select="#report-panel"
      hx-trigger="live-refresh"
@@ -98,15 +98,20 @@ only to someone who may decide; the service checks again either way.
                           @report-reply-sent.window="$el.reset()"
                           class="flex flex-col gap-2">
                         {% csrf_token %}
-                        <input type="hidden" name="action" value="reply">
                         <c-forms.label for="report-reply">Write to the researcher</c-forms.label>
-                        {% if focus == "reply" %}
+                        {% if focus == "reply" or focus == "ask" %}
                             <c-forms.textarea id="report-reply" name="body" rows="3" required data-focus-after-swap />
                         {% else %}
                             <c-forms.textarea id="report-reply" name="body" rows="3" required />
                         {% endif %}
-                        <div class="flex justify-end">
-                            <c-buttons.primary type="submit" size="sm">Send to the researcher</c-buttons.primary>
+                        {% if can_ask %}
+                            <c-typography.description>Asking moves the report to Needs more info until they answer.</c-typography.description>
+                        {% endif %}
+                        <div class="flex flex-wrap justify-end gap-2">
+                            {% if can_ask %}
+                                <c-buttons.secondary type="submit" size="sm" name="action" value="ask">Ask the researcher</c-buttons.secondary>
+                            {% endif %}
+                            <c-buttons.primary type="submit" size="sm" name="action" value="reply">Send to the researcher</c-buttons.primary>
                         </div>
                     </form>
                 {% endif %}
@@ -154,7 +159,7 @@ only to someone who may decide; the service checks again either way.
         <section id="report-decision"
                  aria-label="Decision"
                  tabindex="-1"
-                 {% if focus and focus != "note" and focus != "reply" %}data-focus-after-swap{% endif %}>
+                 {% if focus and focus != "note" and focus != "reply" and focus != "ask" and focus != "advisory" %}data-focus-after-swap{% endif %}>
             <c-cards.card title="Decision">
             <div class="flex flex-col gap-4">
                 {% if proposed %}
@@ -266,6 +271,48 @@ only to someone who may decide; the service checks again either way.
             </div>
             </c-cards.card>
         </section>
+        {% if advisory_url or can_create_advisory %}
+            <section id="report-advisory"
+                     aria-label="Advisory"
+                     tabindex="-1"
+                     {% if focus == "advisory" %}data-focus-after-swap{% endif %}>
+                <c-cards.card title="Advisory">
+                <div class="flex flex-col gap-3">
+                    <c-typography.description>
+                    {% if advisory_url %}
+                        An advisory was made from this report.
+                    {% elif report.severity %}
+                        Makes a draft with this report's title and severity. You write the rest.
+                    {% else %}
+                        Makes a draft with this report's title. You write the rest.
+                    {% endif %}
+                    </c-typography.description>
+                    <c-typography.description>
+                    {% if report.credit_name %}
+                        Credits the researcher as <span class="[overflow-wrap:anywhere]">{{ report.credit_name }}</span>.
+                    {% else %}
+                        The researcher did not ask for credit.
+                    {% endif %}
+                    </c-typography.description>
+                    {% if advisory_url %}
+                        <div>
+                            <c-buttons.secondary href="{{ advisory_url }}" size="sm">Open the advisory</c-buttons.secondary>
+                        </div>
+                    {% else %}
+                        <form method="post"
+                              action="{{ act_url }}"
+                              hx-post="{{ act_url }}"
+                              hx-target="#report-panel"
+                              hx-swap="morph">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="advisory">
+                            <c-buttons.secondary type="submit" size="sm">Create advisory</c-buttons.secondary>
+                        </form>
+                    {% endif %}
+                </div>
+                </c-cards.card>
+            </section>
+        {% endif %}
         <section id="possible-duplicates" aria-label="Possible duplicates">
             <c-cards.card title="Possible duplicates" subtitle="Reports to this workspace that read alike.">
             {% if similar %}

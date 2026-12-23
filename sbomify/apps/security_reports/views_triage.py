@@ -72,12 +72,18 @@ _DONE = {
     "assign": "Assignee changed.",
     "note": "Note added.",
     "reply": "Sent to the researcher.",
+    "ask": "Question sent. The report now needs more info.",
+    "advisory": "Draft advisory created.",
     "send_question": "Question sent to the researcher.",
     "discard_question": "Question discarded.",
 }
 _USER_ID = re.compile(r"[1-9][0-9]{0,9}")
 # What a form listens for to empty itself once what it sent was saved, and only then.
-_SENT: dict[str, dict[str, Any]] = {"note": {"report-note-added": {}}, "reply": {"report-reply-sent": {}}}
+_SENT: dict[str, dict[str, Any]] = {
+    "note": {"report-note-added": {}},
+    "reply": {"report-reply-sent": {}},
+    "ask": {"report-reply-sent": {}},
+}
 
 
 def _workspace_for(request: HttpRequest, workspace_key: str) -> Workspace | None:
@@ -279,6 +285,7 @@ def _report_context(request: HttpRequest, team: Workspace, report: SecurityRepor
     person_moves = [to for (start, to), actors in MOVES.items() if start == report.status and Actor.PERSON in actors]
     reopen = report.status not in OPEN and Status.PENDING_REVIEW in person_moves
     replies, notes = threads(report)
+    can_act = person_can(request, "security_report:decide", report)
     return {
         "team": team,
         "report": report,
@@ -317,7 +324,16 @@ def _report_context(request: HttpRequest, team: Workspace, report: SecurityRepor
         "replies": replies,
         "notes": notes,
         # Display only: every action is decided again by its service.
-        "can_act": person_can(request, "security_report:decide", report),
+        "can_act": can_act,
+        # Once the report waits on the researcher, asking again is only a reply.
+        "can_ask": can_act and Status.NEEDS_MORE_INFO in person_moves,
+        "can_create_advisory": can_act
+        and not report.advisory_id
+        and report.status in services.ADVISORY_FROM
+        and person_can(request, "advisory:manage", report),
+        "advisory_url": (
+            reverse("core:security_advisory_detail", args=[report.advisory_id]) if report.advisory_id else ""
+        ),
         "act_url": reverse("security_reports_triage:act", args=[team.key, report.pk]),
         "report_url": _report_url(team, report.pk),
         "breadcrumbs": [
@@ -388,4 +404,8 @@ def _act(request: HttpRequest, report_id: str, action: str) -> ServiceResult[Any
             return services.add_note(request, report_id, data.get("body", ""))
         case "reply":
             return services.add_reply(request, report_id, data.get("body", ""))
+        case "ask":
+            return services.ask_researcher(request, report_id, data.get("body", ""))
+        case "advisory":
+            return services.create_advisory_from_report(request, report_id)
     return ServiceResult.failure("Choose what to do.", 400)

@@ -107,13 +107,28 @@ def form_url(workspace: Any) -> str:
 
 
 def start_submission(
-    workspace: Any, *, title: str, details: str, email: str, captcha_token: str, remote_ip: str
+    workspace: Any,
+    *,
+    title: str,
+    details: str,
+    email: str,
+    captcha_token: str,
+    remote_ip: str,
+    credit: bool = False,
+    credit_name: str = "",
 ) -> ServiceResult[None]:
-    """Take a submission and email its researcher a link to confirm it."""
+    """Take a submission and email its researcher a link to confirm it.
+
+    The researcher is credited by ``credit_name`` only when they ticked ``credit``.
+    """
     if not program_live(workspace):
         return ServiceResult.failure("This workspace is not taking reports.", 404)
     title, email = title.strip(), email.strip().lower()
-    if (problem := services.check_report_fields(title=title, details=details, email=email)) is not None:
+    credit_name = credit_name.strip() if credit else ""
+    if credit and not credit_name:
+        return ServiceResult.failure("Enter the name to credit, or untick the box.", 400)
+    problem = services.check_report_fields(title=title, details=details, email=email, credit_name=credit_name)
+    if problem is not None:
         return ServiceResult.failure(problem, 400)
     if len(details) > MAX_DETAILS:
         return ServiceResult.failure(f"Keep the details under {MAX_DETAILS:,} characters.", 400)
@@ -147,6 +162,7 @@ def start_submission(
             email=email,
             title=title,
             details=details,
+            credit_name=credit_name,
             token_hash=_digest(token),
             expires_at=now + CONFIRM_FOR,
         )
@@ -171,7 +187,13 @@ def confirm_submission(workspace: Any, token: str) -> ServiceResult[str]:
         if _day_is_full(program):
             # The link stays good until it expires, so it can be confirmed tomorrow.
             return _full(workspace)
-        filed = services.submit_report(workspace, email=pending.email, title=pending.title, details=pending.details)
+        filed = services.submit_report(
+            workspace,
+            email=pending.email,
+            title=pending.title,
+            details=pending.details,
+            credit_name=pending.credit_name,
+        )
         if not filed.ok or filed.value is None:
             return ServiceResult.failure(filed.error or "The report could not be filed.", filed.status_code)
         email = pending.email

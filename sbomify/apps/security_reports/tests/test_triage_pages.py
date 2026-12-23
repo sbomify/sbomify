@@ -259,7 +259,7 @@ class TestTheReportPage:
         html = owner.get(report_url(workspace, submit(workspace))).content.decode()
 
         assert 'id="report-panel"' in html
-        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated']" in html
+        assert "liveRegion({ refresh: [], refreshAny: ['security_report_updated', 'advisory_updated']" in html
 
     def test_an_assignee_who_can_no_longer_triage_still_shows(self, workspace, owner, person, signed_in):
         _, user = signed_in("member")
@@ -406,6 +406,7 @@ class TestActions:
             ("reply", {"body": "r"}, 'id="report-reply"'),
             ("severity", {"severity": "low"}, 'id="report-decision"'),
             ("move", {"to": "triaged"}, 'id="report-decision"'),
+            ("ask", {"body": "q"}, 'id="report-reply"'),
         ],
     )
     def test_focus_stays_where_the_action_was_taken(self, workspace, owner, report, action, data, focused):
@@ -449,6 +450,151 @@ class TestActions:
 
     def test_a_get_is_not_an_action(self, workspace, owner, report):
         assert owner.get(act_url(workspace, report)).status_code == 405
+
+
+class TestAskTheResearcher:
+    @pytest.fixture
+    def report(self, workspace):
+        return submit(workspace)
+
+    def test_asking_sends_the_question_and_waits_on_the_researcher(self, workspace, owner, report):
+        response = post(owner, act_url(workspace, report), action="ask", body=TO_RESEARCHER)
+
+        report.refresh_from_db()
+        assert report.status == S.NEEDS_MORE_INFO
+        assert ResearcherReply.objects.get(report=report).body == TO_RESEARCHER
+        assert "report-reply-sent" in json.loads(response["HX-Trigger"])
+        assert json.loads(response["HX-Trigger"])["messages"][0]["type"] == "success"
+
+    def test_an_empty_question_changes_nothing(self, workspace, owner, report):
+        response = post(owner, act_url(workspace, report), action="ask", body="  ")
+
+        assert response["HX-Reswap"] == "none"
+        report.refresh_from_db()
+        assert report.status == S.NEW
+        assert not ResearcherReply.objects.exists()
+
+    def test_an_operator_cannot_ask(self, workspace, signed_in, report):
+        client, _ = signed_in("operator")
+
+        response = post(client, act_url(workspace, report), action="ask", body="q")
+
+        assert response["HX-Reswap"] == "none"
+        report.refresh_from_db()
+        assert report.status == S.NEW
+
+    def test_it_is_offered_while_the_report_can_wait_on_the_researcher(self, workspace, owner, report, person):
+        assert 'value="ask"' in owner.get(report_url(workspace, report)).content.decode()
+
+        assert services.change_status(person, report.pk, S.TRIAGED).ok
+
+        assert 'value="ask"' not in owner.get(report_url(workspace, report)).content.decode()
+
+    def test_ask_goes_once_the_report_waits_on_the_researcher(self, workspace, owner, report):
+        """Asking again would only send a reply, which the other button already does."""
+        post(owner, act_url(workspace, report), action="ask", body="Which build?")
+
+        html = owner.get(report_url(workspace, report)).content.decode()
+        assert 'value="ask"' not in html
+        assert "Asking moves the report to Needs more info" not in html
+        assert 'value="reply"' in html
+
+    def test_writing_to_the_researcher_still_works_on_its_own(self, workspace, owner, report):
+        html = owner.get(report_url(workspace, report)).content.decode()
+
+        reply_form = between(html, "researcher-thread", "internal-notes")
+        assert 'name="action"' in reply_form and 'value="reply"' in reply_form
+
+
+class TestCreateAdvisory:
+    @pytest.fixture
+    def report(self, workspace, person):
+        report = submit(workspace)
+        assert services.change_status(person, report.pk, S.TRIAGED).ok
+        return report
+
+    def test_one_action_makes_the_draft_and_the_panel_links_it(self, workspace, owner, report):
+        assert "Create advisory" in owner.get(report_url(workspace, report)).content.decode()
+
+        response = post(owner, act_url(workspace, report), action="advisory")
+
+        report.refresh_from_db()
+        assert report.advisory_id
+        html = response.content.decode()
+        assert reverse("core:security_advisory_detail", args=[report.advisory_id]) in html
+        assert "Create advisory" not in html
+        assert json.loads(response["HX-Trigger"])["messages"][0]["type"] == "success"
+        [marked] = [tag for tag in html.split("<")[1:] if "data-focus-after-swap" in tag.split(">")[0]]
+        assert 'id="report-advisory"' in marked
+
+    def test_a_report_with_an_advisory_links_it_on_load(self, workspace, owner, report, person):
+        assert services.create_advisory_from_report(person, report.pk).ok
+        report.refresh_from_db()
+
+        html = owner.get(report_url(workspace, report)).content.decode()
+
+        assert reverse("core:security_advisory_detail", args=[report.advisory_id]) in html
+        assert "Create advisory" not in html
+
+    def test_not_offered_before_triage(self, workspace, owner):
+        fresh = submit(workspace)
+
+        assert "Create advisory" not in owner.get(report_url(workspace, fresh)).content.decode()
+
+    @pytest.mark.parametrize("role", ["member", "operator"])
+    def test_not_offered_to_someone_who_cannot_manage_advisories(self, role, workspace, signed_in, report):
+        client, _ = signed_in(role)
+
+        assert "Create advisory" not in client.get(report_url(workspace, report)).content.decode()
+        response = post(client, act_url(workspace, report), action="advisory")
+        assert response["HX-Reswap"] == "none"
+        report.refresh_from_db()
+        assert report.advisory_id is None
+
+    def test_the_panel_says_who_would_be_credited_as_plain_text(self, workspace, owner, person):
+        result = services.submit_report(
+            workspace, email="finder@example.com", title="T", details="D", credit_name="<b>Ada</b>"
+        )
+        assert result.value is not None
+        credited = result.value[0]
+        assert services.change_status(person, credited.pk, S.TRIAGED).ok
+
+        html = owner.get(report_url(workspace, credited)).content.decode()
+
+        assert "&lt;b&gt;Ada&lt;/b&gt;" in html
+        assert "<b>Ada</b>" not in html
+
+    def test_the_credit_stays_in_view_once_the_advisory_exists(self, workspace, owner, person):
+        result = services.submit_report(
+            workspace, email="finder@example.com", title="T", details="D", credit_name="Ada Lovelace"
+        )
+        assert result.value is not None
+        credited = result.value[0]
+        assert services.change_status(person, credited.pk, S.TRIAGED).ok
+        assert services.create_advisory_from_report(person, credited.pk).ok
+
+        html = between(
+            owner.get(report_url(workspace, credited)).content.decode(), "report-advisory", "possible-duplicates"
+        )
+
+        assert "Open the advisory" in html
+        assert "Credits the researcher as" in html and "Ada Lovelace" in html
+
+    def test_the_copy_names_the_severity_only_when_one_is_set(self, workspace, owner, report, person):
+        assert "title and severity" not in owner.get(report_url(workspace, report)).content.decode()
+
+        assert services.set_severity(person, report.pk, "high").ok
+
+        assert "title and severity" in owner.get(report_url(workspace, report)).content.decode()
+
+    def test_the_panel_follows_a_change_to_its_advisory(self, workspace, owner, report):
+        """Deleting the advisory unlinks it without touching the report, so the panel listens for advisories too."""
+        html = owner.get(report_url(workspace, report)).content.decode()
+
+        assert "refreshAny: ['security_report_updated', 'advisory_updated']" in html
+
+    def test_the_panel_says_when_nobody_is_credited(self, workspace, owner, report):
+        assert "did not ask for credit" in owner.get(report_url(workspace, report)).content.decode()
 
 
 class TestBulk:
