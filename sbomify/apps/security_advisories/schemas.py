@@ -15,7 +15,7 @@ decided before anything here is built.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from ninja import Schema
@@ -78,6 +78,9 @@ class AdvisoryEventSchema(Schema):
     from_status: str | None = None
     to_status: str | None = None
     created_at: datetime
+    occurred_at: datetime | None = Field(
+        None, description="When it happened, for an entry recorded after the fact. Null means at created_at."
+    )
     edited_at: datetime | None = Field(None, description="When the body was last edited, if it was.")
 
 
@@ -149,6 +152,10 @@ class CreateAdvisorySchema(Schema):
     affected_release_ids: list[str] = Field(
         default_factory=list,
         description="Releases of the named products that carry the vulnerability; each becomes an affected version.",
+    )
+    occurred_on: date | None = Field(
+        default=None,
+        description="UTC calendar date. Omit for today. Future dates are rejected at the UTC day boundary.",
     )
 
 
@@ -247,6 +254,10 @@ class AdvisoryUpdateSchema(Schema):
         description="Markdown. Headings, lists, tables, bold, italic, code spans and http(s) or mailto links "
         "are rendered; raw HTML is shown as text.",
     )
+    occurred_on: date | None = Field(
+        default=None,
+        description="UTC calendar date. Omit for today. Future dates are rejected at the UTC day boundary.",
+    )
     context: str = Field(
         "",
         description=_CONTEXT_HELP,
@@ -282,6 +293,7 @@ class AdvisoryProposalSchema(Schema):
     )
     status: str = Field(description="pending, approved, rejected or superseded.")
     summary: str = Field(description="The change in one line.")
+    occurred_on: date | None = Field(None, description="Proposed UTC occurrence date for a timeline post.")
     note: str = Field("", description="The text of a new or edited update, as it was applied when approved.")
     changes: list[AdvisoryProposalChangeSchema] = Field(
         default_factory=list, description="Each value it changes, as it stood when sent and as proposed."
@@ -356,6 +368,7 @@ class PublicAdvisoryEventSchema(Schema):
     kind: str
     note: str = ""
     created_at: datetime
+    occurred_at: datetime | None = Field(None, description="UTC occurrence time, or null to use created_at.")
 
 
 class PublicAdvisorySchema(Schema):

@@ -565,6 +565,13 @@ first-of-type rule that drops the leading hairline reads the section's position
         <c-forms.textarea name="ds-textarea" rows="3" placeholder="Describe this component…" />
         </c-forms.field>
     </div>
+    <div class="mt-5">
+        <p class="text-sm text-text-muted mb-3">
+            <code class="tw-code-inline">c-forms.markdown-editor</code> is a Markdown field with room to write
+            and a preview the server renders, through the same component readers see.
+        </p>
+        <c-forms.markdown-editor id="ds-markdown-editor" rows="6" value="**Blocked** at the WAF. See [the post-mortem](https://example.com)." preview_url="{% url 'core:markdown_preview' %}" />
+    </div>
     <div class="mt-5 flex flex-wrap items-center gap-x-8 gap-y-3">
         <c-forms.checkbox name="ds-checkbox" checked>Checkbox</c-forms.checkbox>
         <c-forms.checkbox name="ds-checkbox-off">Unchecked</c-forms.checkbox>
