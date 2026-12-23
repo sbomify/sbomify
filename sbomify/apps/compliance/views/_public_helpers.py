@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -262,15 +263,49 @@ def _trim_autolink(url: str) -> str:
     A closing parenthesis stays when the URL opened one itself, as
     Wikipedia-style links do.
     """
-    while url:
-        last = url[-1]
-        if last in ".,;:!?'" or (last == ")" and url.count(")") > url.count("(")):
-            url = url[:-1]
-        elif url.endswith(("&quot;", "&#x27;")):
-            url = url[: url.rindex("&")]
+    excess = url.count(")") - url.count("(")
+    end = len(url)
+    while end:
+        last = url[end - 1]
+        if url.endswith(("&quot;", "&#x27;"), 0, end):
+            end -= 6
+        elif last in ".,;:!?'":
+            end -= 1
+        elif last == ")" and excess > 0:
+            excess -= 1
+            end -= 1
         else:
             break
-    return url
+    return url[:end]
+
+
+_SLOT = re.compile(r"\x00[0-9]+\x00")
+
+
+def _replace_links(text: str, opener: str, render: Callable[[str, str], str]) -> str:
+    """Scan each label once, including when its closing bracket is missing."""
+    parts = []
+    cursor = copied = 0
+    while (start := text.find(opener, cursor)) != -1:
+        label = start + len(opener)
+        close = text.find("]", label)
+        if close == -1:
+            break
+        # Every opener inside this label shares the same closing bracket.
+        cursor = close + 1
+        if (close == label and opener == "[") or not text.startswith("(", cursor):
+            continue
+        target = cursor + 1
+        end = text.find(")", target)
+        if end == -1:
+            break
+        if end == target:
+            continue
+        parts.append(text[copied:start])
+        parts.append(render(text[label:close], text[target:end]))
+        copied = cursor = end + 1
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def inline_markup(text: str) -> str:
@@ -287,14 +322,17 @@ def inline_markup(text: str) -> str:
     matches Markdown's "code spans win over other inline constructs"
     precedence.
     """
-    stash: list[str] = []
+    # Reserve NUL for internal placeholders, never for user-supplied references.
+    text = text.replace("\x00", "\ufffd")
+    stash: dict[str, str] = {}
     # Bare URLs by stash slot, so a link whose text holds one shows it as text
     # rather than nesting one anchor inside another.
     autolinks: dict[str, str] = {}
 
     def _put(value: str) -> str:
-        stash.append(value)
-        return f"\x00{len(stash) - 1}\x00"
+        slot = f"\x00{len(stash)}\x00"
+        stash[slot] = value
+        return slot
 
     # Stash code spans first so their contents are not re-parsed.
     text = re.sub(r"`([^`]+)`", lambda m: _put(f"<code>{m.group(1)}</code>"), text)
@@ -323,16 +361,16 @@ def inline_markup(text: str) -> str:
     # ``inline_markup`` is exported (test suite + future callers
     # could pass raw markdown), and an attribute-context attacker
     # could otherwise break out via a literal ``"`` or ``>``.
-    def _safe_image(m: re.Match[str]) -> str:
-        alt = html.escape(m.group(1), quote=True)
-        url = _safe_image_url(m.group(2))
+    def _safe_image(label: str, target: str) -> str:
+        alt = html.escape(label, quote=True)
+        url = _safe_image_url(target)
         if url is None:
             # Drop the image entirely rather than emitting a broken
             # ``<img>``; the alt text becomes ordinary inline copy.
             return alt
         return f'<img src="{html.escape(url, quote=True)}" alt="{alt}" class="inline-block max-h-24">'
 
-    text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _safe_image, text)
+    text = _replace_links(text, "![", _safe_image)
 
     # Links: [text](url) — sanitize URL scheme + escape attributes.
     #
@@ -340,25 +378,20 @@ def inline_markup(text: str) -> str:
     # ``markdown_to_html`` already escaped is not escaped twice: a query
     # string's ``&`` would otherwise reach the ``href`` as ``&amp;amp;`` and
     # the link would point somewhere else.
-    def _safe_link(m: re.Match[str]) -> str:
-        label = m.group(1)
-        for slot, url in autolinks.items():
-            label = label.replace(slot, url)
+    def _safe_link(label: str, target: str) -> str:
+        label = _SLOT.sub(lambda m: autolinks.get(m[0], m[0]), label)
         link_text = html.escape(html.unescape(label), quote=True)
-        url = html.escape(sanitize_url(html.unescape(m.group(2))), quote=True)
+        url = html.escape(sanitize_url(html.unescape(target)), quote=True)
         return f'<a href="{url}" rel="{_LINK_REL}" class="text-primary hover:underline">{link_text}</a>'
 
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _safe_link, text)
+    text = _replace_links(text, "[", _safe_link)
     # Bold: **text**
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     # Italic: *text*
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
 
-    # Restore the stash now that the other inline passes have run. Newest
-    # first, so a code span inside link text is restored after its link.
-    for i in reversed(range(len(stash))):
-        text = text.replace(f"\x00{i}\x00", stash[i])
-    return text
+    # Each placeholder is independent. Avoid rescanning the entire draft per span.
+    return _SLOT.sub(lambda m: stash[m[0]], text)
 
 
 def get_document_content(product: Any, document_kind: str, *, fresh_only: bool = False) -> str | None:
