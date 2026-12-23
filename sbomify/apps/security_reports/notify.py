@@ -18,7 +18,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -30,6 +30,7 @@ from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
 from .models import OPEN, Actor, SecurityReport, SecurityReportEvent, Status
+from .queue import unanswered, waiting
 
 logger = getLogger(__name__)
 
@@ -96,23 +97,14 @@ def send_digests() -> None:
 
 
 def _digest(team: Workspace) -> None:
-    # When each report last changed status: for one waiting on its researcher, when it started waiting.
-    moved = (
-        SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
-        .order_by("-created_at")
-        .values("created_at")[:1]
-    )
     reports = SecurityReport.objects.filter(team=team, status__in=OPEN)
-    # Waiting and proposed never overlap, so together they are the bell's count.
-    counts = reports.annotate(moved=Subquery(moved)).aggregate(
-        waiting=Count(
-            "pk",
-            filter=Q(proposed_status="")
-            & (Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_question="")),
-        ),
-        proposed=Count("pk", filter=~Q(proposed_status="")),
-        quiet=Count("pk", filter=Q(status=Status.NEEDS_MORE_INFO, moved__lt=timezone.now() - QUIET_FOR)),
-    )
+    counts = {
+        # Waiting and proposed never overlap, so together they are the bell's count.
+        "waiting": waiting(team.pk).filter(proposed_status="").count(),
+        "proposed": reports.exclude(proposed_status="").count(),
+        # The clock auto-close runs on: from the team's latest question.
+        "quiet": unanswered(reports, timezone.now() - QUIET_FOR).count(),
+    }
     if not any(counts.values()):
         return
     assigned = dict(
@@ -201,6 +193,9 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
         if all(heard[key] <= before[key] for key in heard):
             return
         replied = heard["replies"] > before["replies"]
+        last_move = report.events.filter(kind=_Kind.STATUS_CHANGED).order_by("-created_at").first()
+        # Set only on a report sbomify closed because the question went unanswered.
+        closed_after_days = 0 if replied or last_move is None else last_move.payload.get("after_days", 0)
         token = rotate_link(report, actor_kind, actor, heard)
         sent = _send(
             [report.researcher.email],
@@ -211,6 +206,7 @@ def _tell_researcher(report_id: str, actor_kind: str, actor: Any) -> None:
                 "report_id": report.pk,
                 "status": report.get_status_display(),
                 "replied": replied,
+                "closed_after_days": closed_after_days,
                 "link": public_url(report.team, f"/report/r/{token}/"),
             },
         )

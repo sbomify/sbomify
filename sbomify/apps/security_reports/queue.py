@@ -10,19 +10,19 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.contrib.auth import get_user_model
 from django.core.paginator import Page, Paginator
-from django.db.models import BooleanField, Count, ExpressionWrapper, Q, QuerySet
+from django.db.models import BooleanField, Count, Exists, ExpressionWrapper, OuterRef, Q, QuerySet, Subquery
 from django.http import QueryDict
 
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import Severity
 
-from .models import OPEN, Actor, SavedReportFilter, SecurityReport, SecurityReportEvent, Status
+from .models import OPEN, Actor, ResearcherReply, SavedReportFilter, SecurityReport, SecurityReportEvent, Status
 
 PAGE_SIZE = 50
 CLOSED = frozenset(Status) - OPEN
@@ -34,6 +34,11 @@ MAX_SAVED_FILTERS = 20
 _NAME_MAX = SavedReportFilter._meta.get_field("name").max_length or 60
 _QUERY_MAX = SavedReportFilter._meta.get_field("query").max_length or 500
 _Kind = SecurityReportEvent.Kind
+# How long the team's question waits for the researcher before the report closes on its own.
+AUTO_CLOSE_AFTER = timedelta(days=30)
+# The reason an automatic closure records.
+NO_REPLY = "no_reply"
+_NOT_A_MEMBER: dict[str, str] = {Actor.RESEARCHER: "Researcher", Actor.SYSTEM: "sbomify"}
 
 
 @dataclass(frozen=True)
@@ -125,9 +130,17 @@ def changed(
 
 
 def waiting(team_id: int) -> QuerySet[SecurityReport]:
-    """Reports waiting for a person: new, pending review, or with a closure to confirm or a question to send."""
-    return SecurityReport.objects.filter(team_id=team_id).filter(
-        Q(status__in=(Status.NEW, Status.PENDING_REVIEW)) | ~Q(proposed_status="") | ~Q(proposed_question="")
+    """Reports waiting for a person: new, pending review, or with a closure to confirm or a question to send.
+
+    So is a report in needs more info until a question since the move there
+    reaches its researcher, because until then nobody else can act on it.
+    """
+    reports = SecurityReport.objects.filter(team_id=team_id)
+    return reports.filter(
+        Q(status__in=(Status.NEW, Status.PENDING_REVIEW))
+        | ~Q(proposed_status="")
+        | ~Q(proposed_question="")
+        | (Q(status=Status.NEEDS_MORE_INFO) & ~Q(pk__in=unanswered(reports).values("pk")))
     )
 
 
@@ -210,6 +223,36 @@ def threads(report: SecurityReport) -> tuple[list[Entry], list[Entry]]:
     )
 
 
+def unanswered(reports: QuerySet[SecurityReport], asked_before: datetime | None = None) -> QuerySet[SecurityReport]:
+    """The reports whose researcher has not answered the team's latest question, asked before ``asked_before``.
+
+    A report waits on its researcher once the team writes to them after moving
+    it to needs more info, and the email carrying the question went out. One
+    moved there with no question since waits on the team. Every move records an
+    event, so a report's latest is the move into the state it is in.
+    """
+    moved = (
+        SecurityReportEvent.objects.filter(report=OuterRef("pk"), kind=_Kind.STATUS_CHANGED)
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    asked = (
+        ResearcherReply.objects.filter(report=OuterRef("pk"))
+        .exclude(actor_kind=Actor.RESEARCHER)
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    told = SecurityReportEvent.objects.filter(
+        report=OuterRef("pk"), kind=_Kind.LINK_SENT, created_at__gte=OuterRef("asked_at")
+    )
+    waiting_on_them = (
+        reports.filter(status=Status.NEEDS_MORE_INFO)
+        .annotate(asked_at=Subquery(asked))
+        .filter(Exists(told), asked_at__gte=Subquery(moved))
+    )
+    return waiting_on_them if asked_before is None else waiting_on_them.filter(asked_at__lt=asked_before)
+
+
 def closed_by_agent(report: SecurityReport) -> bool:
     """Whether the report is closed, and the AI agent closed it."""
     last = report.events.filter(kind=_Kind.STATUS_CHANGED).order_by("-created_at").first()
@@ -235,7 +278,7 @@ def _entries(messages: Iterable[Any]) -> list[Entry]:
 
 
 def _by(actor_kind: str, user: Any) -> str:
-    return "Researcher" if actor_kind == Actor.RESEARCHER else person(user)
+    return _NOT_A_MEMBER.get(actor_kind) or person(user)
 
 
 def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
@@ -243,6 +286,8 @@ def _describe(event: SecurityReportEvent, names: dict[int, str]) -> str:
     match event.kind:
         case _Kind.SUBMITTED:
             return "Submitted"
+        case _Kind.STATUS_CHANGED if payload.get("reason") == NO_REPLY:
+            return f"Closed as {Status(payload['to']).label} after {payload['after_days']} days with no answer"
         case _Kind.STATUS_CHANGED:
             return f"Moved from {Status(payload['from']).label} to {Status(payload['to']).label}"
         case _Kind.CLOSURE_PROPOSED:
