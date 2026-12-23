@@ -248,6 +248,7 @@ TRACKED: tuple[Tracked, ...] = (
             "suggested_severity_confidence",
             "proposed_status",
             "duplicate_of_id",
+            "assignee_id",
         ),
         redacted=("title", "details"),
     ),
@@ -271,6 +272,15 @@ TRACKED: tuple[Tracked, ...] = (
         workspace=lambda r: r.report.team_id,
         label=lambda r: str(r.report_id),
         redacted=("body",),
+    ),
+    # A saved filter's search words may name the vulnerability, so its query is recorded by name only.
+    Tracked(
+        "security_reports.SavedReportFilter",
+        "security_report_filter",
+        workspace=_team,
+        label=lambda f: str(f.name),
+        fields=("name",),
+        redacted=("query",),
     ),
 )
 

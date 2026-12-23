@@ -394,6 +394,7 @@
     <c-layout.page-header title="An advisory written in Markdown" subtitle="Security advisory" description_markdown description="A **heap overflow** in `libexample` before 2.4.1. See the [upstream notice](https://example.com/notice)." />
     <c-typography.markdown text="Timeline notes use the same component on their own: **bold**, `code`, [links](https://example.com) and lists." class="max-w-3xl" />
     <c-typography.markdown :text="demo_markdown_table" class="max-w-3xl" />
+    <c-typography.plain :text="demo_plain_text" class="max-w-3xl" />
     <hr class="border-border">
     <div class="flex flex-col gap-4">
         <c-layout.section-header icon="fas fa-plus-circle" title="Generate a new token" subtitle="Tokens are shown once and cannot be retrieved later." />
@@ -1304,6 +1305,19 @@ first-of-type rule that drops the leading hairline reads the section's position
     <ul class="m-0 list-none p-0">
         {% for item in advisory_proposal_demos %}<c-advisories.proposal :item="item" />{% endfor %}
     </ul>
+    </c-cards.card>
+    <h3 id="report-entry" class="text-lg font-semibold text-text">Report entry</h3>
+    <p class="text-sm text-text-muted m-0">
+        One line of a bug bounty report's history, or one message in a thread. A history line leads with what
+        happened; a message carries what was written as plain text, markup and all. The badge marks what an AI agent
+        did for a person.
+    </p>
+    <c-cards.card>
+    <ol class="m-0 flex list-none flex-col gap-4 p-0">
+        {% for entry in report_entry_demos %}
+            <c-reports.entry by="{{ entry.by }}" :at="entry.at" :agent="entry.agent" title="{{ entry.title }}" :body="entry.body" />
+        {% endfor %}
+    </ol>
     </c-cards.card>
     <p class="text-sm text-text-muted m-0">
         One changed value on its own: short values inline, long text stacked as Now and Proposed.

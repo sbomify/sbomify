@@ -16,14 +16,15 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import models, transaction
 
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
-from sbomify.apps.core.authz import can, credential_channel, person_can
+from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
+from sbomify.apps.teams.models import Member
 
 from .models import (
     MOVES,
@@ -38,6 +39,7 @@ from .models import (
     SecurityReportEvent,
     Status,
 )
+from .queue import waiting_count
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
@@ -131,6 +133,7 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
             token_hash=_hash(token),
         )
         _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)
+        _announce(report)
     return ServiceResult.success((report, token))
 
 
@@ -198,6 +201,45 @@ def propose_closure(
         if original is not None:
             payload["duplicate_of"] = original.pk
         _event(report, _Kind.CLOSURE_PROPOSED, _actor_kind(request), request.user, payload)
+        _announce(report)
+    return ServiceResult.success(report)
+
+
+def confirm_proposal(
+    request: Any, report_id: str, *, seen: tuple[str, str | None] | None = None
+) -> ServiceResult[SecurityReport]:
+    """Make the closure that was proposed. The move is checked exactly as if it were made by hand.
+
+    ``seen`` is the proposal the person read, as its status and the report a
+    duplicate repeats. If the proposal changed since, nothing is closed.
+    """
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not report.proposed_status:
+            return _no_proposal()
+        if seen is not None and seen != (report.proposed_status, report.duplicate_of_id):
+            return ServiceResult.failure("The proposed closure changed. Read the report again.", 409)
+        return change_status(request, report_id, report.proposed_status)
+
+
+def reject_proposal(request: Any, report_id: str) -> ServiceResult[SecurityReport]:
+    """Drop a proposed closure. The report stays where it is. Only a person does this."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:decide", report):
+            return ServiceResult.failure("Only a person can reject a proposed closure.", 403)
+        if not report.proposed_status:
+            return _no_proposal()
+        rejected = report.proposed_status
+        report.proposed_status = ""
+        report.duplicate_of = None
+        report.save(update_fields=["proposed_status", "duplicate_of", "updated_at"])
+        _event(report, _Kind.CLOSURE_REJECTED, Actor.PERSON, request.user, {"to": rejected})
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -221,6 +263,7 @@ def suggest_severity(request: Any, report_id: str, severity: str, *, confidence:
             request.user,
             {"severity": severity, "confidence": confidence},
         )
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -237,6 +280,31 @@ def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[S
         report.severity = severity
         report.save(update_fields=["severity", "updated_at"])
         _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
+        _announce(report)
+    return ServiceResult.success(report)
+
+
+def assignees(team_id: int) -> models.QuerySet[Member]:
+    """The workspace's people a report can be assigned to: those who may triage it."""
+    return Member.objects.filter(team_id=team_id, role__in=MANAGE, user__is_active=True).select_related("user")
+
+
+def assign(request: Any, report_id: str, user_id: int | None) -> ServiceResult[SecurityReport]:
+    """Give the report to someone who may triage it, or to nobody. Only a person does this."""
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:triage", report):
+            return ServiceResult.failure("Only a person who can triage reports can assign them.", 403)
+        if user_id is not None and not assignees(report.team_id).filter(user_id=user_id).exists():
+            return ServiceResult.failure("Assign the report to someone in this workspace who can triage it.", 400)
+        if report.assignee_id == user_id:
+            return ServiceResult.success(report)
+        report.assignee_id = user_id
+        report.save(update_fields=["assignee", "updated_at"])
+        _event(report, _Kind.ASSIGNED, Actor.PERSON, request.user, {"assignee_id": user_id})
+        _announce(report)
     return ServiceResult.success(report)
 
 
@@ -277,6 +345,8 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
         reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
         if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
             _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
+        else:
+            _announce(report)
     return ServiceResult.success(reply)
 
 
@@ -366,6 +436,26 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
+    _announce(report)
+
+
+def _announce(report: SecurityReport) -> None:
+    """Tell the workspace's open queue and report pages that a report changed, once that is committed.
+
+    Every member connected to the workspace receives it, so it carries only the
+    waiting count; each page re-reads what its viewer may see.
+    """
+    workspace_key = report.team.key
+    team_id = report.team_id
+    if not workspace_key:
+        return
+
+    def send() -> None:
+        from sbomify.apps.core.utils import broadcast_to_workspace
+
+        broadcast_to_workspace(workspace_key, "security_report_updated", {"waiting": waiting_count(team_id)})
+
+    transaction.on_commit(send)
 
 
 def _event(
@@ -391,11 +481,16 @@ def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> S
         if model is ResearcherReply and actor_kind == Actor.AGENT and report.status != Status.NEEDS_MORE_INFO:
             return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
         message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
+        _announce(report)
     return ServiceResult.success(message)
 
 
 def _not_found() -> ServiceResult[Any]:
     return ServiceResult.failure("Report not found.", 404)
+
+
+def _no_proposal() -> ServiceResult[Any]:
+    return ServiceResult.failure("No closure is waiting for a decision.", 409)
 
 
 def _no_such_link() -> ServiceResult[Any]:

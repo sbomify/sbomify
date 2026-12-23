@@ -1,0 +1,15 @@
+{% extends "core/dashboard_base.htmx.j2" %}
+{% block title %}Bug bounty · sbomify{% endblock %}
+{% block dashboard_content %}
+    <c-layout.page-header title="Bug bounty" subtitle="Reports from security researchers" />
+    <c-navigation.tabs links aria-label="Report views">
+    {% for tab in tabs %}
+        {% if tab.id == view %}
+            <c-navigation.tab href="{{ tab.href }}" icon="{{ tab.icon }}" badge="{{ tab.badge|default:'' }}" badge_event="{{ tab.badge_event|default:'' }}" badge_field="{{ tab.badge_field|default:'' }}" active>{{ tab.label }}</c-navigation.tab>
+        {% else %}
+            <c-navigation.tab href="{{ tab.href }}" icon="{{ tab.icon }}" badge="{{ tab.badge|default:'' }}" badge_event="{{ tab.badge_event|default:'' }}" badge_field="{{ tab.badge_field|default:'' }}">{{ tab.label }}</c-navigation.tab>
+        {% endif %}
+    {% endfor %}
+    </c-navigation.tabs>
+    {% include "security_reports/triage/_queue_panel.html.j2" %}
+{% endblock %}

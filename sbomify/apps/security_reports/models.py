@@ -161,6 +161,10 @@ class SecurityReport(models.Model):
     duplicate_of = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="duplicates"
     )
+    # Who on the team is working on it: someone who could triage it when it was assigned.
+    assignee = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     token_hash = models.CharField(max_length=64, unique=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -188,8 +192,10 @@ class SecurityReportEvent(_AppendOnly):
         SUBMITTED = "submitted", "Submitted"
         STATUS_CHANGED = "status_changed", "Status changed"
         CLOSURE_PROPOSED = "closure_proposed", "Closure proposed"
+        CLOSURE_REJECTED = "closure_rejected", "Closure rejected"
         SEVERITY_SUGGESTED = "severity_suggested", "Severity suggested"
         SEVERITY_SET = "severity_set", "Severity set"
+        ASSIGNED = "assigned", "Assigned"
 
     class Meta:
         db_table = "security_report_events"
@@ -280,4 +286,25 @@ class PendingReport(models.Model):
     details = models.TextField()
     token_hash = models.CharField(max_length=64, unique=True, editable=False)
     expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class SavedReportFilter(models.Model):
+    """A queue filter one person saved under a name, for themselves in one workspace."""
+
+    class Meta:
+        db_table = "security_report_filters"
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["team", "user", "name"], name="security_report_filter_name_is_unique")
+        ]
+
+    id = models.CharField(max_length=20, primary_key=True, default=generate_id, editable=False)
+    team = models.ForeignKey(
+        "teams.Workspace", on_delete=models.CASCADE, related_name="security_report_filters", db_column="workspace_id"
+    )
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=60)
+    # The filter as a query string, the same one the queue's URL carries.
+    query = models.CharField(max_length=500, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
