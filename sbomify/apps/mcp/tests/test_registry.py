@@ -194,11 +194,37 @@ async def test_every_tool_publishes_its_behaviour_hints():
         annotations = tool.annotations
         assert annotations is not None, tool.name
         assert annotations.readOnlyHint is (not specs[tool.name].writes), tool.name
-        # The registry refuses destructive and outward-facing actions at
-        # registration, so this is a property of the surface, not a per-tool
-        # judgement. Every tool also stays inside one workspace's own data.
-        assert annotations.destructiveHint is False, tool.name
+        # Every tool stays inside one workspace's own data.
         assert annotations.openWorldHint is False, tool.name
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_overwrites_or_cancels_is_marked_destructive():
+    """The spec's destructiveHint separates additive writes from the rest, and
+    the connector directories review against it: an update replaces the values
+    it is given, and a withdrawal cancels. A read is never destructive."""
+    from sbomify.apps.mcp.server import mcp
+
+    hints = {t.name: t.annotations.destructiveHint for t in await mcp.list_tools()}
+
+    assert {name for name, hint in hints.items() if hint is True} == {
+        "update_advisory",
+        "set_advisory_product_status",
+        "update_document",
+        "save_cra_step",
+        "update_cra_finding",
+        "update_contact_profile",
+        "assign_contact_profile",
+        "update_product",
+        "update_product_identifier",
+        "update_product_link",
+        "update_component",
+        "update_component_metadata",
+        "update_release",
+        "update_supplier",
+        "withdraw_vex_submission",
+    }
+    assert all(hint is False for hint in hints.values() if hint is not True)
 
 
 @pytest.mark.asyncio

@@ -1,8 +1,9 @@
-"""The one Django view the MCP server has: its OAuth discovery document."""
+"""The MCP server's Django views: its OAuth discovery document and a directory's ownership check."""
 
 from __future__ import annotations
 
-from django.http import HttpRequest, JsonResponse
+from django.conf import settings
+from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.views import View
 
 from . import oauth
@@ -17,3 +18,18 @@ class ProtectedResourceMetadataView(View):
 
     def get(self, request: HttpRequest) -> JsonResponse:
         return JsonResponse(oauth.protected_resource_metadata())
+
+
+class OpenAIAppsChallengeView(View):
+    """The token OpenAI's plugin directory fetches to prove we own the MCP host.
+
+    The submission dashboard issues it, and it goes in ``OPENAI_APPS_CHALLENGE``.
+    The body is the bare token: the directory reads nothing else. A Trust Center
+    domain belongs to its workspace, so it does not answer for ours.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        token = settings.OPENAI_APPS_CHALLENGE
+        if not token or getattr(request, "is_custom_domain", False):
+            raise Http404
+        return HttpResponse(token, content_type="text/plain")
