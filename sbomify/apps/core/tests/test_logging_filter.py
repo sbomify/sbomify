@@ -193,6 +193,10 @@ def _access_record(path: str) -> logging.LogRecord:
             "/accounts/oidc/keycloak/login/callback/?state=[redacted]&session_state=s1&code=[redacted]",
         ),
         (
+            "/integrations/oauth/slack/callback?code=C0de&state=St4te",
+            "/integrations/oauth/slack/callback?code=[redacted]&state=[redacted]",
+        ),
+        (
             "/accounts/github/login/callback/?code=C0de&state=St4te",
             "/accounts/github/login/callback/?code=[redacted]&state=[redacted]",
         ),
@@ -214,6 +218,7 @@ def _access_record(path: str) -> logging.LogRecord:
         "password reset done page",
         "invite form keeps the workspace key",
         "oidc provider callback",
+        "integration callback",
         "provider callback",
         "code and state elsewhere",
     ],

@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote
 
 from sbomify.backend_outage import OUTAGE_LOGGER_NAME, OUTAGE_MESSAGE_PREFIX, unavailable_backend
+from sbomify.logging_filters import redact_url_secrets
 
 
 def resolve_environment(*, debug: bool) -> str | None:
@@ -421,6 +425,61 @@ def throttle_self_healing_notices(event: Any, hint: Any) -> Any:
         return None
 
     return event
+
+
+# A mangled link can leave a "secret" of a letter or two. Removing that from the
+# whole report would blank out ordinary words, so only values long enough to be
+# a real token are looked for outside a URL.
+_MIN_SECRET_LENGTH = 8
+
+
+def _map_strings(value: Any, change: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {key: _map_strings(item, change) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_map_strings(item, change) for item in value]
+    return value
+
+
+def hide_link_secrets(event: Any, hint: dict[str, Any]) -> Any:
+    """Sentry hook: remove the secret part of links that work like a password.
+
+    Invitation, unsubscribe, email confirmation, password reset and signed
+    download links let in whoever holds them, and a report about such a page
+    carries the address. The same value is also in the view's arguments and
+    every frame's variables, so each secret found in a URL is removed from the
+    rest of the report too.
+
+    The SDK's own scrubber cannot do this. It matches variable names, not
+    values, and its recursive mode writes into the live objects of the request
+    being reported. By the time this hook runs the event is a plain copy.
+    """
+    found: set[str] = set()
+    request = event.get("request") or {}
+    url, query = request.get("url"), request.get("query_string")
+    if isinstance(url, str) and isinstance(query, str):
+        # Kept apart, neither half shows which parameters are secret.
+        url, _, query = redact_url_secrets(f"{url}?{query}", found).partition("?")
+        event = {**event, "request": {**request, "url": url, "query_string": query}}
+
+    event = _map_strings(event, lambda text: redact_url_secrets(text, found))
+
+    # A view sees the value decoded, and a password reset link's as two arguments:
+    # the user before the first dash, the key after it.
+    forms = {form for value in found for form in (value, unquote(value), value.partition("-")[2])}
+    secrets = {form for form in forms if len(form) >= _MIN_SECRET_LENGTH}
+    if secrets:
+        pattern = re.compile("|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)))
+        event = _map_strings(event, lambda text: pattern.sub("[redacted]", text))
+    return event
+
+
+def prepare_error_report(event: Any, hint: dict[str, Any]) -> Any:
+    """Sentry ``before_send`` hook: throttle self-healing notices, then hide link secrets."""
+    kept = throttle_self_healing_notices(event, hint)
+    return None if kept is None else hide_link_secrets(kept, hint)
 
 
 def is_repeat_self_healing_notice(record: logging.LogRecord) -> bool:
