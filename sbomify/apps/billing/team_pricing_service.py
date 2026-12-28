@@ -349,6 +349,11 @@ class TeamPricingService:
                 "icon": "puzzle-piece",
                 "usage": "components",
             },
+            "max_active_releases": {
+                "label": "Active releases",
+                "icon": "tags",
+                "usage": "active_releases",
+            },
         }
 
         usage = self.get_workspace_usage(team)
@@ -406,6 +411,7 @@ class TeamPricingService:
         """
         from sbomify.apps.core.models import Product
         from sbomify.apps.core.queries import get_team_asset_count
+        from sbomify.apps.core.services.release_limit import active_release_count
         from sbomify.apps.teams.queries import get_team_user_counts
 
         _, pending_invites, seats = get_team_user_counts(team.id)
@@ -414,4 +420,5 @@ class TeamPricingService:
             "pending_invites": pending_invites,
             "products": Product.objects.filter(team=team).count(),
             "components": get_team_asset_count(str(team.id), "component"),
+            "active_releases": active_release_count(team.id),
         }

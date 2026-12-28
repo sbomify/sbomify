@@ -153,6 +153,7 @@ def _api_shape(projection: dict[str, Any]) -> dict[str, Any]:
                 "from_status": event.get("from_status"),
                 "to_status": event.get("to_status"),
                 "created_at": event["created_at"],
+                "occurred_at": event.get("occurred_at"),
                 "edited_at": event.get("edited_at"),
             }
             for event in projection.get("timeline", [])
@@ -182,6 +183,7 @@ def _proposal_shape(row: dict[str, Any]) -> dict[str, Any]:
         "kind": row["kind"],
         "status": row["status"],
         "summary": row["headline"],
+        "occurred_on": row["occurred_on"],
         "note": row["note"],
         "changes": [{"label": c["label"], "before": c["before"], "after": c["after"]} for c in row["changes"]],
         "context": row["context"],
@@ -289,6 +291,7 @@ def create_advisory(request: HttpRequest, payload: CreateAdvisorySchema) -> tupl
         cvss_vector=payload.cvss_vector,
         products=products,
         affected_releases=releases,
+        occurred_on=payload.occurred_on,
         via=_via(request),
     )
     if not created.ok:
@@ -646,13 +649,23 @@ def post_advisory_update(request: HttpRequest, advisory_id: str, payload: Adviso
         team,
         advisory_id,
         AdvisoryProposal.Kind.POST_UPDATE,
-        {"kind": payload.kind, "note": payload.note},
+        {
+            "kind": payload.kind,
+            "note": payload.note,
+            **({"occurred_on": payload.occurred_on.isoformat()} if payload.occurred_on else {}),
+        },
         payload.context,
     ):
         return held
 
     posted = advisory_service.post_update(
-        team, request.user, advisory_id, kind=payload.kind, note=payload.note, via=_via(request)
+        team,
+        request.user,
+        advisory_id,
+        kind=payload.kind,
+        note=payload.note,
+        occurred_on=payload.occurred_on,
+        via=_via(request),
     )
     if not posted.ok:
         return _failed(posted)
@@ -957,7 +970,13 @@ def _public_shape(projection: dict[str, Any]) -> dict[str, Any]:
             for row in projection["statuses"]
         ]
         shape["timeline"] = [
-            {"id": e["id"], "kind": e["kind"], "note": e.get("note", ""), "created_at": e["created_at"]}
+            {
+                "id": e["id"],
+                "kind": e["kind"],
+                "note": e.get("note", ""),
+                "created_at": e["created_at"],
+                "occurred_at": e["occurred_at"],
+            }
             for e in projection.get("timeline", [])
         ]
     return shape

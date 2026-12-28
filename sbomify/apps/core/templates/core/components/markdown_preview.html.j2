@@ -1,0 +1,7 @@
+{% if error %}
+    <p role="alert">{{ error }}</p>
+{% elif text.strip %}
+    <c-typography.markdown :text="text" />
+{% else %}
+    <p class="m-0 text-sm text-text-muted">Nothing to preview.</p>
+{% endif %}

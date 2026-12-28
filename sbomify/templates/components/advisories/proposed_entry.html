@@ -22,6 +22,7 @@ timeline.
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="flex min-w-0 flex-wrap items-center gap-2">
                     <c-badges.warning size="sm">Awaiting review</c-badges.warning>
+                    {% if item.occurred_on %}<span class="text-xs text-text-muted">Occurred on {{ item.occurred_on }} (UTC)</span>{% endif %}
                     {% if item.moves_to %}
                         <c-badges.dynamic variant="{{ item.moves_to.variant }}" size="sm">{{ item.moves_to.label }}</c-badges.dynamic>
                     {% endif %}

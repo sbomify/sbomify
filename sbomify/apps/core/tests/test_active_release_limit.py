@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from django.db import close_old_connections
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
@@ -25,7 +26,11 @@ from sbomify.apps.core.models import Release, ReleaseSupersession
 from sbomify.apps.core.services import release_limit
 from sbomify.apps.core.services.cle import create_cle_event, create_release_cle_event
 from sbomify.apps.core.services.release_lifecycle import set_release_state, untracked_notice
-from sbomify.apps.core.tests.shared_fixtures import get_api_headers, release_manager
+from sbomify.apps.core.tests.shared_fixtures import (
+    get_api_headers,
+    release_manager,
+    setup_authenticated_client_session,
+)
 from sbomify.apps.sboms.models import Product, ReleaseCLEEvent
 from sbomify.apps.teams.models import Member
 
@@ -330,6 +335,29 @@ class TestAfterEviction:
         assert private is not None and public is not None
         assert private["reason"] == "It was archived to stay within the plan's limit on active releases"
         assert public["reason"] == "It was archived"
+
+    def test_the_lifecycle_card_says_why_on_a_release_with_nothing_to_scan(
+        self,
+        authenticated_api_client: tuple[Client, AccessToken],
+        sample_product: Product,
+        sample_user: Any,
+        django_capture_on_commit_callbacks: Any,
+    ) -> None:
+        """No artifacts means no vulnerabilities panel and no notice there, so the card is where the reason goes."""
+        old = self._evict_one(authenticated_api_client, sample_product, django_capture_on_commit_callbacks)
+        by_hand = _release(sample_product, "0.9", 2019)
+        assert set_release_state(by_hand, "archive").ok
+        client = Client()
+        setup_authenticated_client_session(client, sample_product.team, sample_user)
+
+        def page(release: Release) -> str:
+            response = client.get(reverse("core:release_details", args=[sample_product.pk, release.pk]))
+            assert response.status_code == 200
+            return response.content.decode()
+
+        reason = "to stay within the plan's limit on active releases"
+        assert reason in page(old)
+        assert reason not in page(by_hand)
 
     def test_the_audit_line_names_the_system_the_limit_and_the_count(
         self,

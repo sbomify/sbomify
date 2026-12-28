@@ -139,13 +139,16 @@ def record(
     actor: Any = None,
     status_code: int | None = None,
     require_actor: bool = True,
+    system: bool = False,
 ) -> bool:
     """Record ``action`` in ``workspace``'s audit log. True if it was queued.
 
     ``actor`` names the user when the context cannot (a sign-in, before the
     session holds them). With ``require_actor`` an event with no identifiable
     person behind it is dropped: the log is a record of what people and their
-    agents did.
+    agents did. ``system`` records sbomify itself as the actor instead, for a
+    change it made on its own account; the request that set it off, if any,
+    still fills the request columns.
     """
     ctx = current()
     workspace_id = _workspace_id(workspace)
@@ -154,7 +157,12 @@ def record(
 
     actor_fields = _actor(ctx, actor)
     user = actor_fields.pop("user")
-    if require_actor and user is None:
+    if system:
+        user = None
+        actor_fields.update(
+            actor_user_id=None, actor_label="sbomify", actor_type=ActorType.SYSTEM, credential_kind="", credential_id=""
+        )
+    elif require_actor and user is None:
         return False
 
     if ctx is not None:

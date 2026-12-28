@@ -12,14 +12,16 @@ which builds the whole initial graph in a transaction.
 from __future__ import annotations
 
 import re
+from datetime import date, datetime, time
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Prefetch, Q, QuerySet, Value
-from django.db.models.functions import Lower
+from django.db.models.functions import Coalesce, Lower
 from django.utils import timezone
 
+from sbomify.apps.core.markdown_limits import NOTE_TOO_LONG, note_too_long
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import (
@@ -142,6 +144,22 @@ def _advisory_type(vulnerabilities: list[AdvisoryVulnerability], references: lis
     if not types:
         return "internal"
     return "other"
+
+
+def occurred_at(day: date | None) -> datetime | None:
+    """The instant a backdated entry happened, or None for one that happened now.
+
+    Only a day is asked for, so it lands at the start of that day. Today is
+    not backdating at all, and keeps the real time so it sorts with the rest
+    of today's entries.
+    """
+    if day is None or day == timezone.localdate():
+        return None
+    return datetime.combine(day, time.min, tzinfo=timezone.get_current_timezone())
+
+
+def _future_day(day: date | None) -> bool:
+    return day is not None and day > timezone.localdate()
 
 
 def display_date(value: Any) -> str:
@@ -400,7 +418,10 @@ def _event_projection(event: AdvisoryEvent, edit: AdvisoryEvent | None = None) -
         # "body" and "created_at" are the model's own names, kept for callers
         # that want the raw values. Both carry the newest edit, if any.
         "note": edit.body if edit else event.body,
-        "date_display": display_date(event.created_at),
+        "date_display": display_date(event.happened_at),
+        # Set only for an entry written up after the fact, so a reader can tell
+        # when it happened from when someone recorded it.
+        "recorded_display": display_date(event.created_at) if event.occurred_at else "",
         "body": edit.body if edit else event.body,
         "is_editable": event.event_type in AdvisoryEvent.EDITABLE_EVENT_TYPES,
         "edited_at": edit.created_at if edit else None,
@@ -423,6 +444,7 @@ def _event_projection(event: AdvisoryEvent, edit: AdvisoryEvent | None = None) -
         "edit_approved_by": ((edit.payload or {}).get("via") or {}).get("approved_by", "") if edit else "",
         "is_internal": event.event_type == AdvisoryEvent.EventType.COMMENT,
         "created_at": event.created_at,
+        "occurred_at": event.occurred_at,
     }
 
 
@@ -502,7 +524,7 @@ def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) ->
         projection["open_status_count"] = sum(1 for row in projection["statuses"] if row["is_open"])
         projection["references"] = [_reference_projection(r) for r in references]
         # Newest first: the current state is the thing being looked for.
-        newest_first = sorted(events, key=lambda e: e.created_at, reverse=True)
+        newest_first = sorted(events, key=lambda e: (e.happened_at, e.created_at), reverse=True)
         projection["timeline"] = [_event_projection(e, edits.get(e.id)) for e in newest_first]
         # The first event is the creation, so its channel says who drafted it.
         first_via = (events[0].payload or {}).get("via") if events else None
@@ -602,6 +624,21 @@ def get_advisory(team: Any, advisory_id: str) -> ServiceResult[dict[str, Any]]:
     return ServiceResult.success(_advisory_projection(advisory, detail=True))
 
 
+def advisories_named(user: Any, advisory_id: str, *, first_team_key: str | None = None) -> list[SecurityAdvisory]:
+    """The advisories ``advisory_id`` names in the workspaces ``user`` belongs to.
+
+    The primary key is unique, but a tracking id is unique only per workspace, so
+    two of a person's workspaces can both answer one. ``first_team_key``'s comes
+    first. Membership is all this checks: the caller authorizes each one.
+    """
+    advisories = (
+        SecurityAdvisory.objects.filter(Q(id=advisory_id) | Q(tracking_id=advisory_id), team__member__user=user)
+        .select_related("team")
+        .order_by("team_id")
+    )
+    return sorted(advisories, key=lambda advisory: advisory.team.key != first_team_key)
+
+
 def creation_options(team: Any, product_ids: list[str] | None = None) -> ServiceResult[list[dict[str, Any]]]:
     """Products and their pinnable releases, for the New Advisory pickers.
 
@@ -692,6 +729,7 @@ def create_advisory(
     cvss_vector: str = "",
     products: list[Product] | None = None,
     affected_releases: list[Release] | None = None,
+    occurred_on: date | None = None,
     via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """The New Advisory modal's write: the whole initial graph, atomically.
@@ -704,22 +742,32 @@ def create_advisory(
     vulnerability as the single entry the form manages.
 
     Every product gets an ``in_triage`` status per the vulnerability from
-    birth, which is the shape :func:`~..models.validate_publishable` will
-    demand at publish time. Each affected release becomes a single-version
+    birth, or ``resolved`` when the advisory opens resolved, which is the shape
+    :func:`~..models.validate_publishable` will demand at publish time. Each affected release becomes a single-version
     range pinned to that release, so the advisory keeps naming the version
     after the release row is ever deleted.
+
+    ``occurred_on`` backdates an advisory written up after the fact: the
+    opening timeline entry and the vulnerability's discovery date say when it
+    happened, while every recorded timestamp stays the real one.
     """
+    if _future_day(occurred_on):
+        return ServiceResult.failure("The date cannot be in the future.", status_code=400)
+    happened = occurred_at(occurred_on)
+
     # An advisory written up after the work began opens at the status it is
     # actually at, and its first timeline entry records that rather than a
     # fictional "identified" the team would have to correct.
     opening_status = remediation_status or SecurityAdvisory.RemediationStatus.IDENTIFIED.value
-    # Every product opens under investigation, and a resolved advisory must not
-    # say that about any of them.
-    if opening_status == SecurityAdvisory.RemediationStatus.RESOLVED and products:
-        return ServiceResult.failure(
-            "An advisory with products cannot open as resolved. Create it, set each product's status, then resolve it.",
-            status_code=400,
-        )
+    # A post-mortem is written after the fix. Its products open fixed rather
+    # than under investigation, which a resolved advisory must not say about
+    # any of them. Each row still needs its version, or how it was fixed,
+    # before it can publish.
+    opening_row_status = (
+        AdvisoryProductStatus.Status.RESOLVED
+        if opening_status == SecurityAdvisory.RemediationStatus.RESOLVED
+        else AdvisoryProductStatus.Status.IN_TRIAGE
+    )
 
     advisory = SecurityAdvisory.objects.create(
         team=team,
@@ -741,6 +789,7 @@ def create_advisory(
         cve_id=identifier if is_cve else "",
         title="" if is_cve else advisory.title,
         cvss_scores=[cvss_entry(cvss_score, cvss_vector)] if cvss_score is not None else [],
+        discovery_date=happened,
     )
     if identifier and not is_cve:
         is_url = identifier.lower().startswith(("http://", "https://"))
@@ -754,7 +803,7 @@ def create_advisory(
     for product in products or []:
         advisory_product = AdvisoryProduct.objects.create(advisory=advisory, product=product)
         status_by_product[product.id] = AdvisoryProductStatus.objects.create(
-            vulnerability=vulnerability, advisory_product=advisory_product
+            vulnerability=vulnerability, advisory_product=advisory_product, status=opening_row_status
         )
     # Cross-tenant products need no check here: AdvisoryProduct.clean rejects
     # them, and a foreign release falls out of status_by_product below. The
@@ -782,6 +831,7 @@ def create_advisory(
         advisory=advisory,
         event_type=AdvisoryEvent.EventType.STATUS_CHANGE,
         actor=user,
+        occurred_at=happened,
         payload=_stamped({"to": opening_status}, via),
     )
     _announce(team, advisory.id, "created")
@@ -1154,6 +1204,9 @@ def _apply_status_changes(
     """Write ``changes`` to one row and its fixed range. Raises ``_Refused``."""
     choices = AdvisoryProductStatus
     original = None if status._state.adding else {column: getattr(status, column) for column in _STATUS_COLUMNS}
+    was_fixed = status.status == choices.Status.RESOLVED
+    previous_advice = status.action_statement.strip()
+    had_version = was_fixed and original is not None and status.names_fix
     if "applies_to" in changes:
         line = (changes["applies_to"] or "").strip()
         siblings = AdvisoryProductStatus.objects.filter(
@@ -1209,9 +1262,20 @@ def _apply_status_changes(
 
     if changes.keys() & {"introduced_version", "fixed_version", "fixed_release_id"}:
         _apply_bounds(team, status, original, changes)
-        return
+    else:
+        _save_status(status, original)
 
-    _save_status(status, original)
+    # Check after saving bounds so a fixed release supplied in this edit counts.
+    # The dialog submits the old advice even when the author never touched it.
+    if (
+        status.status == choices.Status.RESOLVED
+        and (not was_fixed or had_version)
+        and not status.names_fix
+        and (not status.action_statement or status.action_statement == previous_advice)
+    ):
+        raise _Refused(
+            "This product names no fixed version. Add a version or write a new explanation of how it was fixed."
+        )
 
 
 def _apply_bounds(
@@ -1747,7 +1811,14 @@ def withdraw_advisory(
 
 @transaction.atomic
 def post_update(
-    team: Any, user: Any, advisory_id: str, *, kind: str, note: str = "", via: dict[str, str] | None = None
+    team: Any,
+    user: Any,
+    advisory_id: str,
+    *,
+    kind: str,
+    note: str = "",
+    occurred_on: date | None = None,
+    via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """The timeline composer's write: a note, or a status move with commentary.
 
@@ -1755,7 +1826,14 @@ def post_update(
     remediation status. Status kinds append the ``status_change`` event and
     keep the advisory's denormalised ``remediation_status`` in step with it,
     which is the invariant that field's help text promises.
+
+    ``occurred_on`` dates an entry written up after the fact, such as one
+    step of a post-mortem's timeline.
     """
+    if _future_day(occurred_on):
+        return ServiceResult.failure("The date cannot be in the future.", status_code=400)
+    happened = occurred_at(occurred_on)
+
     # Locked for the read-modify-write below: payload["from"] and the
     # denormalised status both come from the row as read, so two concurrent
     # posts without the lock could record the same "from" and lose a
@@ -1765,6 +1843,8 @@ def post_update(
         return ServiceResult.failure("Advisory not found", status_code=404)
 
     kind = (kind or "").strip()
+    if note_too_long(note):
+        return ServiceResult.failure(NOTE_TOO_LONG, status_code=400)
     note = note.strip()
     if kind == "update":
         if not note:
@@ -1774,6 +1854,7 @@ def post_update(
             event_type=AdvisoryEvent.EventType.UPDATE,
             actor=user,
             body=note,
+            occurred_at=happened,
             payload=_stamped({}, via),
         )
         _announce(team, advisory.id, "updated")
@@ -1781,6 +1862,17 @@ def post_update(
 
     if kind not in SecurityAdvisory.RemediationStatus.values:
         return ServiceResult.failure("Unknown update type.", status_code=400)
+    if (
+        happened
+        and advisory.events.alias(effective=Coalesce("occurred_at", "created_at"))
+        .filter(event_type=AdvisoryEvent.EventType.STATUS_CHANGE, effective__gt=happened)
+        .exists()
+    ):
+        return ServiceResult.failure(
+            "A later status change already exists. Backdated entries start at midnight UTC. "
+            "Choose a later day or post a note instead.",
+            status_code=400,
+        )
     if kind == advisory.remediation_status:
         label = REMEDIATION_META.get(kind, {}).get("label", kind)
         return ServiceResult.failure(f"The advisory is already {label}.", status_code=400)
@@ -1798,6 +1890,7 @@ def post_update(
         event_type=AdvisoryEvent.EventType.STATUS_CHANGE,
         actor=user,
         body=note,
+        occurred_at=happened,
         payload=_stamped({"from": advisory.remediation_status, "to": kind}, via),
     )
     advisory.remediation_status = kind
@@ -1836,6 +1929,8 @@ def edit_message(
     event, current = current_message(advisory, event_id)
     if event is None:
         return ServiceResult.failure("Update not found", status_code=404)
+    if note_too_long(note):
+        return ServiceResult.failure(NOTE_TOO_LONG, status_code=400)
     note = (note or "").strip()
     if not note:
         return ServiceResult.failure("An update needs a note.", status_code=400)

@@ -556,6 +556,9 @@ cosign verify-attestation \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   "ghcr.io/sbomify/sbomify@${DIGEST}"
 
+# Or with the GitHub CLI
+gh attestation verify "oci://ghcr.io/sbomify/sbomify@${DIGEST}" --repo sbomify/sbomify
+
 # Deploy
 docker compose --env-file ./override.env up -d --force-recreate --remove-orphans
 docker system prune -f

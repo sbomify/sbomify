@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from freezegun import freeze_time
+
 from sbomify.apps.plugins.builtins.cert_lifecycle import CertificateLifecyclePlugin
 from sbomify.apps.plugins.sdk import AssessmentCategory
 
@@ -83,6 +85,7 @@ def test_long_validity_window_warns_with_sc081_ceiling(tmp_path: Path):
     assert "200" in finding.description
 
 
+@freeze_time("2026-06-01")
 def test_pre_sc081_certificates_keep_the_398_day_ceiling(tmp_path: Path):
     from datetime import datetime, timezone as tz
 

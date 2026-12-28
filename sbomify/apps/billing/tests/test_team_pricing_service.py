@@ -11,6 +11,7 @@ import pytest
 
 from sbomify.apps.billing.stripe_client import StripeError
 from sbomify.apps.billing.team_pricing_service import TeamPricingService
+from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
 from sbomify.apps.core.tests.shared_fixtures import (  # noqa: F401
     team_with_business_plan,
@@ -77,14 +78,14 @@ class TestGetPlanLimits:
         limits = pricing_service.get_plan_limits(team_with_business_plan, business_plan)
 
         # Members is a real quota: max_users is enforced on invite, so the card
-        # that lists what the plan allows has to show it next to the other two.
-        assert [item["label"] for item in limits] == ["Members", "Products", "Components"]
+        # that lists what the plan allows has to show it next to the others.
+        assert [item["label"] for item in limits] == ["Members", "Products", "Components", "Active releases"]
         assert {item["label"]: item["value"] for item in limits}["Members"] == "10"
 
     def test_fetches_billing_plan_if_not_provided(self, pricing_service, team_with_business_plan, business_plan):  # noqa: F811
         """Test auto-fetch BillingPlan from DB when not provided."""
         limits = pricing_service.get_plan_limits(team_with_business_plan)
-        assert [item["label"] for item in limits] == ["Members", "Products", "Components"]
+        assert [item["label"] for item in limits] == ["Members", "Products", "Components", "Active releases"]
 
     def test_unlimited_display(self, pricing_service, team_with_business_plan, enterprise_plan):  # noqa: F811
         """Test -1 or None shows 'Unlimited'."""
@@ -101,7 +102,7 @@ class TestGetPlanLimits:
         # max_users is absent from billing_plan_limits and None on the plan, so
         # this also covers the unlimited quota reading as a tile rather than
         # vanishing from the card.
-        assert [item["label"] for item in limits] == ["Members", "Products", "Components"]
+        assert [item["label"] for item in limits] == ["Members", "Products", "Components", "Active releases"]
         for item in limits:
             assert item["value"] == "Unlimited"
             assert item["unlimited"] is True
@@ -114,7 +115,7 @@ class TestGetPlanLimits:
 
         limits = pricing_service.get_plan_limits(team_with_business_plan, enterprise_plan)
 
-        assert [item["label"] for item in limits] == ["Members", "Products", "Components"]
+        assert [item["label"] for item in limits] == ["Members", "Products", "Components", "Active releases"]
         assert {item["value"] for item in limits} == {"Unlimited"}
 
     def test_reports_usage_against_each_limit(self, pricing_service, team_with_business_plan, business_plan):  # noqa: F811
@@ -126,6 +127,20 @@ class TestGetPlanLimits:
         assert limits["Members"]["used"] == str(team_with_business_plan.members.count())
         assert limits["Products"]["used"] == "0"
         assert limits["Components"]["used"] == "0"
+
+    def test_reports_active_releases_against_the_limit(self, pricing_service, team_with_business_plan, business_plan):  # noqa: F811
+        """Owners read their limits on this tab, so the release limit belongs here, not only on the plans page."""
+        business_plan.max_active_releases = 48
+        business_plan.save()
+        product = Product.objects.create(team=team_with_business_plan, name="Router")
+        Release.objects.create(product=product, name="1.0", version="1.0")
+
+        limits = {
+            item["label"]: item for item in pricing_service.get_plan_limits(team_with_business_plan, business_plan)
+        }
+
+        releases = limits["Active releases"]
+        assert (releases["used"], releases["value"], releases["icon"]) == ("1", "48", "tags")
 
     def test_numeric_values(self, pricing_service, team_with_business_plan, business_plan):  # noqa: F811
         """Test numeric limits are converted to strings."""

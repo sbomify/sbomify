@@ -27,6 +27,9 @@
             </c-forms.field>
             <c-layout.choice-group name="severity" label="Severity" :options="severity_options" selected="medium" />
             <c-layout.choice-group name="remediation_status" label="Status" :options="status_options" selected="identified" hint="Where the work stands now." />
+            <c-forms.field label="When it happened" for="occurred_on" hint="Leave blank for today. Pick an earlier date to write it up after the fact.">
+            <c-forms.input id="occurred_on" name="occurred_on" type="date" max="{{ today|date:'Y-m-d' }}" class="max-w-xs" />
+            </c-forms.field>
         </div>
         </c-layout.form-section>
         <c-layout.form-section step="2" title="What it affects" description="Check a product to cover every version. Open one to pick versions.">

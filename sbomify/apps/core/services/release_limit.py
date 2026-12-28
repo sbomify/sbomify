@@ -36,6 +36,7 @@ from django.db.models import Exists, OuterRef, QuerySet, Subquery
 from django.urls import reverse
 from django.utils import timezone
 
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.email_notifications import notify_releases_archived
 from sbomify.apps.billing.models import BillingPlan
@@ -113,11 +114,14 @@ def _evict(team_id: Any, limit: int, floor: int, protect: str | None) -> None:
     if not victims:
         return
 
+    now = timezone.now()
     Release.objects.filter(pk__in=[victim.pk for victim in victims]).update(
-        archived_at=timezone.now(), archived_reason=Release.ArchivedReason.PLAN_LIMIT
+        archived_at=now, archived_reason=Release.ArchivedReason.PLAN_LIMIT
     )
     reason = Release.ArchivedReason.PLAN_LIMIT.value
     for victim in victims:
+        victim.archived_at, victim.archived_reason = now, Release.ArchivedReason.PLAN_LIMIT
+        record_update(victim, {"archived_at": None}, system={"reason": reason, "limit": limit, "active": active})
         audit("archive", victim, None, actor_kind="system", reason=reason, limit=limit, active=active)
         broadcast_releases_updated(victim.product, [victim])
     broadcast_dependents([victim.pk for victim in victims])
