@@ -27,6 +27,14 @@ describe('hideLinkSecrets', () => {
       '/login/?next=%2fdownload%2fsigned%3fformat%3djson%26token%3d[redacted]&x=1',
     ],
     [
+      '/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253DeyJzIn0%25253A1abc%2526x%253D1',
+      '/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253D[redacted]%2526x%253D1',
+    ],
+    [
+      '/login/?next=%2Flogin%2F%3Fnext%3D%252Fworkspaces%252Faccept_invite%252F0b5c3f9e-6c1d%252F%26x%3D1',
+      '/login/?next=%2Flogin%2F%3Fnext%3D%252Fworkspaces%252Faccept_invite%252F[redacted]%252F%26x%3D1',
+    ],
+    [
       '/accounts/oidc/keycloak/login/callback/?state=St4te&session_state=s1&code=C0de.x-y',
       '/accounts/oidc/keycloak/login/callback/?state=[redacted]&session_state=s1&code=[redacted]',
     ],
@@ -35,6 +43,10 @@ describe('hideLinkSecrets', () => {
     ['/api/v1/products?code=kept&state=kept', '/api/v1/products?code=kept&state=kept'],
   ])('%s', (address, expected) => {
     expect(hideLinkSecrets(`https://app.example.com${address}`)).toBe(`https://app.example.com${expected}`);
+  });
+
+  it('covers a query string kept without its question mark', () => {
+    expect(hideLinkSecrets({ 'http.query': 'token=secret&x=1' })).toEqual({ 'http.query': 'token=[redacted]&x=1' });
   });
 
   it('leaves values that are not text alone', () => {

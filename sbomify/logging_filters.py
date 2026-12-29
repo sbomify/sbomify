@@ -72,8 +72,12 @@ def is_on_demand_tls_ask_denial(record: logging.LogRecord) -> bool:
 
 
 # Signed download URLs carry their credential in the ``token`` query parameter,
-# which is percent-encoded when the link sits inside a ``next`` parameter.
-_TOKEN_QUERY_VALUE = re.compile(r"((?:[?&]|%3F|%26)token(?:=|%3D))(?:(?!%26)[^&\s\"])*", re.IGNORECASE)
+# which is percent-encoded when the link sits inside a ``next`` parameter, once
+# more for each link around that one (``%253F``). A span keeps the query without
+# its ``?``, so the parameter can also start the text.
+_TOKEN_QUERY_VALUE = re.compile(
+    r"((?:^|[?&]|%(?:25)*3F|%(?:25)*26)token(?:=|%(?:25)*3D))(?:(?!%(?:25)*26)[^&\s\"])*", re.IGNORECASE
+)
 
 # Routes whose next path segment is the credential: invitation links, the
 # emailed unsubscribe link, and allauth's email confirmation and password reset
@@ -81,11 +85,11 @@ _TOKEN_QUERY_VALUE = re.compile(r"((?:[?&]|%3F|%26)token(?:=|%3D))(?:(?!%26)[^&\
 # where the key's own characters are percent-encoded too, so the segment ends
 # at the next separator, raw or encoded, rather than at the first ``%``.
 # A bug bounty researcher's confirmation and private links work the same way.
-_SLASH = r"(?:/|%2F)"
+_SLASH = r"(?:/|%(?:25)*2F)"
 _SECRET_PATH_SEGMENT = re.compile(
     rf"((?:accept_invite|onboarding{_SLASH}unsubscribe|accounts{_SLASH}confirm-email"
     rf"|accounts{_SLASH}password{_SLASH}reset{_SLASH}key|report{_SLASH}(?:confirm|r)){_SLASH})"
-    rf"(?!done{_SLASH})(?:(?!%2F)[^/?&#\s\"])+",
+    rf"(?!done{_SLASH})(?:(?!%(?:25)*2F)[^/?&#\s\"])+",
     re.IGNORECASE,
 )
 

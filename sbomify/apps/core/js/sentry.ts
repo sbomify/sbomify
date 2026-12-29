@@ -12,15 +12,15 @@ declare global {
 // Links that let in whoever holds them. The same shapes as `logging_filters.py`,
 // which does this for the access log and for the server's own reports: a new
 // kind of secret link has to be added to both.
-const TOKEN_QUERY_VALUE = /((?:[?&]|%3F|%26)token(?:=|%3D))(?:(?!%26)[^&\s"])*/gi;
+const TOKEN_QUERY_VALUE = /((?:^|[?&]|%(?:25)*3F|%(?:25)*26)token(?:=|%(?:25)*3D))(?:(?!%(?:25)*26)[^&\s"])*/gi;
 const OAUTH_CALLBACK_QUERY =
   /((?:\/accounts\/(?:[\w.-]+\/){1,2}login|\/integrations\/oauth\/[\w.-]+)\/callback\/?\?)([^\s"#]*)/g;
 const OAUTH_CALLBACK_PARAM = /((?:^|&)(?:code|state)=)[^&]*/g;
-const SLASH = '(?:/|%2F)';
+const SLASH = '(?:/|%(?:25)*2F)';
 const SECRET_PATH_SEGMENT = new RegExp(
   `((?:accept_invite|onboarding${SLASH}unsubscribe|accounts${SLASH}confirm-email` +
     `|accounts${SLASH}password${SLASH}reset${SLASH}key|report${SLASH}(?:confirm|r))${SLASH})` +
-    `(?!done${SLASH})(?:(?!%2F)[^/?&#\\s"])+`,
+    `(?!done${SLASH})(?:(?!%(?:25)*2F)[^/?&#\\s"])+`,
   'gi',
 );
 

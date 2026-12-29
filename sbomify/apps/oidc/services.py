@@ -28,7 +28,7 @@ revoking a binding via any path triggers credential cleanup.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
@@ -312,7 +312,7 @@ def delete_bot_user_for_binding(binding_id: str) -> None:
 class ExchangeResult:
     """Successful token-exchange payload."""
 
-    access_token: str
+    access_token: str = field(repr=False)
     expires_in_seconds: int
     component_id: str
     binding_id: str

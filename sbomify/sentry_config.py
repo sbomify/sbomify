@@ -448,6 +448,9 @@ _NO_VALUE = {"", "''", "None", "True", "False", "[Filtered]"}
 _QUOTED = re.compile(r"b?(['\"])(.*)\1", re.DOTALL)
 _AUTH_SCHEME = re.compile(r"^(?:basic|bearer|token)\s+", re.IGNORECASE)
 
+# ``authorization_code`` or ``openid``: the name of something, not a credential.
+_PLAIN_NAME = re.compile(r"[a-z]+(?:[_-][a-z]+)*")
+
 
 def _unquote_repr(text: str) -> str:
     match = _QUOTED.fullmatch(text)
@@ -477,8 +480,9 @@ def _hide_named(value: Any, found: set[str], *, named: bool = False) -> Any:
     if isinstance(value, dict):
         return {key: _hide_named(item, found, named=_is_secret_name(key)) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        if len(value) == 2 and _is_secret_name(value[0]):
-            # An ASGI scope holds its headers as pairs.
+        if len(value) == 2 and _is_secret_name(value[0]) and not _is_plain_name(value[1]):
+            # An ASGI scope holds its headers as pairs. A list of grant types or
+            # scopes can be two long as well, and its second item is no secret.
             return [value[0], _hide_named(value[1], found, named=True)]
         return [_hide_named(item, found, named=named) for item in value]
     return value
@@ -488,16 +492,29 @@ def _is_secret_name(name: Any) -> bool:
     return isinstance(name, str) and _SECRET_NAME.search(_unquote_repr(name)) is not None
 
 
+def _is_plain_name(value: Any) -> bool:
+    return isinstance(value, str) and _PLAIN_NAME.fullmatch(_unquote_repr(value)) is not None
+
+
 def _hide_cut_short(text: str, secrets: set[str]) -> str:
-    """Hide the start of a secret that the SDK's length limit cut through."""
+    """Hide the start of a secret that the SDK's length limit cut through.
+
+    The longest match of any secret, because one can be the tail of another and
+    hiding only that would leave the start of the longer one.
+    """
     kept = text.removesuffix("...")
     if kept == text:
         return text
-    for secret in secrets:
-        for length in range(len(secret) - 1, _MIN_SECRET_LENGTH - 1, -1):
-            if kept.endswith(secret[:length]):
-                return kept[:-length] + "[redacted]..."
-    return text
+    cut = max(
+        (
+            length
+            for secret in secrets
+            for length in range(_MIN_SECRET_LENGTH, len(secret))
+            if kept.endswith(secret[:length])
+        ),
+        default=0,
+    )
+    return f"{kept[:-cut]}[redacted]..." if cut else text
 
 
 def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import quote, unquote
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 import sentry_sdk
@@ -27,6 +28,7 @@ from sentry_sdk.transport import Transport
 from sbomify.apps.access_tokens import auth
 from sbomify.apps.core.integrations.http import get_json
 from sbomify.apps.integrations import oauth
+from sbomify.apps.oidc.services import ExchangeResult
 from sbomify.sentry_config import hide_secrets
 
 INVITE = "0b5c3f9e-6c1d-4b8e-9d7a-2f1e3c4b5a69"
@@ -281,6 +283,75 @@ def test_a_secret_the_sdk_cut_short_is_hidden(outbox: _Outbox) -> None:
     (report,) = outbox.events("event")
     assert "xxxx" in report
     assert INVITE[:8] not in report
+
+
+def test_a_secret_cut_in_its_later_part_leaves_none_of_its_earlier_part() -> None:
+    """The part after the first dash is looked for as well, and the cut text ends in both.
+
+    Many keys, because which of the two was met first followed the hash seed.
+    """
+    for invite in (str(uuid5(NAMESPACE_URL, str(number))) for number in range(40)):
+        event = {
+            "request": {"url": f"https://app.example.com/workspaces/accept_invite/{invite}/"},
+            "exception": {"values": [{"value": f"Loading {invite[:24]}..."}]},
+        }
+
+        assert hide_secrets(event, {})["exception"]["values"][0]["value"] == "Loading [redacted]..."
+
+
+def test_a_list_of_credential_names_is_not_a_header() -> None:
+    event = {
+        "exception": {
+            "values": [
+                {
+                    "value": "use authorization_code here",
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "vars": {
+                                    "grants": ["'refresh_token'", "'authorization_code'"],
+                                    "scope": ["token", "openid"],
+                                }
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        "extra": {"header": ["b'authorization'", f"b'Bearer {CREDENTIAL}'"], "note": f"sent {CREDENTIAL}"},
+    }
+
+    report = hide_secrets(event, {})
+
+    assert report["exception"] == event["exception"]
+    assert report["extra"] == {"header": ["b'authorization'", "[redacted]"], "note": "sent [redacted]"}
+
+
+def test_a_query_string_kept_without_its_question_mark_is_covered() -> None:
+    """How a span and a breadcrumb hold the query of an outgoing request."""
+    event = {
+        "spans": [{"description": "GET https://files.example.com/", "data": {"http.query": f"token={SIGNED}&page=2"}}],
+        "extra": {"copied": f"sent {SIGNED}"},
+    }
+
+    report = hide_secrets(event, {})
+
+    assert report["spans"][0]["data"]["http.query"] == "token=[redacted]&page=2"
+    assert report["extra"]["copied"] == "sent [redacted]"
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        oauth.TokenSet(access_token=CREDENTIAL, refresh_token=CLIENT_SECRET, expires_at=None, scopes=("read",)),
+        ExchangeResult(access_token=CREDENTIAL, expires_in_seconds=60, component_id="c", binding_id="b"),
+    ],
+    ids=["integration tokens", "exchanged token"],
+)
+def test_an_object_holding_a_credential_does_not_print_it(holder: object) -> None:
+    """A frame keeps an object as its repr, under whatever name the variable has."""
+    assert CREDENTIAL not in repr(holder)
+    assert CLIENT_SECRET not in repr(holder)
 
 
 def test_text_that_merely_ends_in_dots_is_unchanged() -> None:
