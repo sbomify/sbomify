@@ -47,6 +47,8 @@ def _only(markdown: str, tag: str) -> dict[str, str | None]:
 
 
 def _assert_only_written_attributes(markdown: str) -> None:
+    # A placeholder left in the output is a span that was never put back.
+    assert "\x00" not in markdown_to_html(markdown), markdown
     for tag, attrs in _elements(markdown):
         assert [name for name, _ in attrs] == _ATTRIBUTES.get(tag, []), markdown
 
@@ -94,6 +96,7 @@ def test_link_syntax_inside_alt_text_does_not_reach_into_the_image():
 
 def test_a_code_span_inside_an_attribute_reads_as_typed():
     assert _only("![`a`](http://y.invalid/i.png)", "img")["alt"] == "`a`"
+    assert _only("![x](http://y.invalid/i.png`a`)", "img")["src"] == "http://y.invalid/i.png`a`"
     assert _only("[x](http://y.invalid/`a`)", "a")["href"] == "http://y.invalid/`a`"
 
 
