@@ -262,6 +262,15 @@ def test_the_ceiling_for_every_other_body_is_djangos_default() -> None:
     assert settings.DATA_UPLOAD_MAX_MEMORY_SIZE == 2_621_440
 
 
+@pytest.mark.parametrize("value", ["", "0", "-5", "nan", "inf", "5m", "  "])
+def test_an_unusable_body_deadline_falls_back_to_the_default(value: str) -> None:
+    """Empty is what a compose passthrough gives when unset; zero or negative would refuse every body."""
+    from sbomify.settings import _env_positive_float
+
+    assert _env_positive_float(value, 300.0) == 300.0
+    assert _env_positive_float("450", 300.0) == 450.0
+
+
 def test_the_door_admits_an_upload_of_exactly_the_artifact_ceiling() -> None:
     """With room for the multipart framing around a document of that size."""
     assert settings.REQUEST_BODY_MAX_SIZE > settings.ARTIFACT_MAX_UPLOAD_SIZE >= settings.SBOM_MAX_UPLOAD_SIZE
