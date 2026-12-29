@@ -14,6 +14,8 @@ logger = getLogger(__name__)
 
 register = template.Library()
 
+_JSON_SCRIPT_ESCAPES = {ord("<"): "\\u003C", ord(">"): "\\u003E", ord("&"): "\\u0026"}
+
 
 @register.simple_tag
 def schema_org_metadata() -> Any:
@@ -111,7 +113,8 @@ def schema_org_metadata() -> Any:
                 }
             )
 
-    json_ld = json.dumps(schema)
-    # mark_safe is safe here because the schema is built only from trusted backend data (billing plans, Stripe prices),
-    # and json.dumps ensures proper escaping. No user-supplied data is included in the output.
+    # json.dumps leaves "<", ">" and "&" as they are, so a plan name holding "</script>" would close the tag
+    # early. Escaping them as JSON unicode escapes keeps the payload identical for any JSON reader and makes the
+    # markup inert, the same escaping Django's json_script applies.
+    json_ld = json.dumps(schema).translate(_JSON_SCRIPT_ESCAPES)
     return mark_safe(f'<script type="application/ld+json">{json_ld}</script>')  # nosec

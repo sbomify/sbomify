@@ -118,6 +118,29 @@ def test_schema_org_metadata_tag(mocker):
         assert "billingIncrement" in ps
 
 
+@pytest.mark.django_db
+def test_schema_org_metadata_tag_cannot_be_closed_by_a_plan_name(mocker):
+    """A plan name holding markup stays inside the JSON-LD script and round-trips unchanged."""
+    mocker.patch.object(
+        StripePricingService,
+        "get_all_plans_pricing",
+        return_value={"business": {"monthly_price_discounted": 199.0, "annual_price_discounted": 1908.0}},
+    )
+    from sbomify.apps.billing.models import BillingPlan
+
+    name = "Business</script><script>alert(1)</script>&"
+    BillingPlan.objects.create(key="business", name=name)
+
+    rendered = Template("{% load schema_tags %}{% schema_org_metadata %}").render(Context({}))
+
+    assert rendered.count("</script>") == 1
+    assert "<script>alert(1)" not in rendered
+    match = re.search(r'<script type="application/ld\+json">(.*?)</script>', rendered, re.DOTALL)
+    assert match
+    data = json.loads(match.group(1))
+    assert any(o["name"] == f"{name} - Monthly" for o in data["offers"])
+
+
 def test_get_client_ip_honours_x_real_ip_from_trusted_proxy():
     """X-Real-IP is honoured when the direct peer is a trusted proxy."""
     request = HttpRequest()
