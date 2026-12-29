@@ -49,10 +49,10 @@ def test_no_filename_changes_the_disposition(filename: str, expected: str):
 )
 @pytest.mark.parametrize("inline", [False, True])
 def test_a_type_outside_the_allowlist_is_never_sent_back(declared: str, inline: bool):
-    response = _headers(declared, "x", inline=inline)
+    response = _headers(declared, "x.txt", inline=inline)
 
     assert response["Content-Type"] == "application/octet-stream"
-    assert response["Content-Disposition"] == 'attachment; filename="x"'
+    assert response["Content-Disposition"] == 'attachment; filename="x.txt"'
     assert response["Content-Security-Policy"] == "sandbox"
     assert response["X-Content-Type-Options"] == "nosniff"
 
@@ -87,6 +87,30 @@ def _public_document(team, *, name: str, content_type: str) -> Document:
         content_type=content_type,
         file_size=64,
     )
+
+
+@pytest.mark.parametrize(
+    ("declared", "filename", "expected"),
+    [
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "Quarterly Report",
+            'attachment; filename="Quarterly Report.docx"',
+        ),
+        ("text/csv", "inventory", 'attachment; filename="inventory.csv"'),
+        ("application/json", "€", "attachment; filename*=utf-8''%E2%82%AC.json"),
+        # A name that already says what the file is keeps it.
+        ("text/csv", "inventory.xlsx", 'attachment; filename="inventory.xlsx"'),
+        # A type that names no extension adds none.
+        ("application/octet-stream", "firmware", 'attachment; filename="firmware"'),
+        ("application/x-not-a-type", "firmware", 'attachment; filename="firmware"'),
+        ("", "firmware", 'attachment; filename="firmware"'),
+        # An inert type is still sent, so a browser adds the extension itself.
+        ("application/pdf", "Policy", 'attachment; filename="Policy"'),
+    ],
+)
+def test_a_name_gets_the_extension_its_type_no_longer_tells_a_browser(declared: str, filename: str, expected: str):
+    assert _headers(declared, filename)["Content-Disposition"] == expected
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@ back into active content.
 
 from __future__ import annotations
 
+import mimetypes
 import re
 
 from django.http import HttpResponse
@@ -71,9 +72,15 @@ def apply_safe_download_headers(
         # document cannot load the browser's PDF viewer, and they are inert types.
         response["Content-Security-Policy"] = "sandbox"
 
+    name = _CONTROL_CHARACTERS.sub("", filename or "") or "download"
+    if not inert and normalized != _ATTACHMENT_CONTENT_TYPE and not mimetypes.guess_file_type(name)[0]:
+        # A stored name has no extension, and the type a browser used to pick
+        # one is no longer sent. The uploader chooses the name as well, so the
+        # extension for the type they declared gives them nothing new.
+        name += mimetypes.guess_extension(normalized) or ""
+
     # Never string formatting. A name outside Latin-1 makes Django MIME-encode
     # the whole header value, and a browser no longer reads that as attachment.
-    name = _CONTROL_CHARACTERS.sub("", filename or "") or "download"
     disposition = content_disposition_header(not serve_inline, name)
     response["Content-Disposition"] = disposition or "attachment"
     response["X-Content-Type-Options"] = "nosniff"
