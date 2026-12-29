@@ -1,4 +1,4 @@
-"""Links that work like a password must not reach Sentry.
+"""Links that work like a password, and credentials, must not reach Sentry.
 
 The end-to-end tests send a real failing request through a real client that
 uses the hooks ``settings.py`` installed, and read the whole envelope: the
@@ -8,6 +8,8 @@ request, the breadcrumbs, the log line and every frame's variables.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import quote, unquote
@@ -17,14 +19,21 @@ import sentry_sdk
 from asgiref.sync import async_to_sync
 from asgiref.testing import ApplicationCommunicator
 from django.core.asgi import get_asgi_application
+from sentry_sdk.consts import DEFAULT_MAX_VALUE_LENGTH
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.transport import Transport
 
-from sbomify.sentry_config import hide_link_secrets
+from sbomify.apps.access_tokens import auth
+from sbomify.apps.core.integrations.http import get_json
+from sbomify.apps.integrations import oauth
+from sbomify.sentry_config import hide_secrets
 
 INVITE = "0b5c3f9e-6c1d-4b8e-9d7a-2f1e3c4b5a69"
 SIGNED = "eyJzYm9tX2lkIjoiYWJjIn0:1uAbCd:sIgNaTuRe_-x"
+CREDENTIAL = "xoxe.S3cret+value/with=reserved"
+CLIENT_SECRET = "0therS3cretValue"
+UNREACHABLE = "http://127.0.0.1:9/"
 
 
 class _Outbox(Transport):
@@ -122,7 +131,7 @@ def test_the_query_string_is_covered_though_sentry_keeps_it_apart_from_the_addre
         }
     }
 
-    request = hide_link_secrets(event, {})["request"]
+    request = hide_secrets(event, {})["request"]
 
     assert request["url"] == "https://app.example.com/accounts/oidc/keycloak/login/callback/"
     assert request["query_string"] == "state=[redacted]&session_state=kept&code=[redacted]"
@@ -136,7 +145,7 @@ def test_a_secret_from_the_address_is_hidden_wherever_else_it_was_copied() -> No
         },
     }
 
-    hidden = hide_link_secrets(event, {})
+    hidden = hide_secrets(event, {})
 
     assert SIGNED not in json.dumps(hidden)
     assert hidden["exception"]["values"][0]["value"] == "no row for [redacted]"
@@ -148,7 +157,7 @@ def test_a_mangled_short_link_does_not_blank_out_the_report() -> None:
         "exception": {"values": [{"value": "a bad day"}]},
     }
 
-    hidden = hide_link_secrets(event, {})
+    hidden = hide_secrets(event, {})
 
     assert hidden["request"]["url"].endswith("/accept_invite/[redacted]/")
     assert hidden["exception"]["values"][0]["value"] == "a bad day"
@@ -163,4 +172,121 @@ def test_a_report_with_no_secret_is_unchanged() -> None:
         "tags": [["a", "b"]],
     }
 
-    assert hide_link_secrets(event, {}) == event
+    assert hide_secrets(event, {}) == event
+
+
+def test_a_link_inside_another_link_is_hidden_as_the_view_sees_it() -> None:
+    signed_link = f"/api/v1/sboms/abc/download/signed?token={quote(SIGNED)}"
+    event = {
+        "request": {"url": "https://app.example.com/login/", "query_string": f"next={quote(signed_link, safe='')}"},
+        "exception": {"values": [{"value": f"no row for {SIGNED}"}]},
+    }
+
+    hidden = hide_secrets(event, {})
+
+    assert hidden["request"]["query_string"].endswith("%3Ftoken%3D[redacted]")
+    assert hidden["exception"]["values"][0]["value"] == "no row for [redacted]"
+
+
+def _renew_a_connection_whose_provider_is_down() -> None:
+    provider = SimpleNamespace(
+        key="example",
+        name="Example",
+        client_id="client-id",
+        client_secret=CLIENT_SECRET,
+        token_url=UNREACHABLE,
+        exchange_encoding="form",
+    )
+    oauth.refresh(provider, CREDENTIAL)  # type: ignore[arg-type]
+
+
+def _call_a_service_that_is_down() -> None:
+    get_json(UNREACHABLE, headers={"Authorization": f"Bearer {CREDENTIAL}", "X-Api-Key": CLIENT_SECRET})
+
+
+def _break_while_reading_an_access_token() -> None:
+    request = SimpleNamespace(headers={"Authorization": f"Bearer {CREDENTIAL}"})
+    with patch.object(auth, "get_client_ip", side_effect=RuntimeError("broke")):
+        auth.optional_auth(lambda request: None)(request)
+
+
+def _break_in_an_asgi_app() -> None:
+    def app(scope: dict[str, Any]) -> None:
+        raise RuntimeError("broke")
+
+    app({"headers": [(b"host", b"testserver"), (b"authorization", f"Bearer {CREDENTIAL}".encode())]})
+
+
+def _report(call: Callable[[], None]) -> None:
+    """Its own frame is in the report too, so nothing secret may be named here."""
+    try:
+        call()
+    except Exception:
+        sentry_sdk.capture_exception()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        _renew_a_connection_whose_provider_is_down,
+        _call_a_service_that_is_down,
+        _break_while_reading_an_access_token,
+        _break_in_an_asgi_app,
+    ],
+)
+def test_a_credential_no_link_carried_is_hidden_in_every_frame(outbox: _Outbox, call: Callable[[], None]) -> None:
+    """Libraries hold it too: as a request body, a header line and a plain argument."""
+    with patch("tenacity.nap.time.sleep"):
+        _report(call)
+
+    (report,) = outbox.events("event")
+    for secret in (CREDENTIAL, quote(CREDENTIAL, safe=""), CLIENT_SECRET):
+        assert secret not in report
+    assert "[redacted]" in report
+    assert call.__name__ in report, "the report still says where it went wrong"
+
+
+def test_a_name_that_only_mentions_a_credential_keeps_its_value() -> None:
+    variables = {
+        "token_id": "'a1b2c3d4e5'",
+        "token_type": "'personal'",
+        "client_id": "'client-id'",
+        "refresh_token": "None",
+        "client_secret": "''",
+    }
+    event = {"exception": {"values": [{"stacktrace": {"frames": [{"vars": variables}]}}]}}
+
+    assert hide_secrets(event, {}) == event
+
+
+def test_an_object_under_a_credential_s_name_is_not_looked_for_elsewhere() -> None:
+    frames = [{"vars": {"access_token": "<AccessToken: CI token>", "row": "<AccessToken: CI token>"}}]
+
+    hidden = hide_secrets({"exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+
+    assert hidden["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"] == {
+        "access_token": "[redacted]",
+        "row": "<AccessToken: CI token>",
+    }
+
+
+def test_a_secret_the_sdk_cut_short_is_hidden(outbox: _Outbox) -> None:
+    def open_the_invitation() -> None:
+        address = f"https://app.example.com/workspaces/accept_invite/{INVITE}/"
+        page = "x" * (DEFAULT_MAX_VALUE_LENGTH - 24) + INVITE
+        raise RuntimeError(f"{len(address)} {len(page)}")
+
+    _report(open_the_invitation)
+
+    (report,) = outbox.events("event")
+    assert "xxxx" in report
+    assert INVITE[:8] not in report
+
+
+def test_text_that_merely_ends_in_dots_is_unchanged() -> None:
+    event = {
+        "request": {"url": f"https://app.example.com/workspaces/accept_invite/{INVITE}/"},
+        "exception": {"values": [{"value": f"Loading {INVITE[:4]}..."}]},
+    }
+
+    assert hide_secrets(event, {})["exception"]["values"][0]["value"] == f"Loading {INVITE[:4]}..."

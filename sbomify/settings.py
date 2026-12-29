@@ -43,7 +43,7 @@ from sbomify.logging_filters import (
     redact_access_log_secrets,
 )
 from sbomify.sentry_config import (
-    hide_link_secrets,
+    hide_secrets,
     is_repeat_self_healing_notice,
     prepare_error_report,
     resolve_environment,
@@ -1322,7 +1322,7 @@ sentry_sdk.init(
         LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
     ],
     before_send=prepare_error_report,
-    before_send_transaction=hide_link_secrets,
+    before_send_transaction=hide_secrets,
     traces_sampler=_sentry_traces_sampler,
     profiles_sample_rate=float(os.environ.get("SENTRY_PROFILES_SAMPLE_RATE", "0.1")),
     # CancelledError is expected under ASGI when clients disconnect mid-request.
