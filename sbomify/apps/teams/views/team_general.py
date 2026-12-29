@@ -49,9 +49,7 @@ class TeamGeneralView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMix
         if status_code != 200:
             return htmx_error_response(team.get("detail", "Unknown error"))
 
-        form = TeamGeneralSettingsForm(
-            initial={"name": team.name, "sbom_freshness_days": team.sbom_freshness_days},
-        )
+        form = TeamGeneralSettingsForm(initial={"name": team.name})
 
         return render(
             request,
@@ -115,7 +113,7 @@ class TeamGeneralView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMix
         return self._update_general(request, workspace_key)
 
     def _update_general(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
-        """Update the workspace name and freshness window."""
+        """Update the workspace name."""
         status_code, team = get_team(request, workspace_key)
         if status_code != 200:
             return htmx_error_response(team.get("detail", "Unknown error"))
@@ -125,17 +123,12 @@ class TeamGeneralView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMix
             return htmx_error_response(form.errors.as_text())
 
         new_name = form.cleaned_data["name"]
-        # None is the cleared state, so this writes through rather than skipping
-        # a falsy value: 0 is a valid window and an emptied field has to unset
-        # the policy.
-        freshness_days = form.cleaned_data["sbom_freshness_days"]
 
         try:
             with transaction.atomic():
                 team_obj = Workspace.objects.select_for_update().get(key=workspace_key)
                 team_obj.name = new_name
-                team_obj.sbom_freshness_days = freshness_days
-                team_obj.save(update_fields=["name", "sbom_freshness_days"])
+                team_obj.save(update_fields=["name"])
 
             refresh_current_team_session(request, team_obj)
             # The sidebar and header are cached fragments keyed on

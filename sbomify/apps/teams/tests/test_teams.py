@@ -1024,7 +1024,7 @@ def test_visibility_toggle__owner_can_make_public(
     assert client.session["current_workspace"]["is_public"] is True
 
     messages = list(get_messages(response.wsgi_request))
-    assert any("Trust center is now public." in msg.message for msg in messages)
+    assert any("Trust Center is now public." in msg.message for msg in messages)
 
 
 @pytest.mark.django_db
@@ -1118,7 +1118,7 @@ def test_visibility_toggle_allowed_when_billing_disabled(
     team_with_community_plan.refresh_from_db()
     assert team_with_community_plan.is_public is False
     messages = list(get_messages(response.wsgi_request))
-    assert any("Trust center is now private" in str(msg) for msg in messages)
+    assert any("Trust Center is now private" in str(msg) for msg in messages)
 
 
 @pytest.mark.django_db

@@ -6,6 +6,7 @@ from django.http import HttpRequest
 from django.urls import reverse
 
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
+from sbomify.apps.controls.services.catalog_service import activation_refusal
 from sbomify.apps.controls.services.cra_sync import answered_control_ids, product_summaries
 from sbomify.apps.controls.services.status_service import get_controls_detail
 from sbomify.apps.core.authz import can
@@ -84,7 +85,13 @@ def build_controls_settings(request: HttpRequest, workspace_key: str) -> Service
     ]
     represented_ids = {row["catalog"].pk for row in frameworks if row["catalog"]}
     frameworks.extend(
-        {"key": "__custom__", "name": catalog.name, "catalog": catalog}
+        {
+            "key": "__custom__",
+            "name": catalog.name,
+            "catalog": catalog,
+            # A framework the plan cannot activate offers a plan change instead.
+            "needs_plan": not catalog.is_active and activation_refusal(catalog) is not None,
+        }
         for catalog in catalogs
         if catalog.pk not in represented_ids
     )

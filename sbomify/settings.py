@@ -974,6 +974,14 @@ LOGGING = {
             "()": "django.utils.log.CallbackFilter",
             "callback": lambda record: not is_repeat_self_healing_notice(record),
         },
+        # A task attempt that dramatiq will retry is written at WARNING rather
+        # than ERROR, for the actors whose retries are expected to succeed
+        # (sentry_config.REPORT_ON_RETRY_EXHAUSTION_ONLY). The attempt that
+        # loses the message stays an ERROR, which is what the log pipeline
+        # alerts on. Last, so the outage filter above still sees the original.
+        "demote_retried_task_failures": {
+            "()": "sbomify.logging_filters.DemoteRetriedTaskFailures",
+        },
     },
     "handlers": {
         "console": {
@@ -984,6 +992,7 @@ LOGGING = {
                 "suppress_on_demand_tls_ask_denials",
                 "suppress_backend_outage_tracebacks",
                 "throttle_self_healing_notices",
+                "demote_retried_task_failures",
             ],
         },
         "console_asyncio": {

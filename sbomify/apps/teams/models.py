@@ -218,13 +218,6 @@ class Workspace(models.Model):
         ],
     )
     name = models.CharField(max_length=255)
-    sbom_freshness_days = models.PositiveIntegerField(
-        null=True,
-        blank=True,
-        help_text=(
-            "Days an SBOM stays current before its component is flagged stale. Empty means no freshness policy."
-        ),
-    )
     # CRA checklist 4.1.4 wants a published Patch SLA Matrix: maximum target
     # fix time by severity. Defaulted rather than nullable so a workspace that
     # never opens the setting still has a defensible, stated policy — an

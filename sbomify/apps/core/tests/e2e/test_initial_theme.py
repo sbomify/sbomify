@@ -47,7 +47,9 @@ def test_theme_and_scrollbar_are_ready_before_assets(
     released = True
     for route in held:
         route.continue_()
-    page.unroute("**/*", hold_assets)
+    # Leave the route in place: hold_assets now lets everything through. Calling
+    # page.unroute() while the page is still loading turns interception off, and
+    # Chromium can drop a request that starts at that moment, so load never fires.
     page.wait_for_load_state("load")
     page.wait_for_function("!!window.themeManager")
     expect(page.locator("html")).to_have_css("color-scheme", effective)

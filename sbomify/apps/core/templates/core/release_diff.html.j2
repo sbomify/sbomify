@@ -33,9 +33,20 @@
         <c-badges.success>{{ diff.counts.added }} added</c-badges.success>
         <c-badges.danger>{{ diff.counts.removed }} removed</c-badges.danger>
         <c-badges.secondary>{{ diff.counts.changed }} updated</c-badges.secondary>
-        <c-badges.danger>{{ diff.counts.introduced }} vulnerabilities introduced</c-badges.danger>
-        <c-badges.success>{{ diff.counts.resolved }} vulnerabilities resolved</c-badges.success>
+        <c-badges.danger>{{ diff.counts.introduced }} vulnerabilit{{ diff.counts.introduced|pluralize:"y,ies" }} introduced</c-badges.danger>
+        <c-badges.success>{{ diff.counts.resolved }} vulnerabilit{{ diff.counts.resolved|pluralize:"y,ies" }} resolved</c-badges.success>
+        {% if diff.counts.newly_reported %}
+            <c-badges.warning>{{ diff.counts.newly_reported }} newly reported</c-badges.warning>
+        {% endif %}
+        {% if diff.counts.no_longer_reported %}
+            <c-badges.secondary>{{ diff.counts.no_longer_reported }} no longer reported</c-badges.secondary>
+        {% endif %}
     </div>
+    {% if diff.counts.newly_reported or diff.counts.no_longer_reported %}
+        <c-feedback.alert variant="info" standing>
+        Newly reported and no longer reported vulnerabilities are on package versions both releases ship. The scans differ, not the packages.
+        </c-feedback.alert>
+    {% endif %}
     <c-cards.card title="Components" flush>
     {% if diff.components.added or diff.components.removed or diff.components.changed %}
         <c-tables.table>
@@ -79,7 +90,7 @@
     {% endif %}
     </c-cards.card>
     <c-cards.card title="Vulnerabilities" flush>
-    {% if diff.vulnerabilities.introduced or diff.vulnerabilities.resolved %}
+    {% if diff.vulnerabilities.introduced or diff.vulnerabilities.resolved or diff.vulnerabilities.newly_reported or diff.vulnerabilities.no_longer_reported %}
         <c-tables.table>
         <c-tables.head>
         <c-tables.header-cell compact>Change</c-tables.header-cell>
@@ -104,6 +115,30 @@
                 <c-tables.row>
                 <c-tables.cell compact>
                 <c-badges.success>Resolved</c-badges.success>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ finding.id }}</c-tables.cell>
+                <c-tables.cell compact>
+                <c-badges.severity level="{{ finding.severity|default:'unknown' }}">{{ finding.severity|default:"unknown" }}</c-badges.severity>
+                </c-tables.cell>
+                <c-tables.cell compact muted>{{ finding.package }} {{ finding.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+            {% for finding in diff.vulnerabilities.newly_reported %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.warning>Newly reported</c-badges.warning>
+                </c-tables.cell>
+                <c-tables.cell compact>{{ finding.id }}</c-tables.cell>
+                <c-tables.cell compact>
+                <c-badges.severity level="{{ finding.severity|default:'unknown' }}">{{ finding.severity|default:"unknown" }}</c-badges.severity>
+                </c-tables.cell>
+                <c-tables.cell compact muted>{{ finding.package }} {{ finding.version }}</c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+            {% for finding in diff.vulnerabilities.no_longer_reported %}
+                <c-tables.row>
+                <c-tables.cell compact>
+                <c-badges.secondary>No longer reported</c-badges.secondary>
                 </c-tables.cell>
                 <c-tables.cell compact>{{ finding.id }}</c-tables.cell>
                 <c-tables.cell compact>

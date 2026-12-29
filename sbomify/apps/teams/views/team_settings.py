@@ -459,7 +459,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
 
         refresh_current_team_session(request, team)
 
-        messages.success(request, f"Trust center is now {'public' if team.is_public else 'private'}.")
+        messages.success(request, f"Trust Center is now {'public' if team.is_public else 'private'}.")
         return self._redirect_with_tab(request, workspace_key)
 
     def _update_trust_center_description(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
@@ -490,9 +490,9 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         team.save(update_fields=["branding_info"])
 
         if description:
-            messages.success(request, "Trust center description updated.")
+            messages.success(request, "Trust Center description updated.")
         else:
-            messages.success(request, "Trust center description cleared. Using default description.")
+            messages.success(request, "Trust Center description cleared. Using default description.")
         return self._redirect_with_tab(request, workspace_key)
 
     def _handle_company_nda(self, request: HttpRequest, workspace_key: str, action: str) -> HttpResponse:

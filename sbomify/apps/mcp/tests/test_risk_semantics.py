@@ -1,9 +1,12 @@
-"""The risk tools' numbers must match what the dashboards report.
+"""The risk tools' numbers must match what the sbomify Vulnerabilities page reports.
 
-These pin the three ways the module could quietly diverge from the UI: a
-pending or failed rescan shadowing the last completed result, VEX dispositions
-uploaded after a scan being ignored, and severity buckets an agent can read in
-the summary but not reach through the list filter.
+The tools read the same findings snapshot as the page, the inventory and the
+REST API (``core.services.security_snapshot``): projected ``Finding`` rows,
+never a scan's stored result or a VEX document. These pin the ways the module
+could still diverge from the UI: a pending or failed rescan shadowing the last
+completed result, a VEX decision being ignored, severity buckets an agent can
+read in the summary but not reach through the list filter, and findings that
+were counted but cannot be listed reading as clean.
 """
 
 from __future__ import annotations
@@ -12,39 +15,68 @@ from typing import Any
 
 import pytest
 
-from sbomify.apps.core.models import Component
+from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.mcp.tools import risk
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.vulnerability_scanning.findings import sync_findings
 
-CRITICAL_FINDING = {
-    "findings": [
-        {
-            "id": "CVE-2025-11111",
-            "severity": "critical",
-            "cvss_score": 9.8,
-            "component": {"name": "libexample", "version": "1.0.0", "purl": "pkg:pypi/libexample@1.0.0"},
-        }
-    ]
+CRITICAL = {
+    "id": "CVE-2025-11111",
+    "severity": "critical",
+    "cvss_score": 9.8,
+    "component": {"name": "libexample", "version": "1.0.0", "purl": "pkg:pypi/libexample@1.0.0"},
+}
+
+# The shape derive_vex_suppressions produces: ids normalised to lowercase,
+# packages as a set, product_scoped statements matching on id alone.
+NOT_AFFECTED = {
+    "ids": {"cve-2025-11111"},
+    "state": "not_affected",
+    "justification": "code_not_reachable",
+    "source": "vex-import",
+    "product_scoped": True,
+    "packages": set(),
 }
 
 
-def _sbom(team, name: str = "risk-sbom") -> SBOM:
-    component = Component.objects.create(name=f"{name}-component", team=team)
+def _sbom(
+    team,
+    name: str = "risk-sbom",
+    *,
+    component: Component | None = None,
+    version: str = "1.0.0",
+    sbom_format: str = "cyclonedx",
+) -> SBOM:
+    component = component or Component.objects.create(name=f"{name}-component", team=team)
     return SBOM.objects.create(
         name=name,
-        version="1.0.0",
-        format="cyclonedx",
-        format_version="1.6",
-        sbom_filename=f"{name}.json",
+        version=version,
+        format=sbom_format,
+        format_version="1.6" if sbom_format == "cyclonedx" else "2.3",
+        sbom_filename=f"{name}-{version}.json",
         component=component,
     )
 
 
-def _run(sbom: SBOM, *, status: str = "completed", result: dict | None = CRITICAL_FINDING) -> AssessmentRun:
-    return AssessmentRun.objects.create(
+def _scan(
+    sbom: SBOM,
+    findings: list[dict[str, Any]] | None = None,
+    *,
+    status: str = "completed",
+    plugin: str = "osv",
+    skipped: bool = False,
+    project: bool = True,
+    statements: list[dict[str, Any]] | None = None,
+) -> AssessmentRun:
+    """A security run, projected into Finding rows the way scan completion does it."""
+    findings = [CRITICAL] if findings is None else findings
+    result: dict[str, Any] = {"summary": {"total_findings": len(findings)}, "findings": findings}
+    if skipped:
+        result = {"summary": {"total_findings": 0}, "findings": [], "metadata": {"skipped": True}}
+    run = AssessmentRun.objects.create(
         sbom=sbom,
-        plugin_name="osv",
+        plugin_name=plugin,
         plugin_version="1.0.0",
         plugin_config_hash="",
         category="security",
@@ -52,64 +84,44 @@ def _run(sbom: SBOM, *, status: str = "completed", result: dict | None = CRITICA
         status=status,
         result=result if status == "completed" else None,
     )
+    if status == "completed" and project:
+        sync_findings(run, statements=statements or [])
+    return run
 
 
 @pytest.mark.django_db
 def test_pending_rescan_does_not_shadow_the_last_completed_result(mcp_owner):
-    """A queued or failed rescan must not make an SBOM read as scanned-and-clean.
-
-    The dashboards only consider completed runs; a pending row has no result,
-    so letting it win the newest-per-provider pick would report zero findings
-    (and the SBOM as scanned) while the UI still shows the last real counts.
-    """
+    """A queued or failed rescan must not make an SBOM read as scanned-and-clean."""
     _, bound, _ = mcp_owner
     sbom = _sbom(bound)
-    _run(sbom, status="completed")
-    _run(sbom, status="pending")
+    _scan(sbom)
+    _scan(sbom, status="pending")
 
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
+    picture = risk._snapshot(bound)
 
-    assert scanned == {sbom.id}
-    assert risk._counts(rows)["critical"] == 1
+    assert picture["assessed_sboms"] == {sbom.id}
+    assert risk._counts(picture["findings"])["critical"] == 1
 
-    _run(sbom, status="failed")
-    rows, _, _ = risk._rows_for(risk._security_runs(bound))
-    assert risk._counts(rows)["critical"] == 1
+    _scan(sbom, status="failed")
+    assert risk._counts(risk._snapshot(bound)["findings"])["critical"] == 1
 
 
 @pytest.mark.django_db
-def test_vex_uploaded_after_the_scan_suppresses_the_finding(mcp_owner, monkeypatch):
+def test_a_vex_decision_suppresses_the_finding(mcp_owner):
     """A finding the customer dispositioned via VEX must not be reported live.
 
-    The dashboards resolve VEX statements at read time, so a VEX uploaded
-    after the scan already suppresses there; the agent has to agree.
+    Scan completion and VEX re-annotation write the decision onto the projected
+    rows, which is where the page reads it, so the agent agrees with the page.
     """
-    from sbomify.apps.vulnerability_scanning import vex
-
     _, bound, _ = mcp_owner
     sbom = _sbom(bound)
-    _run(sbom, status="completed")
+    run = _scan(sbom)
+    # A VEX uploaded after the scan re-annotates the run's rows.
+    sync_findings(run, statements=[NOT_AFFECTED])
 
-    monkeypatch.setattr(
-        vex,
-        "load_vex_suppressions",
-        lambda component_id, sbom_version, cache=None: [
-            # The shape derive_vex_suppressions produces: ids normalised to
-            # lowercase, packages as a set, product_scoped statements matching
-            # on id alone.
-            {
-                "ids": {"cve-2025-11111"},
-                "state": "not_affected",
-                "justification": "code_not_reachable",
-                "source": "vex-import",
-                "product_scoped": True,
-                "packages": set(),
-            }
-        ],
-    )
+    assert risk._snapshot(bound)["findings"] == []
 
-    rows, _, _ = risk._rows_for(risk._security_runs(bound))
-
+    rows = risk._snapshot(bound, include_suppressed=True)["findings"]
     assert len(rows) == 1
     assert rows[0]["vex_suppressed"] is True
     assert risk._counts(rows)["total"] == 0
@@ -119,19 +131,15 @@ def test_vex_uploaded_after_the_scan_suppresses_the_finding(mcp_owner, monkeypat
 def test_every_summary_bucket_is_reachable_through_the_list_filter(mcp_owner):
     """The name a count appears under is the name the list filter accepts."""
     _, bound, _ = mcp_owner
-    sbom = _sbom(bound)
-    _run(
-        sbom,
-        status="completed",
-        result={
-            "findings": [
-                {"id": "CVE-2025-1", "severity": "info", "component": {"name": "a"}},
-                {"id": "CVE-2025-2", "severity": "moderate", "component": {"name": "b"}},
-            ]
-        },
+    _scan(
+        _sbom(bound),
+        [
+            {"id": "CVE-2025-1", "severity": "info", "component": {"name": "a"}},
+            {"id": "CVE-2025-2", "severity": "moderate", "component": {"name": "b"}},
+        ],
     )
 
-    rows, _, _ = risk._rows_for(risk._security_runs(bound))
+    rows = risk._snapshot(bound)["findings"]
     counts = risk._counts(rows)
 
     assert counts["info"] == 1
@@ -149,108 +157,148 @@ def test_severities_mirror_the_shared_rank():
 
 @pytest.mark.django_db
 def test_only_the_latest_sbom_per_component_counts(mcp_owner):
-    """Historical SBOM versions must not stack their findings.
-
-    The dashboards count only the newest bom_type=sbom per component; a
-    component uploading an SBOM per build would otherwise report the same
-    CVE once per upload, and the tool docstring promises dashboard parity.
-    """
-    from datetime import timedelta
-
-    from django.utils import timezone
-
+    """An older upload of a component must not add its findings to the totals."""
     _, bound, _ = mcp_owner
-    component = Component.objects.create(name="versioned-component", team=bound)
+    old = _sbom(bound, "rolling", version="1.0.0")
+    new = _sbom(bound, "rolling", component=old.component, version="2.0.0")
+    _scan(old)
+    _scan(new, [])
 
-    def _versioned(version: str) -> SBOM:
-        return SBOM.objects.create(
-            name="versioned",
-            version=version,
-            format="cyclonedx",
-            format_version="1.6",
-            sbom_filename=f"versioned-{version}.json",
-            component=component,
-        )
+    picture = risk._snapshot(bound)
 
-    old = _versioned("1.0.0")
-    new = _versioned("2.0.0")
-    SBOM.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=1))
-
-    _run(
-        old,
-        status="completed",
-        result={
-            "findings": [{"id": "CVE-2024-0001", "severity": "high", "component": {"name": "oldlib", "version": "1"}}]
-        },
-    )
-    _run(new, status="completed")
-
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
-    counts = risk._counts(rows)
-
-    assert scanned == {new.id}
-    assert counts["critical"] == 1
-    assert counts["high"] == 0
-    assert counts["total"] == 1
+    assert picture["findings"] == []
+    assert picture["assessed_sboms"] == {new.id}
 
 
 @pytest.mark.django_db
-def test_a_clean_sbom_never_fetches_its_vex(mcp_owner, monkeypatch):
-    """VEX lives in S3, so a workspace of clean components must not pay a round
-    trip per component to overlay nothing. The dashboard already skips it."""
+def test_a_release_reads_the_sboms_it_shipped(mcp_owner):
+    """A release scope is the artifacts it pinned, not each component's newest upload."""
     _, bound, _ = mcp_owner
-    sbom = _sbom(bound, "clean")
-    _run(sbom, status="completed", result={"findings": []})
+    shipped = _sbom(bound, "pinned", version="1.0.0")
+    newer = _sbom(bound, "pinned", component=shipped.component, version="2.0.0")
+    _scan(shipped)
+    _scan(newer, [])
+    product = Product.objects.create(name="Pinned product", team=bound)
+    release = Release.objects.create(product=product, name="1.0.0")
+    ReleaseArtifact.objects.create(release=release, sbom=shipped)
 
-    calls: list[Any] = []
-    monkeypatch.setattr(
-        "sbomify.apps.vulnerability_scanning.vex.load_vex_suppressions",
-        lambda component_id, sbom_version, cache=None: calls.append(component_id) or [],
+    in_release = risk._release_snapshot(release)
+
+    assert [row["sbom_id"] for row in in_release["findings"]] == [shipped.id]
+    assert risk._snapshot(bound)["findings"] == []
+
+
+@pytest.mark.django_db
+def test_two_formats_of_one_build_in_a_release_count_once(mcp_owner):
+    """A release often ships CycloneDX and SPDX of one build. The page lists each
+    finding once, so the release report, the summary and the list must too."""
+    _, bound, _ = mcp_owner
+    cyclonedx = _sbom(bound, "twin-cdx")
+    spdx = _sbom(bound, "twin-spdx", component=cyclonedx.component, sbom_format="spdx")
+    _scan(cyclonedx)
+    _scan(spdx)
+    product = Product.objects.create(name="Twin product", team=bound)
+    release = Release.objects.create(product=product, name="1.0.0")
+    ReleaseArtifact.objects.create(release=release, sbom=cyclonedx)
+    ReleaseArtifact.objects.create(release=release, sbom=spdx)
+
+    rows = risk._release_snapshot(release, include_suppressed=True)["findings"]
+
+    assert [row["id"] for row in rows] == ["CVE-2025-11111"]
+    assert risk._counts(rows)["critical"] == 1
+
+
+@pytest.mark.django_db
+def test_findings_counted_but_not_listed_ask_for_a_reindex(mcp_owner, monkeypatch):
+    """The page queues a re-projection for these SBOMs; an agent-only workspace needs it too."""
+    from sbomify.apps.vulnerability_scanning import findings
+
+    _, bound, _ = mcp_owner
+    sbom = _sbom(bound)
+    _scan(sbom, project=False)
+    asked: list[set[str]] = []
+    monkeypatch.setattr(findings, "request_reindex", lambda sbom_ids: asked.append(set(sbom_ids)) or set())
+
+    risk._snapshot(bound)
+
+    assert asked == [{sbom.id}]
+
+
+@pytest.mark.django_db
+def test_no_tool_path_reads_a_stored_result_or_a_vex_document(mcp_owner, monkeypatch):
+    """The point of reading the projection: no scan payload and no VEX file per call."""
+    from sbomify.apps.plugins import result_store
+    from sbomify.apps.vulnerability_scanning import vex
+
+    _, bound, _ = mcp_owner
+    _scan(_sbom(bound))
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the risk tools must read Finding rows, not stored payloads")
+
+    monkeypatch.setattr(result_store, "load_result", refuse)
+    monkeypatch.setattr(vex, "load_vex_suppressions", refuse)
+
+    assert risk._counts(risk._snapshot(bound)["findings"])["critical"] == 1
+
+
+@pytest.mark.django_db
+def test_malicious_packages_lead_the_list(mcp_owner):
+    """A malicious package carries no severity, so ranking on severity alone would bury it."""
+    _, bound, _ = mcp_owner
+    _scan(
+        _sbom(bound),
+        [
+            CRITICAL,
+            {"id": "MAL-2025-1", "severity": "unknown", "component": {"name": "evil", "version": "0.0.1"}},
+        ],
     )
 
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
+    rows = risk._snapshot(bound)["findings"]
 
-    assert scanned == {sbom.id}
-    assert rows == []
-    assert calls == [], "a clean SBOM triggered a VEX fetch"
+    assert [row["id"] for row in rows] == ["MAL-2025-1", "CVE-2025-11111"]
 
 
 @pytest.mark.django_db
 def test_a_skipped_run_does_not_count_as_scanned(mcp_owner):
-    """A completed run is not proof anyone looked at the SBOM.
-
-    A plugin returns a skipped result when it could not process the artifact at
-    all. That stores zero findings, which is indistinguishable on the surface
-    from a scan that read every package and found nothing, so counting it makes
-    the agent report "no known vulnerabilities" for an SBOM nobody read. The
-    dashboards already split the two; this is the same rule.
-    """
+    """A plugin that could not read the artifact stores zero findings; that is not a clean scan."""
     _, bound, _ = mcp_owner
-    sbom = _sbom(bound)
-    _run(sbom, status="completed", result={"findings": [], "metadata": {"skipped": True}})
+    _scan(_sbom(bound), skipped=True)
 
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
+    picture = risk._snapshot(bound)
 
-    assert rows == []
-    assert scanned == set(), "a skipped run reads as scanned-and-clean"
+    assert picture["findings"] == []
+    assert picture["assessed_sboms"] == set()
 
 
 @pytest.mark.django_db
 def test_one_provider_skipping_leaves_the_sbom_scanned(mcp_owner):
-    """Only when every provider skipped. One that ran still counts."""
     _, bound, _ = mcp_owner
     sbom = _sbom(bound)
-    _run(sbom, status="completed", result={"findings": [], "metadata": {"skipped": True}})
-    skipped = AssessmentRun.objects.filter(sbom=sbom).first()
-    assert skipped is not None
-    skipped.plugin_name = "dependency_track"
-    skipped.save(update_fields=["plugin_name"])
-    _run(sbom, status="completed")
+    _scan(sbom, plugin="dependency-track", skipped=True)
+    _scan(sbom, plugin="osv")
 
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
+    picture = risk._snapshot(bound)
 
-    assert scanned == {sbom.id}
-    assert risk._counts(rows)["critical"] == 1
+    assert picture["assessed_sboms"] == {sbom.id}
+    assert risk._counts(picture["findings"])["critical"] == 1
+
+
+@pytest.mark.django_db
+def test_findings_counted_but_not_listed_read_as_unavailable(mcp_owner):
+    """A scan whose findings were never projected has totals and no rows.
+
+    Reporting it as clean would be the worst reading available, so its SBOM is
+    named as unavailable instead.
+    """
+    _, bound, _ = mcp_owner
+    sbom = _sbom(bound)
+    _scan(sbom, project=False)
+
+    picture = risk._snapshot(bound)
+
+    assert picture["findings"] == []
+    assert risk._unavailable(picture) == {sbom.id}
 
 
 def test_a_finding_with_more_aliases_than_fit_says_it_was_cut():
@@ -272,74 +320,9 @@ def test_a_finding_with_more_aliases_than_fit_says_it_was_cut():
     assert "aliases_truncated" not in _present({"id": "CVE-2026-1", "aliases": ["GHSA-aaaa-bbbb-cccc"]})
 
 
-class _Bucket:
-    """The result store's bucket, in memory."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-
-    def get_file_data(self, bucket: str, key: str) -> bytes | None:
-        return self.objects.get(key)
-
-
-@pytest.fixture
-def result_bucket(monkeypatch) -> _Bucket:
-    bucket = _Bucket()
-    monkeypatch.setattr("sbomify.apps.plugins.result_store._client", lambda: bucket)
-    monkeypatch.setattr("sbomify.apps.plugins.result_store._bucket", lambda: "test-bucket")
-    return bucket
-
-
-def _offload(run: AssessmentRun, bucket: _Bucket, *, keep_object: bool = True) -> None:
-    """Move a run's payload to object storage the way the offload sweep does: key and NULL in one UPDATE."""
-    from sbomify.apps.plugins.result_store import object_key_for, serialise_result
-
-    payload = serialise_result(run.result)
-    key = object_key_for(run.id, payload)
-    if keep_object:
-        bucket.objects[key] = payload
-    AssessmentRun.objects.filter(pk=run.pk).update(result=None, result_object_key=key)
-
-
-@pytest.mark.django_db
-def test_an_offloaded_scan_still_counts_its_findings(mcp_owner, result_bucket):
-    """A scan whose payload moved to object storage still found what it found.
-
-    Its ``result`` column is NULL once offloaded, so reading the column instead of
-    the result store reported the SBOM as scanned and clean.
-    """
-    _, bound, _ = mcp_owner
-    sbom = _sbom(bound)
-    _offload(_run(sbom), result_bucket)
-
-    rows, scanned, unavailable = risk._rows_for(risk._security_runs(bound))
-
-    assert risk._counts(rows)["critical"] == 1
-    assert scanned == {sbom.id}
-    assert unavailable == set()
-
-
-@pytest.mark.django_db
-def test_a_scan_whose_payload_is_gone_reads_as_unavailable_not_clean(mcp_owner, result_bucket):
-    """No findings and "we cannot read what was found" are different answers.
-
-    The scan still ran (its stored skipped flag says so), so the SBOM stays
-    scanned; the findings it holds are reported as unavailable rather than as none.
-    """
-    _, bound, _ = mcp_owner
-    sbom = _sbom(bound)
-    _offload(_run(sbom), result_bucket, keep_object=False)
-
-    rows, scanned, unavailable = risk._rows_for(risk._security_runs(bound))
-
-    assert rows == []
-    assert scanned == {sbom.id}
-    assert unavailable == {sbom.id}
-
-
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_the_tools_say_when_a_scan_could_not_be_read(mcp_owner, make_token, result_bucket):
+async def test_the_tools_say_when_findings_could_not_be_listed(mcp_owner, make_token):
     """The agent relays the counts, so they must carry the gap, not hide it."""
     from asgiref.sync import sync_to_async
 
@@ -349,7 +332,7 @@ async def test_the_tools_say_when_a_scan_could_not_be_read(mcp_owner, make_token
     _, bound, _ = mcp_owner
 
     def setup() -> None:
-        _offload(_run(_sbom(bound)), result_bucket, keep_object=False)
+        _scan(_sbom(bound), project=False)
 
     await sync_to_async(setup)()
     token = await sync_to_async(make_token)(["workspace:read"])
@@ -360,34 +343,3 @@ async def test_the_tools_say_when_a_scan_could_not_be_read(mcp_owner, make_token
     assert summary["sboms_unavailable"] == 1
     assert listing["sboms_unavailable"] == 1
     assert listing["items"] == []
-
-
-@pytest.mark.django_db
-def test_a_workspace_list_holds_one_sboms_scans_at_a_time(mcp_owner, monkeypatch):
-    """Every SBOM in scope is read, but never all of their scans at once."""
-    import gc
-    import weakref
-
-    from sbomify.apps.plugins import result_store
-
-    _, bound, _ = mcp_owner
-    for index in range(12):
-        _run(_sbom(bound, f"many-{index}"))
-
-    held: weakref.WeakSet = weakref.WeakSet()
-    peaks: list[int] = []
-    real = result_store.load_result
-
-    def watching(run):
-        held.add(run)
-        gc.collect()
-        peaks.append(len(held))
-        return real(run)
-
-    monkeypatch.setattr(result_store, "load_result", watching)
-
-    rows, scanned, _ = risk._rows_for(risk._security_runs(bound))
-
-    assert len(rows) == 12
-    assert len(scanned) == 12
-    assert max(peaks) <= 2
