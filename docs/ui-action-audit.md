@@ -156,7 +156,7 @@ The [URL coverage inventory](ui-action-audit-pages.csv) records each sweep attem
 | Cryptography | Workspace empty state, local CBOM detail, inventory/posture fragment and filter wiring | No populated workspace crypto assessment data in the local account. Populated roll-up interactions need fixture/integration coverage. |
 | Security advisories | List, create form, all 17 local detail pages, draft/published state controls and product links | Forms/actions have handlers. Publishing, linking VEX and posting updates were not submitted live. |
 | Plugins | Page, asynchronously loaded summary/settings, enable/configure/save wiring | Settings loaded. Saving configuration and running external assessments were not performed. |
-| Settings: General | Workspace name/default, freshness, patch targets, danger-zone wiring | No additional disconnected control identified. Saves and deletion were not submitted live. |
+| Settings: General | Workspace name/default, patch targets, danger-zone wiring | No additional disconnected control identified. Saves and deletion were not submitted live. |
 | Settings: Members / Account | Member/invitation actions, role explanations, account fields and permission gates | Source and owner-page inspection; member sharing gap isolated separately as UI-05. Invitation email and membership changes were not submitted live. |
 | Settings: API tokens | Token form/list and revoke/copy wiring | Destinations/handlers traced. Live credentials were not created, copied or revoked. |
 | Settings: Parties | List/search, new and existing profile forms, entity editor, standalone fragment behaviour | Embedded form/editor opened correctly. UI-02 affects direct fragment navigation. |

@@ -38,10 +38,7 @@ def general_context(request: HttpRequest, workspace_key: str) -> ServiceResult[d
             "is_default_team": bool(membership and membership.is_default_team),
             "default_support_period_years": support_period,
             "patch_sla_form": PatchSLAForm(initial=targets),
-            "team_general_fields": {
-                "name": workspace.name if workspace else "",
-                "sbom_freshness_days": _as_field_value(workspace.sbom_freshness_days if workspace else None),
-            },
+            "team_general_fields": {"name": workspace.name if workspace else ""},
             "patch_sla_fields": patch_sla_fields,
             "support_period_fields": {"default_support_period_years": _as_field_value(support_period)},
             "advisory_id_fields": {

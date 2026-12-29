@@ -45,15 +45,6 @@ detail routes. No row is itself clickable, so menus and keyboard links stay inde
 </span></c-tables.cell>
 {% if kind == 'components' %}
     <c-tables.cell compact>
-    {% if row.freshness_label == 'Current' %}
-        <c-feedback.status tone="success" label="Current" />
-    {% elif row.stale %}
-        <c-feedback.status tone="warning" label="Stale" />
-    {% else %}
-        <c-feedback.status label="{{ row.freshness_label }}" />
-    {% endif %}
-    </c-tables.cell>
-    <c-tables.cell compact>
     {% if row.last_scan and row.scan_label == 'Scanned' %}
         <c-feedback.status tone="success" label="Scanned" title="{{ row.last_scan|date:'j M Y, H:i' }}" />
     {% elif row.scan_label == 'Nothing scanned' %}

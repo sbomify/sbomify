@@ -16,7 +16,6 @@ from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.services.release_lifecycle import still_scanned_release_ids
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.security_snapshot import build_component_security_picture
-from sbomify.apps.sboms.freshness import freshness_state
 from sbomify.apps.sboms.models import ProductComponent
 from sbomify.apps.tea.pins import upstream_changed
 from sbomify.apps.teams.models import Workspace
@@ -47,7 +46,7 @@ COLUMNS = {
         ("release_count", "Releases"),
         ("vulnerabilities", "Vulnerabilities"),
         ("past_sla", "Past SLA"),
-        ("stale", "Evidence"),
+        ("missing_sboms", "Evidence"),
         ("visibility", "Visibility"),
         ("created_at", "Created at"),
     ),
@@ -63,7 +62,6 @@ COLUMNS = {
     "components": (
         ("name", "Component"),
         ("artifact_count", "Artifacts"),
-        ("freshness_label", "Freshness"),
         ("scan_label", "Scan"),
         ("vulnerabilities", "Vulnerabilities"),
         ("visibility", "Visibility"),
@@ -272,26 +270,10 @@ def build_inventory_snapshot(
     component_rows = {}
     for component in components:
         latest = picture["latest_sboms"].get(component.id)
-        days = component.sbom_freshness_days
-        freshness = freshness_state(
-            latest["created_at"] if latest else None, days if days is not None else workspace.sbom_freshness_days
-        )
         counts = _counts(picture["counts"].get(component.id))
         assessed = component.id not in picture["unassessed"]
-        # Documents and TEA subscriptions hold no SBOMs here, so scans and freshness do not apply.
+        # Documents and TEA subscriptions hold no SBOMs here, so scans do not apply.
         is_document = component.component_type != Component.ComponentType.BOM
-        stale = bool(freshness and freshness["is_stale"])
-        freshness_label = (
-            "Not applicable"
-            if is_document
-            else "No SBOM"
-            if not latest
-            else "No policy"
-            if freshness is None
-            else "Stale"
-            if stale
-            else "Current"
-        )
         row = {
             "id": component.id,
             "name": component.name,
@@ -308,13 +290,13 @@ def build_inventory_snapshot(
             "last_scan": picture["last_scans"].get(component.id),
             "scan_label": "Not applicable"
             if is_document
+            else "No SBOM"
+            if not latest
             else "Scanned"
             if assessed
             else "Nothing scanned"
             if component.id in picture["last_scans"]
             else "Not assessed",
-            "freshness_label": freshness_label,
-            "stale": int(stale),
             "missing_sboms": int(not latest and not is_document),
             "past_sla": overdue.get(component.id, 0),
             "visibility": component.visibility,
@@ -344,9 +326,7 @@ def build_inventory_snapshot(
                     "unassessed": sum(row["unassessed"] for row in security_rows),
                     "assessed": bool(security_rows) and all(row["assessed"] for row in security_rows),
                     "security_applicable": bool(security_rows),
-                    "stale": sum(row["stale"] for row in security_rows),
                     "missing_sboms": sum(row["missing_sboms"] for row in security_rows),
-                    "no_policy": sum(row["freshness_label"] == "No policy" for row in security_rows),
                     "past_sla": sum(row["past_sla"] for row in security_rows),
                     "visibility": "public" if product.is_public else "private",
                     "created_at": product.created_at,
