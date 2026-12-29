@@ -214,6 +214,17 @@ REPORT_ON_RETRY_EXHAUSTION_ONLY = frozenset(
 _DRAMATIQ_DEFAULT_MAX_RETRIES = 20
 
 
+def _actor_option(actor_name: str, option: str) -> Any:
+    """Option ``option`` of actor ``actor_name``, or ``None`` if it cannot be read."""
+    try:
+        import dramatiq
+
+        actor = dramatiq.get_broker().get_actor(actor_name)
+    except Exception:
+        return None
+    return actor.options.get(option)
+
+
 def _actor_max_retries(actor_name: str) -> int | None:
     """``max_retries`` for ``actor_name``, or None if it cannot be determined."""
     try:
