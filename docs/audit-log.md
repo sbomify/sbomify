@@ -73,7 +73,7 @@ or not a person's request set it off.
 | `action`, `outcome` | What happened, and `success`, `failure` or `denied` |
 | `actor.type` | `user`, `agent` (MCP, or a REST call with an AI agent token), `bot` (OIDC trusted publishing) or `system` (sbomify itself, with no person behind it) |
 | `actor.user_id`, `actor.label`, `actor.role` | The person, or the person an agent acts for, as they were at the time |
-| `channel` | `web`, `api`, `mcp` or `ci` |
+| `channel` | `web`, `api`, `mcp` or `ci`. A `system` event takes the channel of the request that set it off, and `web` when no request did |
 | `credential.kind`, `credential.id` | `session`, `pat`, `oauth` or `oidc`, and the token id. Never the token itself |
 | `target.type`, `target.id`, `target.label` | What it was done to, with its name at the time |
 | `request` | Request id, client IP, user agent, method, path and status |
