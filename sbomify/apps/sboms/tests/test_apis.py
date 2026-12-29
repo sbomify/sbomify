@@ -3845,6 +3845,45 @@ def test_download_sbom_with_fallback_filename(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("signed", [False, True])
+def test_download_sbom_name_outside_latin_1_stays_an_attachment(
+    client: Client,
+    sample_team_with_owner_member,  # noqa: F811
+    mocker: MockerFixture,  # noqa: F811
+    signed: bool,
+):
+    """A name the header cannot carry as written is percent-encoded, not MIME-encoded."""
+    from sbomify.apps.sboms.utils import make_download_token
+
+    public_component = Component.objects.create(
+        name="Public SBOM Component",
+        team=sample_team_with_owner_member.team,
+        component_type=Component.ComponentType.BOM,
+        visibility=Component.Visibility.PUBLIC,
+    )
+    sbom = SBOM.objects.create(
+        name='€ "quoted"',
+        version="1.0",
+        sbom_filename="public_sbom.json",
+        component=public_component,
+        source="manual_upload",
+        format="cyclonedx",
+        format_version="1.6",
+    )
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", return_value=b"{}")
+
+    if signed:
+        token = make_download_token(sbom.id, "0")
+        url = reverse("api-1:download_sbom_signed", kwargs={"sbom_id": sbom.id}) + f"?token={token}"
+    else:
+        url = reverse("api-1:download_sbom", kwargs={"sbom_id": sbom.id})
+    response = client.get(url)
+
+    assert response.status_code == 200
+    assert response["Content-Disposition"] == "attachment; filename*=utf-8''%E2%82%AC%20%22quoted%22.json"
+
+
+@pytest.mark.django_db
 def test_delete_sbom_api_admin_allowed(sample_sbom: SBOM):  # noqa: F811
     """Deleting an SBOM is the DELETE tier (owner + admin)."""
     from django.contrib.auth import get_user_model

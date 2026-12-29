@@ -418,7 +418,24 @@ def test_sbom_download_product_public_success(client, sample_product, mocker):  
 
     assert response.status_code == 200
     assert response["Content-Type"] == "application/json"
-    assert response["Content-Disposition"] == f"attachment; filename={sample_product.name}.cdx.json"
+    assert response["Content-Disposition"] == f'attachment; filename="{sample_product.name}.cdx.json"'
+
+
+@pytest.mark.django_db
+def test_sbom_download_product_name_outside_latin_1_stays_an_attachment(client, sample_product, mocker):  # noqa: F811
+    """A name the header cannot carry as written is percent-encoded, not MIME-encoded."""
+    sample_product.name = "€ product"
+    sample_product.is_public = True
+    sample_product.save()
+
+    mocker.patch("sbomify.apps.core.views.get_product_sbom_package", return_value="/tmp/mock/path.json")  # nosec B108
+    mock_open = mocker.patch("builtins.open")
+    mock_open.return_value.__enter__.return_value.read.return_value = b"{}"
+
+    response = client.get(reverse("core:sbom_download_product", kwargs={"product_id": sample_product.id}))
+
+    assert response.status_code == 200
+    assert response["Content-Disposition"] == "attachment; filename*=utf-8''%E2%82%AC%20product.cdx.json"
 
 
 @pytest.mark.django_db
@@ -457,7 +474,7 @@ def test_sbom_download_product_private_authorized(
 
     assert response.status_code == 200
     assert response["Content-Type"] == "application/json"
-    assert response["Content-Disposition"] == f"attachment; filename={sample_product.name}.cdx.json"
+    assert response["Content-Disposition"] == f'attachment; filename="{sample_product.name}.cdx.json"'
 
 
 # --- PostHog analytics behavior tests for SbomDownloadView ---
