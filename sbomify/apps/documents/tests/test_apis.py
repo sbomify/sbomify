@@ -161,6 +161,32 @@ def test_create_document_raw_data_is_not_held_to_the_json_body_ceiling(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_create_document_raw_data_labelled_as_a_form_is_still_the_document(
+    version: str,
+    mocker: MockerFixture,
+    authenticated_api_client,
+    sample_document_component,
+    settings,
+):
+    """curl labels a raw body as a form unless told otherwise. It is a document, not form fields."""
+    create_documents_api_mock(mocker, scenario="success")
+    client, access_token = authenticated_api_client
+    body = b"# Notes\n" + b"plain text " * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE // 10)
+    assert len(body) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+
+    response = client.post(
+        f"/api/{version}/documents/?component_id={sample_document_component.id}&name=Notes&version=1.0",
+        body,
+        content_type="application/x-www-form-urlencoded",
+        **get_api_headers(access_token),
+    )
+
+    assert response.status_code == 201, response.content[:300]
+    assert Document.objects.get(id=response.json()["id"]).file_size == len(body)
+
+
+@pytest.mark.django_db
 def test_create_document_raw_data_is_not_read_for_a_caller_who_may_not_publish(
     guest_user: AbstractBaseUser,  # noqa: F811
     sample_document_component,

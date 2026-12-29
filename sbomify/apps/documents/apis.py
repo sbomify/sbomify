@@ -1,12 +1,14 @@
+import functools
 import hashlib
 import logging
 import mimetypes
-from typing import Any
+from typing import Any, Callable
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse
 from ninja import File, Query, Router, UploadedFile
+from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
@@ -29,6 +31,26 @@ log = logging.getLogger(__name__)
 router = Router(tags=["Artifacts"], auth=(PersonalAccessTokenAuth(), django_auth))
 
 
+def _a_form_typed_body_is_the_document(view: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep Django from parsing a raw upload as a form.
+
+    curl labels a body ``application/x-www-form-urlencoded`` unless told
+    otherwise. Ninja reaches for ``request.FILES`` to fill ``document_file``,
+    and for that content type Django would parse the whole document as form
+    fields, under the ceiling for forms, so a raw document over it was refused
+    before the view. No file can arrive in that encoding, so the form is
+    declared empty and the body is left for the view to read.
+    """
+
+    @functools.wraps(view)
+    def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
+        if request.content_type == "application/x-www-form-urlencoded":
+            request._mark_post_parse_error()  # type: ignore[attr-defined]  # not in django-stubs
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
 @router.post(
     "/",
     response={
@@ -39,6 +61,7 @@ router = Router(tags=["Artifacts"], auth=(PersonalAccessTokenAuth(), django_auth
         409: ErrorResponse,
     },
 )
+@decorate_view(_a_form_typed_body_is_the_document)
 def create_document(
     request: HttpRequest,
     component_id: str | None = None,
