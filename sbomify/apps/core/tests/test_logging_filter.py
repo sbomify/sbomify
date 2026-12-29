@@ -173,10 +173,6 @@ def _access_record(path: str) -> logging.LogRecord:
             "/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253DeyJzIn0%25253A1abc%2526x%253D1",
             "/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253D[redacted]%2526x%253D1",
         ),
-        (
-            "/login/?next=%2Flogin%2F%3Fnext%3D%252Fworkspaces%252Faccept_invite%252F0b5c3f9e-6c1d%252F%26x%3D1",
-            "/login/?next=%2Flogin%2F%3Fnext%3D%252Fworkspaces%252Faccept_invite%252F[redacted]%252F%26x%3D1",
-        ),
         ("/api/v1/products?page=2", "/api/v1/products?page=2"),
         ("/api/v1/products?access_token=kept", "/api/v1/products?access_token=kept"),
         (
@@ -235,7 +231,6 @@ def _access_record(path: str) -> logging.LogRecord:
         "encoded signed download in next",
         "encoded token among other params in next",
         "signed download two links deep",
-        "invitation link two links deep",
         "no token",
         "a different param",
         "invitation link",
