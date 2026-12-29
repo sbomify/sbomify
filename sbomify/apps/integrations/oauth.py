@@ -22,7 +22,7 @@ whether it succeeded or failed.
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -51,8 +51,8 @@ STATE_MAX_AGE = timedelta(minutes=15)
 class TokenSet:
     """What a token endpoint hands back, in the shape the model stores."""
 
-    access_token: str
-    refresh_token: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     expires_at: datetime | None
     scopes: tuple[str, ...]
     # Who the credential belongs to, from ``ProviderSpec.account_path``.

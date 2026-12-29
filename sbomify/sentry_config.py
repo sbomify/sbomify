@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote, unquote
 
 from sbomify.backend_outage import OUTAGE_LOGGER_NAME, OUTAGE_MESSAGE_PREFIX, unavailable_backend
+from sbomify.logging_filters import redact_url_secrets
 
 
 def resolve_environment(*, debug: bool) -> str | None:
@@ -437,6 +441,143 @@ def throttle_self_healing_notices(event: Any, hint: Any) -> Any:
         return None
 
     return event
+
+
+# A mangled link can leave a "secret" of a letter or two. Removing that from the
+# whole report would blank out ordinary words, so only values long enough to be
+# a real token are looked for outside the place that gave them away.
+_MIN_SECRET_LENGTH = 8
+
+# What a variable, header or form field that holds a credential is called. The
+# SDK's own scrubber wants an exact name and reads only a frame's outermost
+# variables, so it misses ``refresh_token`` and everything in a ``headers`` dict.
+_SECRET_NAME = re.compile(
+    r"(?:token(?:_set|_str)?|secret|passw(?:or)?d|(?:^|[_-])jwt|(?:api|access|private|secret)[_-]?key"
+    r"|authorization|cookie|sessionid|session_key)$",
+    re.IGNORECASE,
+)
+
+# Worth reading in a report, and nothing to hide.
+_NO_VALUE = {"", "''", "None", "True", "False", "[Filtered]"}
+
+# A frame's variables are kept as their ``repr``.
+_QUOTED = re.compile(r"b?(['\"])(.*)\1", re.DOTALL)
+_AUTH_SCHEME = re.compile(r"^(?:basic|bearer|token)\s+", re.IGNORECASE)
+
+# ``authorization_code`` or ``openid``: the name of something, not a credential.
+_PLAIN_NAME = re.compile(r"[a-z]+(?:[_-][a-z]+)*")
+
+
+def _unquote_repr(text: str) -> str:
+    match = _QUOTED.fullmatch(text)
+    return match[2] if match else text
+
+
+def _map_strings(value: Any, change: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {key: _map_strings(item, change) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_map_strings(item, change) for item in value]
+    return value
+
+
+def _hide_named(value: Any, found: set[str], *, named: bool = False) -> Any:
+    """Hide what stands under a credential's name, and collect it in ``found``."""
+    if isinstance(value, str):
+        if not named or value in _NO_VALUE:
+            return value
+        secret = _AUTH_SCHEME.sub("", _unquote_repr(value))
+        # Text with spaces is an object's repr or a sentence, not a credential.
+        if not re.search(r"\s", secret):
+            found.add(secret)
+        return "[redacted]"
+    if isinstance(value, dict):
+        return {key: _hide_named(item, found, named=_is_secret_name(key)) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        if len(value) == 2 and _is_secret_name(value[0]) and not _is_plain_name(value[1]):
+            # An ASGI scope holds its headers as pairs. A list of grant types or
+            # scopes can be two long as well, and its second item is no secret.
+            return [value[0], _hide_named(value[1], found, named=True)]
+        return [_hide_named(item, found, named=named) for item in value]
+    return value
+
+
+def _is_secret_name(name: Any) -> bool:
+    return isinstance(name, str) and _SECRET_NAME.search(_unquote_repr(name)) is not None
+
+
+def _is_plain_name(value: Any) -> bool:
+    return isinstance(value, str) and _PLAIN_NAME.fullmatch(_unquote_repr(value)) is not None
+
+
+def _hide_cut_short(text: str, secrets: set[str]) -> str:
+    """Hide the start of a secret that the SDK's length limit cut through.
+
+    The longest match of any secret, because one can be the tail of another and
+    hiding only that would leave the start of the longer one.
+    """
+    kept = text.removesuffix("...")
+    if kept == text:
+        return text
+    cut = max(
+        (
+            length
+            for secret in secrets
+            for length in range(_MIN_SECRET_LENGTH, len(secret))
+            if kept.endswith(secret[:length])
+        ),
+        default=0,
+    )
+    return f"{kept[:-cut]}[redacted]..." if cut else text
+
+
+def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:
+    """Sentry hook: remove credentials, and the secret part of links that work like one.
+
+    Invitation, unsubscribe, email confirmation, password reset and signed
+    download links let in whoever holds them, and a report about such a page
+    carries the address. An outgoing request carries an API key or an OAuth
+    token. Neither stays in one place: it is also in the variables of every
+    frame it passed through, in the request body a library built from it, and in
+    plain arguments that have no name. So each value a URL or a name gives away
+    is removed from the rest of the report too.
+
+    The SDK's own scrubber cannot do this. It matches variable names, not
+    values, and its recursive mode writes into the live objects of the request
+    being reported. By the time this hook runs the event is a plain copy.
+    """
+    linked: set[str] = set()
+    request = event.get("request") or {}
+    url, query = request.get("url"), request.get("query_string")
+    if isinstance(url, str) and isinstance(query, str):
+        # Kept apart, neither half shows which parameters are secret.
+        url, _, query = redact_url_secrets(f"{url}?{query}", linked).partition("?")
+        event = {**event, "request": {**request, "url": url, "query_string": query}}
+
+    event = _map_strings(event, lambda text: redact_url_secrets(text, linked))
+
+    named: set[str] = set()
+    event = _hide_named(event, named)
+
+    # A view sees a link's value decoded, twice if the link was inside another,
+    # and a password reset link's as two arguments: the user before the first
+    # dash, the key after it. A form body holds a credential percent-encoded.
+    forms = {
+        form for value in linked for form in (value, unquote(value), unquote(unquote(value)), value.partition("-")[2])
+    } | {form for value in named for form in (value, quote(value, safe=""))}
+    secrets = {form for form in forms if len(form) >= _MIN_SECRET_LENGTH}
+    if secrets:
+        pattern = re.compile("|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)))
+        event = _map_strings(event, lambda text: _hide_cut_short(pattern.sub("[redacted]", text), secrets))
+    return event
+
+
+def prepare_error_report(event: Any, hint: dict[str, Any]) -> Any:
+    """Sentry ``before_send`` hook: throttle self-healing notices, then hide secrets."""
+    kept = throttle_self_healing_notices(event, hint)
+    return None if kept is None else hide_secrets(kept, hint)
 
 
 def is_repeat_self_healing_notice(record: logging.LogRecord) -> bool:

@@ -161,6 +161,18 @@ def _access_record(path: str) -> logging.LogRecord:
             "/api/v1/documents/abc/download/signed?format=json&token=secret-value&x=1",
             "/api/v1/documents/abc/download/signed?format=json&token=[redacted]&x=1",
         ),
+        (
+            "/login/?next=%2Fapi%2Fv1%2Fsboms%2Fabc%2Fdownload%2Fsigned%3Ftoken%3DeyJzIn0%253A1abc%253Asig%26x%3D1",
+            "/login/?next=%2Fapi%2Fv1%2Fsboms%2Fabc%2Fdownload%2Fsigned%3Ftoken%3D[redacted]%26x%3D1",
+        ),
+        (
+            "/login/?next=%2fdownload%2fsigned%3fformat%3djson%26token%3dsecret-value&x=1",
+            "/login/?next=%2fdownload%2fsigned%3fformat%3djson%26token%3d[redacted]&x=1",
+        ),
+        (
+            "/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253DeyJzIn0%25253A1abc%2526x%253D1",
+            "/login/?next=%2Flogin%2F%3Fnext%3D%252Fdownload%252Fsigned%253Ftoken%253D[redacted]%2526x%253D1",
+        ),
         ("/api/v1/products?page=2", "/api/v1/products?page=2"),
         ("/api/v1/products?access_token=kept", "/api/v1/products?access_token=kept"),
         (
@@ -193,14 +205,32 @@ def _access_record(path: str) -> logging.LogRecord:
             "/accounts/oidc/keycloak/login/callback/?state=[redacted]&session_state=s1&code=[redacted]",
         ),
         (
+            "/integrations/oauth/slack/callback?code=C0de&state=St4te",
+            "/integrations/oauth/slack/callback?code=[redacted]&state=[redacted]",
+        ),
+        (
             "/accounts/github/login/callback/?code=C0de&state=St4te",
             "/accounts/github/login/callback/?code=[redacted]&state=[redacted]",
         ),
         ("/api/v1/products?code=kept&state=kept", "/api/v1/products?code=kept&state=kept"),
+        (
+            "/public/workspace/AbC123/report/r/Xy-z_09abcDEF/?done=reply",
+            "/public/workspace/AbC123/report/r/[redacted]/?done=reply",
+        ),
+        ("/report/r/Xy-z_09abcDEF/", "/report/r/[redacted]/"),
+        (
+            "/public/workspace/AbC123/report/confirm/Xy-z_09abcDEF/",
+            "/public/workspace/AbC123/report/confirm/[redacted]/",
+        ),
+        ("/report/confirm/Xy-z_09abcDEF/", "/report/confirm/[redacted]/"),
+        ("/public/workspace/AbC123/report/", "/public/workspace/AbC123/report/"),
     ],
     ids=[
         "signed sbom download",
         "token among other params",
+        "encoded signed download in next",
+        "encoded token among other params in next",
+        "signed download two links deep",
         "no token",
         "a different param",
         "invitation link",
@@ -214,8 +244,14 @@ def _access_record(path: str) -> logging.LogRecord:
         "password reset done page",
         "invite form keeps the workspace key",
         "oidc provider callback",
+        "integration callback",
         "provider callback",
         "code and state elsewhere",
+        "bug bounty private link",
+        "bug bounty private link on a custom domain",
+        "bug bounty confirmation link",
+        "bug bounty confirmation link on a custom domain",
+        "bug bounty form keeps the workspace key",
     ],
 )
 def test_access_log_credentials_are_redacted(path: str, expected: str) -> None:

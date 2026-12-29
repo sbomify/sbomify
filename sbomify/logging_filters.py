@@ -72,18 +72,24 @@ def is_on_demand_tls_ask_denial(record: logging.LogRecord) -> bool:
     return getattr(request, "resolver_match", None) is not None
 
 
-# Signed download URLs carry their credential in the ``token`` query parameter.
-_TOKEN_QUERY_VALUE = re.compile(r"([?&]token=)[^&\s\"]*")
+# Signed download URLs carry their credential in the ``token`` query parameter,
+# which is percent-encoded when the link sits inside a ``next`` parameter, once
+# more for each link around that one (``%253F``). A span keeps the query without
+# its ``?``, so the parameter can also start the text.
+_TOKEN_QUERY_VALUE = re.compile(
+    r"((?:^|[?&]|%(?:25)*3F|%(?:25)*26)token(?:=|%(?:25)*3D))(?:(?!%(?:25)*26)[^&\s\"])*", re.IGNORECASE
+)
 
 # Routes whose next path segment is the credential: invitation links, the
 # emailed unsubscribe link, and allauth's email confirmation and password reset
 # keys. ``%2F`` covers the same paths URL-encoded inside a ``next`` parameter,
 # where the key's own characters are percent-encoded too, so the segment ends
 # at the next separator, raw or encoded, rather than at the first ``%``.
+# A bug bounty researcher's confirmation and private links work the same way.
 _SLASH = r"(?:/|%2F)"
 _SECRET_PATH_SEGMENT = re.compile(
     rf"((?:accept_invite|onboarding{_SLASH}unsubscribe|accounts{_SLASH}confirm-email"
-    rf"|accounts{_SLASH}password{_SLASH}reset{_SLASH}key){_SLASH})"
+    rf"|accounts{_SLASH}password{_SLASH}reset{_SLASH}key|report{_SLASH}(?:confirm|r)){_SLASH})"
     rf"(?!done{_SLASH})(?:(?!%2F)[^/?&#\s\"])+",
     re.IGNORECASE,
 )
@@ -91,19 +97,32 @@ _SECRET_PATH_SEGMENT = re.compile(
 
 # allauth provider callbacks (``/accounts/<provider>/login/callback/`` and
 # ``/accounts/oidc/<id>/login/callback/``) carry the one-time authorization
-# ``code`` and the ``state`` in the query string.
-_OAUTH_CALLBACK_QUERY = re.compile(r"(/accounts/(?:[\w.-]+/){1,2}login/callback/?\?)([^\s\"#]*)")
+# ``code`` and the ``state`` in the query string, and so does the callback that
+# connects an integration (``/integrations/oauth/<provider>/callback``).
+_OAUTH_CALLBACK_QUERY = re.compile(
+    r"((?:/accounts/(?:[\w.-]+/){1,2}login|/integrations/oauth/[\w.-]+)/callback/?\?)([^\s\"#]*)"
+)
 _OAUTH_CALLBACK_PARAM = re.compile(r"((?:^|&)(?:code|state)=)[^&]*")
 
 
-def _redact_oauth_callback(match: re.Match[str]) -> str:
-    return match.group(1) + _OAUTH_CALLBACK_PARAM.sub(r"\1[redacted]", match.group(2))
+def redact_url_secrets(value: str, found: set[str] | None = None) -> str:
+    """Replace credentials carried in a URL with ``[redacted]``.
 
+    ``found`` collects what was replaced, for a caller that has to remove the
+    same values from text that is not a URL.
+    """
 
-def _redact(value: str) -> str:
-    value = _TOKEN_QUERY_VALUE.sub(r"\1[redacted]", value)
-    value = _OAUTH_CALLBACK_QUERY.sub(_redact_oauth_callback, value)
-    return _SECRET_PATH_SEGMENT.sub(r"\1[redacted]", value)
+    def hide(match: re.Match[str]) -> str:
+        if found is not None:
+            found.add(match.group(0).removeprefix(match.group(1)))
+        return match.group(1) + "[redacted]"
+
+    def hide_oauth_callback(match: re.Match[str]) -> str:
+        return match.group(1) + _OAUTH_CALLBACK_PARAM.sub(hide, match.group(2))
+
+    value = _TOKEN_QUERY_VALUE.sub(hide, value)
+    value = _OAUTH_CALLBACK_QUERY.sub(hide_oauth_callback, value)
+    return _SECRET_PATH_SEGMENT.sub(hide, value)
 
 
 def redact_access_log_secrets(record: logging.LogRecord) -> bool:
@@ -114,7 +133,7 @@ def redact_access_log_secrets(record: logging.LogRecord) -> bool:
     credential that grants them.
     """
     if isinstance(record.args, tuple):
-        record.args = tuple(_redact(arg) if isinstance(arg, str) else arg for arg in record.args)
+        record.args = tuple(redact_url_secrets(arg) if isinstance(arg, str) else arg for arg in record.args)
     return True
 
 
