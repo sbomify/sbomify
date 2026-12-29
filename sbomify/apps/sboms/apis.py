@@ -19,7 +19,7 @@ from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, 
 from sbomify.apps.core.apis import get_component_metadata, patch_component_metadata
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
-from sbomify.apps.core.parse_budget import within_parse_budget
+from sbomify.apps.core.parse_budget import PARSE_MEMORY_FACTOR, within_parse_budget
 from sbomify.apps.core.purl import extract_purl_qualifiers
 from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
@@ -88,6 +88,9 @@ SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 
 TOO_MANY_PARTS = "This document has too many small values to process."
 
+# What one XML tag is charged once parsed. The most measured was 334 bytes.
+_XML_TAG_BYTES = 512
+
 
 def fits_parse_budget(raw: bytes) -> bool:
     """Whether ``raw`` parses into no more memory than an upload at the size limit may take.
@@ -101,8 +104,18 @@ def fits_parse_budget(raw: bytes) -> bool:
     dense: the Trivy CycloneDX fixtures size at 8.5 times their length, just
     over ``PARSE_MEMORY_FACTOR``, and a real document of exactly the limit has
     to fit.
+
+    A VEX may be CycloneDX XML, and ``parse_vex_bytes`` hands whatever is not
+    JSON to the XML parser. There an element with one attribute measured 334
+    bytes, 33 times its length, and the JSON estimate sees none of it. So a
+    body that does not open as JSON is charged per tag as well.
     """
-    return within_parse_budget(raw, SBOM_MAX_UPLOAD_SIZE * 5 // 4)
+    ceiling = SBOM_MAX_UPLOAD_SIZE * 5 // 4
+    if not within_parse_budget(raw, ceiling):
+        return False
+    if raw[:64].removeprefix(b"\xef\xbb\xbf").lstrip()[:1] in (b"{", b"["):
+        return True
+    return 2 * len(raw) + _XML_TAG_BYTES * raw.count(b"<") <= PARSE_MEMORY_FACTOR * ceiling
 
 
 def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:
@@ -788,6 +801,21 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
     try:
         from sbomify.apps.vulnerability_scanning.vex_formats import looks_like_xml, parse_vex_bytes
 
+        # Who may upload here is settled before the body is read or parsed.
+        component = Component.objects.filter(id=component_id).first()
+        if component is None:
+            return 404, {"detail": "Component not found"}
+        if component.component_type == Component.ComponentType.TEA_SUBSCRIPTION:
+            return 400, {"detail": TEA_SUBSCRIPTION_HOLDS_NO_UPLOADS}
+        if not can(request, "artifact:publish", component):
+            return 403, {"detail": "Forbidden"}
+        # publish_vex is the looser tier and does not imply upload: the
+        # artifact:publish check above is what keeps operators out of VEX file upload.
+        if not can(request, "artifact:publish_vex", component):
+            return 403, {"detail": "Forbidden"}
+        if not is_authorised_for_component(request, component):
+            return 403, {"detail": "Forbidden"}
+
         # Same ceiling as the file-upload endpoint.
         if refusal := _body_refusal(request):
             return refusal
@@ -823,20 +851,6 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
                     "error_code": ErrorCode.VALIDATION_ERROR,
                 }
             return sbom_upload_cyclonedx(request, component_id, bom_type=SBOM.BomType.VEX.value)
-
-        component = Component.objects.filter(id=component_id).first()
-        if component is None:
-            return 404, {"detail": "Component not found"}
-        if component.component_type == Component.ComponentType.TEA_SUBSCRIPTION:
-            return 400, {"detail": TEA_SUBSCRIPTION_HOLDS_NO_UPLOADS}
-        if not can(request, "artifact:publish", component):
-            return 403, {"detail": "Forbidden"}
-        # publish_vex is the looser tier and does not imply upload: the
-        # artifact:publish check above is what keeps operators out of VEX file upload.
-        if not can(request, "artifact:publish_vex", component):
-            return 403, {"detail": "Forbidden"}
-        if not is_authorised_for_component(request, component):
-            return 403, {"detail": "Forbidden"}
 
         sha256_hash = hashlib.sha256(request.body).hexdigest()
         return _store_external_vex(component, document, request.body, sha256_hash, vex_format, source="api")

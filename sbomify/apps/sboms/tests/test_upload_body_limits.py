@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 from pytest_mock import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core.models import Component
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
 from sbomify.apps.sboms import apis
@@ -28,6 +29,8 @@ from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.schemas import validation_summary
 from sbomify.apps.sboms.tests.fixtures import sample_access_token, sample_component  # noqa: F401
 from sbomify.apps.sboms.tests.test_apis import get_api_headers
+from sbomify.apps.vulnerability_scanning import vex_formats
+from sbomify.apps.vulnerability_scanning.tests.test_triage import CDX_XML_VEX
 
 # Over the ceiling request.body is held to, so only a route's own limit lets it in.
 UPLOAD_LIMIT = settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 512 * 1024
@@ -189,6 +192,63 @@ def test_dense_scanner_output_of_exactly_the_size_limit_fits_the_parse_budget(mo
     mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", len(body))
 
     assert apis.fits_parse_budget(body)
+
+
+def _xml_of_tiny_elements(elements: int, encoding: str = "utf-8") -> bytes:
+    text = '<bom xmlns="http://cyclonedx.org/schema/bom/1.6">' + '<a b="1"/>' * elements + "</bom>"
+    return text.encode(encoding)
+
+
+def test_a_real_xml_vex_fits_the_parse_budget(mocker: MockerFixture):
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 1024 * 1024)
+
+    assert apis.fits_parse_budget(CDX_XML_VEX)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_xml_of_tiny_elements_does_not_fit_the_parse_budget(encoding: str, mocker: MockerFixture):
+    """The JSON estimate counts braces and commas, and XML has neither. Parsed, a tag takes hundreds of bytes."""
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 64 * 1024)
+    body = _xml_of_tiny_elements(2_500, encoding)
+    assert len(body) <= 64 * 1024
+
+    assert not apis.fits_parse_budget(body)
+
+
+@pytest.mark.django_db
+def test_an_xml_vex_of_tiny_elements_is_refused_before_it_is_parsed(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,
+):
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 64 * 1024)
+    parse = mocker.spy(vex_formats, "parse_vex_bytes")
+
+    body = _xml_of_tiny_elements(2_500)
+    response = _post("vex_artifact_upload", sample_component, sample_access_token, body, "application/xml")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "This document has too many small values to process."
+    parse.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["sbom_upload_cyclonedx", "sbom_upload_spdx", "vex_artifact_upload"])
+def test_a_caller_who_may_not_upload_here_is_refused_before_the_body_is_read(
+    route: str,
+    guest_user,
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,
+):
+    """A valid token is not enough to have an artifact-sized body read into memory."""
+    stranger = AccessToken(user=guest_user, encoded_token=create_personal_access_token(guest_user))
+    stranger.save()
+    read = mocker.spy(apis, "read_body")
+
+    response = _post(route, sample_component, stranger, _invalid_cyclonedx())
+
+    assert response.status_code == 403
+    read.assert_not_called()
 
 
 class _Row(BaseModel):

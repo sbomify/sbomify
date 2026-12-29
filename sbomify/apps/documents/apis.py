@@ -65,7 +65,6 @@ def create_document(
             if not actual_component_id:
                 return 400, {"detail": "component_id is required"}
 
-            content = document_file.read()
             file_name = document_file.name
             content_type = (
                 document_file.content_type or mimetypes.guess_type(file_name or "")[0] or "application/octet-stream"
@@ -111,14 +110,9 @@ def create_document(
             if not name:
                 return 400, {"detail": "Name is required for raw data uploads"}
 
-            raw = read_body(request, settings.ARTIFACT_MAX_UPLOAD_SIZE)
-            if raw is None:
-                max_size_mb = settings.ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)
-                return 400, {"detail": f"File size must be {max_size_mb}MB or smaller"}
-            content = raw
             file_name = None
             content_type = request.content_type or "application/octet-stream"
-            file_size = len(content)
+            file_size = 0  # known once the body is read, below
             source = "api"
             document_name = name
 
@@ -146,6 +140,18 @@ def create_document(
                 "detail": duplicate_document_detail(document_name, version),
                 "error_code": ErrorCode.DUPLICATE_ARTIFACT,
             }
+
+        # Read only now, for a caller who may publish here and a document
+        # that is not a duplicate. Either kind of upload is up to the artifact
+        # ceiling of memory.
+        if document_file:
+            content = document_file.read()
+        else:
+            raw = read_body(request, settings.ARTIFACT_MAX_UPLOAD_SIZE)
+            if raw is None:
+                max_size_mb = settings.ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)
+                return 400, {"detail": f"File size must be {max_size_mb}MB or smaller"}
+            content, file_size = raw, len(raw)
 
         # Compute SHA256 hash of the document content
         sha256_hash = hashlib.sha256(content).hexdigest()

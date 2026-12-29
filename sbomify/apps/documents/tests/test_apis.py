@@ -161,6 +161,27 @@ def test_create_document_raw_data_is_not_held_to_the_json_body_ceiling(
 
 
 @pytest.mark.django_db
+def test_create_document_raw_data_is_not_read_for_a_caller_who_may_not_publish(
+    guest_user: AbstractBaseUser,  # noqa: F811
+    sample_document_component,
+    mocker: MockerFixture,
+):
+    """A valid token is not enough to have an artifact-sized body read into memory."""
+    from sbomify.apps.access_tokens.models import AccessToken
+    from sbomify.apps.access_tokens.utils import create_personal_access_token
+    from sbomify.apps.documents import apis
+
+    stranger = AccessToken(user=guest_user, encoded_token=create_personal_access_token(guest_user))
+    stranger.save()
+    read = mocker.spy(apis, "read_body")
+
+    response = _raw_upload(Client(), stranger, sample_document_component, b"x" * 1024)
+
+    assert response.status_code == 403
+    read.assert_not_called()
+
+
+@pytest.mark.django_db
 @override_settings(ARTIFACT_MAX_UPLOAD_SIZE=1 * 1024 * 1024)
 def test_create_document_raw_data_over_the_artifact_ceiling_is_refused(
     authenticated_api_client,
