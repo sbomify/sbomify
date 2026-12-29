@@ -26,6 +26,10 @@ that fight.
 
 The hover tint is the brand at low alpha behind text that stays neutral, which
 is the one safe way a row may wear a workspace colour.
+
+The heading and summary wrap anywhere. A package name such as
+Microsoft.AspNetCore.App.Runtime.linux-x64 offers no break of its own, and
+without one it runs under the side column at phone width.
 {% endcomment %}
 <c-vars href level class />
 <div class="group relative flex items-start gap-4 px-5 py-4 border-b border-solid border-border last:border-b-0 transition-colors duration-150{% if href %} hover:bg-[color-mix(in_oklab,var(--brand)_6%,transparent)]{% endif %}{% if class %} {{ class }}{% endif %}"
@@ -38,7 +42,7 @@ is the one safe way a row may wear a workspace colour.
     <div class="min-w-0 flex-1 flex flex-col gap-1.5">
         {% if eyebrow %}<div class="flex items-center gap-2 [flex-wrap:wrap] font-mono text-xs text-text-muted">{{ eyebrow }}</div>{% endif %}
         {% if heading %}
-            <p class="text-sm font-semibold text-text my-0">
+            <p class="text-sm font-semibold text-text my-0 [overflow-wrap:anywhere]">
                 {% if href %}
                     <a href="{{ href }}"
                        class="text-text hover:text-text no-underline before:absolute before:inset-0 before:content-['']">{{ heading }}</a>
@@ -47,7 +51,7 @@ is the one safe way a row may wear a workspace colour.
                 {% endif %}
             </p>
         {% endif %}
-        {% if summary %}<p class="text-sm text-text-secondary my-0">{{ summary }}</p>{% endif %}
+        {% if summary %}<p class="text-sm text-text-secondary my-0 [overflow-wrap:anywhere]">{{ summary }}</p>{% endif %}
         {% if meta %}<div class="flex items-center gap-3 [flex-wrap:wrap] text-xs text-text-muted">{{ meta }}</div>{% endif %}
         {{ slot }}
     </div>

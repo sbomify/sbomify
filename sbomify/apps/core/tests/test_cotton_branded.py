@@ -642,6 +642,17 @@ def test_a_linked_row_wraps_only_its_heading(rendered: str) -> None:
     assert "Heap overflow in libfoo" in anchor
 
 
+def test_a_row_breaks_a_long_word_rather_than_running_under_its_side(rendered: str) -> None:
+    """A package name like ``Microsoft.AspNetCore.App.Runtime.linux-x64`` offers no break.
+
+    Without one, the heading runs under the badge and date at phone width.
+    """
+    row = rendered[rendered.index('data-probe="row-critical"') :]
+    heading, summary = row.split("<p ")[1:3]
+    assert "[overflow-wrap:anywhere]" in heading[: heading.index(">")]
+    assert "[overflow-wrap:anywhere]" in summary[: summary.index(">")]
+
+
 def test_the_eyebrow_does_not_restyle_what_it_holds(rendered: str) -> None:
     """It usually holds a badge, and text-transform inherits."""
     header = rendered[rendered.index('data-probe="page-header"') :]
