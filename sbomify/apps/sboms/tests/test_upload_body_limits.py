@@ -285,8 +285,72 @@ def test_an_xml_vex_of_tiny_elements_is_refused_before_it_is_parsed(
     response = _post("vex_artifact_upload", sample_component, sample_access_token, body, "application/xml")
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "This document has too many small values to process."
+    assert response.json()["detail"] == (
+        "This XML document has 5,003 tags and attributes. "
+        "About 1,706 is the most that can be processed. Send it as JSON instead."
+    )
     parse.assert_not_called()
+
+
+def _pretty_xml_vex(size: int) -> bytes:
+    """A pretty-printed CycloneDX XML VEX of about ``size`` bytes, written the way a serializer writes one."""
+    statement = """    <vulnerability bom-ref="vuln-{i}">
+      <id>CVE-2026-{i}</id>
+      <source>
+        <name>NVD</name>
+        <url>https://nvd.nist.gov/vuln/detail/CVE-2026-{i}</url>
+      </source>
+      <analysis>
+        <state>not_affected</state>
+        <justification>code_not_reachable</justification>
+        <detail>The affected function is never called from this component.</detail>
+      </analysis>
+      <affects>
+        <target>
+          <ref>pkg:npm/example@{i}</ref>
+        </target>
+      </affects>
+    </vulnerability>
+"""
+    head = '<?xml version="1.0" encoding="UTF-8"?>\n<bom xmlns="http://cyclonedx.org/schema/bom/1.6">\n'
+    count = size // len(statement.format(i=100000))
+    statements = "".join(statement.format(i=100000 + i) for i in range(count))
+    return f"{head}  <vulnerabilities>\n{statements}  </vulnerabilities>\n</bom>\n".encode()
+
+
+def test_a_pretty_printed_xml_vex_of_a_third_of_the_size_limit_fits(mocker: MockerFixture):
+    """XML is charged by the node, so its room is a share of the byte limit. This pins that share."""
+    limit = 1024 * 1024
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", limit)
+
+    third, two_thirds = _pretty_xml_vex(limit // 3), _pretty_xml_vex(2 * limit // 3)
+
+    assert vex_formats.parse_vex_bytes(third) is not None
+    assert apis.fits_parse_budget(third)
+    assert not apis.fits_parse_budget(two_thirds)
+    assert "Send it as JSON instead." in apis.over_budget_detail(two_thirds)
+
+
+def test_an_xml_document_with_more_names_than_a_schema_has_is_not_parsed():
+    """Every distinct name is a string of its own once parsed; the budget charges a node as a repeat."""
+
+    def document(names: int) -> bytes:
+        elements = "".join(f"<t{i}/>" for i in range(names - 1))
+        return f'<bom xmlns="http://cyclonedx.org/schema/bom/1.6">{elements}</bom>'.encode()
+
+    assert vex_formats.parse_vex_bytes(document(1000)) is not None
+    assert vex_formats.parse_vex_bytes(document(1001)) is None
+
+
+def test_an_xml_document_that_keeps_redeclaring_a_prefix_is_not_parsed():
+    """One name under a new namespace each time is a new name each time, with the same spelling."""
+
+    def document(declarations: int) -> bytes:
+        elements = "".join(f'<p:a xmlns:p="http://example.com/{i}"/>' for i in range(declarations - 1))
+        return f'<bom xmlns="http://cyclonedx.org/schema/bom/1.6">{elements}</bom>'.encode()
+
+    assert vex_formats.parse_vex_bytes(document(16)) is not None
+    assert vex_formats.parse_vex_bytes(document(17)) is None
 
 
 @pytest.mark.django_db

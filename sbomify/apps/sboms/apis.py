@@ -19,7 +19,13 @@ from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, 
 from sbomify.apps.core.apis import get_component_metadata, patch_component_metadata
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
-from sbomify.apps.core.parse_budget import PARSE_MEMORY_FACTOR, within_parse_budget
+from sbomify.apps.core.parse_budget import (
+    PARSE_MEMORY_FACTOR,
+    XML_NODE_BYTES,
+    opens_as_json,
+    within_document_budget,
+    xml_nodes,
+)
 from sbomify.apps.core.purl import extract_purl_qualifiers
 from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
@@ -88,11 +94,30 @@ SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 
 TOO_MANY_PARTS = "This document has too many small values to process."
 
-# What one XML tag or attribute is charged once parsed. The most measured was
-# 1,155 bytes: an attribute with a name of its own in a two-byte script, under
-# a namespace URI of the longest length parse_vex_bytes accepts. The parser
-# takes no wider character in a name.
-_XML_NODE_BYTES = 2048
+
+def _parse_ceiling() -> int:
+    """A quarter above the byte limit.
+
+    Scanner output is dense: the Trivy CycloneDX fixtures size at 8.5 times
+    their length, just over ``PARSE_MEMORY_FACTOR``, and a real document of
+    exactly the limit has to fit.
+    """
+    return SBOM_MAX_UPLOAD_SIZE * 5 // 4
+
+
+def over_budget_detail(raw: bytes) -> str:
+    """What the sender of a document ``fits_parse_budget`` refused is told.
+
+    XML is refused far below the byte limit, so its answer names the count
+    that decides and the way round it.
+    """
+    if opens_as_json(raw):
+        return TOO_MANY_PARTS
+    allowed = PARSE_MEMORY_FACTOR * _parse_ceiling() // XML_NODE_BYTES
+    return (
+        f"This XML document has {xml_nodes(raw):,} tags and attributes. "
+        f"About {allowed:,} is the most that can be processed. Send it as JSON instead."
+    )
 
 
 def fits_parse_budget(raw: bytes) -> bool:
@@ -103,29 +128,11 @@ def fits_parse_budget(raw: bytes) -> bool:
     schema validation then reports an error for each of them. This sizes the
     parse from the bytes, before anything is parsed.
 
-    The budget is taken a quarter above the byte limit. Scanner output is
-    dense: the Trivy CycloneDX fixtures size at 8.5 times their length, just
-    over ``PARSE_MEMORY_FACTOR``, and a real document of exactly the limit has
-    to fit.
-
     A VEX may be CycloneDX XML, and ``parse_vex_bytes`` hands whatever is not
-    JSON to the XML parser. There an element with one attribute measured 334
-    bytes, 33 times its length, and the JSON estimate sees none of it. So a
-    body that does not open as JSON is charged per tag and per attribute as
-    well, counted by the ``<`` and ``=`` every encoding the parser reads keeps
-    as those bytes. What no count of them sees, the parser refuses: a DTD,
-    which adds attributes the document does not state, and a long namespace
-    URI, which is copied into every name under it.
+    JSON to the XML parser, so the budget counts tags and attributes as well
+    (``within_document_budget``).
     """
-    ceiling = SBOM_MAX_UPLOAD_SIZE * 5 // 4
-    if not within_parse_budget(raw, ceiling):
-        return False
-    if raw[:64].removeprefix(b"\xef\xbb\xbf").lstrip()[:1] in (b"{", b"["):
-        return True
-    # Text at four bytes a character: one character outside the Basic
-    # Multilingual Plane makes the whole string it is in that wide.
-    nodes = raw.count(b"<") + raw.count(b"=")
-    return 4 * len(raw) + _XML_NODE_BYTES * nodes <= PARSE_MEMORY_FACTOR * ceiling
+    return within_document_budget(raw, _parse_ceiling())
 
 
 def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:
@@ -138,7 +145,7 @@ def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:
     if body is None:
         return 400, {"detail": f"Document exceeds the {SBOM_MAX_UPLOAD_SIZE // (1024 * 1024)}MB limit"}
     if not fits_parse_budget(body):
-        return 400, {"detail": TOO_MANY_PARTS, "error_code": ErrorCode.VALIDATION_ERROR}
+        return 400, {"detail": over_budget_detail(body), "error_code": ErrorCode.VALIDATION_ERROR}
     return None
 
 
@@ -1476,7 +1483,7 @@ def sbom_upload_file(
         file_content = bytes(buffer)
         sha256_hash = sha256.hexdigest()
         if not fits_parse_budget(file_content):
-            return 400, {"detail": TOO_MANY_PARTS, "error_code": ErrorCode.VALIDATION_ERROR}
+            return 400, {"detail": over_budget_detail(file_content), "error_code": ErrorCode.VALIDATION_ERROR}
 
         if bom_type == SBOM.BomType.VEX.value and review:
             return _submit_vex_for_review(request, component, file_content)
