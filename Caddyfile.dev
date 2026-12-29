@@ -5,8 +5,30 @@
 	local_certs
 }
 
+# Snippet: Request body limits
+#
+# The app counts every body itself and answers 413 (sbomify/asgi.py). This is
+# the same limit one hop earlier, so an oversized or endless upload is refused
+# before it reaches a worker. Sizes are binary (MiB): the app's artifact ceiling
+# of 100 MB is 100 * 1024 * 1024 bytes, which Caddy's "100MB" is short of.
+#
+# Same limits and the same variables as the production Caddyfile, so the two
+# configs cannot drift.
+(body_limits) {
+	@mcp_body path /mcp /mcp/*
+	request_body @mcp_body {
+		max_size {$MCP_REQUEST_BODY_MAX_SIZE:300MiB}
+	}
+	@other_body not path /mcp /mcp/*
+	request_body @other_body {
+		max_size {$REQUEST_BODY_MAX_SIZE:101MiB}
+	}
+}
+
 # Snippet: Common proxy configuration
 (proxy_common) {
+	import body_limits
+
 	# Caddy readiness check for Docker
 	@health {
 		path /health

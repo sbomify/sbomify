@@ -362,6 +362,20 @@ multiprocess directory to be writable.
   emptyDir: {}
 {{- end }}
 
+{{/*
+The web tier's scratch space: the same volumes, with /tmp bounded. It is where
+the app spools a request body before it routes or authenticates the request,
+so it is what a flood of uploads from anyone can fill. Past sizeLimit the
+kubelet evicts the pod, which is a restart rather than a node out of disk.
+*/}}
+{{- define "sbomify.webScratchVolumes" -}}
+- name: tmp
+  emptyDir:
+    sizeLimit: {{ .Values.web.tmpSizeLimit | quote }}
+- name: prometheus-multiproc
+  emptyDir: {}
+{{- end }}
+
 {{- define "sbomify.scratchVolumeMounts" -}}
 - name: tmp
   mountPath: /tmp

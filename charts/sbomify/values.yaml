@@ -236,6 +236,13 @@ web:
   preStopSleep: 5
   terminationGracePeriodSeconds: 45
 
+  # Size limit of the web pods' /tmp emptyDir. The app spools each request body
+  # there before it routes or authenticates the request, at most about 101 MiB
+  # apiece, so this is what a flood of uploads from anyone can fill. Past it
+  # the kubelet evicts the pod. Raise it with the artifact ceiling
+  # (DATA_UPLOAD_MAX_MEMORY_SIZE_MB).
+  tmpSizeLimit: "2Gi"
+
   resources:
     requests:
       cpu: 200m
@@ -556,6 +563,15 @@ caddy:
   timeouts:
     dial: "10s"
     responseHeader: "30s"
+
+  # Largest request body the edge forwards, in Caddy's size syntax. Binary
+  # units: the app's 100 MB artifact ceiling is 100 MiB, which "100MB" is short
+  # of. requestBodyMaxSize is that ceiling plus a megabyte for multipart
+  # framing. An MCP upload carries its artifact base64-encoded inside JSON, so
+  # /mcp gets three times MCP_MAX_UPLOAD_BYTES. The app enforces both itself;
+  # raise these with DATA_UPLOAD_MAX_MEMORY_SIZE_MB and MCP_MAX_UPLOAD_BYTES.
+  requestBodyMaxSize: "101MiB"
+  mcpRequestBodyMaxSize: "300MiB"
 
   logFormat: "console"
   logLevel: "INFO"

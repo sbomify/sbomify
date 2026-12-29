@@ -176,6 +176,8 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
       ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
+      REQUEST_BODY_MAX_SIZE: ${REQUEST_BODY_MAX_SIZE:-101MiB}
+      MCP_REQUEST_BODY_MAX_SIZE: ${MCP_REQUEST_BODY_MAX_SIZE:-300MiB}
     depends_on:
       - sbomify-backend
     healthcheck:

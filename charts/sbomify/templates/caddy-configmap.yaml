@@ -97,6 +97,19 @@ data:
     }
 
     (proxy_common) {
+      # The app counts every body itself and answers 413. This is the same
+      # limit one hop earlier, so an oversized or endless upload is refused
+      # before it reaches a pod. An MCP upload carries its artifact
+      # base64-encoded inside JSON, so /mcp gets its own, larger limit.
+      @mcp_body path /mcp /mcp/*
+      request_body @mcp_body {
+        max_size {{ .Values.caddy.mcpRequestBodyMaxSize }}
+      }
+      @other_body not path /mcp /mcp/*
+      request_body @other_body {
+        max_size {{ .Values.caddy.requestBodyMaxSize }}
+      }
+
       {{- if .Values.caddy.blockInternalApi }}
       # Internal endpoints must never be reachable from the internet. Note this
       # does NOT affect on-demand TLS: Caddy calls the `ask` endpoint directly
