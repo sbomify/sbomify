@@ -7,7 +7,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("sboms", "0072_component_type_tea_subscription"),
+        ("sboms", "0073_remove_component_sbom_freshness_days"),
         ("teams", "0051_workspace_audit_log_retention"),
     ]
 
