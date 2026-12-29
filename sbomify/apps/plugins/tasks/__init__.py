@@ -1263,14 +1263,10 @@ def _load_plugin_by_name(plugin_name: str) -> Any:
     Returns an instance with default config. Raises on any load failure.
     """
     from ..models import RegisteredPlugin
+    from ..orchestrator import load_plugin_class
 
     plugin_record = RegisteredPlugin.objects.get(name=plugin_name)
-    module_path, class_name = plugin_record.plugin_class_path.rsplit(".", 1)
-    import importlib
-
-    module = importlib.import_module(module_path)
-    plugin_class = getattr(module, class_name)
-    return plugin_class()
+    return load_plugin_class(plugin_record.plugin_class_path)()
 
 
 def enqueue_assessments_for_sbom(

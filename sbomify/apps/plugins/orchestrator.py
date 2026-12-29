@@ -60,6 +60,9 @@ class DependencyStatus(TypedDict, total=False):
     requires_all: DependencyCheckResult
 
 
+BUILTIN_PLUGIN_MODULE_PREFIX = "sbomify.apps.plugins.builtins."
+
+
 def load_plugin_class(plugin_class_path: str) -> type[AssessmentPlugin]:
     """Resolve a dotted plugin class path to its class.
 
@@ -67,10 +70,26 @@ def load_plugin_class(plugin_class_path: str) -> type[AssessmentPlugin]:
     the two can never disagree about how a registry row resolves. Raises
     ImportError/AttributeError on a broken path; callers pick their policy.
     """
-    module_path, class_name = plugin_class_path.rsplit(".", 1)
+    module_path, _, class_name = plugin_class_path.rpartition(".")
+    if not module_path or not _is_allowed_plugin_module(module_path):
+        raise ImportError(f"Plugin class path {plugin_class_path!r} is outside the allowed plugin modules")
     module = importlib.import_module(module_path)
-    plugin_class: type[AssessmentPlugin] = getattr(module, class_name)
+    plugin_class = getattr(module, class_name)
+    if not (isinstance(plugin_class, type) and issubclass(plugin_class, AssessmentPlugin)):
+        raise AttributeError(f"{plugin_class_path!r} is not an AssessmentPlugin")
     return plugin_class
+
+
+def _is_allowed_plugin_module(module_path: str) -> bool:
+    """Whether ``module_path`` sits under the built-in plugins or a prefix the deployment allowed.
+
+    A registry row's class path is editable in the Django admin, so it is checked before anything is
+    imported: importing runs module-level code, and that alone must not be reachable for any module.
+    """
+    from django.conf import settings
+
+    prefixes = (BUILTIN_PLUGIN_MODULE_PREFIX, *getattr(settings, "EXTRA_PLUGIN_MODULE_PREFIXES", ()))
+    return any(f"{module_path}.".startswith(prefix if prefix.endswith(".") else f"{prefix}.") for prefix in prefixes)
 
 
 def plugin_applies_to(metadata: PluginMetadata, bom_type: str, has_crypto_assets: bool | None) -> bool:

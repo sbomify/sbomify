@@ -68,6 +68,14 @@ OSV_SCANNER_RAW_RESULT_EXPIRY_SECONDS = int(os.environ.get("OSV_SCANNER_RAW_RESU
 # OSV Scanner subprocess timeout in seconds (default: 5 minutes, less than Dramatiq's 6-minute time limit)
 OSV_SCANNER_TIMEOUT_SECONDS = int(os.environ.get("OSV_SCANNER_TIMEOUT_SECONDS", 300))
 
+# Modules a registered plugin's class path may be imported from, besides the built-in
+# plugins. The path is editable in the Django admin, so without this list anyone holding
+# that admin could make the workers import any module on the path. Comma-separated
+# dotted prefixes, e.g. "acme_plugins.,sbomify_extras.scanners.".
+EXTRA_PLUGIN_MODULE_PREFIXES = tuple(
+    prefix.strip() for prefix in os.environ.get("EXTRA_PLUGIN_MODULE_PREFIXES", "").split(",") if prefix.strip()
+)
+
 # Vulnerability scanning cache TTL in seconds (default: 1 hour)
 VULNERABILITY_SCAN_CACHE_TTL = int(os.environ.get("VULNERABILITY_SCAN_CACHE_TTL", 3600))
 
