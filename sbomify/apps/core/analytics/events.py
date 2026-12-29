@@ -530,6 +530,20 @@ RELEASE_CBOM_DOWNLOADED = _register(
     )
 )
 
+VDR_DOWNLOADED = _register(
+    EventSpec(
+        name="vdr:downloaded",
+        description="A CycloneDX Vulnerability Disclosure Report was downloaded for a component or a release.",
+        distinct_id_kind="workspace",
+        properties={
+            "scope": "'component' or 'release'.",
+            "component_id": "The component's ID, for a component report.",
+            "release_id": "The release's ID, for a release report.",
+            "product_id": "Owning product's ID, for a release report.",
+        },
+    )
+)
+
 DOCUMENT_UPLOADED = _register(
     EventSpec(
         name="document:uploaded",

@@ -14,6 +14,12 @@ filter or a page changes, so searching never closes the panel.
     <c-cards.collapsible-trigger state="open" @click="open = !open">
     <span class="text-lg">Vulnerabilities</span>
     </c-cards.collapsible-trigger>
+    <c-slot name="actions">
+    <c-buttons.secondary size="sm" href="{% url 'api-1:download_component_vdr' component_id %}" title="Download VDR for the newest version (Vulnerability Disclosure Report, CycloneDX)">
+    <span class="font-semibold tracking-wide">VDR</span>
+    <i class="fas fa-download" aria-hidden="true"></i>
+    </c-buttons.secondary>
+    </c-slot>
     </c-cards.collapsible-header>
     <div class="overflow-hidden" x-show="open" x-collapse>
         {% include "core/components/component_vulnerabilities_table.html.j2" %}

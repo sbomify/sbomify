@@ -278,6 +278,28 @@ def test_bot_sees_why_a_release_was_withdrawn_only_on_a_product_it_publishes_to(
     assert listed(f"/api/v1/components/{other_component.id}/releases")[public_other_release.id] is None
 
 
+def test_bot_reads_the_vdr_of_a_release_of_a_product_it_publishes_to(bot_token, own_release):
+    assert _get(f"/api/v1/releases/{own_release.id}/vdr/download", bot_token).status_code == 200
+
+
+@pytest.mark.parametrize("fixture", ["other_release", "public_other_release"])
+def test_bot_reads_no_vdr_of_a_product_it_does_not_publish_to(fixture, bot_token, request):
+    """A VDR lists every vulnerability a release carries, so it follows the same rule.
+
+    It has no public view: a public product's VDR is refused like a private one's.
+    """
+    release = request.getfixturevalue(fixture)
+
+    assert _get(f"/api/v1/releases/{release.id}/vdr/download", bot_token).status_code == 404
+
+
+def test_bot_reads_no_component_vdr(bot_token, bound_component):
+    """A component's internals are an internal read, which a CI identity does not hold."""
+    SBOM.objects.create(name="s", component=bound_component, format="cyclonedx", format_version="1.6")
+
+    assert _get(f"/api/v1/components/{bound_component.id}/vdr/download", bot_token).status_code == 404
+
+
 def test_bot_reads_a_release_diff_only_on_a_product_it_publishes_to(bot_token, own_release, other_release, mocker):
     """The diff lists what two releases contain, so it follows the same rule."""
     mocker.patch("sbomify.apps.core.services.csv_exports.load_payload", return_value=None)
