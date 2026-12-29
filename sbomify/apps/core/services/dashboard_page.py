@@ -71,7 +71,6 @@ def build_dashboard_context(team_id: int, *, fresh: bool = False) -> ServiceResu
     since the cached copy predates that change by definition.
     """
     from sbomify.apps.documents.models import Document
-    from sbomify.apps.sboms.freshness import freshness_state
 
     cache_key = dashboard_cache_key(team_id)
     cached = None if fresh else django_cache.get(cache_key)
@@ -83,9 +82,7 @@ def build_dashboard_context(team_id: int, *, fresh: bool = False) -> ServiceResu
         return ServiceResult.failure("Workspace not found", status_code=404)
 
     components = list(
-        Component.objects.filter(team_id=team_id, component_type=Component.ComponentType.BOM).values(
-            "id", "name", "sbom_freshness_days"
-        )
+        Component.objects.filter(team_id=team_id, component_type=Component.ComponentType.BOM).values("id", "name")
     )
     component_names = {component["id"]: component["name"] for component in components}
     picture = build_component_security_picture(list(component_names), component_names, workspace.patch_sla_days or {})
@@ -93,17 +90,6 @@ def build_dashboard_context(team_id: int, *, fresh: bool = False) -> ServiceResu
         SBOM.objects.filter(component__team_id=team_id).exists()
         or Document.objects.filter(component__team_id=team_id).exists()
     )
-    stale_components: set[str] = set()
-    without_policy: set[str] = set()
-    for component in components:
-        latest = picture["latest_sboms"].get(component["id"])
-        override = component["sbom_freshness_days"]
-        window = override if override is not None else workspace.sbom_freshness_days
-        freshness = freshness_state(latest["created_at"] if latest else None, window)
-        if freshness and freshness["is_stale"]:
-            stale_components.add(component["id"])
-        if latest and window is None:
-            without_policy.add(component["id"])
 
     products: list[dict[str, Any]] = []
     product_names_by_component: dict[str, list[str]] = {}
@@ -138,9 +124,7 @@ def build_dashboard_context(team_id: int, *, fresh: bool = False) -> ServiceResu
                 "security_component_count": len(security_ids),
                 "counts": counts,
                 "unassessed": len(security_ids & picture["unassessed"]),
-                "stale": len(security_ids & stale_components),
                 "missing_sboms": len(security_ids - picture["latest_sboms"].keys()),
-                "no_policy": len(security_ids & without_policy),
                 "past_sla": sum(overdue_by_component.get(component_id, 0) for component_id in security_ids),
             }
         )

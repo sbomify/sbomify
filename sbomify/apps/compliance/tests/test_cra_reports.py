@@ -29,6 +29,7 @@ from sbomify.apps.compliance.services import report_service
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product, Release, User
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.security_advisories.services import advisories as advisory_service
 from sbomify.apps.security_advisories.models import (
     AdvisoryEvent,
@@ -1785,3 +1786,141 @@ class TestFiledEvidenceOutlivesItsParents:
         with pytest.raises(RestrictedError):
             Product.objects.get(pk=product.pk).delete()
         assert self._kept(report)
+
+
+@pytest.fixture
+def other_team():
+    """A second workspace, selected while a report of the first is opened."""
+    team = Workspace.objects.create(name="Another workspace")
+    team.key = number_to_random_token(team.pk)
+    team.save()
+    return team
+
+
+def _selecting(team: Workspace, user: User, role: str) -> Client:
+    """``user`` signed in with ``team`` selected, holding ``role`` there."""
+    Member.objects.create(user=user, team=team, role=role)
+    return _client_for(team, user)
+
+
+def _start(client: Client, product: Product, advisory: SecurityAdvisory) -> Any:
+    return client.post(
+        reverse("compliance:cra_report_create"),
+        {"kind": "vulnerability", "product_id": product.id, "advisory_id": advisory.id},
+    )
+
+
+def _file(client: Client, report: CRAReport) -> Any:
+    return client.post(
+        reverse("compliance:cra_report_detail", args=[report.id]),
+        {"action": "file", "stage": "early_warning", "srp_reference": "SRP-9", "revision": report.revision},
+    )
+
+
+@pytest.mark.django_db
+class TestWithAnotherWorkspaceSelected:
+    """The advisory page links here whichever workspace is selected, so the report pages resolve the report's own."""
+
+    @pytest.fixture(params=["owner", "guest"])
+    def elsewhere(self, request, other_team, owner) -> Client:
+        """The report workspace's owner, with another workspace selected where they are an owner or only a guest."""
+        return _selecting(other_team, owner, request.param)
+
+    def test_the_advisory_pages_report_link_opens_the_report(self, elsewhere, advisory, report):
+        url = reverse("compliance:cra_report_detail", args=[report.id])
+        page = elsewhere.get(reverse("core:security_advisory_detail", args=[advisory.id]))
+        assert url in page.content.decode()
+
+        response = elsewhere.get(url)
+
+        assert response.status_code == 200
+        assert "Record filing" in response.content.decode()
+
+    def test_a_filing_opens(self, elsewhere, owner, report):
+        filing = report_service.record_filing(report, owner, stage=Stage.EARLY_WARNING, srp_reference="SRP-1").value
+        url = reverse("compliance:cra_report_filing", args=[report.id, filing.id])
+        assert url in elsewhere.get(reverse("compliance:cra_report_detail", args=[report.id])).content.decode()
+
+        assert elsewhere.get(url).status_code == 200
+
+    def test_the_advisory_pages_form_starts_the_report(self, elsewhere, team, product, advisory):
+        page = elsewhere.get(reverse("core:security_advisory_detail", args=[advisory.id])).content.decode()
+        assert reverse("compliance:cra_report_create") in page
+
+        response = _start(elsewhere, product, advisory)
+
+        report = CRAReport.objects.get(advisory=advisory, product=product)
+        assert response.status_code == 302
+        assert response.url == reverse("compliance:cra_report_detail", args=[report.id])
+        assert report.team == team
+
+    def test_a_filing_is_recorded_from_the_report_page(self, elsewhere, report):
+        response = _file(elsewhere, report)
+
+        assert response.status_code == 302
+        assert report.filings.get().srp_reference == "SRP-9"
+
+
+@pytest.mark.django_db
+class TestWhoReachesAReportFromAnotherWorkspace:
+    """The role held in the report's workspace decides, not the owner role held in the selected one."""
+
+    @pytest.fixture
+    def incident(self, team, owner, product):
+        return report_service.create_report(team, owner, kind="incident", product_id=product.id, aware_at=AWARE).value
+
+    def _elsewhere(self, other_team, team, role: str | None) -> Client:
+        """Someone who owns ``other_team``, has it selected, and holds ``role`` in ``team``, or nothing."""
+        user = User.objects.create_user(username="elsewhere", email="elsewhere@example.com", password="x")
+        if role:
+            Member.objects.create(user=user, team=team, role=role)
+        return _selecting(other_team, user, "owner")
+
+    def test_a_member_of_its_workspace_reads_it_but_cannot_start_or_file(
+        self, other_team, team, product, advisory, incident
+    ):
+        client = self._elsewhere(other_team, team, "member")
+
+        detail = client.get(reverse("compliance:cra_report_detail", args=[incident.id]))
+
+        assert detail.status_code == 200
+        assert "Record filing" not in detail.content.decode()
+        assert _start(client, product, advisory).status_code == 404
+        assert _file(client, incident).status_code == 403
+        assert not incident.filings.exists()
+        assert not CRAReport.objects.filter(advisory=advisory).exists()
+
+    @pytest.mark.parametrize("role", ["guest", None])
+    def test_a_guest_of_its_workspace_or_a_non_member_gets_404(
+        self, other_team, team, owner, product, advisory, incident, role
+    ):
+        filing = report_service.record_filing(incident, owner, stage=Stage.EARLY_WARNING).value
+        client = self._elsewhere(other_team, team, role)
+
+        assert client.get(reverse("compliance:cra_report_detail", args=[incident.id])).status_code == 404
+        assert client.get(reverse("compliance:cra_report_filing", args=[incident.id, filing.id])).status_code == 404
+        assert _file(client, incident).status_code == 404
+        assert _start(client, product, advisory).status_code == 404
+        assert not CRAReport.objects.filter(advisory=advisory).exists()
+
+
+@pytest.mark.django_db
+class TestAnIncidentReportFromTheList:
+    """Without an advisory, a report starts in the selected workspace, as the list it is started from."""
+
+    def test_an_admin_starts_one(self, team, owner, product):
+        response = _client_for(team, owner).post(
+            reverse("compliance:cra_report_create"), {"kind": "incident", "product_id": product.id}
+        )
+
+        report = CRAReport.objects.get(product=product)
+        assert response.url == reverse("compliance:cra_report_detail", args=[report.id])
+        assert report.team == team
+
+    def test_a_member_cannot(self, team, product):
+        client = _client_for(team, _member(team, "member", "contributor"))
+
+        response = client.post(reverse("compliance:cra_report_create"), {"kind": "incident", "product_id": product.id})
+
+        assert response.status_code == 403
+        assert not CRAReport.objects.exists()

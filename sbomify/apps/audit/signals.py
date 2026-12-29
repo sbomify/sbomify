@@ -90,7 +90,6 @@ TRACKED: tuple[Tracked, ...] = (
             "custom_domain",
             "tea_enabled",
             "publish_vulnerability_posture",
-            "sbom_freshness_days",
             "default_support_period_years",
             "advisory_id_prefix",
             "advisory_id_start_at",
@@ -154,6 +153,14 @@ TRACKED: tuple[Tracked, ...] = (
         workspace=_via_product,
         label=lambda pc: f"{_name(pc.product)} / {_name(pc.component)}",
         fields=("product_id", "component_id"),
+    ),
+    Tracked(
+        "vulnerability_scanning.ProductTriageVex",
+        "product_vex",
+        workspace=_via_product,
+        label=lambda v: f"{_name(v.product)} v{v.version}",
+        fields=("product_id", "version"),
+        redacted=("document",),
     ),
     Tracked(
         "sboms.SBOM",
@@ -409,7 +416,7 @@ def _record_changes(
     changed_redacted = [name for name in tracked.redacted if name in before and before[name] != after[name]]
     if not changes and not changed_redacted:
         return
-    metadata: dict[str, Any] = {"changes": changes, **(system or {})}
+    metadata: dict[str, Any] = {**(system or {}), "changes": changes}
     if changed_redacted:
         metadata["changed"] = changed_redacted
     target = Target(tracked.name, str(instance.pk), _label_of(instance, tracked))

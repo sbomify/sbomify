@@ -6,6 +6,7 @@ loading the full settings module (which would bypass ``sbomify.test_settings``).
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 
@@ -140,3 +141,90 @@ def is_backend_outage_traceback(record: logging.LogRecord) -> bool:
     if not exc_info or exc_info[1] is None:
         return False
     return unavailable_backend(exc_info[1]) is not None
+
+
+#: The logger dramatiq's worker writes "Failed to process message ... with
+#: unhandled exception" on, at ERROR, for every attempt that raises.
+_DRAMATIQ_WORKER_LOGGER = "dramatiq.worker.WorkerThread"
+
+
+def is_retried_task_failure(record: logging.LogRecord) -> bool:
+    """``True`` for the worker's failure line on an attempt dramatiq will retry.
+
+    Only for the actors in ``sentry_config.REPORT_ON_RETRY_EXHAUSTION_ONLY``,
+    whose retries are expected to get through a transient failure: an SMTP 4xx,
+    or a Dependency-Track restart or outage. Sentry already ignores their
+    attempts until the last one. The console did not, and the log pipeline
+    alerts on ERROR. During the Dependency-Track outage of December 2026,
+    ``sync_dt_release_tree`` wrote 18,904 of these lines in ten days, one per
+    attempt, and kept prod's "sustained application errors" alert at its grace
+    cap of 48 Slack posts a day.
+
+    The worker writes the line before ``Retries`` has run, so the message still
+    carries the count of attempts already *retried*: absent on the first
+    attempt, then 1, 2, ... ``Retries`` gives up once that count has reached
+    ``max_retries``, so this attempt will be retried while it is below. The
+    attempt that loses the message is not matched, and stays an ERROR.
+
+    Anything that cannot be read (no message, an actor this process does not
+    know, a ``retry_when`` that decides instead of the count, a ``throws`` that
+    can fail the message without a retry) is not matched either, so the line
+    stays as dramatiq wrote it. The actor has to be readable even when the
+    message carries its own ``max_retries``: ``Retries`` reads ``retry_when``
+    and ``throws`` off the actor, so without it nothing says the count decides.
+    """
+    if record.name != _DRAMATIQ_WORKER_LOGGER or record.levelno < logging.ERROR:
+        return False
+    args = record.args
+    if not isinstance(args, tuple) or not args:
+        return False
+    message = args[0]
+    actor_name = getattr(message, "actor_name", None)
+    options = getattr(message, "options", None)
+    if not isinstance(actor_name, str) or not isinstance(options, dict):
+        return False
+
+    # Imported here: ``sentry_config`` is imported by ``settings`` before
+    # Django is configured, and this module must stay importable on its own.
+    from sbomify.sentry_config import REPORT_ON_RETRY_EXHAUSTION_ONLY, _actor_max_retries, _actor_options
+
+    if actor_name not in REPORT_ON_RETRY_EXHAUSTION_ONLY:
+        return False
+    actor_options = _actor_options(actor_name)
+    if actor_options is None:
+        return False
+    if actor_options.get("retry_when") is not None:
+        return False
+    # An exception listed in ``throws`` fails the message on this attempt, and
+    # this line is written before the exception's type is weighed against it.
+    if options.get("throws") or actor_options.get("throws"):
+        return False
+    actor_max_retries = _actor_max_retries(actor_name)
+    if actor_max_retries is None:
+        return False
+    max_retries = options.get("max_retries", actor_max_retries)
+    if not isinstance(max_retries, int) or isinstance(max_retries, bool):
+        return False
+
+    retried = options.get("retries", 0)
+    if not isinstance(retried, int) or isinstance(retried, bool):
+        return False
+    return retried < max_retries
+
+
+class DemoteRetriedTaskFailures(logging.Filter):
+    """Write the worker's failure line at WARNING while dramatiq will retry it.
+
+    See ``is_retried_task_failure``. The traceback is kept; only the level
+    changes, and only on the handler this filter is attached to: the record is
+    copied, so Sentry's logging integration and any other handler see the
+    original.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        if not is_retried_task_failure(record):
+            return True
+        demoted = copy.copy(record)
+        demoted.levelno = logging.WARNING
+        demoted.levelname = logging.getLevelName(logging.WARNING)
+        return demoted

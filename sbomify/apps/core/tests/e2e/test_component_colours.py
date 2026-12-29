@@ -39,7 +39,7 @@ def test_component_foregrounds_match_the_palette(authenticated_page: Page, theme
     # aria-hidden, a soft mark on a tint of the same accent, so it keeps the
     # accent itself: the two are deliberately not the same colour.
     for label, ink_token, accent_token in [
-        ("Components with stale SBOMs", "warning-ink", "warning"),
+        ("Components missing an SBOM", "warning-ink", "warning"),
         ("Past patch SLA", "danger-ink", "danger"),
         ("NTIA compliant", "success-ink", "success"),
     ]:
