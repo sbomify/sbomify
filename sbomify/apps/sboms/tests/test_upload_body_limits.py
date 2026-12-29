@@ -199,6 +199,33 @@ def _xml_of_tiny_elements(elements: int, encoding: str = "utf-8") -> bytes:
     return text.encode(encoding)
 
 
+def _xml_of_one_element_with_many_attributes(attributes: int) -> bytes:
+    named = " ".join(f'a{i}="1"' for i in range(attributes))
+    return f'<bom xmlns="http://cyclonedx.org/schema/bom/1.6"><a {named}/></bom>'.encode()
+
+
+def test_xml_of_one_element_with_many_attributes_does_not_fit_the_parse_budget(mocker: MockerFixture):
+    """Three tags and thousands of attributes: counting tags alone charges it almost nothing."""
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 64 * 1024)
+    body = _xml_of_one_element_with_many_attributes(5_000)
+    assert len(body) <= 64 * 1024 and body.count(b"<") == 3
+
+    assert not apis.fits_parse_budget(body)
+
+
+def test_an_xml_document_with_a_dtd_is_not_parsed():
+    """A DTD can give every element default attributes, hundreds of bytes for a four-byte tag."""
+    defaults = " ".join(f'd{i} CDATA "1"' for i in range(50))
+    body = (
+        f'<!DOCTYPE bom [<!ATTLIST a {defaults}>]><bom xmlns="http://cyclonedx.org/schema/bom/1.6">'
+        + "<a/>" * 100
+        + "</bom>"
+    ).encode()
+
+    assert vex_formats.parse_vex_bytes(body) is None
+    assert vex_formats.parse_vex_bytes(body.split(b"]>", 1)[1]) is not None
+
+
 def test_a_real_xml_vex_fits_the_parse_budget(mocker: MockerFixture):
     mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 1024 * 1024)
 

@@ -88,8 +88,9 @@ SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 
 TOO_MANY_PARTS = "This document has too many small values to process."
 
-# What one XML tag is charged once parsed. The most measured was 334 bytes.
-_XML_TAG_BYTES = 512
+# What one XML tag or attribute is charged once parsed. The most measured was
+# 413 bytes, for an attribute with a name of its own.
+_XML_NODE_BYTES = 512
 
 
 def fits_parse_budget(raw: bytes) -> bool:
@@ -108,14 +109,17 @@ def fits_parse_budget(raw: bytes) -> bool:
     A VEX may be CycloneDX XML, and ``parse_vex_bytes`` hands whatever is not
     JSON to the XML parser. There an element with one attribute measured 334
     bytes, 33 times its length, and the JSON estimate sees none of it. So a
-    body that does not open as JSON is charged per tag as well.
+    body that does not open as JSON is charged per tag and per attribute as
+    well, counted by the ``<`` and ``=`` every encoding the parser reads keeps
+    as those bytes. What a DTD could add unseen is refused by the parser.
     """
     ceiling = SBOM_MAX_UPLOAD_SIZE * 5 // 4
     if not within_parse_budget(raw, ceiling):
         return False
     if raw[:64].removeprefix(b"\xef\xbb\xbf").lstrip()[:1] in (b"{", b"["):
         return True
-    return 2 * len(raw) + _XML_TAG_BYTES * raw.count(b"<") <= PARSE_MEMORY_FACTOR * ceiling
+    nodes = raw.count(b"<") + raw.count(b"=")
+    return 2 * len(raw) + _XML_NODE_BYTES * nodes <= PARSE_MEMORY_FACTOR * ceiling
 
 
 def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:
