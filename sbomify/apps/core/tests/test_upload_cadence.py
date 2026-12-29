@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from itertools import accumulate
 
 import pytest
 from django.utils import timezone
@@ -49,6 +50,28 @@ def test_quiet_within_four_times_the_usual_gap_is_not_stopped(component: Compone
     _shipped(component, sboms[0])
 
     assert stalled_uploads(component.id) is None
+
+
+@pytest.mark.parametrize(
+    ("gaps", "quiet", "stopped"),
+    [
+        # Releases in bursts: mostly a day apart, with a ten-day pause that was no fault.
+        pytest.param([1, 10, 1, 2, 3, 3, 4, 1, 1, 1, 1], 7, False, id="burst-within-its-longest-pause"),
+        pytest.param([1, 10, 1, 2, 3, 3, 4, 1, 1, 1, 1], 15, False, id="burst-a-little-past-it"),
+        pytest.param([1, 10, 1, 2, 3, 3, 4, 1, 1, 1, 1], 16, True, id="burst-well-past-it"),
+        # Weekends are the longest gap here, and must not hide a weekday pipeline that broke.
+        pytest.param([1, 1, 1, 1, 3, 1, 1, 1, 1, 3, 1], 4, False, id="weekdays-over-a-long-weekend"),
+        pytest.param([1, 1, 1, 1, 3, 1, 1, 1, 1, 3, 1], 5, True, id="weekdays-quiet-for-five-days"),
+    ],
+)
+def test_the_longest_recent_pause_is_not_a_stop(
+    component: Component, gaps: list[int], quiet: int, stopped: bool
+) -> None:
+    """The usual gap alone calls every pause between bursts a stop."""
+    sboms = _uploads(component, list(accumulate(gaps, initial=quiet)))
+    _shipped(component, sboms[0])
+
+    assert stalled_uploads(component.id) == ({"quiet_days": quiet, "usual_days": 1} if stopped else None)
 
 
 def test_three_upload_days_are_too_few_to_have_a_cadence(component: Component) -> None:
