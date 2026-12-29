@@ -89,8 +89,9 @@ SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 TOO_MANY_PARTS = "This document has too many small values to process."
 
 # What one XML tag or attribute is charged once parsed. The most measured was
-# 413 bytes, for an attribute with a name of its own.
-_XML_NODE_BYTES = 512
+# 782 bytes: an attribute with a name of its own, under a namespace URI of the
+# longest length parse_vex_bytes accepts.
+_XML_NODE_BYTES = 1024
 
 
 def fits_parse_budget(raw: bytes) -> bool:
@@ -111,15 +112,19 @@ def fits_parse_budget(raw: bytes) -> bool:
     bytes, 33 times its length, and the JSON estimate sees none of it. So a
     body that does not open as JSON is charged per tag and per attribute as
     well, counted by the ``<`` and ``=`` every encoding the parser reads keeps
-    as those bytes. What a DTD could add unseen is refused by the parser.
+    as those bytes. What no count of them sees, the parser refuses: a DTD,
+    which adds attributes the document does not state, and a long namespace
+    URI, which is copied into every name under it.
     """
     ceiling = SBOM_MAX_UPLOAD_SIZE * 5 // 4
     if not within_parse_budget(raw, ceiling):
         return False
     if raw[:64].removeprefix(b"\xef\xbb\xbf").lstrip()[:1] in (b"{", b"["):
         return True
+    # Text at four bytes a character: one character outside the Basic
+    # Multilingual Plane makes the whole string it is in that wide.
     nodes = raw.count(b"<") + raw.count(b"=")
-    return 2 * len(raw) + _XML_NODE_BYTES * nodes <= PARSE_MEMORY_FACTOR * ceiling
+    return 4 * len(raw) + _XML_NODE_BYTES * nodes <= PARSE_MEMORY_FACTOR * ceiling
 
 
 def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:

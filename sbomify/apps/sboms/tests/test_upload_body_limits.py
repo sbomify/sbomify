@@ -226,6 +226,18 @@ def test_an_xml_document_with_a_dtd_is_not_parsed():
     assert vex_formats.parse_vex_bytes(body.split(b"]>", 1)[1]) is not None
 
 
+def test_an_xml_document_with_a_long_namespace_uri_is_not_parsed():
+    """The parser copies a namespace URI into every distinct tag and attribute name under it."""
+
+    def document(uri_length: int) -> bytes:
+        uri = "http://example.com/" + "n" * (uri_length - len("http://example.com/"))
+        names = "".join(f'<p:t{i} p:a{i}="1"/>' for i in range(50))
+        return f'<bom xmlns="http://cyclonedx.org/schema/bom/1.6" xmlns:p="{uri}">{names}</bom>'.encode()
+
+    assert vex_formats.parse_vex_bytes(document(129)) is None
+    assert vex_formats.parse_vex_bytes(document(128)) is not None
+
+
 def test_a_real_xml_vex_fits_the_parse_budget(mocker: MockerFixture):
     mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 1024 * 1024)
 
