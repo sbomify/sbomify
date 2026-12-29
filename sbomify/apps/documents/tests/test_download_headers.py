@@ -71,23 +71,27 @@ def test_an_inert_type_keeps_its_type():
     assert "Content-Security-Policy" not in inline
 
 
-@pytest.fixture
-def html_document(sample_team) -> Document:
+def _public_document(team, *, name: str, content_type: str) -> Document:
     component = Component.objects.create(
         name="Public documents",
-        team=sample_team,
+        team=team,
         component_type=Component.ComponentType.DOCUMENT,
         visibility=Component.Visibility.PUBLIC,
     )
     return Document.objects.create(
-        name="€.html",
+        name=name,
         version="1.0",
-        document_filename="stored.html",
+        document_filename="stored.bin",
         component=component,
         source="manual_upload",
-        content_type="text/html",
+        content_type=content_type,
         file_size=64,
     )
+
+
+@pytest.fixture
+def html_document(sample_team) -> Document:
+    return _public_document(sample_team, name="€.html", content_type="text/html")
 
 
 def _api_url(document: Document) -> str:
@@ -126,3 +130,17 @@ def test_an_html_upload_with_a_name_outside_latin_1_is_downloaded(
     assert response["Content-Type"] == "application/octet-stream"
     assert response["Content-Security-Policy"] == "sandbox"
     assert response["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.django_db
+def test_an_inert_document_is_viewed_inline_under_its_own_name(mocker: MockerFixture, client: Client, sample_team):
+    create_documents_views_mock(mocker, scenario="success")
+    document = _public_document(sample_team, name="€", content_type="application/pdf")
+
+    response = client.get(_inline_view_url(document))
+
+    assert response.status_code == 200
+    assert response["Content-Disposition"] == "inline; filename*=utf-8''%E2%82%AC"
+    assert response["Content-Type"] == "application/pdf"
+    assert response["X-Frame-Options"] == "SAMEORIGIN"
+    assert response.get("Content-Security-Policy") != "sandbox"
