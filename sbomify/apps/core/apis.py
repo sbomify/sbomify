@@ -3226,8 +3226,10 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     """Build a standardized response for releases."""
     from sbomify.apps.core.models import Component
     from sbomify.apps.sboms.models import SBOM
+    from sbomify.apps.vulnerability_scanning.vex import release_vex_rows
 
     has_crud_permissions = can(request, "release:manage", release.product).allowed
+    can_read = _can_read_release(request, release.product)
 
     # To anyone who cannot manage the release, an artifact from a private
     # component does not exist: the Trust Center's component panel refuses to
@@ -3250,7 +3252,10 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     # capability flags (SBOM download, and the Trust Center VEX/CBOM downloads).
     bom_types_present = set(artifacts_qs.filter(sbom__isnull=False).values_list("sbom__bom_type", flat=True).distinct())
     has_sboms = SBOM.BomType.SBOM.value in bom_types_present
-    has_vex = SBOM.BomType.VEX.value in bom_types_present
+    # In-app triage and product rules hold no slot in the release, and its VEX download carries them.
+    has_vex = SBOM.BomType.VEX.value in bom_types_present or bool(
+        release_vex_rows(release, include_non_public=can_read)
+    )
     has_cbom = SBOM.BomType.CBOM.value in bom_types_present
 
     response = {
@@ -3277,7 +3282,7 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
             "slug": release.product.slug,
         },
         "has_crud_permissions": has_crud_permissions,
-        **_release_lifecycle_fields(release, internal=_can_read_release(request, release.product)),
+        **_release_lifecycle_fields(release, internal=can_read),
         **_release_edges(release),
     }
 
@@ -4117,8 +4122,9 @@ def download_release(
 def download_release_vex(request: HttpRequest, release_id: str) -> Any:
     """Download the merged latest VEX for a release.
 
-    Combines the newest VEX of each component in the release into a single CycloneDX VEX document,
-    so a consumer pulls one file per release rather than one per component. Gated exactly like the
+    Combines the newest VEX of each component in the release, and the product rules that apply to
+    them, into a single CycloneDX VEX document, so a consumer pulls one file per release rather
+    than one per component. Gated exactly like the
     SBOM download: open for a public product, otherwise authenticated with release read access.
     """
     try:
