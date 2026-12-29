@@ -14,6 +14,7 @@ back into active content.
 from __future__ import annotations
 
 from django.http import HttpResponse
+from django.utils.http import content_disposition_header
 
 # Content types browsers render but that cannot execute script. Deliberately
 # excludes text/html, image/svg+xml and application/xhtml+xml (all can carry
@@ -36,13 +37,6 @@ def _normalize_content_type(content_type: str | None) -> str:
     return (content_type or "").split(";", 1)[0].strip().lower()
 
 
-def _sanitize_filename(filename: str | None) -> str:
-    # Django already rejects CR/LF in header values; strip quotes/newlines so the
-    # value cannot break out of the quoted filename parameter.
-    name = (filename or "download").replace("\r", "").replace("\n", "").replace('"', "")
-    return name or "download"
-
-
 def apply_safe_download_headers(
     response: HttpResponse,
     *,
@@ -56,26 +50,24 @@ def apply_safe_download_headers(
     served as an attachment regardless of what the caller requested.
     """
     normalized = _normalize_content_type(content_type)
-    serve_inline = inline and normalized in INLINE_SAFE_CONTENT_TYPES
+    inert = normalized in INLINE_SAFE_CONTENT_TYPES
+    serve_inline = inline and inert
 
+    # A type that can carry script is never echoed back, attachment or not: a
+    # client or proxy that drops Content-Disposition would otherwise render it.
+    response["Content-Type"] = normalized if inert else _ATTACHMENT_CONTENT_TYPE
     if serve_inline:
-        response["Content-Type"] = normalized
         # Allow same-origin iframe embedding (e.g. NDA preview) for inline views.
         response["X-Frame-Options"] = "SAMEORIGIN"
-        disposition = "inline"
-    elif inline:
-        # Inline was requested but denied because the type is not inert. Don't
-        # echo the (attacker-controlled) type back — force an inert one so a
-        # client/proxy that mishandles Content-Disposition can't render it.
-        response["Content-Type"] = _ATTACHMENT_CONTENT_TYPE
-        disposition = "attachment"
     else:
-        # Plain download: as an attachment the browser downloads rather than
-        # renders the bytes, so even a script-capable type is inert here and
-        # nosniff (below) blocks sniffing. Preserve the declared type.
-        response["Content-Type"] = normalized or _ATTACHMENT_CONTENT_TYPE
-        disposition = "attachment"
+        # Should a browser render the bytes after all, it does so without script
+        # and outside the sbomify origin. Inline views go without: a sandboxed
+        # document cannot load the browser's PDF viewer, and they are inert types.
+        response["Content-Security-Policy"] = "sandbox"
 
-    response["Content-Disposition"] = f'{disposition}; filename="{_sanitize_filename(filename)}"'
+    # Never string formatting. A name outside Latin-1 makes Django MIME-encode
+    # the whole header value, and a browser no longer reads that as attachment.
+    disposition = content_disposition_header(not serve_inline, filename or "download")
+    response["Content-Disposition"] = disposition or "attachment"
     response["X-Content-Type-Options"] = "nosniff"
     return response

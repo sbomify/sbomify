@@ -18,6 +18,7 @@ from sbomify.apps.oidc.permissions import is_authorised_for_component
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.sboms.utils import verify_download_token
 
+from .content_safety import apply_safe_download_headers
 from .models import Document
 from .schemas import DocumentResponseSchema, DocumentUpdateRequest, DocumentUploadRequest
 from .services.documents import delete_document_record, get_document_detail, update_document_metadata
@@ -271,10 +272,12 @@ def download_document(request: HttpRequest, document_id: str) -> Any:
             document_data = s3.get_document_data(document.document_filename)
 
             if document_data:
-                response = HttpResponse(document_data, content_type=document.content_type or "application/octet-stream")
+                response = HttpResponse(document_data)
                 # Use original filename if available, otherwise use document name
                 filename = document.name if document.name else f"document_{document.id}"
-                response["Content-Disposition"] = f'attachment; filename="{filename}"'
+                apply_safe_download_headers(
+                    response, content_type=document.content_type, filename=filename, inline=False
+                )
                 return response
             else:
                 return 404, {"detail": "Document file not found"}
@@ -393,10 +396,10 @@ def download_document_signed(request: HttpRequest, document_id: str, token: str 
         document_data = s3.get_document_data(document.document_filename)
 
         if document_data:
-            response = HttpResponse(document_data, content_type=document.content_type or "application/octet-stream")
+            response = HttpResponse(document_data)
             # Use original filename if available, otherwise use document name
             filename = document.name if document.name else f"document_{document.id}"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            apply_safe_download_headers(response, content_type=document.content_type, filename=filename, inline=False)
             return response
         else:
             return 404, {"detail": "Document file not found"}
