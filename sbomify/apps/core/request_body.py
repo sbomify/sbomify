@@ -17,8 +17,10 @@ def read_body(request: HttpRequest, limit: int) -> bytes | None:
     length (chunked, or over HTTP/2) is never read whole to be measured.
     """
     # A stream something else has already consumed is left to request.body,
-    # which raises RawPostDataException for it. Not in django-stubs.
-    if not hasattr(request, "_body") and not request._read_started:  # type: ignore[attr-defined]
+    # which raises RawPostDataException for it. So is a request with no stream
+    # state at all, such as the stand-in a management command builds with only
+    # ``body`` set: for that one request.body is the whole answer.
+    if not hasattr(request, "_body") and not getattr(request, "_read_started", True):
         if int(request.META.get("CONTENT_LENGTH") or 0) > limit:
             return None
         body = request.read(limit + 1)

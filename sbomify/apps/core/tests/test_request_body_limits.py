@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from unittest.mock import MagicMock
 
 import pytest
 from django.conf import settings
@@ -73,6 +74,15 @@ def test_a_stated_length_over_the_limit_is_refused_without_reading():
 
     assert read_body(request, 100) is None
     assert request._stream.tell() == 0
+
+
+def test_a_stand_in_request_with_only_a_body_is_read_through_it():
+    """Two seeding commands upload through ``MagicMock(spec=HttpRequest)`` with ``body`` set."""
+    request = MagicMock(spec=HttpRequest)
+    request.body = b"x" * 100
+
+    assert read_body(request, 100) == b"x" * 100
+    assert read_body(request, 99) is None
 
 
 def test_a_body_already_in_hand_is_held_to_the_limit_too():
