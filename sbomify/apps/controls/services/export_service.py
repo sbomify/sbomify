@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-import csv
 import io
 from typing import TYPE_CHECKING, Any
+
+# defusedcsv, not the stdlib writer: notes and control titles are typed by
+# workspace members, and a cell like ``=HYPERLINK(...)`` must open in a
+# spreadsheet as text rather than run as a formula for whoever opens the export.
+from defusedcsv import csv
 
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.controls.services.status_service import get_controls_detail, get_controls_summary
@@ -51,7 +55,7 @@ def export_controls_csv(
                 updated_at_map[cs.control_id] = cs.updated_at.isoformat() if cs.updated_at else ""
 
     output = io.StringIO()
-    writer = csv.writer(output)
+    writer = csv.writer(output)  # type: ignore[no-untyped-call]
     writer.writerow(["Control ID", "Title", "Category", "Status", "Notes", "Last Updated"])
 
     for group in groups:
@@ -109,7 +113,7 @@ def export_controls_summary_csv(
 
     # Build per-category status counts
     output = io.StringIO()
-    writer = csv.writer(output)
+    writer = csv.writer(output)  # type: ignore[no-untyped-call]
     writer.writerow(["Category", "Total", "Compliant", "Partial", "Not Met", "N/A", "Percentage"])
 
     for group in groups:
