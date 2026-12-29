@@ -190,6 +190,18 @@ async def _send_too_slow(scope: Scope, send: Send, seconds: float) -> None:
     await _send_error(send, 408, f"Request body not received within {seconds:g} seconds.")
 
 
+def _states_at_most(stated: bytes, cap: int) -> bool:
+    """Whether a Content-Length is a number no greater than ``cap``.
+
+    Python refuses to convert more than 4300 digits, which a zero-padded length
+    can reach, so a length it cannot read counts as too large.
+    """
+    try:
+        return stated.isdigit() and int(stated) <= cap
+    except ValueError:
+        return False
+
+
 async def _send_detail(send: Send, status: int, detail: str) -> None:
     """The ``{"detail": ...}`` a REST route answers with, for a body Django never got to read."""
     body = json.dumps({"detail": detail}).encode()
@@ -315,7 +327,7 @@ class MCPRouter:
         """
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
-        if stated is not None and not (stated.isdigit() and int(stated) <= cap):
+        if stated is not None and not _states_at_most(stated, cap):
             await _send_detail(send, 413, f"Request body over {cap} bytes.")
             return
         body = _BodyCap(receive, send, cap, seconds, keep_answer=False)

@@ -155,6 +155,20 @@ async def test_a_stated_length_over_the_cap_is_refused_before_a_byte_is_read(any
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("stated", [b"0" * 4999 + b"5", b"9" * 5000, b"-1", b"1_0", b"ten"])
+async def test_a_stated_length_that_is_not_a_readable_number_is_refused(anyio_backend, stated) -> None:
+    """A length of more than 4300 digits is one Python will not convert; it must not become a 500."""
+
+    async def django(scope, receive, send):  # pragma: no cover - never called
+        raise AssertionError("Django must not be handed this request")
+
+    answer = _Answer()
+    await MCPRouter(django, None)(_scope([(b"content-length", stated)]), _chunks(b""), answer)
+
+    assert answer.status == 413
+
+
+@pytest.mark.anyio
 async def test_a_body_of_no_stated_length_is_cut_off_at_the_cap(anyio_backend, settings) -> None:
     """Chunked and HTTP/2 bodies state no length, so only counting them holds the limit."""
     settings.REQUEST_BODY_MAX_SIZE = 10
