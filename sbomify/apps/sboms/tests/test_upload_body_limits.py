@@ -238,6 +238,24 @@ def test_an_xml_document_with_a_long_namespace_uri_is_not_parsed():
     assert vex_formats.parse_vex_bytes(document(128)) is not None
 
 
+def test_a_long_namespace_uri_is_refused_before_the_namespace_aware_parse(mocker: MockerFixture):
+    """That parser expands the names of a whole start tag before any handler of its can object."""
+    uri = "http://example.com/" + "n" * 1000
+    attributes = " ".join(f'p:a{i}="1"' for i in range(100))
+    body = f'<bom xmlns="http://cyclonedx.org/schema/bom/1.6" xmlns:p="{uri}" {attributes}/>'.encode()
+    namespace_aware_parse = mocker.spy(vex_formats.SafeElementTree, "fromstring")
+
+    assert vex_formats.parse_vex_bytes(body) is None
+    namespace_aware_parse.assert_not_called()
+
+
+def test_a_namespace_uri_outside_ascii_is_not_parsed():
+    """A wide character in the URI would make every name under it that wide."""
+    body = '<bom xmlns="http://cyclonedx.org/schema/bom/1.6" xmlns:p="http://example.com/\u4e00"><p:a/></bom>'
+
+    assert vex_formats.parse_vex_bytes(body.encode()) is None
+
+
 def test_a_real_xml_vex_fits_the_parse_budget(mocker: MockerFixture):
     mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 1024 * 1024)
 

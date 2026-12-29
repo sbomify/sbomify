@@ -89,9 +89,10 @@ SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 TOO_MANY_PARTS = "This document has too many small values to process."
 
 # What one XML tag or attribute is charged once parsed. The most measured was
-# 782 bytes: an attribute with a name of its own, under a namespace URI of the
-# longest length parse_vex_bytes accepts.
-_XML_NODE_BYTES = 1024
+# 1,155 bytes: an attribute with a name of its own in a two-byte script, under
+# a namespace URI of the longest length parse_vex_bytes accepts. The parser
+# takes no wider character in a name.
+_XML_NODE_BYTES = 2048
 
 
 def fits_parse_budget(raw: bytes) -> bool:
