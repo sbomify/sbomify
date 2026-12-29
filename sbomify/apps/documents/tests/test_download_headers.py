@@ -32,7 +32,10 @@ def _headers(content_type: str, filename: str, *, inline: bool = False) -> HttpR
         ("report.pdf", 'attachment; filename="report.pdf"'),
         ("€.html", "attachment; filename*=utf-8''%E2%82%AC.html"),
         ('a"b\\c.pdf', 'attachment; filename="a\\"b\\\\c.pdf"'),
-        ("a\r\nSet-Cookie: x=1", "attachment; filename*=utf-8''a%0D%0ASet-Cookie%3A%20x%3D1"),
+        ("a\r\nSet-Cookie: x=1", 'attachment; filename="aSet-Cookie: x=1"'),
+        # Alone at the end of a name, a line feed used to reach the header as written.
+        ("report\n", 'attachment; filename="report"'),
+        ("\n", 'attachment; filename="download"'),
         ("", 'attachment; filename="download"'),
     ],
 )

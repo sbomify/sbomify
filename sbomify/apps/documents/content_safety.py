@@ -13,6 +13,8 @@ back into active content.
 
 from __future__ import annotations
 
+import re
+
 from django.http import HttpResponse
 from django.utils.http import content_disposition_header
 
@@ -31,6 +33,10 @@ INLINE_SAFE_CONTENT_TYPES = frozenset(
 )
 
 _ATTACHMENT_CONTENT_TYPE = "application/octet-stream"
+
+# No file name needs one, and a line feed at the end of a name is quoted as
+# written by content_disposition_header, a value Django then refuses to send.
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _normalize_content_type(content_type: str | None) -> str:
@@ -67,7 +73,8 @@ def apply_safe_download_headers(
 
     # Never string formatting. A name outside Latin-1 makes Django MIME-encode
     # the whole header value, and a browser no longer reads that as attachment.
-    disposition = content_disposition_header(not serve_inline, filename or "download")
+    name = _CONTROL_CHARACTERS.sub("", filename or "") or "download"
+    disposition = content_disposition_header(not serve_inline, name)
     response["Content-Disposition"] = disposition or "attachment"
     response["X-Content-Type-Options"] = "nosniff"
     return response
