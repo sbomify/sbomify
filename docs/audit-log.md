@@ -18,9 +18,9 @@ is kept. The design decisions are in [ADR-010](ADR/0010-append-only-audit-log.md
 
 The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:
 the workspace itself, members, invitations, parties, API tokens, products,
-components, the links between them, artifacts, documents, releases, the
-supersession links between releases, trusted publishers, advisories and
-integrations. An update is recorded only when a watched field changes, so
+components, the links between them, artifacts, documents, a product's VEX
+rules, releases, the supersession links between releases, trusted publishers,
+advisories and integrations. An update is recorded only when a watched field changes, so
 housekeeping writes such as a token's last-used time are not. Fields whose value
 is a secret or long free text (an integration's credentials, a product's
 description, the reason given for a supersession) are recorded by name only.
