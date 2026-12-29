@@ -591,6 +591,13 @@ class ComponentMetaData(BaseModel):
         return result
 
 
+# How many authors or licences a metadata request may carry. Without a length
+# every item is validated, and an item that is no licence costs 12 KB of
+# errors before anything is answered: each names every SPDX id it could have
+# been. Past the length pydantic reports one error and reads no further.
+MAX_METADATA_LIST_ITEMS = 500
+
+
 class ComponentMetaDataUpdate(BaseModel):
     """Schema for updating component metadata (excludes read-only fields like id and name)."""
 
@@ -598,8 +605,10 @@ class ComponentMetaDataUpdate(BaseModel):
 
     contact_profile_id: str | None = None
     supplier: SupplierSchema = Field(default_factory=SupplierSchema)
-    authors: list[ComponentAuthorSchema] = Field(default_factory=list)
-    licenses: list[LicenseSchema | CustomLicenseSchema | str] = Field(default_factory=list)
+    authors: list[ComponentAuthorSchema] = Field(default_factory=list, max_length=MAX_METADATA_LIST_ITEMS)
+    licenses: list[LicenseSchema | CustomLicenseSchema | str] = Field(
+        default_factory=list, max_length=MAX_METADATA_LIST_ITEMS
+    )
     lifecycle_phase: str | None = None
 
     # Lifecycle event fields (aligned with Common Lifecycle Enumeration)
@@ -642,8 +651,10 @@ class ComponentMetaDataPatch(BaseModel):
 
     contact_profile_id: str | None = None
     supplier: SupplierSchema | None = None
-    authors: list[ComponentAuthorSchema] | None = None
-    licenses: list[LicenseSchema | CustomLicenseSchema | str] | None = None
+    authors: list[ComponentAuthorSchema] | None = Field(default=None, max_length=MAX_METADATA_LIST_ITEMS)
+    licenses: list[LicenseSchema | CustomLicenseSchema | str] | None = Field(
+        default=None, max_length=MAX_METADATA_LIST_ITEMS
+    )
     lifecycle_phase: str | None = None
 
     # Lifecycle event fields (aligned with Common Lifecycle Enumeration)

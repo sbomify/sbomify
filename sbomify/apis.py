@@ -1,3 +1,4 @@
+import json
 import math
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -11,12 +12,15 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI
-from ninja.errors import Throttled
+from ninja.errors import Throttled, ValidationErrorContext
+from ninja.errors import ValidationError as NinjaValidationError
+from ninja.parser import Parser
 from ninja.renderers import JSONRenderer
 
 from sbomify.api_schema_variants import SchemaVariants
 from sbomify.api_versioning import clone_router
 from sbomify.apps.access_tokens.throttling import AccessTokenRateThrottle, AnonymousIPRateThrottle
+from sbomify.apps.core.parse_budget import within_parse_budget
 from sbomify.apps.core.schemas import DEFAULT_ERROR_CODE_BY_STATUS
 
 try:
@@ -55,6 +59,36 @@ class UTCZRenderer(JSONRenderer):
         return super().render(request, data, response_status=response_status)
 
 
+# How a 422 for a payload that fails its schema is kept short: the first few
+# errors, each clipped, and past a thousand only the count, because building
+# the list is itself a dict for every error.
+_VALIDATION_ERRORS_SHOWN = 10
+_VALIDATION_ERRORS_LISTED_UP_TO = 1000
+_VALIDATION_TEXT_MAX = 300
+
+
+def _clipped(value: Any) -> Any:
+    return value[:_VALIDATION_TEXT_MAX] if isinstance(value, str) else value
+
+
+class BudgetedParser(Parser):
+    """Ninja's JSON parser, refusing a body that would parse into many times its size.
+
+    Django holds the body to ``DATA_UPLOAD_MAX_MEMORY_SIZE``, but a body of tiny
+    values still becomes a great many objects, and where they fail a schema
+    pydantic keeps an error for each one, a few hundred bytes apiece. Sized
+    from the bytes, a quarter above the ceiling so a dense body of exactly the
+    ceiling fits. Ninja reports a refusal here as it does any body it cannot
+    parse.
+    """
+
+    def parse_body(self, request: HttpRequest) -> Any:
+        body = request.body
+        if not within_parse_budget(body, settings.DATA_UPLOAD_MAX_MEMORY_SIZE * 5 // 4):
+            raise ValueError("the body has too many small values")
+        return json.loads(body)
+
+
 class CachedSchemaNinjaAPI(NinjaAPI):
     """NinjaAPI that builds its OpenAPI document once per process.
 
@@ -71,8 +105,32 @@ class CachedSchemaNinjaAPI(NinjaAPI):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("parser", BudgetedParser())
         super().__init__(*args, **kwargs)
         self._openapi_schema_cache: dict[str, Any] = {}
+
+    def validation_error_from_error_contexts(
+        self, error_contexts: list[ValidationErrorContext[Any]]
+    ) -> NinjaValidationError:
+        """The 422 for a payload that fails its schema, in bounded space.
+
+        Ninja's own lists every error. One invalid list item can be several
+        errors, and an enum error spells out every allowed value twice, so
+        2 KB of invalid licences was answered with 24 MB. This lists the first
+        few, without their context and with long text clipped, and says how
+        many more there are.
+        """
+        total = sum(context.pydantic_validation_error.error_count() for context in error_contexts)
+        if total > _VALIDATION_ERRORS_LISTED_UP_TO:
+            return NinjaValidationError([{"type": "too_many_errors", "loc": [], "msg": f"{total} validation errors"}])
+        errors = super().validation_error_from_error_contexts(error_contexts).errors
+        shown: list[dict[str, Any]] = [
+            {"type": error["type"], "loc": [_clipped(part) for part in error["loc"]], "msg": _clipped(error["msg"])}
+            for error in errors[:_VALIDATION_ERRORS_SHOWN]
+        ]
+        if total > len(shown):
+            shown.append({"type": "more_errors", "loc": [], "msg": f"and {total - len(shown)} more"})
+        return NinjaValidationError(shown)
 
     def get_openapi_schema(self, *, path_prefix: str | None = None, path_params: dict[str, Any] | None = None) -> Any:
         if path_prefix is None:

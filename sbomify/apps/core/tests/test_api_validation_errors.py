@@ -1,0 +1,104 @@
+"""A payload that fails its schema gets a short 422, and costs little to refuse.
+
+django-ninja validates a payload before the view runs and by default answers
+with every error. One invalid list item can be several errors, and an enum
+error spells out every allowed value twice: 2 KB of invalid licences came
+back as 24 MB, for any signed-in caller and any component id, real or not.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from django.conf import settings
+from ninja.parser import Parser
+
+from sbomify.apis import api, api_v2
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.sboms.schemas import MAX_METADATA_LIST_ITEMS, ComponentMetaDataPatch
+
+BOUNDED = 8192
+
+
+def _patch_metadata(client, token, body: bytes, version: str = "v1"):
+    """The component need not exist: the payload is validated before the view looks for it."""
+    return client.patch(
+        f"/api/{version}/components/doesnotexist1/metadata",
+        data=body,
+        content_type="application/json",
+        **get_api_headers(token),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_many_invalid_items_are_answered_with_their_count(authenticated_api_client, version):
+    client, token = authenticated_api_client
+    body = json.dumps({"licenses": [1] * 400}).encode()
+
+    response = _patch_metadata(client, token, body, version)
+
+    assert response.status_code == 422
+    assert len(response.content) < BOUNDED, f"{len(body)} bytes in, {len(response.content)} bytes out"
+    assert response.json()["detail"] == [{"type": "too_many_errors", "loc": [], "msg": "1200 validation errors"}]
+
+
+@pytest.mark.django_db
+def test_a_few_invalid_items_are_listed_without_the_values_they_could_have_been(authenticated_api_client):
+    client, token = authenticated_api_client
+
+    response = _patch_metadata(client, token, json.dumps({"licenses": [1] * 5}).encode())
+
+    assert response.status_code == 422
+    assert len(response.content) < BOUNDED
+    detail = response.json()["detail"]
+    assert len(detail) == 11 and detail[-1] == {"type": "more_errors", "loc": [], "msg": "and 5 more"}
+    assert detail[0]["loc"][:3] == ["body", "metadata", "licenses"]
+    assert all(set(error) == {"type", "loc", "msg"} and len(error["msg"]) <= 300 for error in detail)
+
+
+@pytest.mark.django_db
+def test_an_ordinary_validation_error_reads_as_before(authenticated_api_client):
+    client, token = authenticated_api_client
+
+    response = _patch_metadata(client, token, json.dumps({"release_date": "not a date"}).encode())
+
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "metadata", "release_date"] and error["type"].startswith("date")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["licenses", "authors"])
+def test_a_list_over_its_length_is_one_error_and_its_items_are_not_validated(authenticated_api_client, field):
+    client, token = authenticated_api_client
+    body = json.dumps({field: [1] * (MAX_METADATA_LIST_ITEMS + 1)}).encode()
+
+    response = _patch_metadata(client, token, body)
+
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["type"] == "too_long"
+
+
+def test_the_longest_list_a_request_may_carry_validates():
+    ComponentMetaDataPatch.model_validate({"licenses": ["MIT"] * MAX_METADATA_LIST_ITEMS})
+
+
+@pytest.mark.django_db
+def test_a_body_of_tiny_values_is_refused_before_it_is_parsed(authenticated_api_client, mocker):
+    """Inside the byte ceiling, but hundreds of thousands of values: an error apiece if they fail a schema."""
+    client, token = authenticated_api_client
+    parse = mocker.spy(json, "loads")
+    body = b'{"authors":[' + b"1," * 500_000 + b"1]}"
+    assert len(body) < settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+
+    response = _patch_metadata(client, token, body)
+
+    assert response.status_code == 400
+    assert all(len(call.args[0]) < 1024 for call in parse.call_args_list), "the body was parsed"
+
+
+def test_both_api_versions_parse_bodies_through_the_budget():
+    assert type(api.parser) is not Parser and type(api.parser) is type(api_v2.parser)
