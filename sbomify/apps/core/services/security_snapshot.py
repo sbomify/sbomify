@@ -124,6 +124,8 @@ def build_component_security_picture(
     # A component counts as failed when its scans errored and none of them succeeded.
     errored: set[str] = set()
     scanned: set[str] = set()
+    # The SBOMs behind an assessment: listed findings or a readable, non-skipped summary.
+    assessed_sboms: set[str] = set()
     kev_ids = kev_ids_for_serialization() if results_by_sbom else frozenset()
     for sbom_id, provider_results in results_by_sbom.items():
         meta = sbom_meta[sbom_id]
@@ -161,6 +163,7 @@ def build_component_security_picture(
         ]
         if rows or examined:
             unassessed.discard(component_id)
+            assessed_sboms.add(sbom_id)
         # A scan that errored lists nothing, which must not read as nothing open.
         if any(result_scan_failed(result) for result in examined):
             errored.add(component_id)
@@ -235,6 +238,7 @@ def build_component_security_picture(
         "summary_only": summary_only - itemised,
         "summary_only_sboms": {cid: sboms for cid, sboms in summary_only_sboms.items() if cid not in itemised},
         "unassessed": unassessed,
+        "assessed_sboms": assessed_sboms,
         "failed": errored - scanned,
         "latest_sboms": {row["component_id"]: row for row in sbom_meta.values()},
         "last_scans": {

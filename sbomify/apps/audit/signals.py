@@ -90,7 +90,6 @@ TRACKED: tuple[Tracked, ...] = (
             "custom_domain",
             "tea_enabled",
             "publish_vulnerability_posture",
-            "sbom_freshness_days",
             "default_support_period_years",
             "advisory_id_prefix",
             "advisory_id_start_at",

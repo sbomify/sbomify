@@ -56,20 +56,6 @@ def test_owner_elsewhere_cannot_rename_a_workspace_they_are_only_a_member_of(cli
 
 
 @pytest.mark.django_db
-def test_owner_elsewhere_cannot_change_another_workspaces_freshness_policy(client, two_hatted_user, home, other):
-    client.force_login(two_hatted_user)
-    _session_for(client, home, "owner")
-
-    client.post(
-        reverse("workspaces:team_general", kwargs={"workspace_key": other.key}),
-        {"action": "update_name", "name": other.name, "sbom_freshness_days": 1},
-    )
-
-    other.refresh_from_db()
-    assert other.sbom_freshness_days is None
-
-
-@pytest.mark.django_db
 def test_capability_flags_describe_the_workspace_the_page_is_about(client, two_hatted_user, home, other):
     """The template flags must match the page, not the session.
 
