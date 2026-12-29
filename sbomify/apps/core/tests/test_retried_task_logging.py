@@ -75,6 +75,34 @@ def test_a_per_message_max_retries_is_honoured() -> None:
     assert is_retried_task_failure(_failure(RETRIED_ACTOR, {"retries": 1, "max_retries": 2}))
 
 
+@pytest.mark.parametrize("options", [{}, {"retries": 1, "max_retries": 2}])
+def test_an_actor_that_cannot_be_read_is_left_alone(options: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A per-message max_retries does not stand in for an actor this process cannot read."""
+    import dramatiq
+
+    def no_such_actor(actor_name: str) -> Any:
+        raise dramatiq.errors.ActorNotFound(actor_name)
+
+    monkeypatch.setattr(dramatiq.get_broker(), "get_actor", no_such_actor)
+
+    assert not is_retried_task_failure(_failure(RETRIED_ACTOR, options))
+
+
+@pytest.mark.parametrize("on", ["message", "actor"])
+def test_an_attempt_throws_may_fail_is_left_alone(on: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``throws`` fails the message without a retry, so the attempt may be the last."""
+    import dramatiq
+
+    options: dict[str, Any] = {"retries": 1}
+    if on == "message":
+        options["throws"] = (RuntimeError,)
+    else:
+        actor = dramatiq.get_broker().get_actor(RETRIED_ACTOR)
+        monkeypatch.setitem(actor.options, "throws", (RuntimeError,))
+
+    assert not is_retried_task_failure(_failure(RETRIED_ACTOR, options))
+
+
 def test_other_actors_are_left_alone() -> None:
     assert not is_retried_task_failure(_failure("some_other_actor", {}))
 

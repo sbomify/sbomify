@@ -167,8 +167,11 @@ def is_retried_task_failure(record: logging.LogRecord) -> bool:
     attempt that loses the message is not matched, and stays an ERROR.
 
     Anything that cannot be read (no message, an actor this process does not
-    know, a ``retry_when`` that decides instead of the count) is not matched
-    either, so the line stays as dramatiq wrote it.
+    know, a ``retry_when`` that decides instead of the count, a ``throws`` that
+    can fail the message without a retry) is not matched either, so the line
+    stays as dramatiq wrote it. The actor has to be readable even when the
+    message carries its own ``max_retries``: ``Retries`` reads ``retry_when``
+    and ``throws`` off the actor, so without it nothing says the count decides.
     """
     if record.name != _DRAMATIQ_WORKER_LOGGER or record.levelno < logging.ERROR:
         return False
@@ -183,13 +186,23 @@ def is_retried_task_failure(record: logging.LogRecord) -> bool:
 
     # Imported here: ``sentry_config`` is imported by ``settings`` before
     # Django is configured, and this module must stay importable on its own.
-    from sbomify.sentry_config import REPORT_ON_RETRY_EXHAUSTION_ONLY, _actor_max_retries, _actor_option
+    from sbomify.sentry_config import REPORT_ON_RETRY_EXHAUSTION_ONLY, _actor_max_retries, _actor_options
 
     if actor_name not in REPORT_ON_RETRY_EXHAUSTION_ONLY:
         return False
-    if _actor_option(actor_name, "retry_when") is not None:
+    actor_options = _actor_options(actor_name)
+    if actor_options is None:
         return False
-    max_retries = options.get("max_retries", _actor_max_retries(actor_name))
+    if actor_options.get("retry_when") is not None:
+        return False
+    # An exception listed in ``throws`` fails the message on this attempt, and
+    # this line is written before the exception's type is weighed against it.
+    if options.get("throws") or actor_options.get("throws"):
+        return False
+    actor_max_retries = _actor_max_retries(actor_name)
+    if actor_max_retries is None:
+        return False
+    max_retries = options.get("max_retries", actor_max_retries)
     if not isinstance(max_retries, int) or isinstance(max_retries, bool):
         return False
 

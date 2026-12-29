@@ -214,15 +214,20 @@ REPORT_ON_RETRY_EXHAUSTION_ONLY = frozenset(
 _DRAMATIQ_DEFAULT_MAX_RETRIES = 20
 
 
-def _actor_option(actor_name: str, option: str) -> Any:
-    """Option ``option`` of actor ``actor_name``, or ``None`` if it cannot be read."""
+def _actor_options(actor_name: str) -> dict[str, Any] | None:
+    """The options ``actor_name`` was declared with, or ``None`` if they cannot be read.
+
+    ``None`` means no broker in this process, or an actor it never declared. A
+    caller has to treat that as "cannot tell", not as an actor without options.
+    """
     try:
         import dramatiq
 
         actor = dramatiq.get_broker().get_actor(actor_name)
     except Exception:
         return None
-    return actor.options.get(option)
+    options = getattr(actor, "options", None)
+    return options if isinstance(options, dict) else None
 
 
 def _actor_max_retries(actor_name: str) -> int | None:
