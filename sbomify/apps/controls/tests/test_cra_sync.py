@@ -30,7 +30,11 @@ from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authe
 
 @pytest.fixture
 def team(sample_team_with_owner_member):
-    return sample_team_with_owner_member.team
+    """A Business workspace: CRA assessments, and the framework they feed, need that plan."""
+    team = sample_team_with_owner_member.team
+    team.billing_plan = "business"
+    team.save(update_fields=["billing_plan"])
+    return team
 
 
 @pytest.fixture
@@ -358,6 +362,104 @@ class TestReadOnly:
         result = auto_update_from_assessment(team, "cra-test", passed=True)
         assert result.ok
         assert result.value == 0
+
+
+@pytest.mark.django_db
+class TestPlanGate:
+    """A workspace whose plan no longer includes CRA keeps its framework, but cannot publish it.
+
+    Its answers are frozen at the downgrade, since the assessments that set
+    them need the plan it left, so activating would put stale statuses on the
+    Trust Center. Every refusal says what the plan needs.
+    """
+
+    @pytest.fixture
+    def downgraded(self, team, assessment):
+        team.billing_plan = "community"
+        team.save(update_fields=["billing_plan"])
+        return team
+
+    def _activate(self, client: Client, team) -> Any:
+        catalog = _cra_catalog(team)
+        return client.post(
+            reverse("controls:catalog_action", args=[team.key]),
+            {"controls_catalog_action": "activate", "catalog_name": "__custom__", "catalog_id": catalog.id},
+        )
+
+    def test_the_settings_tab_cannot_activate_it(self, downgraded, sample_user) -> None:
+        from django.contrib.messages import get_messages
+
+        client = Client()
+        setup_authenticated_client_session(client, downgraded, sample_user)
+
+        response = self._activate(client, downgraded)
+
+        catalog = _cra_catalog(downgraded)
+        assert not catalog.is_active
+        assert not catalog.is_published
+        assert any("Business plan" in str(message) for message in get_messages(response.wsgi_request))
+
+    def test_the_api_cannot_activate_it(self, downgraded, authenticated_api_client) -> None:
+        client, access_token = authenticated_api_client
+        catalog = _cra_catalog(downgraded)
+
+        response = client.patch(
+            f"/api/v1/controls/catalogs/{catalog.id}/",
+            data=json.dumps({"is_active": True}),
+            content_type="application/json",
+            **get_api_headers(access_token),
+        )
+
+        assert response.status_code == 403
+        assert "Business plan" in response.json()["detail"]
+        catalog.refresh_from_db()
+        assert not catalog.is_active
+
+    def test_it_can_still_be_deactivated(self, downgraded, authenticated_api_client) -> None:
+        client, access_token = authenticated_api_client
+        catalog = _cra_catalog(downgraded)
+        catalog.is_active = True
+        catalog.save(update_fields=["is_active"])
+
+        response = client.patch(
+            f"/api/v1/controls/catalogs/{catalog.id}/",
+            data=json.dumps({"is_active": False}),
+            content_type="application/json",
+            **get_api_headers(access_token),
+        )
+
+        assert response.status_code == 200
+        catalog.refresh_from_db()
+        assert not catalog.is_active
+
+    def test_the_settings_tab_offers_a_plan_change_instead(self, downgraded, sample_user) -> None:
+        client = Client()
+        setup_authenticated_client_session(client, downgraded, sample_user)
+
+        content = client.get(
+            reverse("workspaces:team_settings_tab", args=[downgraded.key, "controls"])
+        ).content.decode()
+
+        assert 'aria-label="Activate EU CRA Annex I"' not in content
+        assert reverse("billing:select_plan", args=[downgraded.key]) in content
+        assert 'aria-label="Activate SOC 2 Type II"' in content
+
+    def test_a_status_edit_says_what_the_plan_needs(self, downgraded, assessment, sample_user) -> None:
+        control = Control.objects.get(catalog__team=downgraded, catalog__source="cra", control_id="cra-sd-1")
+        product = Product.objects.get(pk=assessment.product_id)
+
+        result = upsert_status(control, product, ControlStatus.Status.COMPLIANT, sample_user)
+
+        assert result.status_code == 409
+        assert "Business plan" in (result.error or "")
+
+    def test_a_business_workspace_still_activates_it(self, team, assessment, sample_user) -> None:
+        client = Client()
+        setup_authenticated_client_session(client, team, sample_user)
+
+        assert self._activate(client, team).status_code == 302
+
+        assert _cra_catalog(team).is_active
 
 
 @pytest.mark.django_db

@@ -11,6 +11,7 @@ from django.views import View
 from sbomify.apps.controls.models import Control, ControlStatus
 from sbomify.apps.controls.services.catalog_service import (
     activate_builtin_catalog,
+    activation_refusal,
     broadcast_catalogs_changed,
     deactivate_catalog,
     delete_catalog,
@@ -69,6 +70,9 @@ class ControlsCatalogView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 catalog_id = request.POST.get("catalog_id", "")
                 try:
                     catalog = ControlCatalog.objects.get(id=catalog_id, team=team)
+                    if refusal := activation_refusal(catalog):
+                        messages.error(request, refusal)
+                        return redirect_to_team_settings(workspace_key, "controls")
                     catalog.is_active = True
                     update_fields = ["is_active", "updated_at"]
                     # Active frameworks the workspace answers itself appear on
