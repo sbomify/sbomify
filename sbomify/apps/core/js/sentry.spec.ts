@@ -19,6 +19,14 @@ describe('hideLinkSecrets', () => {
     ['/report/confirm/Xy-z_09abcDEF/', '/report/confirm/[redacted]/'],
     ['/api/v1/documents/abc/download/signed?format=json&token=secret&x=1', '/api/v1/documents/abc/download/signed?format=json&token=[redacted]&x=1'],
     [
+      '/login/?next=%2Fdownload%2Fsigned%3Ftoken%3DeyJzIn0%253A1abc%253Asig%26x%3D1',
+      '/login/?next=%2Fdownload%2Fsigned%3Ftoken%3D[redacted]%26x%3D1',
+    ],
+    [
+      '/login/?next=%2fdownload%2fsigned%3fformat%3djson%26token%3dsecret-value&x=1',
+      '/login/?next=%2fdownload%2fsigned%3fformat%3djson%26token%3d[redacted]&x=1',
+    ],
+    [
       '/accounts/oidc/keycloak/login/callback/?state=St4te&session_state=s1&code=C0de.x-y',
       '/accounts/oidc/keycloak/login/callback/?state=[redacted]&session_state=s1&code=[redacted]',
     ],

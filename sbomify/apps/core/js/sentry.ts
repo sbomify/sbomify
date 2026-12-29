@@ -12,7 +12,7 @@ declare global {
 // Links that let in whoever holds them. The same shapes as `logging_filters.py`,
 // which does this for the access log and for the server's own reports: a new
 // kind of secret link has to be added to both.
-const TOKEN_QUERY_VALUE = /([?&]token=)[^&\s"]*/g;
+const TOKEN_QUERY_VALUE = /((?:[?&]|%3F|%26)token(?:=|%3D))(?:(?!%26)[^&\s"])*/gi;
 const OAUTH_CALLBACK_QUERY =
   /((?:\/accounts\/(?:[\w.-]+\/){1,2}login|\/integrations\/oauth\/[\w.-]+)\/callback\/?\?)([^\s"#]*)/g;
 const OAUTH_CALLBACK_PARAM = /((?:^|&)(?:code|state)=)[^&]*/g;
