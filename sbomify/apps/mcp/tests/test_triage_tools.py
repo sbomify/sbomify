@@ -312,7 +312,7 @@ async def test_a_ruling_already_waiting_names_get_vex_submission(make_token, mcp
         "These rulings are already waiting for review in submission Ab12Cd34Ef56. "
         "Check it with GET /api/v2/vulnerability-scanning/vex-submissions/Ab12Cd34Ef56"
     )
-    monkeypatch.setattr(apis, "create_vex_submission", lambda *args, **kwargs: (409, {"detail": detail}))
+    monkeypatch.setattr(apis, "submit_vex_ruling", lambda *args, **kwargs: (409, {"detail": detail}))
 
     refused = _refused(await _submit(token, component.id))
 

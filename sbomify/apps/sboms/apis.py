@@ -16,16 +16,12 @@ from pydantic import ValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth
 from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
+from sbomify.apps.core import parse_budget
 from sbomify.apps.core.apis import get_component_metadata, patch_component_metadata
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
-from sbomify.apps.core.parse_budget import (
-    PARSE_MEMORY_FACTOR,
-    XML_NODE_BYTES,
-    opens_as_json,
-    within_document_budget,
-    xml_nodes,
-)
+from sbomify.apps.core.parse_budget import TOO_MANY_PARTS as TOO_MANY_PARTS
+from sbomify.apps.core.parse_budget import within_document_budget
 from sbomify.apps.core.purl import extract_purl_qualifiers
 from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
@@ -92,8 +88,6 @@ log = logging.getLogger(__name__)
 # held to, so the upload views read their body through _body_refusal.
 SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
 
-TOO_MANY_PARTS = "This document has too many small values to process."
-
 
 def _parse_ceiling() -> int:
     """A quarter above the byte limit.
@@ -106,18 +100,8 @@ def _parse_ceiling() -> int:
 
 
 def over_budget_detail(raw: bytes) -> str:
-    """What the sender of a document ``fits_parse_budget`` refused is told.
-
-    XML is refused far below the byte limit, so its answer names the count
-    that decides and the way round it.
-    """
-    if opens_as_json(raw):
-        return TOO_MANY_PARTS
-    allowed = PARSE_MEMORY_FACTOR * _parse_ceiling() // XML_NODE_BYTES
-    return (
-        f"This XML document has {xml_nodes(raw):,} tags and attributes. "
-        f"About {allowed:,} is the most that can be processed. Send it as JSON instead."
-    )
+    """What the sender of a document ``fits_parse_budget`` refused is told."""
+    return parse_budget.over_budget_detail(raw, _parse_ceiling())
 
 
 def fits_parse_budget(raw: bytes) -> bool:

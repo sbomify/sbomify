@@ -64,3 +64,21 @@ def within_document_budget(raw: bytes, ceiling: int) -> bool:
     if not within_parse_budget(raw, ceiling):
         return False
     return opens_as_json(raw) or 4 * len(raw) + XML_NODE_BYTES * xml_nodes(raw) <= PARSE_MEMORY_FACTOR * ceiling
+
+
+TOO_MANY_PARTS = "This document has too many small values to process."
+
+
+def over_budget_detail(raw: bytes, ceiling: int) -> str:
+    """What the sender of a document ``within_document_budget`` refused is told.
+
+    XML is refused far below the byte limit, so its answer names the count
+    that decides and the way round it.
+    """
+    if opens_as_json(raw):
+        return TOO_MANY_PARTS
+    allowed = PARSE_MEMORY_FACTOR * ceiling // XML_NODE_BYTES
+    return (
+        f"This XML document has {xml_nodes(raw):,} tags and attributes. "
+        f"About {allowed:,} is the most that can be processed. Send it as JSON instead."
+    )
