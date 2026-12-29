@@ -404,3 +404,46 @@ class TestPublicSummary:
         response = client.get("/api/v1/controls/public/invalid_key/")
 
         assert response.status_code == 404
+
+
+def _oscal_catalog(padding: int = 0) -> bytes:
+    catalog = {
+        "catalog": {
+            "uuid": "11111111-2222-4333-8444-555555555555",
+            "metadata": {"title": "Imported", "version": "1.0", "oscal-version": "1.1.0", "remarks": "x" * padding},
+            "groups": [{"id": "ac", "title": "Access Control", "controls": [{"id": "ac-1", "title": "Policy"}]}],
+        }
+    }
+    return json.dumps(catalog).encode()
+
+
+@pytest.mark.django_db
+class TestOscalImportBody:
+    """A catalog is larger than a JSON call may be, so the import reads its body with its own limit."""
+
+    URL = "/api/v1/controls/catalogs/import-oscal/"
+
+    def test_a_catalog_over_the_json_body_ceiling_is_imported(
+        self, authenticated_api_client, sample_team_with_owner_member, settings
+    ):
+        client, access_token = authenticated_api_client
+
+        body = _oscal_catalog(padding=settings.DATA_UPLOAD_MAX_MEMORY_SIZE)
+        response = client.post(self.URL, data=body, content_type="application/json", **get_api_headers(access_token))
+
+        assert response.status_code == 201, response.content[:300]
+
+    def test_a_catalog_over_its_own_limit_is_refused(
+        self, authenticated_api_client, sample_team_with_owner_member, monkeypatch
+    ):
+        from sbomify.apps.controls import apis
+
+        monkeypatch.setattr(apis, "_MAX_OSCAL_SIZE", 64)
+        client, access_token = authenticated_api_client
+
+        response = client.post(
+            self.URL, data=_oscal_catalog(), content_type="application/json", **get_api_headers(access_token)
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Request body too large. Maximum upload size is 20 MB."

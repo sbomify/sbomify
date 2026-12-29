@@ -61,6 +61,8 @@ from sbomify.apps.controls.services.status_service import (
 from sbomify.apps.core.api.errors import CSV_RESPONSE_DOCS
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product, User
+from sbomify.apps.core.parse_budget import within_parse_budget
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.teams.models import Workspace
@@ -179,6 +181,9 @@ def activate_catalog(request: HttpRequest, payload: ActivateCatalogSchema) -> tu
     )
 
 
+_MAX_OSCAL_SIZE = 20 * 1024 * 1024
+
+
 @router.post(
     "/catalogs/import-oscal/",
     response={201: CatalogSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse},
@@ -198,13 +203,16 @@ def import_oscal(request: HttpRequest) -> tuple[int, Any]:
     if admin_err:
         return admin_err
 
-    # Parse JSON from request body
+    # A catalog is larger than a JSON call may be (the NIST SP 800-53 one runs
+    # to megabytes), so it is read with its own ceiling, and refused if it
+    # would parse into many times its size.
+    body = read_body(request, _MAX_OSCAL_SIZE)
+    if body is None or not within_parse_budget(body, _MAX_OSCAL_SIZE):
+        return 400, ErrorResponse(detail="Request body too large. Maximum upload size is 20 MB.")
     try:
-        oscal_json = json.loads(request.body)
+        oscal_json = json.loads(body)
     except (json.JSONDecodeError, ValueError):
         return 400, ErrorResponse(detail="Invalid JSON in request body")
-    except Exception:
-        return 400, ErrorResponse(detail="Request body too large. Maximum upload size is 20 MB.")
 
     if not isinstance(oscal_json, dict):
         return 400, ErrorResponse(detail="Request body must be a JSON object")

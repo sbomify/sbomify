@@ -138,6 +138,42 @@ def test_create_document_raw_data_success(
     assert document.component == sample_document_component
 
 
+def _raw_upload(client, access_token, component, body: bytes):
+    url = reverse("api-1:create_document") + f"?component_id={component.id}&name=Large&version=1.0"
+    return client.post(url, body, content_type="application/octet-stream", **get_api_headers(access_token))
+
+
+@pytest.mark.django_db
+def test_create_document_raw_data_is_not_held_to_the_json_body_ceiling(
+    mocker: MockerFixture,
+    authenticated_api_client,
+    sample_document_component,
+    settings,
+):
+    """A raw document is an artifact: its limit is the artifact ceiling, not the one for JSON calls."""
+    create_documents_api_mock(mocker, scenario="success")
+    client, access_token = authenticated_api_client
+
+    body = b"x" * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
+    response = _raw_upload(client, access_token, sample_document_component, body)
+
+    assert response.status_code == 201, response.content[:300]
+
+
+@pytest.mark.django_db
+@override_settings(ARTIFACT_MAX_UPLOAD_SIZE=1 * 1024 * 1024)
+def test_create_document_raw_data_over_the_artifact_ceiling_is_refused(
+    authenticated_api_client,
+    sample_document_component,
+):
+    client, access_token = authenticated_api_client
+
+    response = _raw_upload(client, access_token, sample_document_component, b"x" * (1024 * 1024 + 1))
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "File size must be 1MB or smaller"
+
+
 @pytest.mark.django_db
 def test_create_document_raw_data_accepts_a_compliance_document(
     mocker: MockerFixture,

@@ -19,7 +19,9 @@ from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, 
 from sbomify.apps.core.apis import get_component_metadata, patch_component_metadata
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
+from sbomify.apps.core.parse_budget import within_parse_budget
 from sbomify.apps.core.purl import extract_purl_qualifiers
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.services.access_control import check_component_access_for_user
 from sbomify.apps.core.utils import (
@@ -61,6 +63,7 @@ from .schemas import (
     cdx17,
     validate_cyclonedx_sbom,
     validate_spdx_sbom,
+    validation_summary,
 )
 from .services.sboms import (
     delete_sbom_record,
@@ -75,14 +78,45 @@ log = logging.getLogger(__name__)
 # Max SBOM upload size in bytes. SPDX 3 SBOMs from Yocto and similar image
 # builds run to tens of megabytes.
 #
-# Capped at DATA_UPLOAD_MAX_MEMORY_SIZE because a limit above it is unreachable:
-# Django raises RequestDataTooBig while reading the body, before this check can
-# run, so the caller gets a bare 400 rather than a message naming the size.
-# Raise DATA_UPLOAD_MAX_MEMORY_SIZE_MB to raise both.
-# One knob by default: DATA_UPLOAD_MAX_MEMORY_SIZE_MB moves this with it.
-# SBOM_MAX_UPLOAD_SIZE_MB holds BOMs lower if wanted. Both are parsed in
-# settings, so config parsing lives in one place.
+# One knob by default: DATA_UPLOAD_MAX_MEMORY_SIZE_MB, the artifact ceiling,
+# moves this with it. SBOM_MAX_UPLOAD_SIZE_MB holds BOMs lower if wanted. Both
+# are parsed in settings, so config parsing lives in one place.
+#
+# This is far above DATA_UPLOAD_MAX_MEMORY_SIZE, the ceiling request.body is
+# held to, so the upload views read their body through _body_refusal.
 SBOM_MAX_UPLOAD_SIZE = settings.SBOM_MAX_UPLOAD_SIZE
+
+TOO_MANY_PARTS = "This document has too many small values to process."
+
+
+def fits_parse_budget(raw: bytes) -> bool:
+    """Whether ``raw`` parses into no more memory than an upload at the size limit may take.
+
+    The byte limit alone does not bound memory. ``json.loads`` builds an object
+    per value, so a document of small enough values grows many times over, and
+    schema validation then reports an error for each of them. This sizes the
+    parse from the bytes, before anything is parsed.
+
+    The budget is taken a quarter above the byte limit. Scanner output is
+    dense: the Trivy CycloneDX fixtures size at 8.5 times their length, just
+    over ``PARSE_MEMORY_FACTOR``, and a real document of exactly the limit has
+    to fit.
+    """
+    return within_parse_budget(raw, SBOM_MAX_UPLOAD_SIZE * 5 // 4)
+
+
+def _body_refusal(request: HttpRequest) -> tuple[int, dict[str, Any]] | None:
+    """Why this upload's body will not be parsed, or None when it may be.
+
+    Reads the body, so call it as late as the route allows, after the checks on
+    who is asking. After it returns None, ``request.body`` is the document.
+    """
+    body = read_body(request, SBOM_MAX_UPLOAD_SIZE)
+    if body is None:
+        return 400, {"detail": f"Document exceeds the {SBOM_MAX_UPLOAD_SIZE // (1024 * 1024)}MB limit"}
+    if not fits_parse_budget(body):
+        return 400, {"detail": TOO_MANY_PARTS, "error_code": ErrorCode.VALIDATION_ERROR}
+    return None
 
 
 _VALID_BOM_TYPES = {choice[0] for choice in SBOM.BomType.choices}
@@ -597,6 +631,9 @@ def sbom_upload_cyclonedx(
         if not is_authorised_for_component(request, component):
             return 403, {"detail": "Forbidden"}
 
+        if refusal := _body_refusal(request):
+            return refusal
+
         # Parse JSON from request body
         try:
             sbom_data = json.loads(request.body)
@@ -608,11 +645,11 @@ def sbom_upload_cyclonedx(
             payload, spec_version = validate_cyclonedx_sbom(sbom_data)
         except ValueError as e:
             # Unsupported version
-            return 400, {"detail": str(e)}
+            return 400, {"detail": validation_summary(e)}
         except ValidationError as e:
             # Invalid format for the detected version
             spec_version = sbom_data.get("specVersion", "unknown")
-            return 400, {"detail": f"Invalid CycloneDX {spec_version} format: {str(e)}"}
+            return 400, {"detail": f"Invalid CycloneDX {spec_version} format: {validation_summary(e)}"}
 
         # Compute SHA256 hash of the SBOM content
         sha256_hash = hashlib.sha256(request.body).hexdigest()
@@ -751,14 +788,9 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
     try:
         from sbomify.apps.vulnerability_scanning.vex_formats import looks_like_xml, parse_vex_bytes
 
-        # Same ceiling as the file-upload endpoint: Content-Length fails fast
-        # before the body is read, len() backstops chunked/absent headers.
-        max_size_mb = SBOM_MAX_UPLOAD_SIZE // (1024 * 1024)
-        declared = request.headers.get("Content-Length")
-        if declared and declared.isdigit() and int(declared) > SBOM_MAX_UPLOAD_SIZE:
-            return 400, {"detail": f"Document exceeds the {max_size_mb}MB limit"}
-        if len(request.body) > SBOM_MAX_UPLOAD_SIZE:
-            return 400, {"detail": f"Document exceeds the {max_size_mb}MB limit"}
+        # Same ceiling as the file-upload endpoint.
+        if refusal := _body_refusal(request):
+            return refusal
 
         document = parse_vex_bytes(request.body)
         if document is None:
@@ -863,6 +895,9 @@ def sbom_upload_spdx(request: HttpRequest, component_id: str, bom_type: str = "s
         if not is_authorised_for_component(request, component):
             return 403, {"detail": "Forbidden"}
 
+        if refusal := _body_refusal(request):
+            return refusal
+
         # Parse JSON from request body
         try:
             sbom_data = json.loads(request.body)
@@ -874,11 +909,11 @@ def sbom_upload_spdx(request: HttpRequest, component_id: str, bom_type: str = "s
             payload, spdx_version = validate_spdx_sbom(sbom_data)
         except ValueError as e:
             # Unsupported version or invalid format
-            return 400, {"detail": str(e)}
+            return 400, {"detail": validation_summary(e)}
         except ValidationError as e:
             # Invalid format for the detected version
             spdx_version_str = sbom_data.get("spdxVersion", "unknown")
-            return 400, {"detail": f"Invalid SPDX format for {spdx_version_str}: {str(e)}"}
+            return 400, {"detail": f"Invalid SPDX format for {spdx_version_str}: {validation_summary(e)}"}
 
         # Compute SHA256 hash of the SBOM content
         sha256_hash = hashlib.sha256(request.body).hexdigest()
@@ -1416,6 +1451,8 @@ def sbom_upload_file(
             buffer.extend(chunk)
         file_content = bytes(buffer)
         sha256_hash = sha256.hexdigest()
+        if not fits_parse_budget(file_content):
+            return 400, {"detail": TOO_MANY_PARTS, "error_code": ErrorCode.VALIDATION_ERROR}
 
         if bom_type == SBOM.BomType.VEX.value and review:
             return _submit_vex_for_review(request, component, file_content)
@@ -1463,11 +1500,11 @@ def sbom_upload_file(
                 payload, spdx_version = validate_spdx_sbom(sbom_data)
             except ValueError as e:
                 # Unsupported version
-                return 400, {"detail": str(e)}
+                return 400, {"detail": validation_summary(e)}
             except ValidationError as e:
                 # Invalid format
                 spdx_version_str = sbom_data.get("spdxVersion", "unknown")
-                return 400, {"detail": f"Invalid SPDX format for {spdx_version_str}: {str(e)}"}
+                return 400, {"detail": f"Invalid SPDX format for {spdx_version_str}: {validation_summary(e)}"}
 
             # SpdxDocument.name is required in SPDX 2.x but OPTIONAL in
             # SPDX 3.0.1 per Core.SpdxDocument (min-cardinality 0). Accept
@@ -1557,11 +1594,11 @@ def sbom_upload_file(
                 cdx_payload, spec_version = validate_cyclonedx_sbom(sbom_data)
             except ValueError as e:
                 # Unsupported version
-                return 400, {"detail": str(e)}
+                return 400, {"detail": validation_summary(e)}
             except ValidationError as e:
                 # Invalid format
                 spec_version = sbom_data.get("specVersion", "unknown")
-                return 400, {"detail": f"Invalid CycloneDX {spec_version} format: {str(e)}"}
+                return 400, {"detail": f"Invalid CycloneDX {spec_version} format: {validation_summary(e)}"}
 
             sbom_dict = obj_extract(
                 obj_in=cdx_payload,
@@ -1821,14 +1858,14 @@ def upload_signature(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str,
     if not sbom.sha256_hash:
         return 400, {"detail": "SBOM has no sha256 hash; upload the SBOM first", "error_code": ErrorCode.BAD_REQUEST}
 
-    data = request.body
-    if not data:
-        return 400, {"detail": "Empty request body", "error_code": ErrorCode.BAD_REQUEST}
-    if len(data) > _MAX_SIGNATURE_SIZE:
+    data = read_body(request, _MAX_SIGNATURE_SIZE)
+    if data is None:
         return 400, {
-            "detail": f"Signature too large ({len(data)} bytes, max {_MAX_SIGNATURE_SIZE})",
+            "detail": f"Signature too large (max {_MAX_SIGNATURE_SIZE} bytes)",
             "error_code": ErrorCode.BAD_REQUEST,
         }
+    if not data:
+        return 400, {"detail": "Empty request body", "error_code": ErrorCode.BAD_REQUEST}
 
     try:
         # Upload to S3 first (outside lock to avoid holding DB lock during I/O)
@@ -1901,10 +1938,10 @@ def upload_provenance(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str
     if not sbom.sha256_hash:
         return 400, {"detail": "SBOM has no sha256 hash; upload the SBOM first", "error_code": ErrorCode.BAD_REQUEST}
 
-    raw_body = request.body
-    if len(raw_body) > _MAX_PROVENANCE_SIZE:
+    raw_body = read_body(request, _MAX_PROVENANCE_SIZE)
+    if raw_body is None:
         return 400, {
-            "detail": f"Provenance too large ({len(raw_body)} bytes, max {_MAX_PROVENANCE_SIZE})",
+            "detail": f"Provenance too large (max {_MAX_PROVENANCE_SIZE} bytes)",
             "error_code": ErrorCode.BAD_REQUEST,
         }
 

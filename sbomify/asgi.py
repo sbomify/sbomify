@@ -115,13 +115,15 @@ class _BodyCap:
     the transport keeps calling ``receive`` after that to notice a hang-up
     while it streams its answer.
 
-    It also keeps the answer's status and its first and last bytes, so the
-    router can audit a call the app rejected before any tool ran.
+    It also keeps the answer's status and, unless ``keep_answer`` is off, its
+    first and last bytes, so the router can audit a call the app rejected
+    before any tool ran.
     """
 
-    def __init__(self, receive: Receive, send: Send, cap: int, seconds: float) -> None:
+    def __init__(self, receive: Receive, send: Send, cap: int, seconds: float, *, keep_answer: bool = True) -> None:
         self._receive = receive
         self._send = send
+        self.keep_answer = keep_answer
         self.cap = cap
         self.deadline = asyncio.get_running_loop().time() + seconds
         self.seen = 0
@@ -163,7 +165,7 @@ class _BodyCap:
         if message["type"] == "http.response.start":
             self.started = True
             self.status = message["status"]
-        elif message["type"] == "http.response.body":
+        elif self.keep_answer and message["type"] == "http.response.body":
             chunk = message.get("body", b"")
             self.answer_size += len(chunk)
             if len(self.answer) < _ANSWER_KEPT:
@@ -186,6 +188,14 @@ async def _send_too_large(scope: Scope, send: Send, cap: int, *, may_upload: boo
 async def _send_too_slow(scope: Scope, send: Send, seconds: float) -> None:
     audit_invalid_request(scope, "body_timeout")
     await _send_error(send, 408, f"Request body not received within {seconds:g} seconds.")
+
+
+async def _send_detail(send: Send, status: int, detail: str) -> None:
+    """The ``{"detail": ...}`` a REST route answers with, for a body Django never got to read."""
+    body = json.dumps({"detail": detail}).encode()
+    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 class MCPRouter:
@@ -223,6 +233,8 @@ class MCPRouter:
     that may upload (``_BodyCap``). A request holds its slot while its body
     arrives, so the body also has ``MCP_BODY_SECONDS`` to arrive in, or
     ``MCP_UPLOAD_BODY_SECONDS`` for a token that may upload, then a 408.
+
+    Django's bodies are counted the same way (``_to_django``).
     """
 
     def __init__(self, django_app: ASGIApp, mcp_app: ASGIApp) -> None:
@@ -288,7 +300,35 @@ class MCPRouter:
                 for slot in held:
                     slot.release()
         else:
-            await self.django_app(scope, receive, send)
+            await self._to_django(scope, receive, send)
+
+    async def _to_django(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Django, behind a counted cap and a deadline on the request body.
+
+        Django's ASGI handler spools the whole body to a temporary file before
+        it routes, runs middleware or authenticates, so nothing inside Django
+        can refuse a body by its size: without this, anyone could post without
+        end to any URL, a 404 included. Past ``REQUEST_BODY_MAX_SIZE`` the
+        answer is a 413, and a body still arriving after
+        ``REQUEST_BODY_SECONDS`` gets a 408. A stated length over the cap is
+        refused before a byte of it is read.
+        """
+        cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
+        stated = dict(scope.get("headers") or []).get(b"content-length")
+        if stated is not None and not (stated.isdigit() and int(stated) <= cap):
+            await _send_detail(send, 413, f"Request body over {cap} bytes.")
+            return
+        body = _BodyCap(receive, send, cap, seconds, keep_answer=False)
+        try:
+            await self.django_app(scope, body.receive, body.send)
+        except Exception:
+            # The app may raise on the hang-up it was told about.
+            if not body.cut:
+                raise
+        if body.timed_out and not body.started:
+            await _send_detail(send, 408, f"Request body not received within {seconds:g} seconds.")
+        elif body.exceeded and not body.started:
+            await _send_detail(send, 413, f"Request body over {cap} bytes.")
 
 
 class LifespanApp:

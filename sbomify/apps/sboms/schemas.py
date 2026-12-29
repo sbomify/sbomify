@@ -8,7 +8,7 @@ from types import ModuleType
 from typing import Any
 
 from ninja import Schema
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.core.utils import set_values_if_not_empty
@@ -55,6 +55,7 @@ __all__ = [
     "spdx23",
     "validate_cyclonedx_sbom",
     "validate_spdx_sbom",
+    "validation_summary",
 ]
 
 logger = logging.getLogger(__name__)
@@ -204,6 +205,32 @@ def get_cyclonedx_module(spec_version: CycloneDXSupportedVersion) -> ModuleType:
 def get_supported_cyclonedx_versions() -> list[str]:
     """Get list of supported CycloneDX version strings."""
     return [v.value for v in CycloneDXSupportedVersion]
+
+
+_ERRORS_SHOWN = 5
+_ERRORS_LISTED_UP_TO = 1000
+_SUMMARY_MAX_CHARS = 2000
+
+
+def validation_summary(error: ValueError) -> str:
+    """How many errors a rejected document has and what the first few are, in bounded space.
+
+    ``str()`` of a pydantic error renders every error together with the input
+    it refused. A 60 KB document of invalid values came back as 4.2 MB of text,
+    built in memory and then sent to the caller. ``errors()`` builds a dict per
+    error as well, so past ``_ERRORS_LISTED_UP_TO`` only the count is reported.
+    The final clamp is for a location or a message that quotes the document.
+    """
+    if not isinstance(error, ValidationError):
+        return str(error)[:_SUMMARY_MAX_CHARS]
+    count = error.error_count()
+    summary = f"{count} validation error{'' if count == 1 else 's'}"
+    if count <= _ERRORS_LISTED_UP_TO:
+        shown = error.errors(include_url=False, include_context=False, include_input=False)[:_ERRORS_SHOWN]
+        summary += ": " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in shown)
+        if count > len(shown):
+            summary += f"; and {count - len(shown)} more"
+    return summary[:_SUMMARY_MAX_CHARS]
 
 
 def validate_cyclonedx_sbom(

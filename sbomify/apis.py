@@ -6,6 +6,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest
 from django.utils.module_loading import import_string
@@ -236,7 +237,21 @@ def _register_throttle_handler(api_object: NinjaAPI) -> None:
         return response
 
 
+def _register_too_big_handler(api_object: NinjaAPI) -> None:
+    """413 in the API's own JSON for a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
+
+    Django raises it when ninja reaches for the body, before anything is
+    parsed. Ninja has no handler of its own, so the caller got Django's bare
+    400 page. Registered per API object, for the reason given above.
+    """
+
+    @api_object.exception_handler(RequestDataTooBig)
+    def _on_too_big(request: Any, exc: RequestDataTooBig) -> Any:
+        return api_object.create_response(request, {"detail": "Request body too large."}, status=413)
+
+
 _register_throttle_handler(api)
+_register_too_big_handler(api)
 
 
 # Every router is mounted once per API version. v1 is the surface we shipped;
@@ -347,6 +362,7 @@ def _v2_path_rewriter(dotted: str) -> Any:
 # keys components by model name, so a schema converted twice would render as
 # two components that only differ by identity.
 _register_throttle_handler(api_v2)
+_register_too_big_handler(api_v2)
 
 _v2_schemas = SchemaVariants()
 

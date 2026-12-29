@@ -1,0 +1,218 @@
+"""An upload is read to its own limit, and a document that fails validation gets a short answer.
+
+``request.body`` is held to a ceiling sized for JSON calls, far below an SBOM.
+The upload routes read their body with ``SBOM_MAX_UPLOAD_SIZE`` instead, refuse
+a document that would parse into many times its size, and report a rejected one
+by its error count and first few errors: pydantic's own rendering of every
+error with its input turned a 60 KB document into 4.2 MB of response.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+
+import pytest
+from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client
+from django.urls import reverse
+from pydantic import BaseModel, ValidationError
+from pytest_mock import MockerFixture
+
+from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.core.models import Component
+from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
+from sbomify.apps.sboms import apis
+from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.sboms.schemas import validation_summary
+from sbomify.apps.sboms.tests.fixtures import sample_access_token, sample_component  # noqa: F401
+from sbomify.apps.sboms.tests.test_apis import get_api_headers
+
+# Over the ceiling request.body is held to, so only a route's own limit lets it in.
+UPLOAD_LIMIT = settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 512 * 1024
+
+TEST_DATA = pathlib.Path(__file__).parent.resolve() / "test_data"
+
+INVALID_ENTRIES = 20_000
+BOUNDED = 4096
+
+
+def _cyclonedx_of(size: int) -> bytes:
+    """A valid CycloneDX document of exactly ``size`` bytes."""
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "name": "padded", "version": "1.0", "description": ""}},
+    }
+    padding = size - len(json.dumps(document).encode())
+    document["metadata"]["component"]["description"] = "x" * padding
+    body = json.dumps(document).encode()
+    assert len(body) == size
+    return body
+
+
+def _post(route: str, component: Component, token: AccessToken, body: bytes, content_type: str = "application/json"):
+    return Client().post(
+        reverse(f"api-1:{route}", kwargs={"component_id": component.id}),
+        data=body,
+        content_type=content_type,
+        **get_api_headers(token),
+    )
+
+
+@pytest.fixture
+def storage(mocker: MockerFixture) -> None:
+    mocker.patch("boto3.resource")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.upload_data_as_file")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("content_type", ["application/json", "application/x-www-form-urlencoded"])
+def test_an_upload_of_exactly_the_configured_maximum_is_accepted(
+    content_type: str,
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    storage: None,
+    mocker: MockerFixture,
+):
+    """Under either label: ``curl --data-binary`` sends the form one unless told otherwise."""
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", UPLOAD_LIMIT)
+    SBOM.objects.all().delete()
+
+    body = _cyclonedx_of(UPLOAD_LIMIT)
+    response = _post("sbom_upload_cyclonedx", sample_component, sample_access_token, body, content_type)
+
+    assert response.status_code == 201, response.content[:300]
+    assert SBOM.objects.count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["sbom_upload_cyclonedx", "sbom_upload_spdx", "vex_artifact_upload"])
+def test_an_upload_one_byte_over_the_maximum_is_told_the_limit(
+    route: str,
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,
+):
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", UPLOAD_LIMIT)
+    parse = mocker.spy(json, "loads")
+
+    response = _post(route, sample_component, sample_access_token, _cyclonedx_of(UPLOAD_LIMIT + 1))
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"Document exceeds the {UPLOAD_LIMIT // (1024 * 1024)}MB limit"
+    assert all(len(call.args[0]) < 1024 for call in parse.call_args_list), "the oversize body was parsed"
+
+
+def _invalid_cyclonedx() -> bytes:
+    return json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [0] * INVALID_ENTRIES}).encode()
+
+
+def _invalid_spdx() -> bytes:
+    document = {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": "invalid",
+        "documentNamespace": "https://example.com/invalid",
+        "creationInfo": {"created": "2026-01-01T00:00:00Z", "creators": ["Tool: test"]},
+        "packages": [0] * INVALID_ENTRIES,
+    }
+    return json.dumps(document).encode()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "route, body",
+    [("sbom_upload_cyclonedx", _invalid_cyclonedx()), ("sbom_upload_spdx", _invalid_spdx())],
+    ids=["cyclonedx", "spdx"],
+)
+def test_an_invalid_upload_gets_a_small_bounded_error(
+    route: str,
+    body: bytes,
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+):
+    response = _post(route, sample_component, sample_access_token, body)
+
+    assert response.status_code == 400
+    assert len(response.content) < BOUNDED, f"{len(body)} bytes in, {len(response.content)} bytes out"
+    assert "validation errors" in response.json()["detail"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("body", [_invalid_cyclonedx(), _invalid_spdx()], ids=["cyclonedx", "spdx"])
+def test_an_invalid_file_upload_gets_a_small_bounded_error(
+    body: bytes,
+    sample_user,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+):
+    client = Client()
+    client.force_login(sample_user)
+
+    response = client.post(
+        reverse("api-1:sbom_upload_file", kwargs={"component_id": sample_component.id}),
+        data={"sbom_file": SimpleUploadedFile("invalid.json", body, content_type="application/json")},
+    )
+
+    assert response.status_code == 400
+    assert len(response.content) < BOUNDED, f"{len(body)} bytes in, {len(response.content)} bytes out"
+    assert "validation errors" in response.json()["detail"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["sbom_upload_cyclonedx", "sbom_upload_spdx", "vex_artifact_upload"])
+def test_a_document_of_tiny_values_is_refused_before_it_is_parsed(
+    route: str,
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,
+):
+    """Inside the byte limit, but an object per three bytes: parsed, it is many times the limit."""
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", 64 * 1024)
+    parse = mocker.spy(json, "loads")
+    body = b"[" + b"[]," * 20_000 + b"[]]"
+
+    response = _post(route, sample_component, sample_access_token, body)
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "This document has too many small values to process."
+    assert all(len(call.args[0]) < 1024 for call in parse.call_args_list), "the document was parsed"
+
+
+def test_dense_scanner_output_of_exactly_the_size_limit_fits_the_parse_budget(mocker: MockerFixture):
+    """Trivy's CycloneDX is the densest real output in the fixtures, and it must not read as tiny values."""
+    document = json.loads((TEST_DATA / "sbomify_trivy.cdx.json").read_text(encoding="utf-8"))
+    body = json.dumps(document, separators=(",", ":")).encode()
+    mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", len(body))
+
+    assert apis.fits_parse_budget(body)
+
+
+class _Row(BaseModel):
+    values: list[int]
+
+
+def _error_for(count: int) -> ValidationError:
+    with pytest.raises(ValidationError) as caught:
+        _Row(values=["x"] * count)
+    return caught.value
+
+
+def test_the_summary_names_the_count_and_the_first_few_errors():
+    summary = validation_summary(_error_for(12))
+
+    assert summary.startswith("12 validation errors: values.0: Input should be a valid integer")
+    assert summary.endswith("; and 7 more")
+    assert "input_value" not in summary
+
+
+def test_past_a_thousand_errors_only_the_count_is_reported():
+    """``errors()`` builds a dict per error, so listing a few of very many still costs all of them."""
+    assert validation_summary(_error_for(1001)) == "1001 validation errors"
+
+
+def test_a_message_that_quotes_the_document_is_clamped():
+    assert len(validation_summary(ValueError("Unsupported version: " + "9" * 100_000))) == 2000

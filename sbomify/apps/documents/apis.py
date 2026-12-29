@@ -12,6 +12,7 @@ from ninja.security import django_auth
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_workspace, get_by_uuid_or_pk
 from sbomify.apps.oidc.permissions import is_authorised_for_component
@@ -110,7 +111,11 @@ def create_document(
             if not name:
                 return 400, {"detail": "Name is required for raw data uploads"}
 
-            content = request.body
+            raw = read_body(request, settings.ARTIFACT_MAX_UPLOAD_SIZE)
+            if raw is None:
+                max_size_mb = settings.ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)
+                return 400, {"detail": f"File size must be {max_size_mb}MB or smaller"}
+            content = raw
             file_name = None
             content_type = request.content_type or "application/octet-stream"
             file_size = len(content)
