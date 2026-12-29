@@ -100,6 +100,21 @@ def test_a_code_span_inside_an_attribute_reads_as_typed():
     assert _only("[x](http://y.invalid/`a`)", "a")["href"] == "http://y.invalid/`a`"
 
 
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "\x000\x00",
+        "`a` \x000\x00",
+        "![\x000\x00](http://y.invalid/i.png) `a`",
+        "[x](http://y.invalid/\x007\x00)",
+    ],
+)
+def test_a_typed_placeholder_is_text(markdown: str):
+    """NUL is replaced on the way in, so typed text never names a stashed span."""
+    _assert_only_written_attributes(markdown)
+    assert markdown_to_html(markdown).count("\ufffd") == markdown.count("\x00")
+
+
 def test_every_combination_of_link_syntax_keeps_its_attributes():
     """Four tokens deep: enough to nest a link in an image and a bare URL in either."""
     tokens = [
