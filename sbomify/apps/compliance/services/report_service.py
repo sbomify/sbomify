@@ -442,6 +442,16 @@ def get_report(team: Any, report_id: str) -> CRAReport | None:
     )
 
 
+def report_named(report_id: str) -> CRAReport | None:
+    """The report ``report_id`` names, in whichever workspace holds it. The caller authorizes it."""
+    return (
+        CRAReport.objects.select_related("team", "product", "advisory")
+        .prefetch_related("filings")
+        .filter(pk=report_id)
+        .first()
+    )
+
+
 def reports_for_team(team: Any) -> list[CRAReport]:
     """Open reports first, soonest deadline first; then closed ones."""
     reports = list(
