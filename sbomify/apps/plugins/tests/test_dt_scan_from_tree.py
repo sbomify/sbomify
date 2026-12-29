@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
@@ -22,11 +23,13 @@ from sbomify.apps.plugins.builtins.dependency_track import DependencyTrackPlugin
 from sbomify.apps.plugins.models import TeamPluginSettings
 from sbomify.apps.plugins.sdk.base import RetryLaterError
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.vulnerability_scanning.clients import DependencyTrackAPIError
 from sbomify.apps.vulnerability_scanning.models import (
     DependencyTrackServer,
     DependencyTrackTreeProject,
     SbomDependencyTrackProjectVersion,
 )
+from sbomify.apps.vulnerability_scanning.services.dt_release_tree import sync_workspace
 
 TREE = "sbomify.apps.vulnerability_scanning.services.dt_release_tree"
 TASKS = "sbomify.apps.vulnerability_scanning.tasks"
@@ -221,6 +224,71 @@ class TestScanFromTheTree:
         assert "/components/3/externalReferences/1/url" in result.findings[0].description
         assert "spec version" not in result.findings[0].description
         client.get_project_vulnerabilities.assert_not_called()
+
+    def test_an_upload_that_met_a_500_is_a_failed_scan_until_the_server_takes_it(self, scan):
+        scan.holder.delete()
+        client = _client()
+        client.ensure_project.side_effect = lambda *args, **kwargs: {"uuid": str(uuid.uuid4())}
+        client.upload_sbom.side_effect = DependencyTrackAPIError("DT API request failed (500): ", status_code=500)
+
+        def sync() -> dict[str, int]:
+            with patch(f"{TREE}.sbom_bytes", return_value=scan.path.read_bytes()):
+                return sync_workspace(scan.team, scan.server, client=client)
+
+        assert sync()["failed"] == 0
+        during = _assess(scan, client)
+        client.upload_sbom.side_effect = None
+        client.upload_sbom.return_value = {"token": str(uuid.uuid4())}
+        DependencyTrackTreeProject.objects.exclude(upload_refused="").update(
+            last_bom_upload=timezone.now() - timedelta(days=1, minutes=1)
+        )
+        assert sync()["uploaded"] == 1
+        after = _assess(scan, client)
+
+        assert during.findings[0].id == "dependency-track:error"
+        assert during.summary.error_count == 1
+        assert during.metadata == {"error": True}
+        assert after.findings[0].id == "CVE-2021-44228"
+        assert after.summary.error_count == 0
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1},
+            {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT"},
+        ],
+        ids=["cyclonedx", "spdx"],
+    )
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            "DT API request failed (500): ",
+            "Dependency Track error (500): Internal Server Error: Uncaught exception",
+            "DT API error (500): ['Uncaught exception']",
+        ],
+        ids=["text", "json-object", "json-other"],
+    )
+    def test_a_500_on_upload_never_blames_the_sbom(self, scan, document, refusal):
+        scan.path.write_text(json.dumps(document))
+        DependencyTrackTreeProject.objects.filter(pk=scan.holder.pk).update(upload_refused=refusal)
+        client = _client()
+
+        result = _assess(scan, client)
+
+        assert result.findings[0].id == "dependency-track:error"
+        assert "does not mean the SBOM is invalid" in result.findings[0].description
+        assert result.metadata == {"error": True}
+        client.get_project_vulnerabilities.assert_not_called()
+
+    def test_a_500_that_names_the_spec_version_is_still_the_spec_version_skip(self, scan):
+        DependencyTrackTreeProject.objects.filter(pk=scan.holder.pk).update(
+            upload_refused="Dependency Track error (500): Unrecognized specVersion 1.7"
+        )
+
+        result = _assess(scan, _client())
+
+        assert result.findings[0].id == "dependency-track:unsupported-spec-version"
+        assert result.metadata.get("unsupported_input") is True
 
     @pytest.mark.parametrize("imported, noted", [("CycloneDX 1.6", True), ("CycloneDX 1.7", False), (None, False)])
     def test_the_result_says_when_a_converted_copy_was_scanned(self, scan, imported, noted):

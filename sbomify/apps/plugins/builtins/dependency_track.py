@@ -259,6 +259,17 @@ class DependencyTrackPlugin(AssessmentPlugin):
             raise RetryLaterError("Sending this SBOM to Dependency Track again")
 
         if holder.upload_refused:
+            if dt_release_tree.refused_on_server_error(holder) and not _is_unsupported_spec_version(
+                holder.upload_refused
+            ):
+                # A 500 does not say whether the BOM or the server is at fault, so the scan failed and the SBOM
+                # is not blamed for it. The tree's own backoff decides when it is sent again.
+                logger.warning(f"[DT] No result for SBOM {sbom_id}, its upload failed: {holder.upload_refused}")
+                return self._create_error_result(
+                    "Dependency Track had a server error when sbomify sent it this SBOM, so this scan has no result. "
+                    "This does not mean the SBOM is invalid. sbomify sends it again after a day. "
+                    "Choose Re-run to try now."
+                )
             if needs_conversion:
                 return self._create_unconvertible_result(holder.upload_refused)
             if not _is_unsupported_spec_version(holder.upload_refused):

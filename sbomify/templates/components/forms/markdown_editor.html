@@ -1,0 +1,45 @@
+{% comment %}
+A Markdown field with a preview: a textarea with room to write, and a Preview
+segment that shows the text the way the page will render it.
+
+The preview is rendered by the server, through the same c-typography.markdown
+the timeline uses, so what the writer previews is what readers get. A second
+renderer in the browser would drift from it. Preview posts the textarea's
+value to preview_url (core:markdown_preview) and swaps the result in.
+
+id is required: the preview pane is "<id>-preview". name is the field the form
+posts, "note" by default. model is an optional Alpine expression the textarea
+binds to, for a caller that shares the text with another field; leave it out
+and value seeds the textarea instead. describedby names the hint that explains
+the syntax. HTMX wires the Preview segment when the
+page loads, so a dialog holding this field must not teleport.
+{% endcomment %}
+<c-vars id name="note" rows="12" value placeholder preview_url model required describedby class />
+<div class="flex flex-col gap-2{% if class %} {{ class }}{% endif %}"
+     x-data="{ previewing: false }"
+     {% if model %}x-init="$watch('{{ model }}', () => previewing = false)"{% endif %}>
+    <c-navigation.segmented aria-label="Editor view">
+    <c-navigation.segment ::data-active="!previewing" ::aria-pressed="!previewing" @click="previewing = false">
+    Write
+    </c-navigation.segment>
+    <c-navigation.segment ::data-active="previewing" ::aria-pressed="previewing" @click="$refs.preview.textContent = ''; previewing = true" hx-sync="this:replace" hx-post="{{ preview_url }}" hx-include="#{{ id }}" hx-vals='{"field": "{{ name }}"}' hx-target="#{{ id }}-preview" hx-swap="innerHTML">
+    Preview
+    </c-navigation.segment>
+    </c-navigation.segmented>
+    {# Native validation focuses the field synchronously. Reveal it before the invalid event returns. #}
+    <div x-bind:hidden="previewing"
+         @invalid.capture="if (previewing) { $el.hidden = false; previewing = false; $event.target.focus() }">
+        {% if model %}
+            <c-forms.textarea id="{{ id }}" name="{{ name }}" rows="{{ rows }}" placeholder="{{ placeholder|default:'' }}" required="{{ required|default:'' }}" aria-describedby="{{ describedby|default:'' }}" x-model="{{ model }}" />
+        {% else %}
+            <c-forms.textarea id="{{ id }}" name="{{ name }}" rows="{{ rows }}" value="{{ value|default:'' }}" placeholder="{{ placeholder|default:'' }}" required="{{ required|default:'' }}" aria-describedby="{{ describedby|default:'' }}" />
+        {% endif %}
+    </div>
+    <div id="{{ id }}-preview"
+         x-ref="preview"
+         x-show="previewing"
+         x-cloak
+         aria-live="polite"
+         class="min-h-28 max-h-[60vh] overflow-y-auto rounded-lg border-[1.5px] border-solid border-border bg-surface px-4 py-3">
+    </div>
+</div>

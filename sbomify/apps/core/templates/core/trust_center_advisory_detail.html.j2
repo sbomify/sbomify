@@ -162,9 +162,10 @@ because *this* reader was let in, and a crawler is nobody's NDA holder.
                             <c-branded.timeline-item icon="{{ entry.icon }}" tone="{{ entry.variant }}">
                             <c-slot name="heading">{{ entry.label }}</c-slot>
                             <c-slot name="when">
-                            <time datetime="{{ entry.created_at|date:'c' }}"
-                                  title="{{ entry.created_at|date:'j F Y, H:i e' }}">
-                                {{ entry.date_display }} · {{ entry.time_display }}
+                            <time datetime="{{ entry.happened_at|date:'c' }}"
+                                  title="{{ entry.happened_at|date:'j F Y, H:i e' }}">
+                                {{ entry.date_display }}
+                                {% if entry.time_display %}· {{ entry.time_display }}{% endif %}
                             </time>
                             </c-slot>
                             <c-slot name="meta">
