@@ -801,7 +801,7 @@ def domain_proof_value(team_pk: int) -> str:
     """The TXT record that names one workspace. Public, as DNS is, and the same for each of its domains."""
     from django.utils.crypto import salted_hmac
 
-    return f"sbomify-verification={salted_hmac('sbomify.custom-domain-proof', str(team_pk)).hexdigest()}"
+    return f"sbomify-verification={salted_hmac('sbomify.custom-domain-proof', str(team_pk)).hexdigest()[:32]}"
 
 
 def domain_names_workspace(team_pk: int, domain: str) -> bool:

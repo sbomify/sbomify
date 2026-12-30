@@ -41,7 +41,7 @@
                     <c-tables.cell compact>Ownership</c-tables.cell>
                     <c-tables.cell compact>TXT</c-tables.cell>
                     <c-tables.cell compact><c-code-inline>{{ domain_proof_label }}.<span x-text="localDomain || 'trust'"></span></c-code-inline></c-tables.cell>
-                    <c-tables.cell compact><c-code-inline>{{ domain_proof_value }}</c-code-inline></c-tables.cell>
+                    <c-tables.cell compact><c-code-inline class="break-all">{{ domain_proof_value }}</c-code-inline></c-tables.cell>
                     </c-tables.row>
                 {% endif %}
                 {% if dcv_hostname %}
