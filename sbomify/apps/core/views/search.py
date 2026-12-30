@@ -14,6 +14,7 @@ from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.spotlight import ASSET_BASE_SCORE, SECTION_LABELS, search_destinations
 from sbomify.apps.core.utils import get_team_id_from_session
+from sbomify.apps.sboms.services.package_search import package_suggestions
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 from sbomify.apps.teams.queries import get_member_role_by_key
 from sbomify.apps.vulnerability_scanning.services.vulnerability_search import (
@@ -211,10 +212,8 @@ def _id_matches_first(queryset: Any, id_filter: Q, limit: int) -> list[Any]:
 # Everything scores at ASSET_BASE_SCORE, below every app destination, so a
 # product named "Billing" can never outrank the billing page.
 #
-# Deliberately NOT here: package/dependency search ("which components ship
-# log4j?"). Answering it means reading every SBOM's component list out of
-# object storage per keystroke, which is a background index, not a query —
-# worth building, but not behind a 200ms debounce.
+# Packages read the package index, which a background sync writes from the
+# stored artifacts, so "which components ship log4j?" costs an index scan here.
 # ---------------------------------------------------------------------------
 
 
@@ -249,6 +248,24 @@ def _vulnerability_url(component_id: str, advisory_id: str, *, decided: bool) ->
     params = {"search": advisory_id, **({"status": "decided"} if decided else {})}
     page = reverse("core:component_details", kwargs={"component_id": component_id})
     return f"{page}?{urlencode(params)}#component-vulnerabilities"
+
+
+#: Versions a package row names before it counts the rest.
+_PACKAGE_VERSIONS_SHOWN = 3
+
+
+def _package_title(row: dict[str, Any]) -> str:
+    """``log4j-core · 2.14.1, 2.17.1 · 2 components``."""
+    versions = [version for version in row["versions"] if version]
+    shown = ", ".join(versions[:_PACKAGE_VERSIONS_SHOWN])
+    if len(versions) > _PACKAGE_VERSIONS_SHOWN:
+        shown += f" and {len(versions) - _PACKAGE_VERSIONS_SHOWN} more"
+    count = row["components"]
+    return " · ".join(part for part in (row["name"], shown, f"{count} component{'' if count == 1 else 's'}") if part)
+
+
+def _package_url(row: dict[str, Any]) -> str:
+    return f"{reverse('core:package_search')}?{urlencode({'q': row['purl_base'] or row['name']})}"
 
 
 def _release_rows(query: str, team_id: Any, limit: int) -> Any:
@@ -329,6 +346,12 @@ ENTITY_SEARCHES: tuple[tuple[str, str, Any, Any], ...] = (
             f"{row['advisory_id']} · {state_label(row['state'])} · {row['component_name']}",
             _vulnerability_url(row["component_id"], row["advisory_id"], decided=row["state"] in SUPPRESSED_STATES),
         ),
+    ),
+    (
+        "packages",
+        "fa-cubes",
+        package_suggestions,
+        lambda row: (_package_title(row), _package_url(row)),
     ),
     (
         "releases",

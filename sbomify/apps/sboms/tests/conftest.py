@@ -12,9 +12,11 @@ from .fixtures import (
     sample_product,
     sample_sbom,
 )
+from .package_fixtures import artifacts
 
 # Make fixtures available to pytest
 __all__ = [
+    "artifacts",
     "sample_user",
     "sample_team",
     "sample_team_with_owner_member",

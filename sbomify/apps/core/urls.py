@@ -11,6 +11,7 @@ from . import views
 from .views.component_metadata import ComponentMetadataFormView
 from .views.component_vulnerabilities import ComponentTriageModalView
 from .views.markdown_preview import MarkdownPreviewView
+from .views.package_search import PackageSearchView
 from .views.repository_setup import RepositorySetupInstructionsView, RepositorySetupTokenView
 from .views.trust_center_access import TrustCenterAccessView
 from .views.trust_center_session import TrustCenterSessionView, TrustCenterSignInView
@@ -109,6 +110,7 @@ urlpatterns = [
         name="product_link_redirect",
     ),
     path("components/", views.ComponentsDashboardView.as_view(), name="components_dashboard"),
+    path("packages/", PackageSearchView.as_view(), name="package_search"),
     path("components/new/", views.ComponentCreateView.as_view(), name="component_new"),
     path("components/new/tea-subscription/", TeaSubscribeView.as_view(), name="tea_subscription_new"),
     path(

@@ -242,3 +242,36 @@ def detach_release_from_runs_on_artifact_removal(sender: Any, instance: Any, **k
             )
 
     run_on_commit(_detach)
+
+
+# The package index holds each component's newest SBOM per format and every
+# SBOM a release pins. Each event below can change that set, so each hands the
+# component to the sync, which works out what to add and what to drop.
+
+
+@receiver(post_save, sender=SBOM)
+def index_packages_on_upload(sender: type[SBOM], instance: SBOM, created: bool, **kwargs: Any) -> None:
+    if created and instance.bom_type == SBOM.BomType.SBOM:
+        from sbomify.apps.sboms import package_index
+
+        package_index.enqueue_component_sync(instance.component_id)
+
+
+@receiver(post_delete, sender=SBOM)
+def index_packages_on_delete(sender: type[SBOM], instance: SBOM, **kwargs: Any) -> None:
+    if instance.bom_type == SBOM.BomType.SBOM:
+        from sbomify.apps.sboms import package_index
+
+        package_index.enqueue_component_sync(instance.component_id)
+
+
+@receiver(post_save, sender="core.ReleaseArtifact")
+@receiver(post_delete, sender="core.ReleaseArtifact")
+def index_packages_on_release_change(sender: Any, instance: Any, **kwargs: Any) -> None:
+    if kwargs.get("created") is False or instance.sbom_id is None:
+        return
+    component_id = SBOM.objects.filter(pk=instance.sbom_id).values_list("component_id", flat=True).first()
+    if component_id:
+        from sbomify.apps.sboms import package_index
+
+        package_index.enqueue_component_sync(component_id)

@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from sbomify.apps.mcp.tools.artifacts import _bounded, _extract_packages, _license_label
+from sbomify.apps.mcp.tools.artifacts import _bounded, _extract_packages
+from sbomify.apps.sboms.packages import cyclonedx_license_label as _license_label
 
 
 class TestLicenseLabel:
@@ -193,7 +194,8 @@ def test_a_nested_component_is_found():
 
 def test_the_component_walk_is_depth_bounded():
     """A hostile document must not make the walk the expensive part."""
-    from sbomify.apps.mcp.tools.artifacts import _MAX_COMPONENT_DEPTH, _extract_packages
+    from sbomify.apps.mcp.tools.artifacts import _extract_packages
+    from sbomify.apps.sboms.packages import MAX_COMPONENT_DEPTH as _MAX_COMPONENT_DEPTH
 
     deep: dict = {"type": "library", "name": "leaf"}
     for index in range(_MAX_COMPONENT_DEPTH + 5):
@@ -230,7 +232,7 @@ def test_a_deeply_nested_summary_is_cut_rather_than_crashing():
 
     Unbounded, a pathological summary raised RecursionError rather than
     ToolError, which lands in the wrapper's bare `except Exception`: audited
-    with no detail by design, and opaque to the agent. `_cyclonedx_components`
+    with no detail by design, and opaque to the agent. `cyclonedx_components`
     already bounded its walk for the same reason.
     """
     from sbomify.apps.mcp.tools.artifacts import _MAX_SUMMARY_DEPTH, _bounded

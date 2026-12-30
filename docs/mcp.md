@@ -65,6 +65,13 @@ a package by ecosystem, name and version, so for its findings the agent leaves `
 advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
 
+`search_packages` finds which components, releases and products ship a package, by name, name and
+version, `namespace/name` or purl. It searches each component's newest artifact per format and every
+artifact a release pins. `not_searched` counts the artifacts it has not read yet, so a "not found"
+with a count above zero may be incomplete. `lookup_vulnerability` takes one whole vulnerability id
+and returns the components whose latest scan reports it, the releases that ship it, and the triage
+decisions recorded on it.
+
 ### Signing in instead of using a token
 
 A client that speaks MCP OAuth, such as Claude Code, can connect with no token to copy. In Claude

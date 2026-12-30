@@ -1,0 +1,42 @@
+<c-layout.frame>
+{% if not query %}
+    <c-cards.card flush>
+    <c-feedback.empty-state icon="fas fa-cubes" title="Search for a package" message="Search by package name, name and version (log4j-core 2.14), or purl." />
+    </c-cards.card>
+{% elif error %}
+    <c-feedback.alert variant="warning">{{ error }}</c-feedback.alert>
+{% else %}
+    {% if not_searched %}
+        <c-feedback.alert variant="warning">{{ not_searched }} artifact{{ not_searched|pluralize }} {{ not_searched|pluralize:"was,were" }} not searched yet, so these results may be incomplete.</c-feedback.alert>
+    {% endif %}
+    {% for item in items %}
+        <c-cards.card flush title="{{ item.name }}" subtitle="{{ item.subtitle }}">
+        <c-tables.table>
+        <c-tables.head>
+        <c-tables.header-cell nowrap>Version</c-tables.header-cell>
+        <c-tables.header-cell>Components</c-tables.header-cell>
+        <c-tables.header-cell>Products</c-tables.header-cell>
+        <c-tables.header-cell>Releases</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for version in item.versions %}
+                <c-tables.row class="align-top">
+                <c-tables.cell nowrap>{{ version.version|default:"No version" }}</c-tables.cell>
+                <c-tables.cell><c-tables.value-list :values="version.components" /></c-tables.cell>
+                <c-tables.cell><c-tables.value-list :values="version.products" /></c-tables.cell>
+                <c-tables.cell><c-tables.value-list :values="version.releases" /></c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+        </c-cards.card>
+    {% empty %}
+        <c-cards.card flush>
+        <c-feedback.empty-state icon="fas fa-cubes" title="No results" message="No component or release includes this package." />
+        </c-cards.card>
+    {% endfor %}
+    {% if total > items|length %}
+        <c-typography.description size="sm">Showing the first {{ items|length }} of {{ total }} packages. Type more of the name to narrow the search.</c-typography.description>
+    {% endif %}
+{% endif %}
+</c-layout.frame>

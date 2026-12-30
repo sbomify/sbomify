@@ -348,6 +348,14 @@
       "roles": ["owner", "admin", "member", "operator"]
     },
     {
+      "title": "Package search",
+      "url_name": "core:package_search",
+      "section": "navigate",
+      "icon": "fa-cubes",
+      "keywords": ["packages", "dependency", "dependencies", "library", "libraries", "purl", "which products ship", "impact analysis"],
+      "roles": ["owner", "admin", "member", "operator"]
+    },
+    {
       "title": "Review VEX",
       "url_name": "vulnerability_scanning:vulnerability_scans",
       "section": "actions",
