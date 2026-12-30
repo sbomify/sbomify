@@ -12,6 +12,8 @@ from typing import Any
 import dramatiq
 from dramatiq_crontab import cron
 
+from .config import is_billing_enabled
+from .stripe_pricing_service import StripePricingService
 from .tasks import check_stale_trials_task, sync_active_subscriptions_task
 
 
@@ -59,3 +61,17 @@ def daily_subscription_sync(*args: Any, **kwargs: Any) -> None:
     cases where webhooks were missed or failed to process.
     """
     sync_active_subscriptions_task.send()
+
+
+# Hourly, and not retried: pages show the stored prices meanwhile, and after a
+# failure the next hour is soon enough to ask Stripe again.
+@cron("15 * * * *")  # type: ignore[untyped-decorator]  # Hourly at :15
+@dramatiq.actor(
+    queue_name="billing_cron",
+    max_retries=0,
+    time_limit=600000,  # 10 minute timeout
+)
+def hourly_pricing_refresh(*args: Any, **kwargs: Any) -> None:
+    """Bring the stored plan prices in line with Stripe."""
+    if is_billing_enabled():
+        StripePricingService().get_all_plans_pricing(force_refresh=True)

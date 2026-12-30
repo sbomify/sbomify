@@ -24,6 +24,7 @@ def _subscription(**fields: Any) -> stripe.Subscription:
             "cancel_at": None,
             "cancel_at_period_end": False,
             "trial_end": None,
+            "current_period_end": 1893456000,
             "metadata": {"plan_key": "business"},
             "items": {"object": "list", "data": [{"id": "si_1", "price": {"id": "price_unknown"}}]},
             **fields,

@@ -6,6 +6,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 
 from sbomify.apps.billing.models import BillingPlan
@@ -13,6 +14,11 @@ from sbomify.apps.billing.stripe_pricing_service import StripePricingService
 
 
 class TestStripePricingService:
+    @pytest.fixture(autouse=True)
+    def _no_offer_left_from_another_test(self):
+        yield
+        cache.clear()
+
     @pytest.fixture
     def mock_stripe_client(self):
         mock_client = MagicMock()
@@ -186,6 +192,54 @@ class TestStripePricingService:
         service.get_all_plans_pricing(force_refresh=True)
 
         assert self._stored(pinned)[:2] == ("price_admin", Decimal("249.00"))
+
+    @pytest.mark.parametrize("synced", [None, datetime.timedelta(days=30)], ids=["never", "a_month_ago"])
+    def test_a_page_gets_the_stored_prices_and_never_asks_stripe(self, service, mock_stripe_client, pinned, synced):
+        BillingPlan.objects.filter(pk=pinned.pk).update(last_synced_at=synced and timezone.now() - synced)
+
+        pricing = service.get_all_plans_pricing()["business"]
+
+        assert (pricing["monthly_id"], pricing["monthly_price"]) == ("price_month", Decimal("199.00"))
+        # 12 * 199 = 2388 a year by the month, against 1908 less 10%.
+        assert pricing["monthly_price_base_annualized"] == Decimal("2388.00")
+        assert pricing["total_annual_savings"] == Decimal("670.80")
+        assert not mock_stripe_client.mock_calls
+
+    def test_the_offer_of_the_product_reaches_a_page_after_the_refresh(self, service, mock_stripe_client, pinned):
+        offer = {"promo_message": "Spring sale", "monthly_coupon_id": "SPRING", "annual_coupon_id": "SPRING_YEAR"}
+        self._stripe_lists(mock_stripe_client, self._price("price_month", 19900), **offer)
+        service.get_all_plans_pricing(force_refresh=True)
+
+        pricing = service.get_all_plans_pricing()["business"]
+        assert {field: pricing[field] for field in offer} == offer
+
+        self._stripe_lists(mock_stripe_client, self._price("price_month", 19900))
+        service.get_all_plans_pricing(force_refresh=True)
+        assert not offer.keys() & service.get_all_plans_pricing()["business"].keys()
+
+    @pytest.mark.parametrize("billing", [True, False])
+    def test_the_hourly_job_refreshes_the_stored_prices(self, mock_stripe_client, pinned, settings, billing):
+        from sbomify.apps.billing.cron import hourly_pricing_refresh
+
+        settings.BILLING = billing
+        self._stripe_lists(mock_stripe_client, self._price("price_month", 20000))
+
+        hourly_pricing_refresh()
+
+        assert self._stored(pinned)[1] == Decimal("200.00" if billing else "199.00")
+
+    def test_the_hourly_job_leaves_a_stripe_outage_to_the_next_hour(self, mock_stripe_client, pinned, settings):
+        from sbomify.apps.billing.cron import hourly_pricing_refresh
+        from sbomify.apps.billing.stripe_client import StripeError
+
+        settings.BILLING = True
+        mock_stripe_client.get_all_products_with_prices.side_effect = StripeError("Stripe is unavailable")
+
+        hourly_pricing_refresh()
+
+        mock_stripe_client.get_all_products_with_prices.assert_called_once_with()
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        assert hourly_pricing_refresh.options["max_retries"] == 0
 
     def test_get_all_plans_pricing_returns_cached_on_stripe_failure(self, service, mock_stripe_client, mock_plans, db):
         from sbomify.apps.billing.stripe_client import StripeError

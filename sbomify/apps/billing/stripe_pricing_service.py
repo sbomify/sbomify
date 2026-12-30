@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any
 
 import sentry_sdk
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -12,7 +13,6 @@ from sbomify.logging import getLogger
 
 from .models import BillingPlan
 from .stripe_client import StripeError, get_stripe_client
-from .utils import CACHE_TTL_HOURS
 
 logger = getLogger(__name__)
 
@@ -20,28 +20,25 @@ logger = getLogger(__name__)
 class StripePricingService:
     """Service for fetching and formatting pricing data from Stripe."""
 
-    # Cache TTL for pricing data
-    CACHE_TTL = timedelta(hours=CACHE_TTL_HOURS)
-
     # Past this, the cached copy has stopped standing in for Stripe: the prices
     # on the page are old enough that they may no longer be the ones Stripe
     # would charge.
     STALE_AFTER = timedelta(hours=24)
+
+    # Promotions an operator sets in the metadata of the Stripe product.
+    OFFER_FIELDS = ("promo_message", "monthly_coupon_id", "annual_coupon_id")
 
     def __init__(self) -> None:
         self.stripe_client = get_stripe_client()
 
     def get_all_plans_pricing(self, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
         """
-        Fetch all billing plans and enrich them with current pricing from Stripe.
-        Returns a dictionary mapping plan keys to their pricing details.
+        Return a dictionary mapping plan keys to their pricing details.
 
-        Implements a cache mechanism:
-        1. Checks if DB plans have been synced recently (TTL 1 hour).
-        2. If fresh and not force_refresh, returns data from DB.
-        3. If stale or force_refresh, fetches from Stripe, updates DB, and returns new data.
-
-        On Stripe API failure, returns cached data from DB instead of empty dict.
+        Pages read what the database holds and never wait for Stripe. Only
+        ``billing.cron.hourly_pricing_refresh`` passes ``force_refresh``, which
+        fetches from Stripe and updates the database first. When that fails the
+        stored prices stand and the next hour tries again.
         """
         # Get all database plans first (excluding community which has no Stripe pricing)
         db_plans = list(BillingPlan.objects.exclude(key="community"))
@@ -49,17 +46,7 @@ class StripePricingService:
         if not db_plans:
             return {}
 
-        # Check if we can use cached data
-        now = timezone.now()
-        needs_refresh = force_refresh
-
-        if not needs_refresh:
-            for plan in db_plans:
-                if not plan.last_synced_at or (now - plan.last_synced_at) > self.CACHE_TTL:
-                    needs_refresh = True
-                    break
-
-        if not needs_refresh:
+        if not force_refresh:
             return self._build_pricing_from_db(db_plans)
 
         try:
@@ -103,9 +90,7 @@ class StripePricingService:
         refresh that has stopped happening at all, and a blind one for a Stripe
         that answers while omitting a plan: that plan keeps looking fresh.
         Telling those apart needs a second timestamp and a migration, which is
-        a change to sync semantics rather than to alert routing — not stopping
-        the stamp, which would make ``needs_refresh`` true forever for such a
-        plan and put a Stripe call on every render of the pricing page.
+        a change to sync semantics rather than to alert routing.
         """
         now = timezone.now()
         return {
@@ -167,6 +152,11 @@ class StripePricingService:
 
             if pricing["monthly_price"]:
                 pricing["monthly_price_annualized"] = pricing["monthly_price"] * 12
+                pricing["monthly_price_base_annualized"] = pricing["monthly_price"] * 12
+                if pricing["annual_price_discounted"] is not None:
+                    total_savings = pricing["monthly_price_base_annualized"] - pricing["annual_price_discounted"]
+                    if total_savings > 0:
+                        pricing["total_annual_savings"] = total_savings
 
             if plan.annual_vs_monthly_savings and plan.annual_vs_monthly_savings > 0:
                 pricing["savings"] = plan.annual_vs_monthly_savings
@@ -175,6 +165,8 @@ class StripePricingService:
                     if monthly_annualized > 0:
                         savings_percent = (plan.annual_vs_monthly_savings / monthly_annualized) * 100
                         pricing["annual_savings_percent"] = round(float(savings_percent), 1)
+
+            pricing.update(cache.get(self._offer_key(plan)) or {})
 
             plan_key: str = plan.key or ""
             plans_pricing[plan_key] = pricing
@@ -199,7 +191,6 @@ class StripePricingService:
         stripe_products = self._fetch_products_reporting_staleness(db_plans)
 
         # Process Stripe data into pricing dicts
-        plans_pricing: dict[str, dict[str, Any]] = {}
         pricing_updates: dict[str, dict[str, Any]] = {}
 
         for db_plan in db_plans:
@@ -209,11 +200,12 @@ class StripePricingService:
             )
 
             pricing = self._process_stripe_data(db_plan, stripe_data)
-            db_plan_key: str = db_plan.key or ""
-            plans_pricing[db_plan_key] = pricing
+            # No column holds these, and pages no longer ask Stripe for them.
+            offer = {field: pricing[field] for field in self.OFFER_FIELDS if field in pricing}
+            cache.set(self._offer_key(db_plan), offer, timeout=None)
 
             # Store updates for this plan
-            pricing_updates[db_plan_key] = {
+            pricing_updates[db_plan.key or ""] = {
                 "monthly_price": pricing["monthly_price"],
                 "annual_price": pricing["annual_price"],
                 "stripe_price_monthly_id": pricing["monthly_id"],
@@ -224,7 +216,7 @@ class StripePricingService:
 
         # Now update database in a short transaction with locks
         with transaction.atomic():
-            locked_plans = BillingPlan.objects.select_for_update().filter(key__in=plan_keys)
+            locked_plans = list(BillingPlan.objects.select_for_update().filter(key__in=plan_keys))
             read_ids = {p.key: self._stripe_ids(p) for p in db_plans}
 
             for db_plan in locked_plans:
@@ -264,7 +256,11 @@ class StripePricingService:
                     logger.error(f"Failed to save synced plan data: {e}")
                     # Continue with other plans even if one fails
 
-        return plans_pricing
+        return self._build_pricing_from_db(locked_plans)
+
+    @staticmethod
+    def _offer_key(plan: BillingPlan) -> str:
+        return f"billing:plan_offer:{plan.key}"
 
     @staticmethod
     def _stripe_ids(plan: BillingPlan) -> tuple[str | None, str | None, str | None]:
@@ -311,9 +307,6 @@ class StripePricingService:
             "annual_id": db_plan.stripe_price_annual_id,
             "discount_percent_monthly": 0,
             "discount_percent_annual": 0,
-            "savings": None,
-            "monthly_price_discounted": None,
-            "annual_price_discounted": None,
         }
 
         prices = stripe_data["prices"]
@@ -324,8 +317,6 @@ class StripePricingService:
         if monthly:
             pricing["monthly_price"] = Decimal(monthly.unit_amount) / Decimal("100")
             pricing["monthly_id"] = monthly.id
-        if pricing["monthly_price"] is not None:
-            pricing["monthly_price_base_annualized"] = pricing["monthly_price"] * Decimal("12")
 
         # Find annual price
         annual = self._find_price(db_plan.key, prices, "year", db_plan.stripe_price_annual_id)
@@ -357,40 +348,6 @@ class StripePricingService:
             pricing["monthly_coupon_id"] = str(product_metadata["monthly_coupon_id"])
         if "annual_coupon_id" in product_metadata:
             pricing["annual_coupon_id"] = str(product_metadata["annual_coupon_id"])
-
-        # Calculate discounted prices - use Decimal throughout for precision
-        pricing["monthly_price_discounted"] = pricing["monthly_price"]
-        if pricing["discount_percent_monthly"] > 0 and pricing["monthly_price"] is not None:
-            discount_factor = Decimal("1") - (Decimal(str(pricing["discount_percent_monthly"])) / Decimal("100"))
-            pricing["monthly_price_discounted"] = pricing["monthly_price"] * discount_factor
-
-        pricing["annual_price_discounted"] = pricing["annual_price"]
-        if pricing["discount_percent_annual"] > 0 and pricing["annual_price"] is not None:
-            discount_factor = Decimal("1") - (Decimal(str(pricing["discount_percent_annual"])) / Decimal("100"))
-            pricing["annual_price_discounted"] = pricing["annual_price"] * discount_factor
-
-        # Calculate annual savings (monthly*12 vs annual) - use Decimal
-        if pricing["monthly_price"] is not None and pricing["annual_price"] is not None:
-            monthly_annualized_base = pricing["monthly_price"] * Decimal("12")
-            savings_base = monthly_annualized_base - pricing["annual_price"]
-
-            if savings_base > 0:
-                pricing["savings"] = savings_base
-                if monthly_annualized_base > 0:
-                    savings_percent = (savings_base / monthly_annualized_base) * Decimal("100")
-                    pricing["annual_savings_percent"] = round(float(savings_percent), 1)
-
-        # Calculate total annual savings (base monthly × 12 - discounted annual price)
-        if (
-            pricing.get("monthly_price_base_annualized") is not None
-            and pricing.get("annual_price_discounted") is not None
-        ):
-            total_savings = pricing["monthly_price_base_annualized"] - pricing["annual_price_discounted"]
-            if total_savings > 0:
-                pricing["total_annual_savings"] = total_savings
-
-        if pricing["monthly_price_discounted"] is not None:
-            pricing["monthly_price_annualized"] = pricing["monthly_price_discounted"] * Decimal("12")
 
         return pricing
 
