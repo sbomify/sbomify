@@ -122,7 +122,7 @@ class TestOSVPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "osv"
-        assert metadata.version == "1.0.0"
+        assert metadata.version == "1.1.0"
         assert metadata.category == AssessmentCategory.SECURITY
 
     def test_default_config(self) -> None:
@@ -246,9 +246,9 @@ class TestOSVPluginAssess:
         finally:
             sbom_path.unlink(missing_ok=True)
 
-        # lodash vuln has CVSS v3 vector → should be high severity
+        # lodash vuln has a CVSS v3 vector whose base score is 7.2
         lodash_finding = next(f for f in result.findings if f.id == "GHSA-jf85-cpcp-j695")
-        assert lodash_finding.severity in ("high", "critical")
+        assert (lodash_finding.severity, lodash_finding.cvss_score) == ("high", 7.2)
 
     def test_severity_mapping_database_specific(self) -> None:
         """Test severity from database_specific field."""
@@ -432,6 +432,110 @@ class TestOSVSeverityMapping:
     def test_score_to_severity_low(self) -> None:
         assert OSVPlugin._score_to_severity(0.1) == "low"
         assert OSVPlugin._score_to_severity(3.9) == "low"
+
+    def test_score_to_severity_zero_is_not_low(self) -> None:
+        """CVSS rates 0.0 as None. Low starts at 0.1."""
+        assert OSVPlugin._score_to_severity(0.0) == "info"
+
+    # Expected scores come from go-cvss, the library osv-scanner itself scores with.
+    @pytest.mark.parametrize(
+        ("kind", "vector", "severity", "score"),
+        [
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "low", 3.7),
+            ("CVSS_V3", "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", "high", 7.8),
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "critical", 9.1),
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:U/C:L/I:N/A:N", "low", 2.2),
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "critical", 10.0),
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", "info", 0.0),
+            ("CVSS_V3", "CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "medium", 6.1),
+            ("CVSS_V3", "CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H", "critical", 9.9),
+            # Temporal metrics do not move the base score.
+            ("CVSS_V3", "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N/E:P/RL:O/RC:C", "low", 3.7),
+            ("CVSS_V2", "AV:N/AC:L/Au:N/C:P/I:P/A:P", "high", 7.5),
+            ("CVSS_V2", "AV:N/AC:M/Au:N/C:N/I:P/A:N", "medium", 4.3),
+            ("CVSS_V2", "AV:L/AC:H/Au:M/C:N/I:N/A:P", "low", 0.8),
+        ],
+    )
+    def test_the_vector_decides_the_score(self, kind: str, vector: str, severity: str, score: float) -> None:
+        vuln = {"severity": [{"type": kind, "score": vector}]}
+
+        assert OSVPlugin()._map_severity(vuln) == (severity, score)
+
+    @pytest.mark.parametrize(
+        "vector",
+        [
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H",  # no A
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:X",
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/7.5",
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:N",
+            "CVSS:3.9/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "AV:N/AC:L/Au:N/C:P/I:P",
+            7.5,
+        ],
+    )
+    def test_a_vector_that_cannot_be_scored_has_no_score(self, vector: object) -> None:
+        assert OSVPlugin()._extract_cvss_score(vector) is None
+
+    def test_an_unscorable_vector_falls_back_to_the_label_without_a_score(self) -> None:
+        vuln = {
+            "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L"}],
+            "database_specific": {"severity": "LOW"},
+        }
+
+        assert OSVPlugin()._map_severity(vuln) == ("low", None)
+
+    def test_the_label_github_puts_on_the_record_is_read(self) -> None:
+        """GitHub says MODERATE where every reader here says medium."""
+        plugin = OSVPlugin()
+
+        assert plugin._map_severity({"database_specific": {"severity": "CRITICAL"}}) == ("critical", None)
+        assert plugin._map_severity({"database_specific": {"severity": "MODERATE"}}) == ("medium", None)
+
+    def test_ubuntu_cves_in_one_notice_keep_their_own_scores(self) -> None:
+        """osv-scanner groups a USN with every CVE it covers, so the group's
+        max_severity is right for one of them and wrong for the rest."""
+        stdout = json.dumps(
+            {
+                "results": [
+                    {
+                        "packages": [
+                            {
+                                "package": {"name": "openssl", "version": "3.0.2", "ecosystem": "Ubuntu:22.04:LTS"},
+                                "vulnerabilities": [
+                                    {
+                                        "id": "UBUNTU-CVE-0000-0001",
+                                        "severity": [
+                                            {
+                                                "type": "CVSS_V3",
+                                                "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                                            },
+                                            {"type": "Ubuntu", "score": "high"},
+                                        ],
+                                    },
+                                    {
+                                        "id": "UBUNTU-CVE-0000-0002",
+                                        "severity": [
+                                            {
+                                                "type": "CVSS_V3",
+                                                "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                                            },
+                                            {"type": "Ubuntu", "score": "low"},
+                                        ],
+                                    },
+                                ],
+                                "groups": [
+                                    {"ids": ["UBUNTU-CVE-0000-0001", "UBUNTU-CVE-0000-0002"], "max_severity": "9.1"}
+                                ],
+                            }
+                        ]
+                    }
+                ]
+            }
+        )
+
+        findings = OSVPlugin()._parse_scan_output(stdout, returncode=1)
+
+        assert [(f.severity, f.cvss_score) for f in findings] == [("critical", 9.1), ("low", 3.7)]
 
     def test_map_severity_no_data_defaults_to_medium(self) -> None:
         plugin = OSVPlugin()
