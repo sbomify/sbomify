@@ -1046,7 +1046,7 @@ class ReleaseSPDX3Builder(BaseSPDXBuilder):
             "spdxId": doc_namespace,
             "creationInfo": creation_info_ref,
             "name": f"{release.product.name} - {release.name}",
-            "dataLicense": "CC0-1.0",
+            "dataLicense": "https://spdx.org/licenses/CC0-1.0",
             "profileConformance": ["core", "software"],
             "element": all_element_spdx_ids,
             "rootElement": [main_pkg_spdx_id],
