@@ -526,7 +526,21 @@ def _build_item_response(
     raise ValueError(f"Unknown item_type: {item_type!r}")
 
 
-def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any:
+# What an anonymous caller gets for page_size=-1: this many rows a page instead
+# of every row. Ten full pages, so the lists people publish still come whole.
+MAX_ANONYMOUS_PAGE_SIZE = 1000
+
+
+class _EveryRow(int):
+    """A page size that no request can send, see ``EVERY_ROW``."""
+
+
+# For our own pages that call a list view directly and render every row whoever
+# is reading. A page_size of -1 from a query string is a plain int.
+EVERY_ROW = _EveryRow(-1)
+
+
+def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15, *, request: HttpRequest | None = None) -> Any:
     """
     Paginate a Django queryset and return items with pagination metadata.
 
@@ -542,6 +556,10 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
             is empty (or when ``has_next`` is False).
         page_size: Number of items per page. Use -1 to get all items without
             pagination. Other values are clamped to the range [1, 100].
+        request: The request being answered. -1 means every row only to a
+            signed-in caller. An anonymous one, or no request, gets pages of
+            ``MAX_ANONYMOUS_PAGE_SIZE``, which is the same answer up to that
+            many rows and says ``has_next`` past it.
 
     Returns:
         tuple: (paginated_items, pagination_meta)
@@ -562,19 +580,23 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
     # Special case: page_size = -1 means return all items
     if page_size == -1:
         total_count = queryset.count()
-        pagination_meta = PaginationMeta(
-            total=total_count,
-            page=1,
-            page_size=total_count,
-            total_pages=1,
-            has_previous=False,
-            has_next=False,
-        )
-        return list(queryset), pagination_meta
+        user = getattr(request, "user", None)
+        signed_in = user is not None and user.is_authenticated
+        if signed_in or page_size is EVERY_ROW or total_count <= MAX_ANONYMOUS_PAGE_SIZE:
+            pagination_meta = PaginationMeta(
+                total=total_count,
+                page=1,
+                page_size=total_count,
+                total_pages=1,
+                has_previous=False,
+                has_next=False,
+            )
+            return list(queryset), pagination_meta
+        page_size = MAX_ANONYMOUS_PAGE_SIZE
+    else:
+        page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
-    # Validate and set defaults
     page = max(1, page)  # Ensure page is at least 1
-    page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
     paginator = Paginator(queryset, page_size)
 
@@ -864,7 +886,7 @@ def list_products(request: HttpRequest, page: int = Query(1), page_size: int = Q
         has_crud_permissions = _get_team_crud_permission(request, team_id)
 
         # Apply pagination
-        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size)
+        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size, request=request)
 
         # Ensure latest releases exist for all products when users view their dashboard
         for product in paginated_products:
@@ -1299,7 +1321,9 @@ def list_product_identifiers(
         identifiers_queryset = product.identifiers.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_identifiers, pagination_meta = _paginate_queryset(identifiers_queryset, page, page_size)
+        paginated_identifiers, pagination_meta = _paginate_queryset(
+            identifiers_queryset, page, page_size, request=request
+        )
 
         items = [
             {
@@ -1604,7 +1628,7 @@ def list_product_links(request: HttpRequest, product_id: str, page: int = Query(
         links_queryset = product.links.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size)
+        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size, request=request)
 
         items = [
             {
@@ -1955,7 +1979,9 @@ def list_components(
             components_queryset = components_queryset.filter(is_global=normalized == "true")
 
         # Apply pagination
-        paginated_components, pagination_meta = _paginate_queryset(components_queryset, page, page_size)
+        paginated_components, pagination_meta = _paginate_queryset(
+            components_queryset, page, page_size, request=request
+        )
 
         # Build response items
         items = [
@@ -2710,7 +2736,7 @@ def list_component_releases(
             releases_queryset = releases_queryset.filter(product__is_public=True)
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         response_data = []
         reads_internal = _release_internal_readers(request)
@@ -3096,7 +3122,7 @@ def list_all_releases(
         releases_queryset = query.order_by("-released_at", "-created_at")
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         # Build response items
         response_data = []
@@ -4399,7 +4425,9 @@ def list_release_artifacts(
         page_size_num = page_size if isinstance(page_size, int) else int(request.GET.get("page_size", 15))
 
         # Apply pagination
-        paginated_artifacts, pagination_meta = _paginate_queryset(existing_artifacts_queryset, page_num, page_size_num)
+        paginated_artifacts, pagination_meta = _paginate_queryset(
+            existing_artifacts_queryset, page_num, page_size_num, request=request
+        )
 
         artifacts: Any = []
         for artifact in paginated_artifacts:
@@ -4960,7 +4988,9 @@ def list_document_releases(
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5154,7 +5184,9 @@ def list_sbom_releases(request: HttpRequest, sbom_id: str, page: int = Query(1),
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5409,7 +5441,7 @@ def list_component_sboms(
                 sboms_queryset = sboms_queryset.filter(format=format)
             sboms_queryset = sboms_queryset.order_by("-created_at")
             # Apply pagination
-            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size)
+            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size, request=request)
         except (DatabaseError, OperationalError) as db_err:
             # Handle database connection errors gracefully
             error_msg = str(db_err).lower()
@@ -5707,7 +5739,7 @@ def list_component_documents(
         documents_queryset = Document.objects.filter(component_id=component_id).order_by("-created_at")
 
         # Apply pagination
-        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size)
+        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size, request=request)
 
         # Build response items with releases
         items = []
