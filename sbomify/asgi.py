@@ -470,9 +470,9 @@ class MCPRouter:
         Keeping up costs a megabit a second for each slot, which a stranger
         can pay. So bodies that carry no token this site signed may hold half
         of the slots between them and no more, and an upload with a token
-        always has the other half to wait for. What that leaves: uploads from
-        a browser session count as a stranger's, and anyone who has held an
-        account has a signed token.
+        has the other half to wait for. What that leaves: with one slot there
+        is no half to keep back, uploads from a browser session count as a
+        stranger's, and anyone who has held an account has a signed token.
 
         The slot is kept until Django returns, because that is when it lets
         go of the temporary files the slot stands for. So the answer may not
