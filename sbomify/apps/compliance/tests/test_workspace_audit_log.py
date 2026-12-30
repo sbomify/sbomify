@@ -14,7 +14,7 @@ from django.urls import reverse
 from sbomify.apps.audit.context import AuditContext, audit_context
 from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.audit.presentation import action_label, describe
-from sbomify.apps.compliance.models import OSCALFinding
+from sbomify.apps.compliance.models import CRAGeneratedDocument, OSCALFinding
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment, save_step_data
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.core.models import Product
@@ -90,6 +90,22 @@ def test_answering_a_requirement_is_recorded_with_its_status_and_not_its_notes(o
     [mirrored] = _events(workspace, "control_status.created")
     assert mirrored.target_label == f"{finding.control.control_id} / Router"
     assert "Our lab measured it" not in json.dumps([e.metadata for e in _events(workspace)])
+
+
+def test_every_way_to_generate_a_document_is_recorded(owner, workspace, assessment, sample_user, mocker):
+    mocker.patch("sbomify.apps.core.object_store.StorageClient")
+    base = f"/api/v1/compliance/cra/{assessment.pk}"
+    owner("post", f"{base}/generate/declaration_of_conformity")
+    CRAGeneratedDocument.objects.filter(assessment=assessment).update(is_stale=True)
+
+    assert owner("post", f"{base}/refresh") == {"refreshed_count": 1}
+
+    events = _events(workspace, "cra.document.generated")
+    assert [(e.metadata["kind"], e.metadata["version"]) for e in events] == [
+        ("declaration_of_conformity", 1),
+        ("declaration_of_conformity", 2),
+    ]
+    assert {e.actor_user_id for e in events} == {sample_user.pk}
 
 
 def test_a_representative_is_recorded_by_field_name_in_both_trails(

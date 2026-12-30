@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.template import Context, Engine
 
+from sbomify.apps.compliance.audit import log_assessment_event
 from sbomify.apps.compliance.models import (
     CRAAssessment,
     CRAGeneratedDocument,
@@ -24,6 +25,7 @@ from sbomify.apps.compliance.services._reference_data import (
 from sbomify.apps.compliance.services._reference_data import (
     load_harmonised_standards as _load_harmonised_standards,
 )
+from sbomify.apps.core.models import User
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.services.contacts import get_manufacturer, get_security_contact
 
@@ -587,8 +589,12 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
 def generate_document(
     assessment: CRAAssessment,
     kind: str,
+    user: User | None = None,
 ) -> ServiceResult[CRAGeneratedDocument]:
-    """Render a Django template, upload to S3, create/update CRAGeneratedDocument."""
+    """Render a Django template, upload to S3, create/update CRAGeneratedDocument.
+
+    ``user`` is who the audit log names for the new version.
+    """
     valid_kinds = {c[0] for c in CRAGeneratedDocument.DocumentKind.choices}
     if kind not in valid_kinds:
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
@@ -647,16 +653,24 @@ def generate_document(
         doc.is_stale = False
         doc.save()
 
+    log_assessment_event(
+        "cra.document.generated",
+        user=user,
+        assessment=assessment,
+        kind=doc.document_kind,
+        version=doc.version,
+        content_hash=doc.content_hash,
+    )
     return ServiceResult.success(doc)
 
 
-def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_all(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate all document kinds. Returns count on full success, failure if any fail."""
     total = len(CRAGeneratedDocument.DocumentKind.choices)
     failed_kinds: list[str] = []
     count = 0
     for kind, _ in CRAGeneratedDocument.DocumentKind.choices:
-        result = generate_document(assessment, kind)
+        result = generate_document(assessment, kind, user)
         if result.ok:
             count += 1
         else:
@@ -669,12 +683,12 @@ def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
     return ServiceResult.success(count)
 
 
-def regenerate_stale(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_stale(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate only stale documents. Returns count."""
     stale_docs = CRAGeneratedDocument.objects.filter(assessment=assessment, is_stale=True)
     count = 0
     for doc in stale_docs:
-        result = generate_document(assessment, doc.document_kind)
+        result = generate_document(assessment, doc.document_kind, user)
         if result.ok:
             count += 1
     return ServiceResult.success(count)
