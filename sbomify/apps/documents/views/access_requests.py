@@ -17,6 +17,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.decorators.cache import never_cache
 
@@ -71,6 +72,22 @@ def user_has_signed_current_nda(user: User, team: Workspace) -> bool:
 
     result: bool = _user_has_signed_current_nda(user, team)
     return result
+
+
+def _nda_return_url(request: HttpRequest, *, consume: bool) -> str | None:
+    """Where to send the reader once the NDA is signed, if it stays on this host.
+
+    The component page stores its own path here, but the session is the only
+    thing between that value and ``redirect()``: a ``//host`` or absolute URL
+    that ever lands in it must not turn NDA signing into an open redirect.
+    """
+    key = "nda_signing_return_url"
+    return_url = request.session.pop(key, None) if consume else request.session.get(key)
+    if isinstance(return_url, str) and url_has_allowed_host_and_scheme(
+        return_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return return_url
+    return None
 
 
 def _invalidate_access_requests_cache(team: Workspace) -> None:
@@ -446,7 +463,7 @@ class NDASigningView(View):
         if existing_signature:
             messages.info(request, "NDA has already been signed for this request.")
             # Redirect to return URL if available, otherwise to workspace public page
-            return_url = request.session.get("nda_signing_return_url")
+            return_url = _nda_return_url(request, consume=False)
             if return_url:
                 return redirect(return_url)
             return redirect("core:workspace_public", workspace_key=workspace_key)
@@ -493,7 +510,7 @@ class NDASigningView(View):
         if existing_signature:
             messages.info(request, "NDA has already been signed for this request.")
             # Redirect to return URL if available, otherwise to workspace public page
-            return_url = request.session.get("nda_signing_return_url")
+            return_url = _nda_return_url(request, consume=False)
             if return_url:
                 return redirect(return_url)
             return redirect("core:workspace_public", workspace_key=workspace_key)
@@ -631,7 +648,7 @@ class NDASigningView(View):
                                 )
 
                                 # Check for return URL in session
-                                return_url = request.session.pop("nda_signing_return_url", None)
+                                return_url = _nda_return_url(request, consume=True)
                                 if return_url:
                                     return redirect(return_url)
 
@@ -670,7 +687,7 @@ class NDASigningView(View):
                         messages.success(request, "NDA signed successfully.")
 
                         # Check for return URL in session
-                        return_url = request.session.pop("nda_signing_return_url", None)
+                        return_url = _nda_return_url(request, consume=True)
                         if return_url:
                             return redirect(return_url)
 
@@ -687,7 +704,7 @@ class NDASigningView(View):
             )
 
             # Check for return URL in session
-            return_url = request.session.pop("nda_signing_return_url", None)
+            return_url = _nda_return_url(request, consume=True)
             if return_url:
                 return redirect(return_url)
 

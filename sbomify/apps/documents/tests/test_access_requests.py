@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core.cache import cache
+from django.http import HttpRequest
 from django.middleware.csrf import get_token
 from django.test import Client, RequestFactory
 from django.urls import reverse
@@ -27,6 +28,7 @@ from sbomify.apps.core.tests.shared_fixtures import (
 )
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
+from sbomify.apps.documents.views.access_requests import _nda_return_url
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.teams.models import Invitation, Member
 
@@ -1497,3 +1499,37 @@ def test_access_request_notification_replies_to_requester(team_with_business_pla
     message = mail.outbox[0]
     assert message.to == [sample_user.email]
     assert message.reply_to == [guest_user.email]
+
+
+class TestNDAReturnURL:
+    """The post-signing redirect stays on this host whatever the session holds."""
+
+    @staticmethod
+    def _request(return_url: object) -> HttpRequest:
+        request = RequestFactory().get("/")
+        request.session = {"nda_signing_return_url": return_url}  # type: ignore[assignment]
+        return request
+
+    @pytest.mark.parametrize(
+        "return_url",
+        ["/public/component/abc/", "/public/component/abc/?tab=docs", "http://testserver/public/component/abc/"],
+    )
+    def test_same_host_url_is_kept(self, return_url: str) -> None:
+        assert _nda_return_url(self._request(return_url), consume=False) == return_url
+
+    @pytest.mark.parametrize(
+        "return_url",
+        ["https://evil.example.com/", "//evil.example.com/", "/\\evil.example.com", "javascript:alert(1)", "", None, 42],
+    )
+    def test_off_host_or_malformed_url_is_dropped(self, return_url: object) -> None:
+        assert _nda_return_url(self._request(return_url), consume=False) is None
+
+    def test_consume_removes_the_value_even_when_it_is_rejected(self) -> None:
+        request = self._request("https://evil.example.com/")
+        assert _nda_return_url(request, consume=True) is None
+        assert "nda_signing_return_url" not in request.session
+
+    def test_peek_leaves_the_value_in_place(self) -> None:
+        request = self._request("/public/component/abc/")
+        assert _nda_return_url(request, consume=False) == "/public/component/abc/"
+        assert request.session["nda_signing_return_url"] == "/public/component/abc/"

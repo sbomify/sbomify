@@ -209,6 +209,10 @@ REDIS_URL=redis://redis.example.com:6379
 # Features
 BILLING=False
 
+# Plugins registered in the admin may only load from the built-in plugins,
+# plus any module prefixes listed here (comma-separated)
+# EXTRA_PLUGIN_MODULE_PREFIXES=acme_plugins.
+
 # GitHub token for SBOM attestation lookups (see below)
 # GITHUB_API_TOKEN=github_pat_your_token
 

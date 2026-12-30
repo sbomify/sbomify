@@ -60,6 +60,8 @@ x-common-env: &common-env
   POSTHOG_UI_HOST: ${POSTHOG_UI_HOST:-}
   TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-}
   GITHUB_API_TOKEN: ${GITHUB_API_TOKEN:-}
+  # Module prefixes admin-registered plugins may load from (docs/deployment.md).
+  EXTRA_PLUGIN_MODULE_PREFIXES: ${EXTRA_PLUGIN_MODULE_PREFIXES:-}
   # Slack app credentials (docs/integrations.md). Empty leaves Slack unavailable.
   SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
   SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}

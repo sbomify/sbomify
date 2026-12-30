@@ -53,6 +53,22 @@ class TestExportControlsCsv:
         assert row_cc71[3] == ControlStatus.Status.NOT_IMPLEMENTED
         assert row_cc71[5] == ""  # No Last Updated for unset status
 
+    def test_csv_neutralises_formula_cells(self, sample_catalog, sample_controls, sample_user) -> None:
+        """Member-typed notes and titles open in a spreadsheet as text, never as a formula."""
+        control = sample_controls[0]
+        control.title = "@SUM(A1:A9)"
+        control.save(update_fields=["title"])
+        upsert_status(
+            control, None, ControlStatus.Status.COMPLIANT, sample_user, notes='=HYPERLINK("https://example.com")'
+        )
+
+        result = export_controls_csv(sample_catalog.team, sample_catalog)
+        assert result.ok
+
+        row = next(r for r in csv.reader(io.StringIO(result.value)) if r[0] == control.control_id)
+        assert row[1] == "'@SUM(A1:A9)"
+        assert row[4] == '\'=HYPERLINK("https://example.com")'
+
     def test_csv_empty_catalog(self, sample_catalog) -> None:
         """A catalog with no controls should still return a header."""
         from sbomify.apps.controls.models import Control
