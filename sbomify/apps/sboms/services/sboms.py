@@ -11,6 +11,7 @@ from django.db import transaction
 from django.http import HttpRequest
 
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.models import lock_latest_release_places
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.stored_files import lock_files
@@ -70,8 +71,9 @@ def delete_sbom_record(request: HttpRequest, sbom_id: str) -> ServiceResult[None
     source = sbom.source or ""
 
     with transaction.atomic():
-        # Read again under its lock, so that what it was given a moment ago goes with it: a signature,
-        # or the place in a latest release that another delete just made free.
+        # Read again under both locks, so that what it was given a moment ago goes with it: the place
+        # in a latest release that another delete just made free, or a signature.
+        lock_latest_release_places(component_id)
         if locked := SBOM.objects.select_for_update().filter(pk=sbom_id).first():
             locked.delete()
 

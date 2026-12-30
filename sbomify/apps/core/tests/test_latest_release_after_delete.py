@@ -192,3 +192,62 @@ def test_an_upload_while_the_newest_is_deleted_leaves_one_sbom_in_the_release(
 
     assert not _run_together(delete_and_wait, upload)
     assert _versions(sample_product) == ["cyclonedx sbom 3"]
+
+
+def _wait_for_blocked(count: int) -> None:
+    """Return once ``count`` requests wait for a lock."""
+    deadline = time.monotonic() + 10
+    with connection.cursor() as cursor:
+        while time.monotonic() < deadline:
+            cursor.execute("SELECT pg_stat_clear_snapshot()")
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            if cursor.fetchone()[0] >= count:
+                return
+            time.sleep(0.05)
+    raise AssertionError(f"fewer than {count} requests wait for a lock")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("make", "route", "kind"), [(_sbom, "delete_sbom", "cyclonedx sbom"), (_document, "delete_document", "document")]
+)
+def test_a_delete_during_waiting_uploads_loses_none_of_them(
+    component: Component,
+    sample_product: Product,
+    sample_access_token: AccessToken,
+    make: Callable[[Component, str], Any],
+    route: str,
+    kind: str,
+) -> None:
+    """An upload to another component holds the release, and this component's upload and delete wait for it."""
+    other = Component.objects.create(name="other", team=sample_product.team)
+    sample_product.components.add(other)
+    make(other, "1")
+    make(component, "1")
+    newest = make(component, "2")
+    headers = get_api_headers(sample_access_token)
+    held = threading.Event()
+    answers: list[int] = []
+
+    def upload_to_the_other() -> None:
+        with transaction.atomic():
+            make(other, "5")
+            held.set()
+            _wait_for_blocked(2)
+
+    def upload() -> None:
+        assert held.wait(10)
+        with transaction.atomic():
+            make(component, "3")
+
+    def delete() -> None:
+        assert held.wait(10)
+        _wait_for_blocked(1)
+        url = reverse(f"api-1:{route}", kwargs={route.removeprefix("delete_") + "_id": newest.id})
+        answers.append(Client().delete(url, **headers).status_code)
+
+    assert not _run_together(upload_to_the_other, upload, delete)
+    assert answers == [204]
+    assert _versions(sample_product) == [f"{kind} 3", f"{kind} 5"]

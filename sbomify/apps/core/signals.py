@@ -8,7 +8,7 @@ from typing import Any
 from allauth.account.signals import user_signed_up
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 
 from sbomify.apps.core.services.stored_files import FILE_COLUMNS, note_files_of_deleted
@@ -423,36 +423,50 @@ def auto_create_component_release_on_sbom_save(sender: Any, instance: Any, creat
         logger.error("Error auto-creating ComponentRelease for SBOM %s", instance.id, exc_info=True)
 
 
+def _goes_with_its_component(model: Any, origin: Any) -> bool:
+    """Whether the SBOM or document being deleted is part of a larger delete, the one ``origin`` started.
+
+    Nothing but its component takes one along.
+    """
+    return getattr(origin, "model", type(origin)) is not model
+
+
+@receiver(pre_delete, sender="sboms.SBOM")
+@receiver(pre_delete, sender="documents.Document")
+def lock_latest_release_places_before_delete(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
+    """Django sends every ``pre_delete`` before the delete changes a row, so uploads and deletes lock in one order."""
+    from sbomify.apps.core.models import lock_latest_release_places
+
+    if not _goes_with_its_component(sender, origin):
+        lock_latest_release_places(instance.component_id)
+
+
 def _fill_latest_release_slot(field: str, slot: Any, origin: Any) -> None:
     """Have the newest artifact left in ``slot`` take its place in the latest releases that do not hold it.
 
     ``slot`` is the component's artifacts of the one kind a latest release holds
-    one of, and ``field`` the ``ReleaseArtifact`` column they are pinned in.
-    ``origin`` is what the delete started from. An artifact goes with its
-    component only, which takes the whole slot, so then there is nothing to ask.
+    one of, and ``field`` the ``ReleaseArtifact`` column they are pinned in. A
+    component takes the whole slot along, so then there is nothing to ask.
     """
     from sbomify.apps.core.models import Release, ReleaseArtifact
 
-    if getattr(origin, "model", type(origin)) is not slot.model:
+    if _goes_with_its_component(slot.model, origin):
         return
 
     try:
         with transaction.atomic():
-            while newest := slot.order_by("-created_at", "-id").first():
-                releases = list(
-                    Release.objects.filter(is_latest=True, product__components=newest.component_id)
-                    .exclude(pk__in=ReleaseArtifact.objects.filter(**{field: newest}).values("release_id"))
-                    .select_related("product__team")
-                )
-                if not releases:
-                    return
-                # Another request may be deleting it. Then it is gone once the lock is ours, and the next one is up.
-                if slot.select_for_update(no_key=True).filter(pk=newest.pk).first() is None:
-                    continue
-                for release in releases:
-                    release.add_artifact_to_latest_release(newest)
-                    _schedule_latest_release_updated(release, release.product)
+            newest = slot.order_by("-created_at", "-id").first()
+            if newest is None:
                 return
+            releases = (
+                Release.objects.filter(is_latest=True, product__components=newest.component_id)
+                .exclude(pk__in=ReleaseArtifact.objects.filter(**{field: newest}).values("release_id"))
+                .select_related("product__team")
+                .order_by("product_id")
+            )
+            for release in releases:
+                release.add_artifact_to_latest_release(newest)
+                _schedule_latest_release_updated(release, release.product)
     except Exception:
         logger.error("Error filling the latest release slot of a deleted artifact", exc_info=True)
 

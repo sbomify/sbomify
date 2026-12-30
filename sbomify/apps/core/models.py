@@ -7,7 +7,7 @@ from typing import Any
 
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import connection, models
 from django.db.models import F, Q, QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -28,6 +28,24 @@ from sbomify.apps.sboms.models import (
 _suppress_collection_signals: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_suppress_collection_signals", default=False
 )
+
+
+def lock_latest_release_places(component_id: Any) -> None:
+    """Hold a component's places in its products' latest releases until the current transaction ends.
+
+    An upload fills a place, and a delete frees one for the artifact before it.
+    Both take this before they touch a row, so a place changed twice at the same
+    moment ends up with one artifact. An advisory lock rather than the release
+    row, because every delete that removes a pin updates its release afterwards:
+    taking the release first here would invert that order.
+    """
+    if connection.vendor != "postgresql":
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"latest-release-places:{component_id}"]
+        )
+
 
 # Release constants
 LATEST_RELEASE_NAME = "latest"
@@ -563,7 +581,6 @@ class Release(models.Model):
         for doc_type, document in latest_documents.items():
             ReleaseArtifact.objects.create(release=self, document=document, auto_pinned=True)
 
-    @transaction.atomic
     def add_artifact_to_latest_release(self, artifact: Any) -> None:
         """Add or update an artifact in the latest release.
 
@@ -579,8 +596,7 @@ class Release(models.Model):
         from sbomify.apps.core.services.vex_pins import sync_vex_pins
         from sbomify.apps.sboms.models import SBOM
 
-        # One at a time, so that a slot changed twice at the same moment ends up with one artifact.
-        Release.objects.select_for_update(no_key=True).get(pk=self.pk)
+        lock_latest_release_places(artifact.component_id)
 
         # Suppress collection signals during delete+create to avoid a double bump
         # (ARTIFACT_REMOVED + ARTIFACT_ADDED). Bump once at the end if an artifact was replaced.

@@ -7,6 +7,7 @@ from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.models import lock_latest_release_places
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.stored_files import lock_files
@@ -166,8 +167,9 @@ def delete_document_record(request: HttpRequest, document_id: str) -> ServiceRes
 
     try:
         with transaction.atomic():
-            # Read again under its lock: another delete may just have given it a place in a latest release.
-            if locked := Document.objects.select_for_update().filter(pk=document_id).first():
+            # Read again under the lock: another delete may just have given it a place in a latest release.
+            lock_latest_release_places(component_id)
+            if locked := Document.objects.filter(pk=document_id).first():
                 locked.delete()
 
         # Broadcast to workspace for real-time UI updates (after transaction commits)
