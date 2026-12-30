@@ -15,7 +15,8 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import boto3
@@ -50,6 +51,17 @@ def log_orphaned_object(object_name: str) -> None:
 #: The most keys one S3 DeleteObjects request accepts.
 DELETE_OBJECTS_LIMIT = 1000
 
+#: How much of a stored object a download holds in memory at a time.
+DOWNLOAD_PIECE_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class LargeObject:
+    """A stored object of more than one piece, read from storage as ``pieces`` is walked."""
+
+    size: int
+    pieces: Generator[bytes]
+
 
 class ObjectStoreClient(ABC):
     """Base class for object storage backends."""
@@ -61,7 +73,11 @@ class ObjectStoreClient(ABC):
     def get_object(self, bucket_name: str, key: str) -> bytes | None: ...
 
     @abstractmethod
-    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None: ...
+    def get_object_range(self, bucket_name: str, key: str, start: int, length: int) -> bytes | None: ...
+
+    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None:
+        """At most the first ``length`` bytes of the object, or ``None`` if it is not there."""
+        return self.get_object_range(bucket_name, key, 0, length)
 
     @abstractmethod
     def delete_object(self, bucket_name: str, key: str) -> None: ...
@@ -95,6 +111,10 @@ class ObjectStoreClient(ABC):
         expires_in: int = 3600,
         response_headers: dict[str, str] | None = None,
     ) -> str: ...
+
+    @abstractmethod
+    def close(self) -> None:
+        """Close the idle connections to the service. Using the client again opens new ones."""
 
 
 def _transfer_config() -> Config:
@@ -174,20 +194,20 @@ class S3ObjectStoreClient(ObjectStoreClient):
                 return None
             raise
 
-    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None:
-        """At most the first ``length`` bytes of the object, or ``None`` if it is not there.
+    def get_object_range(self, bucket_name: str, key: str, start: int, length: int) -> bytes | None:
+        """At most ``length`` bytes of the object from ``start``, or ``None`` if it is not there.
 
         A ranged GET, so a caller with a size ceiling gets a bounded read from a
         store that answers GetObject but not HEAD.
         """
         try:
-            response = self._resource.Bucket(bucket_name).Object(key).get(Range=f"bytes=0-{length - 1}")
+            response = self._resource.Bucket(bucket_name).Object(key).get(Range=f"bytes={start}-{start + length - 1}")
             return response["Body"].read()  # type: ignore[no-any-return]
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code")
             if code in ("NoSuchKey", "404"):
                 return None
-            # A range starting at 0 is unsatisfiable only for an empty object.
+            # A range is unsatisfiable only when it starts at or past the end.
             if code in ("InvalidRange", "416"):
                 return b""
             raise
@@ -281,6 +301,11 @@ class S3ObjectStoreClient(ObjectStoreClient):
             ExpiresIn=expires_in,
         )
         return url
+
+    def close(self) -> None:
+        # Sentry's boto3 hook leaves each response in a reference cycle, and the
+        # last one holds its socket. That one closes at the next garbage collection.
+        self._resource.meta.client.close()
 
 
 class ObjectStoreUnavailableError(BotoCoreError):
@@ -502,8 +527,8 @@ class GCSObjectStoreClient(ObjectStoreClient):
         )
         return result
 
-    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None:
-        """At most the first ``length`` bytes of the object, or ``None`` if it is not there."""
+    def get_object_range(self, bucket_name: str, key: str, start: int, length: int) -> bytes | None:
+        """At most ``length`` bytes of the object from ``start``, or ``None`` if it is not there."""
         from google.api_core import exceptions as gexc
 
         blob = self._blob(bucket_name, key)
@@ -512,11 +537,15 @@ class GCSObjectStoreClient(ObjectStoreClient):
             try:
                 # Checksums cover the whole object, so a ranged read cannot be checked.
                 data: bytes = blob.download_as_bytes(
-                    start=0, end=length - 1, checksum=None, timeout=self._timeout, retry=self._retry
+                    start=start,
+                    end=start + length - 1,
+                    checksum=None,
+                    timeout=self._timeout,
+                    retry=self._retry,
                 )
                 return data
             except gexc.RequestRangeNotSatisfiable:
-                # A range starting at 0 is unsatisfiable only for an empty object.
+                # A range is unsatisfiable only when it starts at or past the end.
                 return b""
 
         result: bytes | None = self._call("GetObject", _ranged_get, missing_object=None)
@@ -643,6 +672,9 @@ class GCSObjectStoreClient(ObjectStoreClient):
 
         signed: str = self._call("GetObject", _sign)
         return signed
+
+    def close(self) -> None:
+        self._client.close()
 
 
 _VALID_BUCKET_TYPES = ("MEDIA", "SBOMS", "DOCUMENTS")
@@ -804,6 +836,39 @@ class StorageClient:
 
     def get_file_data(self, bucket_name: str, file_path: str) -> bytes | None:
         return self._store.get_object(bucket_name, file_path)
+
+    def get_download(self, object_name: str) -> bytes | LargeObject | None:
+        """An object of this client's bucket to send to a caller, or ``None`` if it is missing.
+
+        The content itself when it fits in one piece. Every further piece is a
+        request of its own, so a caller who reads slowly or hangs up keeps no
+        storage response open, and a store that closes idle connections does not
+        cut the slow one off. SBOMs and documents are stored under a hash of
+        their content, so all the pieces come from the same version.
+        """
+        bucket_name = getattr(settings, f"AWS_{self.bucket_type}_STORAGE_BUCKET_NAME")
+        piece = self._store.get_object_prefix(bucket_name, object_name, DOWNLOAD_PIECE_BYTES)
+        if piece is None or len(piece) < DOWNLOAD_PIECE_BYTES:
+            return piece
+        size = self._store.object_size(bucket_name, object_name)
+        if size is None:
+            return None
+        if size == len(piece):
+            return piece
+        return LargeObject(size, self._pieces(bucket_name, object_name, piece, size))
+
+    def _pieces(self, bucket_name: str, object_name: str, piece: bytes | None, size: int) -> Generator[bytes]:
+        read = 0
+        try:
+            while piece:
+                yield piece
+                read += len(piece)
+                if read == size:
+                    return
+                piece = self._store.get_object_range(bucket_name, object_name, read, DOWNLOAD_PIECE_BYTES)
+            raise RuntimeError(f"Stored object {object_name} ended at {read} of {size} bytes")
+        finally:
+            self._store.close()
 
     def delete_object(self, bucket_name: str, object_name: str) -> None:
         self._store.delete_object(bucket_name, object_name)
