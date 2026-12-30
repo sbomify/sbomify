@@ -152,7 +152,7 @@ class PluginOrchestrator:
             triggered_by_user: Optional user who triggered a manual run.
             triggered_by_token: Optional API token used to trigger the run.
             existing_run_id: Optional ID of an existing AssessmentRun to reuse
-                (for retries after RetryLaterError).
+                (for retries after RetryLaterError). A new one is created if it is gone.
             release_id: Optional ID of the triggering Release. Passed to
                 plugins as an informational hint via ``SBOMContext.release_id``
                 (not persisted on AssessmentRun — releases are tracked via
@@ -180,13 +180,10 @@ class PluginOrchestrator:
             return None
         config_hash = compute_config_hash(plugin.config)
 
-        # Reuse existing run if provided (for retries), otherwise create new
-        if existing_run_id:
-            try:
-                assessment_run = AssessmentRun.objects.get(id=existing_run_id)
-            except AssessmentRun.DoesNotExist:
-                raise PluginOrchestratorError(f"AssessmentRun '{existing_run_id}' not found")
-
+        # Reuse existing run if provided (for retries), otherwise create new. The row can be
+        # gone: the stranded sweep removes a re-run whose message took over an hour to arrive.
+        assessment_run = AssessmentRun.objects.filter(id=existing_run_id).first() if existing_run_id else None
+        if assessment_run is not None:
             # Validate that the existing run matches the current parameters
             if assessment_run.sbom_id != sbom_id:
                 raise PluginOrchestratorError(

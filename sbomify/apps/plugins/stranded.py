@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from sbomify.apps.plugins.announce import announce_assessment_settled
 from sbomify.apps.plugins.models import AssessmentRun
-from sbomify.apps.plugins.sdk.enums import RunStatus
+from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -68,8 +68,12 @@ def sweep_stranded_runs() -> int:
     it is idempotent and settles the row through a conditional update, so a
     worker that wakes up and completes the run honestly at the same moment wins
     rather than being clobbered.
+
+    A re-run that never started is removed instead. It has no outcome, and as the
+    latest completed run it would replace the result it was meant to renew.
     """
     from sbomify.apps.plugins.orchestrator import PluginOrchestrator
+    from sbomify.apps.plugins.tasks import _drop_pending_run
 
     cutoff = timezone.now() - STRANDED_AFTER
     stale = (
@@ -78,13 +82,18 @@ def sweep_stranded_runs() -> int:
         .filter(since__lt=cutoff)
         # The sweep takes rows in any order; the model's default would sort them.
         .order_by()
-        .values_list("id", flat=True)
+        .values_list("id", "sbom_id", "plugin_name", "run_reason", "started_at")
     )
 
     orchestrator = PluginOrchestrator()
     settled = 0
-    for run_id in stale.iterator():
+    for run_id, sbom_id, plugin_name, run_reason, started_at in stale.iterator():
         try:
+            if run_reason == RunReason.MANUAL.value and started_at is None:
+                if _drop_pending_run(str(run_id), sbom_id, plugin_name):
+                    settled += 1
+                    announce_assessment_settled(sbom_id, plugin_name, "skipped")
+                continue
             run = orchestrator.finalize_stranded(str(run_id), _STRANDED_MESSAGE)
             # It hands back the row even when a worker finished the run between
             # the query above and the update, so count only this sweep's marker.

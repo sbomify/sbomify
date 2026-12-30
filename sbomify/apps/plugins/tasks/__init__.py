@@ -670,12 +670,19 @@ def _drop_pending_run(run_id: str | None, sbom_id: str, plugin_name: str) -> boo
 
     if run_id is None:
         return False
-    deleted, _ = AssessmentRun.objects.filter(
-        id=run_id, sbom_id=sbom_id, plugin_name=plugin_name, status=RunStatus.PENDING.value
-    ).delete()
-    if deleted:
-        logger.info(f"[PLUGIN] Removed pending run {run_id} of '{plugin_name}' on SBOM {sbom_id}")
-    return bool(deleted)
+    with transaction.atomic():
+        # delete() picks the rows first and then removes them by id, whatever became of them since.
+        # A row that is locked belongs to a worker whose transaction has not ended.
+        run = (
+            AssessmentRun.objects.select_for_update(skip_locked=True)
+            .filter(id=run_id, sbom_id=sbom_id, plugin_name=plugin_name, status=RunStatus.PENDING.value)
+            .first()
+        )
+        if run is None:
+            return False
+        run.delete()
+    logger.info(f"[PLUGIN] Removed pending run {run_id} of '{plugin_name}' on SBOM {sbom_id}")
+    return True
 
 
 def announce_assessment_started(
