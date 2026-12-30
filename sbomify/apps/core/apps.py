@@ -83,9 +83,12 @@ class CoreConfig(AppConfig):
     def _refuse_published_secrets() -> None:
         """Stop a production start on a secret published in this repository.
 
-        Only docker-compose.yml falls back to these, and only it sets
-        AM_I_IN_DOCKER_CONTAINER. An image build has no secrets to check, and
-        the Helm chart does not render without its own.
+        Only for a start from docker-compose.yml, which falls back to all four
+        and alone sets AM_I_IN_DOCKER_CONTAINER. An image build has no secrets
+        to check, and the Helm chart does not render without its own. A start
+        by other means still falls back to the published SIGNED_URL_SALT, in
+        settings.py. That is not refused here: a signed link needs SECRET_KEY
+        too, which has no fallback there.
         """
         import os
 
