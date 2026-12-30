@@ -2330,6 +2330,23 @@ def delete_component(request: HttpRequest, component_id: str) -> Any:
 # =============================================================================
 
 
+def _can_read_component_metadata(request: HttpRequest, component: Component) -> bool:
+    """Whether the caller may read what a component's generated SBOMs say about it.
+
+    Anyone who may read the component, and any credential that may publish to it: the
+    CI action asks for these details to complete the SBOM it is about to upload, and
+    neither a publish token's scope nor a bot's role covers reading the component. A
+    bot gets them for the component it is bound to, no other.
+    """
+    from sbomify.apps.oidc.permissions import is_authorised_for_component
+
+    if component.visibility == Component.Visibility.PUBLIC:
+        return True
+    if can(request, "component:access", component) or can(request, "component:read_internal", component):
+        return True
+    return can(request, "artifact:publish", component).allowed and is_authorised_for_component(request, component)
+
+
 @router.get(
     "/components/{component_id}/metadata",
     response={
@@ -2358,12 +2375,7 @@ def get_component_metadata(request: Any, component_id: str) -> Any:
     except Component.DoesNotExist:
         return 404, {"detail": "Component not found", "error_code": ErrorCode.NOT_FOUND}
 
-    # Guest members can read component details if they have access
-    # Use check_component_access for proper gated access checking
-    from sbomify.apps.core.services.access_control import check_component_access
-
-    access_result = check_component_access(request, component)
-    if not access_result.has_access:
+    if not _can_read_component_metadata(request, component):
         return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
     # Build supplier and manufacturer information from contact profile or component fields

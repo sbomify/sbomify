@@ -528,6 +528,23 @@ class TestOIDCTokenIsUploadOnly:
         assert response.status_code == 403, response.content
 
     @pytest.mark.django_db
+    @pytest.mark.parametrize("visibility", ["public", "gated", "private"])
+    @pytest.mark.parametrize("path", ["components/{}/metadata", "sboms/component/{}/meta"])
+    def test_oidc_token_reads_the_metadata_of_the_component_it_publishes_to(
+        self, oidc_sbomify_token, bound_component, other_component, path, visibility
+    ) -> None:
+        """The CI action completes the SBOM it uploads with these details, whatever the visibility."""
+
+        def status(component) -> int:
+            component.visibility = visibility
+            component.save(update_fields=["visibility"])
+            url = f"/api/v1/{path.format(component.id)}"
+            return Client().get(url, HTTP_AUTHORIZATION=f"Bearer {oidc_sbomify_token}").status_code
+
+        assert status(bound_component) == 200
+        assert status(other_component) == (200 if visibility == "public" else 403)
+
+    @pytest.mark.django_db
     def test_oidc_token_cannot_create_product(self, oidc_sbomify_token) -> None:
         """POST /products requires owner/admin. Bot must be 403.
 
