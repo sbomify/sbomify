@@ -43,6 +43,12 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def _a_short_wait_for_more(monkeypatch):
+    """Many of these refuse a body whose client then says nothing. Waiting five seconds for more is not the point."""
+    monkeypatch.setattr("sbomify.asgi.REFUSAL_LINGER_IDLE_SECONDS", 0.05)
+
+
 def _unsized_request(body: bytes) -> ASGIRequest:
     """A request as Django builds it for a chunked or HTTP/2 body: no Content-Length."""
     scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": []}
@@ -148,22 +154,130 @@ class _Answer:
 
 
 @pytest.mark.anyio
-async def test_a_stated_length_over_the_cap_is_refused_before_a_byte_is_read(anyio_backend, settings) -> None:
+async def test_a_stated_length_over_the_cap_is_refused_before_django_sees_it(anyio_backend, settings) -> None:
     settings.REQUEST_BODY_MAX_SIZE = 10
 
     async def django(scope, receive, send):  # pragma: no cover - never called
         raise AssertionError("Django must not be handed this request")
 
-    async def receive():  # pragma: no cover - never called
-        raise AssertionError("the body must not be read")
-
     answer = _Answer()
-    await MCPRouter(django, None)(_scope([(b"content-length", b"11")]), receive, answer)
+    await MCPRouter(django, None)(_scope([(b"content-length", b"11")]), _hangs_up, answer)
 
     assert answer.status == 413
     assert json.loads(answer.body) == {"detail": "Request body over 10 bytes."}
     # The body it refused may still be arriving, so the connection is not kept.
     assert (b"connection", b"close") in answer.headers
+
+
+async def _hangs_up():
+    return {"type": "http.disconnect"}
+
+
+class _Exchange:
+    """Both directions of one refused request, in the order things happened."""
+
+    def __init__(self, chunks: list[bytes], *, then_stalls: bool = False) -> None:
+        self.events: list[str] = []
+        self._chunks = list(chunks)
+        self._then_stalls = then_stalls
+        self.read_on_past_the_answer = asyncio.Event()
+
+    async def receive(self):
+        if "answer" in self.events:
+            self.read_on_past_the_answer.set()
+        if not self._chunks:
+            if self._then_stalls:
+                await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+        chunk = self._chunks.pop(0)
+        self.events.append(f"read {len(chunk)}")
+        return {"type": "http.request", "body": chunk, "more_body": bool(self._chunks) or self._then_stalls}
+
+    async def send(self, message) -> None:
+        if message["type"] == "http.response.start":
+            self.events.append(f"status {message['status']}")
+        else:
+            self.events.append("answer" if message.get("body") else "end")
+
+
+async def _never_called(scope, receive, send):  # pragma: no cover
+    raise AssertionError("Django must not be handed this request")
+
+
+@pytest.mark.anyio
+async def test_a_refusal_is_sent_whole_and_the_rest_of_the_body_is_read_before_the_close(anyio_backend, settings) -> None:
+    """A client that sends its whole body before it reads would lose the answer to a reset otherwise.
+
+    Closing a socket that still has unread bytes queued resets the connection,
+    and the reset discards the answer on its way. Through a proxy four uploads
+    in twelve got a 502 for their 413.
+    """
+    settings.REQUEST_BODY_MAX_SIZE = 10
+    exchange = _Exchange([b"x" * 4, b"x" * 4, b"x" * 3])
+
+    await MCPRouter(_never_called, None)(_scope([(b"content-length", b"11")]), exchange.receive, exchange.send)
+
+    assert exchange.events == ["status 413", "answer", "read 4", "read 4", "read 3", "end"]
+
+
+@pytest.mark.anyio
+async def test_reading_on_past_a_refusal_stops_at_twice_the_cap(anyio_backend, settings) -> None:
+    """Bounded, or refusing a body would be a way to have the server read one without end."""
+    settings.REQUEST_BODY_MAX_SIZE = 10
+    exchange = _Exchange([b"x" * 8] * 100, then_stalls=True)
+
+    await MCPRouter(_never_called, None)(_scope([(b"content-length", b"100000")]), exchange.receive, exchange.send)
+
+    assert exchange.events == ["status 413", "answer", "read 8", "read 8", "read 8", "end"]
+
+
+@pytest.mark.anyio
+async def test_reading_on_past_a_refusal_stops_when_nothing_more_arrives(anyio_backend, settings, monkeypatch) -> None:
+    settings.REQUEST_BODY_MAX_SIZE = 10
+    monkeypatch.setattr("sbomify.asgi.REFUSAL_LINGER_IDLE_SECONDS", 0.05)
+    exchange = _Exchange([b"x" * 4], then_stalls=True)
+
+    await asyncio.wait_for(
+        MCPRouter(_never_called, None)(_scope([(b"content-length", b"11")]), exchange.receive, exchange.send), timeout=5
+    )
+
+    assert exchange.events == ["status 413", "answer", "read 4", "end"]
+
+
+@pytest.mark.anyio
+async def test_reading_on_past_a_refusal_has_a_total_time_too(anyio_backend, settings, monkeypatch) -> None:
+    """A trickle that never pauses long enough to count as idle still ends."""
+    settings.REQUEST_BODY_MAX_SIZE = 10_000
+    monkeypatch.setattr("sbomify.asgi.REFUSAL_LINGER_SECONDS", 0.1)
+    began = asyncio.get_running_loop().time()
+
+    answer = _Answer()
+    await MCPRouter(_never_called, None)(
+        _scope([(b"content-length", b"100000")]), _paced(b"x", 10_000, 0.01, more=True), answer
+    )
+
+    assert answer.status == 413
+    assert asyncio.get_running_loop().time() - began < 5
+
+
+@pytest.mark.anyio
+async def test_no_slot_is_held_while_the_door_reads_on_past_a_refusal(anyio_backend, one_slot, settings) -> None:
+    """The body took the slot, then passed the cap. The slot is free before the rest is read and dropped."""
+    settings.REQUEST_BODY_MAX_SIZE = 30
+    exchange = _Exchange([b"x" * 20, b"x" * 20], then_stalls=True)
+
+    async def django(scope, receive, send):
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    router = MCPRouter(django, None)
+    running = asyncio.ensure_future(router(_scope(), exchange.receive, exchange.send))
+    await asyncio.wait_for(exchange.read_on_past_the_answer.wait(), timeout=5)
+    free_while_reading_on = not router.body_slots.locked()
+    await asyncio.wait_for(running, timeout=5)
+
+    assert exchange.events == ["read 20", "read 20", "status 413", "answer", "end"]
+    assert free_while_reading_on
 
 
 @pytest.mark.anyio
@@ -369,7 +483,7 @@ async def test_a_length_that_is_only_stated_takes_no_slot(anyio_backend, one_slo
     await router(_scope([(b"content-length", b"1000")]), says_nothing, answer)
 
     assert answer.status == 408
-    assert held == [False, False]
+    assert held and not any(held)
 
 
 @pytest.mark.anyio

@@ -65,6 +65,11 @@ MCP_UPLOAD_BODY_SECONDS = 300.0
 # pipelines, which do better waiting out a burst than failing in it.
 BODY_SLOT_WAIT_SECONDS = 30.0
 
+# How long, and how long without a byte, the door goes on reading a body it
+# has refused before it closes the connection. See ``_refuse``.
+REFUSAL_LINGER_SECONDS = 30.0
+REFUSAL_LINGER_IDLE_SECONDS = 5.0
+
 # The slack a body has once it holds a slot. From then on it has to keep up
 # with the minimum rate, so a slot cannot be held by a client that has stopped
 # sending: the long allowance before the first byte is for bodies that hold
@@ -250,12 +255,25 @@ def _states_at_most(stated: bytes, cap: int) -> bool:
         return False
 
 
-async def _send_detail(send: Send, status: int, detail: str, *, retry_after: int | None = None) -> None:
-    """The ``{"detail": ...}`` a REST route answers with, for a body Django never got to read.
+async def _refuse(
+    receive: Receive, send: Send, status: int, detail: str, *, linger_bytes: int, retry_after: int | None = None
+) -> None:
+    """Answer ``{"detail": ...}`` for a body Django never got to read, and close without losing the answer.
 
-    It closes the connection. The rest of a refused body may still be on its
-    way, and left open the server would go on reading it off the socket, with
+    The connection is closed: the rest of a refused body may still be on its
+    way, and left open the server would go on reading it off the socket with
     no keep-alive timer running while it does.
+
+    But closing at once loses the answer. A client that sends its whole body
+    before it reads still has bytes in flight; a socket closed with unread
+    bytes queued answers them with a reset, and the reset discards the answer
+    on its way: through a proxy that came out as a 502, straight at the server
+    as a connection error. So the whole answer is sent first, and the door
+    then reads and drops what is left of the body before it ends the response,
+    which is what closes the socket. That is bounded three ways, or a refusal
+    would be a way to keep a connection: ``linger_bytes``,
+    ``REFUSAL_LINGER_SECONDS`` in all, and ``REFUSAL_LINGER_IDLE_SECONDS``
+    without a byte. Past any of them the close is abrupt, as before.
     """
     body = json.dumps({"detail": detail}).encode()
     headers = [
@@ -266,11 +284,20 @@ async def _send_detail(send: Send, status: int, detail: str, *, retry_after: int
     if retry_after is not None:
         headers.append((b"retry-after", str(retry_after).encode()))
     await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
+    await send({"type": "http.response.body", "body": body, "more_body": True})
 
-
-async def _send_busy(send: Send) -> None:
-    await _send_detail(send, 503, "The server is busy with other large uploads. Retry in a moment.", retry_after=5)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + REFUSAL_LINGER_SECONDS
+    try:
+        while linger_bytes > 0:
+            async with asyncio.timeout_at(min(deadline, loop.time() + REFUSAL_LINGER_IDLE_SECONDS)):
+                message = await receive()
+            if message["type"] != "http.request" or not message.get("more_body", False):
+                break  # the client hung up, or has sent all it had
+            linger_bytes -= len(message.get("body", b""))
+    except TimeoutError:
+        pass
+    await send({"type": "http.response.body", "body": b""})
 
 
 class MCPRouter:
@@ -415,7 +442,7 @@ class MCPRouter:
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
         if stated is not None and not _states_at_most(stated, cap):
-            await _send_detail(send, 413, f"Request body over {cap} bytes.")
+            await _refuse(receive, send, 413, f"Request body over {cap} bytes.", linger_bytes=2 * cap)
             return
         held = False
 
@@ -449,7 +476,9 @@ class MCPRouter:
             waited += loop.time() - began
 
         # One finally gives the slot back however the request ends, a client
-        # that hangs up while it waits included.
+        # that hangs up while it waits included. A refusal is sent after it,
+        # so the time spent reading on past one is not spent holding a slot.
+        refusal: tuple[int, str, int | None] | None = None
         try:
             body = _BodyCap(
                 receive,
@@ -471,14 +500,17 @@ class MCPRouter:
             if body.started:
                 return
             if body.timed_out:
-                await _send_detail(send, 408, "Request body arrived too slowly.")
+                refusal = (408, "Request body arrived too slowly.", None)
             elif body.exceeded:
-                await _send_detail(send, 413, f"Request body over {cap} bytes.")
+                refusal = (413, f"Request body over {cap} bytes.", None)
             elif body.unadmitted:
-                await _send_busy(send)
+                refusal = (503, "The server is busy with other large uploads. Retry in a moment.", 5)
         finally:
             if held:
                 self.body_slots.release()
+        if refusal is not None:
+            status, detail, retry_after = refusal
+            await _refuse(receive, send, status, detail, linger_bytes=2 * cap, retry_after=retry_after)
 
 
 class LifespanApp:
