@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from sbomify.apps.plugins.builtins._cvss4 import cvss4_score
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import (
@@ -252,14 +253,6 @@ _CVSS2_WEIGHTS: dict[str, dict[str, float]] = {
     "A": {"N": 0, "P": 0.275, "C": 0.66},
 }
 
-_UNDEFINED_CVSS_METRIC = re.compile(r"/[A-Z]+:X(?=/|$)")
-# A 4.0 vector with no impact, which scores 0.0. A modified metric such as
-# MVA:H replaces the base one, so a vector that has one is not matched.
-_CVSS4_NO_IMPACT = re.compile(
-    r"CVSS:4\.0/AV:[NALP]/AC:[LH]/AT:[NP]/PR:[NLH]/UI:[NPA]/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N(?=/|$)"
-    r"(?!.*/M[VS][CIA]:[HLS])"
-)
-
 # How advisory sources word a severity. GitHub says "moderate".
 _SEVERITY_LABELS = {"critical": "critical", "high": "high", "moderate": "medium", "medium": "medium", "low": "low"}
 
@@ -280,7 +273,7 @@ class OSVPlugin(AssessmentPlugin):
         scanner_path: Path to osv-scanner binary (default: DEFAULT_SCANNER_PATH).
     """
 
-    VERSION = "1.1.0"
+    VERSION = "1.2.0"
     DEFAULT_TIMEOUT = 300
     DEFAULT_SCANNER_PATH = "/usr/local/bin/osv-scanner"
     # osv-scanner exits 0 when it matched nothing and 1 when it found
@@ -738,8 +731,7 @@ class OSVPlugin(AssessmentPlugin):
 
         Args:
             vuln: OSV vulnerability dict.
-            package: The osv-scanner package entry the vulnerability came from,
-                which carries the scanner's own scores.
+            package: The osv-scanner package entry the vulnerability came from.
 
         Returns:
             Tuple of (severity_string, cvss_score_or_none).
@@ -760,11 +752,7 @@ class OSVPlugin(AssessmentPlugin):
             for severity_item in entries:
                 if severity_item.get("type") != wanted:
                     continue
-                vector = severity_item.get("score")
-                score = self._extract_cvss_score(vector)
-                if score is None and wanted == "CVSS_V4":
-                    score = self._scanner_cvss4_score(vuln.get("id"), vector, package or {})
-                scores.append(score)
+                scores.append(self._extract_cvss_score(severity_item.get("score")))
             best = max(filter(None, scores), default=None)
             if best:
                 return self._score_to_severity(best), best
@@ -822,7 +810,7 @@ class OSVPlugin(AssessmentPlugin):
 
     @staticmethod
     def _extract_cvss_score(vector: Any) -> float | None:
-        """Compute the base score of a CVSS 2.0, 3.0 or 3.1 vector.
+        """Compute the score of a CVSS vector.
 
         OSV carries the vector and never the number. osv-scanner reports a
         number, but only the highest one in a group of related records, and it
@@ -834,14 +822,14 @@ class OSVPlugin(AssessmentPlugin):
                 "AV:N/AC:L/Au:N/...".
 
         Returns:
-            The base score, or None when a base metric is missing, repeated or
-            unknown. A CVSS 4.0 vector gives 0.0 when it has no impact, and
-            None otherwise (see :meth:`_scanner_cvss4_score`).
+            The base score for CVSS 2.0, 3.0 and 3.1. For 4.0 the threat and
+            environmental metrics count too. None when a base metric is missing,
+            repeated or unknown.
         """
         if not isinstance(vector, str):
             return None
-        if _CVSS4_NO_IMPACT.match(vector):
-            return 0.0
+        if vector.startswith("CVSS:4.0/"):
+            return cvss4_score(vector)
         is_v3 = vector.startswith(("CVSS:3.0/", "CVSS:3.1/"))
         pairs = [part.split(":") for part in vector.split("/")[1 if is_v3 else 0 :]]
         if any(len(pair) != 2 for pair in pairs):
@@ -874,40 +862,6 @@ class OSVPlugin(AssessmentPlugin):
         # Round up to one decimal the way the 3.1 specification (appendix A)
         # does, on integers, so a float a hair over 4.0 does not become 4.1.
         return math.ceil(round(score * 100_000) / 10_000) / 10
-
-    @classmethod
-    def _scanner_cvss4_score(cls, vuln_id: Any, vector: Any, package: dict[str, Any]) -> float | None:
-        """The score osv-scanner worked out for a CVSS 4.0 vector.
-
-        A 4.0 score comes from a table of 270 entries and an interpolation, so
-        it is read from the scanner instead of computed here. The scanner gives
-        one number per group of related records, the highest in the group. That
-        number belongs to this vector only when every other vector in the group
-        scores lower.
-
-        Returns:
-            The score, or None when the scanner's output does not settle it.
-        """
-        for group in package.get("groups") or []:
-            if vuln_id not in group.get("ids", []):
-                continue
-            try:
-                highest = float(group.get("max_severity"))
-            except (TypeError, ValueError):
-                return None
-            # NVD writes out every undefined metric as "X" and GitHub leaves it
-            # out. The two vectors mean the same.
-            own = _UNDEFINED_CVSS_METRIC.sub("", str(vector))
-            others = [
-                cls._extract_cvss_score(item.get("score"))
-                for record in package.get("vulnerabilities", [])
-                if record.get("id") in group["ids"]
-                for item in record.get("severity") or []
-                if str(item.get("type")).startswith("CVSS_")
-                and _UNDEFINED_CVSS_METRIC.sub("", str(item.get("score"))) != own
-            ]
-            return highest if all(score is not None and score < highest for score in others) else None
-        return None
 
     @staticmethod
     def _score_to_severity(score: float) -> str:

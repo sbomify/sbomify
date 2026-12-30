@@ -15,6 +15,8 @@ from sbomify.apps.plugins.builtins.osv import OSVPlugin
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import AssessmentResult
 
+CVSS4_WORST = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H"
+
 # Sample osv-scanner output with vulnerabilities
 SAMPLE_OSV_OUTPUT = {
     "results": [
@@ -122,7 +124,7 @@ class TestOSVPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "osv"
-        assert metadata.version == "1.1.0"
+        assert metadata.version == "1.2.0"
         assert metadata.category == AssessmentCategory.SECURITY
 
     def test_default_config(self) -> None:
@@ -454,6 +456,36 @@ class TestOSVSeverityMapping:
             ("CVSS_V2", "AV:N/AC:L/Au:N/C:P/I:P/A:P", "high", 7.5),
             ("CVSS_V2", "AV:N/AC:M/Au:N/C:N/I:P/A:N", "medium", 4.3),
             ("CVSS_V2", "AV:L/AC:H/Au:M/C:N/I:N/A:P", "low", 0.8),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:H/SI:H/SA:H", "critical", 10.0),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N", "critical", 9.3),
+            # With the E:P one, these six notice a change to any constant of the interpolation.
+            ("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:L/SA:H", "critical", 9.9),
+            ("CVSS_V4", "CVSS:4.0/AV:A/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:L/SC:N/SI:L/SA:L", "high", 7.5),
+            ("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:P/VC:H/VI:N/VA:L/SC:H/SI:N/SA:N/MSI:S", "critical", 9.3),
+            ("CVSS_V4", "CVSS:4.0/AV:L/AC:H/AT:N/PR:N/UI:A/VC:L/VI:H/VA:N/SC:H/SI:L/SA:N/MSA:S", "high", 8.4),
+            (
+                "CVSS_V4",
+                "CVSS:4.0/AV:P/AC:L/AT:P/PR:N/UI:P/VC:H/VI:N/VA:N/SC:N/SI:H/SA:H/CR:L/IR:M/AR:M",
+                "medium",
+                4.1,
+            ),
+            ("CVSS_V4", "CVSS:4.0/AV:A/AC:L/AT:P/PR:L/UI:P/VC:H/VI:H/VA:L/SC:L/SI:N/SA:L/CR:L/IR:L/AR:L", "low", 3.5),
+            # Threat, requirement and modified metrics do move a 4.0 score.
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N/E:P", "high", 8.9),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N/E:U", "high", 8.1),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N/CR:M/IR:M/AR:M", "critical", 9.0),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N/MAV:L/MPR:H", "high", 8.4),
+            ("CVSS_V4", f"{CVSS4_WORST}/SC:N/SI:N/SA:N/MVC:N/MVI:N/MVA:N", "info", 0.0),
+            ("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N/MVA:H", "high", 8.7),
+            ("CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N/MSI:S", "high", 8.9),
+            ("CVSS_V4", "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N/E:U", "low", 0.1),
+            (
+                "CVSS_V4",
+                "CVSS:4.0/AV:N/AC:H/AT:P/PR:L/UI:N/VC:L/VI:H/VA:L/SC:L/SI:H/SA:N/E:P/CR:M/IR:M/AR:L/MAV:A/MUI:P/MSA:S"
+                "/S:P/AU:Y/R:I/V:C/RE:M/U:Amber",
+                "low",
+                3.9,
+            ),
         ],
     )
     def test_the_vector_decides_the_score(self, kind: str, vector: str, severity: str, score: float) -> None:
@@ -506,18 +538,34 @@ class TestOSVSeverityMapping:
 
         assert OSVPlugin()._map_severity(vuln, {"package": scanned}) == expected
 
-    def test_a_v4_vector_with_no_impact_on_the_affected_package_is_info(self) -> None:
-        """BIT-python-2026-19552. osv-scanner gives no score for a record rated this way."""
+    @pytest.mark.parametrize(
+        ("vuln_id", "label", "base", "expected"),
+        [
+            ("BIT-python-2026-19445", "Critical", "AV:N/AC:H/AT:P/PR:N/UI:N/VC:H/VI:H/VA:L", ("critical", 9.2)),
+            ("BIT-python-2026-3298", "High", "AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:H", ("high", 8.8)),
+            ("BIT-python-2026-7774", "Medium", "AV:N/AC:L/AT:N/PR:N/UI:A/VC:N/VI:H/VA:N", ("medium", 6.9)),
+            ("BIT-python-2025-1795", "Low", "AV:N/AC:H/AT:P/PR:L/UI:N/VC:L/VI:N/VA:N", ("low", 2.3)),
+            ("BIT-python-2026-19552", "None", "AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N", ("info", 0.0)),
+        ],
+    )
+    def test_a_v4_vector_on_the_affected_package_is_scored(
+        self, vuln_id: str, label: str, base: str, expected: tuple
+    ) -> None:
+        """Real records. osv-scanner gives no score for one rated this way."""
+        undefined = (
+            "E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X"
+            "/S:X/AU:X/R:X/V:X/RE:X/U:X"
+        )
         package = {"name": "python", "ecosystem": "Bitnami"}
-        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N/E:X/MVC:X"
+        rating = {"type": "CVSS_V4", "score": f"CVSS:4.0/{base}/SC:N/SI:N/SA:N/{undefined}"}
         vuln = {
-            "id": "BIT-python-2026-19552",
-            "database_specific": {"severity": "None"},
-            "affected": [{"package": package, "severity": [{"type": "CVSS_V4", "score": vector}]}],
+            "id": vuln_id,
+            "database_specific": {"severity": label},
+            "affected": [{"package": package, "severity": [rating]}],
         }
-        scanned = {"package": package, "groups": [{"ids": ["BIT-python-2026-19552"], "max_severity": ""}]}
+        scanned = {"package": package, "groups": [{"ids": [vuln_id], "max_severity": ""}]}
 
-        assert OSVPlugin()._map_severity(vuln, scanned) == ("info", 0.0)
+        assert OSVPlugin()._map_severity(vuln, scanned) == expected
 
     def test_a_cvss2_vector_with_no_impact_is_not_negative_zero(self) -> None:
         """The two compare equal, so the text form is what tells them apart."""
@@ -532,6 +580,16 @@ class TestOSVSeverityMapping:
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:N",
             "CVSS:3.9/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
             "AV:N/AC:L/Au:N/C:P/I:P",
+            f"{CVSS4_WORST}/SC:N/SI:N",  # no SA
+            f"{CVSS4_WORST}/SC:N/SI:N/MSA:N",
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:X",
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:S",  # only MSI and MSA have a "safety" value
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:N/SA:H",
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:N/E:Z",
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:N/ME:P",
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:N\n",
+            f"{CVSS4_WORST}/SA:N/SI:N/SC:N",  # 4.0 fixes the order
+            f"{CVSS4_WORST}/SC:N/SI:N/SA:N".replace("4.0", "4.1"),
             7.5,
         ],
     )
