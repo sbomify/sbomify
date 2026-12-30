@@ -42,7 +42,10 @@ def list_invitations(team: Workspace) -> ServiceResult[list[Invitation]]:
 def _reserve_seat(
     team: Workspace, email: str, role: str, inviter: User, existing: Invitation | None
 ) -> ServiceResult[Invitation]:
-    """Write the invitation, which holds a seat until it expires. ``existing`` is one the address already has."""
+    """Write the invitation, which holds a seat until it expires. ``existing`` is one the address already has.
+
+    One for a guest holds none.
+    """
     duplicate = f"Invitation already sent to {email}"
     if existing is not None:
         if not existing.has_expired:
@@ -53,7 +56,7 @@ def _reserve_seat(
     # last seat in between. The email is sent afterwards, on purpose: an SMTP
     # round trip has no business inside a row lock.
     try:
-        with user_seat(team) as (seat_available, seat_error):
+        with user_seat(team, role=role) as (seat_available, seat_error):
             if not seat_available:
                 return ServiceResult.failure(seat_error, status_code=403)
             return ServiceResult.success(
@@ -78,7 +81,7 @@ def invite_guest(team: Workspace, email: str, inviter: User) -> ServiceResult[In
         return ServiceResult.failure("Enter a valid email address", status_code=400)
     if Member.objects.filter(team=team, user__email__iexact=email).exists():
         return ServiceResult.failure(f"{email} is already a member of this workspace", status_code=409)
-    # Cancelling an invitation gives its seat back, so seats alone do not limit the mail.
+    # A guest holds no seat, so the plan does not limit the mail.
     if check_rate_limit(f"guest_invites:{team.pk}", limit=GUEST_INVITES_PER_DAY, period=24 * 60 * 60):
         return ServiceResult.failure("Too many invitations sent today. Try again tomorrow.", status_code=429)
 

@@ -42,6 +42,7 @@ from sbomify.apps.teams.utils import (
     redirect_to_team_settings,
     switch_active_workspace,
     update_user_teams_session,
+    user_seat,
 )
 
 log = getLogger(__name__)
@@ -371,8 +372,14 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
 
             role_changed = old_role != new_role
             if role_changed:
-                existing_membership.role = new_role
-                existing_membership.save(update_fields=["role"])
+                # A guest holds no seat, so becoming a member takes the one the invitation holds,
+                # and a workspace over its limit by now has none to give.
+                with user_seat(invitation.team, is_joining_via_invite=True) as (can_add, error_message):
+                    if old_role == ROLE_GUEST and not can_add:
+                        return _render_workspace_availability_page(request, invitation.team, invitation, error_message)
+                    existing_membership.role = new_role
+                    existing_membership.save(update_fields=["role"])
+                    invitation.delete()
                 update_user_teams_session(request, request.user)
 
                 # If user was upgraded from guest to admin/owner, remove their access requests
@@ -399,7 +406,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
                     messages.INFO,
                     f"You have already joined {invitation.team.name} as {new_role}",
                 )
-            invitation.delete()
+                invitation.delete()
             return redirect("core:dashboard")
 
     except Member.DoesNotExist:
@@ -430,9 +437,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     # Counted and taken under one lock. is_joining_via_invite allows total ==
     # max because this user's own pending invitation already occupies a slot,
     # and that only holds if nobody else can take the slot in between.
-    from sbomify.apps.teams.utils import user_seat
-
-    with user_seat(invitation.team, is_joining_via_invite=True) as (can_add, error_message):
+    with user_seat(invitation.team, is_joining_via_invite=True, role=invitation.role) as (can_add, error_message):
         if not can_add:
             return _render_workspace_availability_page(request, invitation.team, invitation, error_message)
 

@@ -14,6 +14,7 @@ from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
 
+from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.context_processors import pending_access_requests_context
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.account_deletion import hard_delete_user
@@ -177,6 +178,21 @@ def test_accepting_with_an_nda_gives_access_once_it_is_signed(
     assert (access.status, access.decided_by) == (AccessRequest.Status.APPROVED, sample_user)
 
 
+def test_signing_the_nda_admits_a_guest_to_a_workspace_over_its_limit(
+    admin: Client, team: Workspace, nda: Document, settings: Any
+) -> None:
+    invitee = _account()
+    _invite(admin, team)
+    settings.BILLING = True
+    BillingPlan.objects.filter(key=team.billing_plan).update(max_users=0)
+    client = _signed_in(invitee)
+
+    response = client.post(reverse("workspaces:accept_invite", args=[Invitation.objects.get(team=team).token]))
+    client.post(response.url, {"signed_name": "Ada Byron", "consent": "on"})
+
+    assert Member.objects.get(team=team, user=invitee).role == "guest"
+
+
 class TestARequestNobodyMade:
     """Left by an invitation sent before inviting stopped filing them."""
 
@@ -295,17 +311,15 @@ class TestWhatAnInvitationNeeds:
     def test_a_valid_address(self, admin: Client, team: Workspace, email: str) -> None:
         self._refused(admin, team, email, "Enter a valid email address")
 
-    def test_a_free_seat(self, admin: Client, team: Workspace, settings: Any) -> None:
+    def test_no_free_seat(self, admin: Client, team: Workspace, settings: Any) -> None:
         settings.BILLING = True
         for number in range(9):
             Invitation.objects.create(team=team, email=f"{number}@example.com", role="member")
 
-        self._refused(
-            admin,
-            team,
-            "invitee@example.com",
-            "Your Business plan allows only 10 users. Please upgrade your plan to add more members.",
-        )
+        _invite(admin, team)
+
+        assert Invitation.objects.filter(team=team, email="invitee@example.com", role="guest").exists()
+        assert len(mail.outbox) == 1
 
     def test_nobody_with_that_address_in_the_workspace(self, admin: Client, team: Workspace) -> None:
         Member.objects.create(team=team, user=_account(), role="member")

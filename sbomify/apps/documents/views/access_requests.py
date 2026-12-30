@@ -593,7 +593,7 @@ class NDASigningView(View):
                         # Complete invitation acceptance
                         # Counted and taken under one lock, so an NDA signed at the same
                         # moment as another acceptance cannot take the same last seat twice.
-                        with user_seat(team, is_joining_via_invite=True) as (can_add, error_message):
+                        with user_seat(team, is_joining_via_invite=True, role=invitation.role) as (can_add, error):
                             if can_add:
                                 has_default_team = Member.objects.filter(
                                     user=current_user, is_default_team=True
@@ -661,7 +661,7 @@ class NDASigningView(View):
 
                                 return redirect("core:dashboard")
                             else:
-                                messages.error(request, error_message)
+                                messages.error(request, error)
                                 return redirect("core:workspace_public", workspace_key=workspace_key)
                     else:
                         # User is already a member, just complete the invitation

@@ -23,6 +23,7 @@ from sbomify.apps.billing.config import get_unlimited_plan_limits, is_billing_en
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_end
 from sbomify.apps.billing.stripe_client import get_stripe_client
+from sbomify.apps.core.authz import ROLE_GUEST
 from sbomify.apps.core.models import User
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.queries import get_team_asset_count
@@ -356,7 +357,9 @@ def get_user_default_team(user: User) -> int | None:
 
 
 @contextmanager
-def user_seat(team: Workspace, *, is_joining_via_invite: bool = False) -> Iterator[tuple[bool, str]]:
+def user_seat(
+    team: Workspace, *, is_joining_via_invite: bool = False, role: str | None = None
+) -> Iterator[tuple[bool, str]]:
     """Hold the workspace row while a seat is counted and then taken.
 
     ``can_add_user_to_team`` counts and returns a verdict, and a verdict cannot
@@ -380,6 +383,8 @@ def user_seat(team: Workspace, *, is_joining_via_invite: bool = False) -> Iterat
     that reasoning only holds if nobody else can take the slot between the count
     and the acceptance.
 
+    Pass ``role`` where it can be guest, which needs no seat.
+
     Nested inside an outer transaction the lock is simply held until that one
     commits, which is the behaviour wanted either way.
 
@@ -390,10 +395,13 @@ def user_seat(team: Workspace, *, is_joining_via_invite: bool = False) -> Iterat
     serialises the seat count against concurrent inserts, and the count stays
     inside it; the cancel is Stripe's state, which no row lock protects.
     """
-    cancel_due = None if is_joining_via_invite or not is_billing_enabled() else _cancel_still_due(team)
+    needs_no_answer = is_joining_via_invite or role == ROLE_GUEST or not is_billing_enabled()
+    cancel_due = None if needs_no_answer else _cancel_still_due(team)
     with transaction.atomic():
         locked = Workspace.objects.select_for_update().get(pk=team.pk)
-        yield can_add_user_to_team(locked, is_joining_via_invite=is_joining_via_invite, cancel_due=cancel_due)
+        yield can_add_user_to_team(
+            locked, is_joining_via_invite=is_joining_via_invite, cancel_due=cancel_due, role=role
+        )
 
 
 def _cancel_still_due(team: Workspace) -> bool:
@@ -427,7 +435,10 @@ def _scheduled_downgrade_plan(team: Workspace, cancel_due: bool | None = None) -
 
 
 def can_add_user_to_team(
-    team: Workspace, is_joining_via_invite: bool = False, cancel_due: bool | None = None
+    team: Workspace,
+    is_joining_via_invite: bool = False,
+    cancel_due: bool | None = None,
+    role: str | None = None,
 ) -> tuple[bool, str]:
     """
     Check if a team can add more users based on their billing plan limits.
@@ -439,13 +450,14 @@ def can_add_user_to_team(
                                (because the pending user is already counted in total_users).
         cancel_due: Whether Stripe still holds the scheduled cancel, read before a
                     row lock was taken. None reads it here, which can reach Stripe.
+        role: The role the user gets. A guest holds no seat, so no limit refuses one.
 
     Returns:
         Tuple of (can_add, error_message). If can_add is False, error_message contains the reason.
     """
     # With billing disabled every workspace is unlimited, as products and
     # components already are in ``core.apis``.
-    if not is_billing_enabled():
+    if role == ROLE_GUEST or not is_billing_enabled():
         return True, ""
 
     if not team.billing_plan:
@@ -548,7 +560,7 @@ def create_user_team_and_subscription(user: User) -> Workspace | None:
                 # workspace, and the real check runs again under a lock when the
                 # invitation is actually accepted. Holding a workspace row for an
                 # advisory read would block the acceptances that matter.
-                can_add, _ = can_add_user_to_team(invitation.team, is_joining_via_invite=True)
+                can_add, _ = can_add_user_to_team(invitation.team, is_joining_via_invite=True, role=invitation.role)
                 if can_add:
                     joinable_invites.append(invitation)
 
