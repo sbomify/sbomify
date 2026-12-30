@@ -1,14 +1,18 @@
 """Public Trust Center pages keep loading from a stored copy while the database is down."""
 
+from datetime import timedelta
+
 import pytest
 from django.core.cache import cache
 from django.db import OperationalError
 from django.test import Client
+from freezegun import freeze_time
 
 from django.http import HttpResponse
 
 from sbomify.apps.core import stale_cache
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
+from sbomify.apps.core.models import Product
 from sbomify.apps.teams.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -229,6 +233,72 @@ def test_tea_responses_are_not_stored(client, trust_center, path):
         assert client.get(f"{prefix}/tea/v1.0.0/{path}", HTTP_HOST=HOST).status_code == 200
 
     assert not stored_copies()
+
+
+class TestBudget:
+    """A page answers to many spellings of its path, so what a workspace may keep has a ceiling."""
+
+    @pytest.fixture
+    def spellings(self, trust_center):
+        Product.objects.create(team=trust_center, name="acme", is_public=True)
+        return [f"/product/acme{'!' * n}/" for n in range(1, 13)]
+
+    def test_new_copies_stop_at_the_budget(self, client, spellings, settings):
+        page = len(client.get("/product/acme/", HTTP_HOST=HOST).content)
+        cache.clear()
+        settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES = page * 4
+
+        for path in spellings:
+            assert client.get(path, HTTP_HOST=HOST).status_code == 200
+
+        copies = stored_copies().values()
+        assert 1 <= len(copies) <= 4
+        assert sum(len(copy["content"]) for copy in copies) <= page * 4
+
+    def test_a_page_already_kept_is_still_refreshed(self, client, spellings, settings, mocker):
+        settings.TRUST_CENTER_STALE_CACHE_REFRESH = 0
+        client.get("/", HTTP_HOST=HOST)
+        settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES = 1
+        client.get(spellings[0], HTTP_HOST=HOST)
+        set_spy = mocker.spy(cache, "set")
+
+        client.get("/", HTTP_HOST=HOST)
+
+        assert list(stored_copies()) == [stored_key(HOST, "/")]
+        assert stored_key(HOST, "/") in [call.args[0] for call in set_spy.call_args_list]
+
+    def test_copies_kept_alive_count_again(self, client, trust_center, settings):
+        """Asking for the kept copies twice a day must not make room for new ones every day."""
+        Product.objects.create(team=trust_center, name="acme", is_public=True)
+        page = len(client.get("/product/acme/", HTTP_HOST=HOST).content)
+        cache.clear()
+        settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES = page * 2
+        stored = []
+
+        with freeze_time("2026-01-01") as clock:
+            for visit in range(1, 11):
+                for n in range(visit * 2):
+                    client.get(f"/product/acme{'!' * n}/", HTTP_HOST=HOST)
+                stored.append(sum(len(copy["content"]) for copy in stored_copies().values()))
+                clock.tick(timedelta(hours=12))
+
+        # Copies from this period and the one before it.
+        assert max(stored) <= page * 2 * 2, stored
+
+    def test_each_workspace_has_its_own(self, client, trust_center, spellings, settings):
+        page = len(client.get("/product/acme/", HTTP_HOST=HOST).content)
+        cache.clear()
+        settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES = page * 2
+        for path in spellings:
+            client.get(path, HTTP_HOST=HOST)
+        other = Workspace.objects.create(
+            name="Other", billing_plan="business", custom_domain="other.example.com", custom_domain_validated=True
+        )
+        Workspace.objects.filter(pk=other.pk).update(is_public=True)
+
+        assert client.get("/", HTTP_HOST="other.example.com").status_code == 200
+
+        assert stored_key("other.example.com", "/") in stored_copies()
 
 
 def test_liveness_answers_without_the_database(client, django_assert_num_queries):

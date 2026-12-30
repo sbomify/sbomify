@@ -25,6 +25,10 @@ forms, downloads — is never cached, so it can never be replayed to someone els
 The TEA API is left out too: one answer there has any number of paths, and it has
 its own cache.
 
+A visitor chooses the URL, and many URLs lead to one page: a slug is normalised
+before it is looked up, so ``/product/acme!/`` is ``/product/acme/``. Each would be
+a copy of its own, so a workspace may store only so many bytes of pages per TTL.
+
 It sits at the top of the stack because the database errors it is there for are
 raised in middleware as well as views. Django turns each of those into a 500
 response before it reaches the next layer out, so the cause is recorded on the
@@ -55,6 +59,7 @@ DATABASE_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (OperationalError
 _DB_UNAVAILABLE_ATTR = "_sbomify_database_unavailable"
 _KEY_PREFIX = "tc-stale:v1:"
 _FRESH_KEY_PREFIX = "tc-stale-fresh:v1:"
+_USED_KEY_PREFIX = "tc-stale-used:v1:"
 
 # Headers recomputed for the replayed response, or that must not be replayed.
 _SKIPPED_HEADERS = frozenset({"content-length", "set-cookie", "date", "age", "cache-control", "x-cache"})
@@ -124,6 +129,25 @@ def _is_tea_request(request: HttpRequest) -> bool:
     return match is not None and "tea" in match.namespaces
 
 
+def _has_room(workspace_id: int, key: str, size: int) -> bool:
+    """Count a page against what its workspace may store, once per period of one TTL.
+
+    A page counted already can be refreshed for the rest of the period. In the next
+    one it counts again, or copies that are kept alive would add up without end.
+    """
+    ttl = _ttl()
+    period = int(time.time() // ttl)
+    counted_key = f"{_USED_KEY_PREFIX}{period}:{key}"
+    if cache.has_key(counted_key):
+        return True
+    used_key = f"{_USED_KEY_PREFIX}{period}:{workspace_id}"
+    cache.add(used_key, 0, ttl)
+    if cache.incr(used_key, size) > settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES:
+        return False
+    cache.set(counted_key, 1, ttl)
+    return True
+
+
 class TrustCenterStaleCacheMiddleware:
     """Replay a stored public Trust Center page when the database is unavailable."""
 
@@ -149,20 +173,23 @@ class TrustCenterStaleCacheMiddleware:
             and _is_anonymous_shareable_request(request)
             and _is_storable_response(response)
         ):
-            self._store(request, response)
+            self._store(request, response, workspace.pk)
 
         return response
 
-    def _store(self, request: HttpRequest, response: HttpResponse) -> None:
+    def _store(self, request: HttpRequest, response: HttpResponse, workspace_id: int) -> None:
         refresh = int(getattr(settings, "TRUST_CENTER_STALE_CACHE_REFRESH", 60))
         try:
             # One small SET NX per URL per refresh window, rather than rewriting
             # the whole page into Redis on every hit.
             if refresh > 0 and not cache.add(_request_key(_FRESH_KEY_PREFIX, request), 1, refresh):
                 return
+            key = _request_key(_KEY_PREFIX, request)
+            if not _has_room(workspace_id, key, len(response.content)):
+                return
             headers = [(k, v) for k, v in response.items() if k.lower() not in _SKIPPED_HEADERS]
             entry = {"content": response.content, "headers": headers, "stored_at": time.time()}
-            cache.set(_request_key(_KEY_PREFIX, request), entry, _ttl())
+            cache.set(key, entry, _ttl())
         except Exception:  # pragma: no cover - the cache must never cost the page
             logger.warning("Could not store Trust Center stale copy", exc_info=True)
 
