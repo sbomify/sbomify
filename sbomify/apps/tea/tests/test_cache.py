@@ -1,5 +1,6 @@
 """Tests for TEA API response caching."""
 
+import time
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import patch
@@ -357,6 +358,22 @@ class TestKeysAnAnonymousCallerCanCreate:
         response = Client().get("/.well-known/tea", headers={"host": "acme.trustcenters.test:8443"})
         assert response.status_code == 200
         assert len(tea_keys()) == 1
+
+
+@pytest.mark.django_db
+class TestThrottle:
+    def test_an_address_over_its_budget_is_refused_in_the_tea_error_shape(self, tea_enabled_product, client):
+        url = f"/public/{tea_enabled_product.team.key}{TEA_URL_PREFIX}/products"
+        budget = int(settings.API_ANONYMOUS_RATE_LIMIT.split("/")[0])
+        cache.set("throttle_anon_ip_198.51.100.7", [time.time()] * (budget - 1), 60)
+
+        assert client.get(url, REMOTE_ADDR="198.51.100.7").status_code == 200
+        refused = client.get(url, REMOTE_ADDR="198.51.100.7")
+
+        assert refused.status_code == 429
+        assert refused.json() == {"error": "TOO_MANY_REQUESTS", "message": "Too many requests."}
+        assert 1 <= int(refused["Retry-After"]) <= 60
+        assert client.get(url, REMOTE_ADDR="198.51.100.8").status_code == 200
 
 
 @pytest.mark.django_db
