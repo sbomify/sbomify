@@ -235,6 +235,15 @@ def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, que
     assert send.call_count == 1
 
 
+def test_a_retry_that_arrives_a_moment_early_is_the_retry(sbom, queued) -> None:
+    """The row says when the retry is due by the clock of one host, and another one receives it."""
+    AssessmentRun.objects.filter(id=queued.id).update(
+        started_at=timezone.now(), retry_at=timezone.now() + timedelta(seconds=5)
+    )
+
+    assert deliver(sbom, queued, _retry_later_count=1)["status"] == "completed"
+
+
 def test_a_claim_outlasts_the_longest_run() -> None:
     from sbomify.apps.plugins.orchestrator import CLAIM_LASTS
 

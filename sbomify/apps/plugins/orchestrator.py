@@ -42,6 +42,10 @@ logger = getLogger(__name__)
 #: take, so a claim that has run out belongs to a worker that is gone.
 CLAIM_LASTS = timedelta(minutes=8)
 
+#: How early a retry may arrive and still be the one its run waits for: the clocks of two
+#: hosts differ a little. Shorter than the shortest wait before a retry.
+RETRY_MAY_BE_EARLY = timedelta(minutes=1)
+
 
 class DependencyCheckResult(TypedDict):
     """Result of checking a single dependency group."""
@@ -514,9 +518,11 @@ class PluginOrchestrator:
                 )
             if run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
                 raise RunTakenError(run_id)
-            if run.retry_at is not None and run.retry_at > now:
+            if run.status == RunStatus.RUNNING.value and run.retry_at is not None and run.retry_at > now:
+                raise RunTakenError(run_id, run.retry_at)
+            if run.retry_at is not None and run.retry_at > now + RETRY_MAY_BE_EARLY:
                 # A pending run is waiting for a message that was sent with its retry.
-                raise RunTakenError(run_id, run.retry_at if run.status == RunStatus.RUNNING.value else None)
+                raise RunTakenError(run_id)
 
             # A claim that ends this long after the start was the first attempt's, and it did not get to its end.
             first_attempt = run.started_at is None or run.retry_at == run.started_at + CLAIM_LASTS
