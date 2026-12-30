@@ -41,12 +41,14 @@ the explicit unreadable row instead of an OOM."""
 UNREADABLE = "(unreadable artifact)"
 
 
-def _latest_sboms(team: Workspace, product: Product | None = None) -> list[SBOM]:
+def _latest_sboms(team: Workspace, product: Product | None = None, component: Component | None = None) -> list[SBOM]:
     """The newest ``bom_type=sbom`` per component in scope — the dashboards'
     counting rule, so an export never stacks superseded uploads."""
     queryset = SBOM.objects.filter(component__team=team, bom_type=SBOM.BomType.SBOM)
     if product is not None:
         queryset = queryset.filter(component__products=product)
+    if component is not None:
+        queryset = queryset.filter(component=component)
     return list(
         queryset.select_related("component").order_by("component_id", "-created_at", "-id").distinct("component_id")
     )
@@ -281,10 +283,14 @@ def export_vulnerabilities_csv(
 ) -> ServiceResult[str]:
     """Vulnerability findings with the post-VEX analysis state, like the dashboards.
 
-    Same helpers the UI uses — alias-merged across providers, bookkeeping rows
-    dropped, VEX statements resolved live — so the export never disagrees with
-    the page beside it.
+    Same helpers the UI uses, so the export never disagrees with the page
+    beside it: a component is read at its newest SBOM, that SBOM at the newest
+    run of each scanner (a release at the runs that cover it), findings are
+    alias-merged across providers, bookkeeping rows dropped, and VEX resolved
+    live in each run's own release context.
     """
+    from sbomify.apps.core.services.component_security import results_with_vex_fallback
+    from sbomify.apps.plugins.latest import release_run_ids
     from sbomify.apps.plugins.models import AssessmentRun
     from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
     from sbomify.apps.vulnerability_scanning.utils import (
@@ -292,7 +298,7 @@ def export_vulnerabilities_csv(
         is_vulnerability,
         merge_findings_by_alias,
     )
-    from sbomify.apps.vulnerability_scanning.vex import load_vex_suppressions
+    from sbomify.apps.vulnerability_scanning.vex import triage_statements
 
     if release is not None:
         sbom_ids = [
@@ -300,38 +306,39 @@ def export_vulnerabilities_csv(
             for artifact in release.artifacts.select_related("sbom").all()
             if artifact.sbom is not None and artifact.sbom.bom_type == SBOM.BomType.SBOM.value
         ]
-        runs = AssessmentRun.objects.filter(sbom_id__in=sbom_ids)
-    elif component is not None:
-        runs = AssessmentRun.objects.filter(sbom__component=component)
     else:
-        latest_ids = [sbom.id for sbom in _latest_sboms(team)]
-        runs = AssessmentRun.objects.filter(sbom_id__in=latest_ids)
+        sbom_ids = [sbom.id for sbom in _latest_sboms(team, component=component)]
 
+    # The ids first, from small columns: only the runs the export prints are
+    # loaded with their payload.
+    run_ids, _ = release_run_ids(
+        AssessmentRun.objects.filter(category=AssessmentCategory.SECURITY.value, status=RunStatus.COMPLETED.value),
+        sbom_ids,
+        release.id if release is not None else None,
+    )
     runs = (
-        runs.filter(sbom__component__team=team, category=AssessmentCategory.SECURITY.value)
-        .filter(status=RunStatus.COMPLETED.value)
+        AssessmentRun.objects.filter(id__in=run_ids, sbom__component__team=team)
         .select_related("sbom", "sbom__component")
-        .order_by("sbom_id", "plugin_name", "-created_at", "-id")
-        .distinct("sbom_id", "plugin_name")
+        .order_by("sbom_id", "plugin_name")
     )
 
     by_sbom: dict[str, list[AssessmentRun]] = defaultdict(list)
     for run in runs:
         by_sbom[run.sbom_id].append(run)
 
-    vex_cache: dict[Any, list[dict[str, Any]]] = {}
     rows: list[list[Any]] = []
     for sbom_id, sbom_runs in by_sbom.items():
-        merged = merge_findings_by_alias([run.result for run in sbom_runs])
+        sbom = sbom_runs[0].sbom
+        merged = merge_findings_by_alias(
+            results_with_vex_fallback(sbom.component_id, sbom_id, [(run.id, run.result) for run in sbom_runs])
+        )
         merged["findings"] = [
             finding
             for finding in merged.get("findings") or []
             if isinstance(finding, dict) and is_vulnerability(finding)
         ]
-        sbom = sbom_runs[0].sbom
         providers = "; ".join(sorted({run.plugin_name for run in sbom_runs}))
-        statements = load_vex_suppressions(sbom.component_id, sbom.version, cache=vex_cache)
-        for row in extract_finding_rows(merged, statements):
+        for row in extract_finding_rows(merged, triage_statements(sbom.component_id)):
             rows.append(
                 [
                     row.get("id") or "",

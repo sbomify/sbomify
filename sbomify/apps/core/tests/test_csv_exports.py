@@ -8,14 +8,18 @@ rather than silently shrinking the export.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 
 import pytest
 
-from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.services import csv_exports
+from sbomify.apps.core.services.component_security import build_component_vulnerabilities
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.vulnerability_scanning.services.finding_browse import FindingQuery
 
 CYCLONEDX = {
     "bomFormat": "CycloneDX",
@@ -231,6 +235,115 @@ class TestVulnerabilitiesCsv:
         result = csv_exports.export_vulnerabilities_csv(team, release=release)
         assert result.ok
         assert result.value.splitlines()[0].startswith("Vulnerability")
+
+    def test_a_component_lists_what_its_page_lists(self, inventory):
+        """Every earlier upload keeps its scan, and none of them is what the component ships now."""
+        team, _, _ = inventory
+        component = Component.objects.get(team=team, name="frontend")
+        self._scan(SBOM.objects.get(component=component), "CVE-2020-1", "CVE-2020-2")
+        self._scan(self._upload(component, "1.1"), "CVE-2020-2", "CVE-2020-3")
+        newest = self._upload(component, "1.2")
+        self._scan(newest, "CVE-2020-3", plugin="dependency-track")
+        self._scan(newest, "CVE-2020-3", "CVE-2020-4")
+
+        listed = self._listed(csv_exports.export_vulnerabilities_csv(team, component=component))
+
+        assert listed == ["CVE-2020-3", "CVE-2020-4"]
+        assert listed == sorted(row["id"] for row in self._on_page(component))
+        assert listed == self._listed(csv_exports.export_vulnerabilities_csv(team))
+
+    def test_the_upload_history_costs_nothing(self, inventory, django_assert_num_queries):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        team, _, _ = inventory
+        component = Component.objects.get(team=team, name="frontend")
+        self._scan(SBOM.objects.get(component=component), "CVE-2020-1")
+        with CaptureQueriesContext(connection) as alone:
+            csv_exports.export_vulnerabilities_csv(team, component=component)
+        for minor in range(1, 6):
+            self._scan(self._upload(component, f"1.{minor}"), "CVE-2020-1")
+
+        with django_assert_num_queries(len(alone)):
+            result = csv_exports.export_vulnerabilities_csv(team, component=component)
+        assert self._listed(result) == ["CVE-2020-1"]
+
+    def test_a_release_reads_the_runs_that_cover_it(self, inventory):
+        """One SBOM in two releases holds a run for each, annotated with that release's own VEX."""
+        team, product, _ = inventory
+        sbom = SBOM.objects.get(component__team=team, format="cyclonedx")
+        cleared, other = (Release.objects.create(product=product, name=name) for name in ("v1", "v2"))
+        for release in (cleared, other):
+            ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        self._scan(sbom, "CVE-2020-1", state="not_affected").releases.set([cleared])
+        self._scan(sbom, "CVE-2020-1").releases.set([other])
+
+        [row] = self._rows(csv_exports.export_vulnerabilities_csv(team, release=cleared))
+        assert (row["Analysis State"], row["Suppressed"]) == ("not_affected", "yes")
+        [row] = self._rows(csv_exports.export_vulnerabilities_csv(team, release=other))
+        assert (row["Analysis State"], row["Suppressed"]) == ("", "")
+
+    def test_a_newer_vex_does_not_clear_a_release_that_pins_its_own(self, inventory, monkeypatch):
+        """The page reads the release's pinned VEX, so the file may not read the component's newest."""
+        team, product, _ = inventory
+        sbom = SBOM.objects.get(component__team=team, format="cyclonedx")
+        release = Release.objects.create(product=product, name="v1")
+        pinned = self._upload(sbom.component, sbom.version, bom_type="vex", source="manual_upload", name="pinned")
+        self._upload(sbom.component, sbom.version, bom_type="vex", source="manual_upload", name="newest")
+        for artifact in (sbom, pinned):
+            ReleaseArtifact.objects.create(release=release, sbom=artifact)
+        self._scan(sbom, "CVE-2020-1").releases.set([release])
+        clears = {
+            "bomFormat": "CycloneDX",
+            "vulnerabilities": [
+                {
+                    "id": "CVE-2020-1",
+                    "analysis": {"state": "not_affected"},
+                    "affects": [{"ref": "pkg:pypi/requests@2.32.3"}],
+                }
+            ],
+        }
+        monkeypatch.setattr(
+            "sbomify.apps.vulnerability_scanning.vex._document_from_vex_sbom",
+            lambda row, **_: clears if row.name == "newest" else {"bomFormat": "CycloneDX", "vulnerabilities": []},
+        )
+
+        [row] = self._rows(csv_exports.export_vulnerabilities_csv(team, component=sbom.component))
+        [on_page] = self._on_page(sbom.component)
+        assert (row["Suppressed"] == "yes") is on_page["vex_suppressed"] is False
+
+    @staticmethod
+    def _on_page(component):
+        return build_component_vulnerabilities(str(component.id), FindingQuery()).panel["rows"]
+
+    @staticmethod
+    def _upload(component, version, *, bom_type="sbom", source="api", name="upload"):
+        return SBOM.objects.create(
+            name=name, version=version, format="cyclonedx", component=component, bom_type=bom_type, source=source
+        )
+
+    @staticmethod
+    def _scan(sbom, *advisories, plugin="osv", state=None):
+        findings = [
+            {
+                "id": advisory,
+                "severity": "high",
+                "component": {"name": "requests", "version": "2.32.3", "ecosystem": "PyPI"},
+            }
+            | ({"analysis_state": state} if state else {})
+            for advisory in advisories
+        ]
+        return AssessmentRun.objects.create(
+            sbom=sbom, plugin_name=plugin, category="security", status="completed", result={"findings": findings}
+        )
+
+    @staticmethod
+    def _rows(result):
+        assert result.ok
+        return list(csv.DictReader(io.StringIO(result.value)))
+
+    def _listed(self, result):
+        return sorted(row["Vulnerability"] for row in self._rows(result))
 
 
 @pytest.mark.django_db

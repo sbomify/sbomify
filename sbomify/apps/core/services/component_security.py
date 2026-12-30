@@ -147,7 +147,7 @@ def build_component_vulnerabilities(
         merge_findings_by_alias,
         package_scopes,
     )
-    from sbomify.apps.vulnerability_scanning.vex import resolve_vex_statements_for_runs, triage_statements
+    from sbomify.apps.vulnerability_scanning.vex import triage_statements
 
     sboms = SBOM.objects.filter(component_id=component_id, bom_type=SBOM.BomType.SBOM)
     latest_sbom = (
@@ -176,16 +176,8 @@ def build_component_vulnerabilities(
     if not provider_runs:
         return ComponentVulnerabilitiesContext(sbom_id=sbom_id, version=latest_sbom["version"])
 
-    # Each run reads VEX in its own release context, as the finding rows behind
-    # the release list do, so a release that pins a VEX never falls back to the
-    # component's latest one. Triage stays a live overlay on top. Only runs
-    # with a finding still missing its analysis are resolved: the fallback
-    # leaves annotated findings alone, and resolving reads an SPDX 3 artifact's
-    # embedded VEX from object storage on every page load.
-    run_statements = resolve_vex_statements_for_runs(
-        component_id, sbom_id, [run_id for run_id, result in provider_runs if _needs_vex_fallback(result)]
-    )
-    provider_results = [_with_vex_fallback(result, run_statements.get(run_id, [])) for run_id, result in provider_runs]
+    # Triage stays a live overlay on top of what each run says for itself.
+    provider_results = results_with_vex_fallback(component_id, sbom_id, provider_runs)
     rows = extract_finding_rows(
         merge_findings_by_alias(provider_results),
         vex_statements=triage_statements(component_id),
@@ -252,6 +244,23 @@ def build_component_vulnerabilities(
         sbom_id=sbom_id,
         version=latest_sbom["version"],
     )
+
+
+def results_with_vex_fallback(component_id: Any, sbom_id: Any, runs: list[tuple[Any, Any]]) -> list[Any]:
+    """The results of one SBOM's ``(run id, result)`` pairs, each finding without a stored analysis read from VEX.
+
+    Each run reads VEX in its own release context, as the finding rows behind
+    the release list do, so a release that pins a VEX never falls back to the
+    component's latest one. Only runs with a finding still missing its analysis
+    are resolved: the fallback leaves annotated findings alone, and resolving
+    reads an SPDX 3 artifact's embedded VEX from object storage every time.
+    """
+    from sbomify.apps.vulnerability_scanning.vex import resolve_vex_statements_for_runs
+
+    statements = resolve_vex_statements_for_runs(
+        component_id, sbom_id, [run_id for run_id, result in runs if _needs_vex_fallback(result)]
+    )
+    return [_with_vex_fallback(result, statements.get(run_id, [])) for run_id, result in runs]
 
 
 def _needs_vex_fallback(result: Any) -> bool:
