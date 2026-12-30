@@ -267,7 +267,7 @@ def test_a_removed_member_is_moved_to_another_workspace_of_theirs(
     other = Workspace.objects.create(name="Still a member")
     Member.objects.create(team=other, user=sample_user, role="member")
     setup_authenticated_client_session(client, sample_team_with_owner_member.team, sample_user)
-    sample_team_with_owner_member.delete()
+    Member.objects.filter(pk=sample_team_with_owner_member.pk).delete()
 
     response = client.get(reverse("core:dashboard"))
 
