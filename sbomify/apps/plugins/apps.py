@@ -63,12 +63,23 @@ class PluginsConfig(AppConfig):
 
         registered_builtin_names: set[str] = set()
 
+        # The operator changes these in the admin, and every migrate comes through here, so they are set
+        # only when a plugin is first registered. A new value here reaches existing installs only through
+        # a data migration.
+        operator_owned = {"is_enabled", "is_beta", "default_config"}
+
         def _register(name: str, defaults: dict[str, Any]) -> None:
             if defaults.get("is_builtin"):
                 registered_builtin_names.add(name)
             try:
                 with transaction.atomic():
-                    RegisteredPlugin.objects.update_or_create(name=name, defaults=defaults)
+                    # Back in the code after a rollback. The class path tells it from one the operator disabled.
+                    RegisteredPlugin.objects.filter(name=name, plugin_class_path="").update(is_enabled=True)
+                    RegisteredPlugin.objects.update_or_create(
+                        name=name,
+                        defaults={field: value for field, value in defaults.items() if field not in operator_owned},
+                        create_defaults=defaults,
+                    )
             except OperationalError as e:
                 logger.debug("Could not register plugin '%s' (table/column may not exist yet): %s", name, e)
             except ProgrammingError as e:
@@ -428,15 +439,16 @@ class PluginsConfig(AppConfig):
             },
         )
 
-        # Reconcile: disable builtin plugins no longer in codebase
+        # Reconcile: disable builtin plugins no longer in codebase. One the operator had already disabled
+        # keeps its class path, so it stays off if it comes back.
         if not registered_builtin_names:
             return
         try:
             with transaction.atomic():
                 count = (
-                    RegisteredPlugin.objects.filter(is_builtin=True)
+                    RegisteredPlugin.objects.filter(is_builtin=True, is_enabled=True)
                     .exclude(name__in=registered_builtin_names)
-                    .update(is_enabled=False)
+                    .update(is_enabled=False, plugin_class_path="")
                 )
                 if count:
                     logger.info("Disabled %d orphaned builtin plugin(s)", count)
