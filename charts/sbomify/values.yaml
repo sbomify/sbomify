@@ -576,6 +576,12 @@ caddy:
   timeouts:
     dial: "10s"
     responseHeader: "30s"
+    # How long a client may take, in all, to send a request body. It is what
+    # frees a connection whose client stopped sending: the app answers that
+    # with a 408, which the edge can only deliver once it stops waiting for
+    # the body. Keep it above the longest upload the app allows, about 20
+    # minutes for the largest body at the default artifact ceiling.
+    readBody: "30m"
 
   # Largest request body the edge forwards, in Caddy's size syntax (binary
   # units: "100MB" is short of 100 MiB). Empty derives them from the app's own

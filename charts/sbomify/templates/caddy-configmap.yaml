@@ -42,21 +42,31 @@ data:
       }
       {{- end }}
 
-      {{- with .Values.caddy.trustedProxies }}
-      {{/*
-        Only when there is a proxy to trust. Caddy consults client_ip_headers
-        exclusively for requests arriving from a trusted proxy, so with none
-        listed the whole block would say nothing, and an argument-less
-        `trusted_proxies static` says even less.
-      */}}
       servers {
+        # How long a client may take, in all, to send a request body. The app
+        # gives up on a stalled or trickling body itself and answers 408, but
+        # this hop cannot pass that answer on while it is still waiting to
+        # read the body, so without a limit here the client hears nothing and
+        # the connection stays open. A total, not an idle time: it has to stay
+        # above the longest upload the app allows, about 20 minutes for the
+        # largest body at the app's minimum rate.
+        timeouts {
+          read_body {{ .Values.caddy.timeouts.readBody }}
+        }
+        {{- with .Values.caddy.trustedProxies }}
+        {{/*
+          Only when there is a proxy to trust. Caddy consults client_ip_headers
+          exclusively for requests arriving from a trusted proxy, so with none
+          listed these lines would say nothing, and an argument-less
+          `trusted_proxies static` says even less.
+        */}}
         trusted_proxies static {{ join " " . }}
         trusted_proxies_strict
         {{- with $.Values.caddy.clientIpHeaders }}
         client_ip_headers {{ join " " . }}
         {{- end }}
+        {{- end }}
       }
-      {{- end }}
 
       {{- with .Values.caddy.storage }}
       {{- if ne .module "file" }}

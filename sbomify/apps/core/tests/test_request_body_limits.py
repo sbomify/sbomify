@@ -554,6 +554,23 @@ def test_the_edges_default_limits_sit_above_the_apps_own(file_name: str, pattern
     assert mcp_cap < limits["CADDY_MCP_REQUEST_BODY_MAX_SIZE"] <= mcp_cap * 2
 
 
+@pytest.mark.parametrize("file_name", ["Caddyfile", "Caddyfile.dev", "docker-compose.yml"])
+def test_the_edge_waits_for_a_body_longer_than_the_app_ever_does(file_name: str) -> None:
+    """The edge's read timeout is a total. Below the app's own longest wait it would cut uploads the app allows."""
+    import sbomify.asgi as door
+
+    text = (_REPOSITORY / file_name).read_text(encoding="utf-8")
+    minutes = int(re.search(r"CADDY_READ_BODY_TIMEOUT:-?(\d+)m\}", text).group(1))
+    longest = (
+        settings.REQUEST_BODY_SECONDS
+        + settings.REQUEST_BODY_MAX_SIZE / settings.REQUEST_BODY_MIN_BYTES_PER_SECOND
+        + door.BODY_SLOT_WAIT_SECONDS
+        + door.BODY_SLOT_GRACE_SECONDS
+    )
+
+    assert minutes * 60 > longest
+
+
 def test_the_door_admits_an_upload_of_exactly_the_artifact_ceiling() -> None:
     """With room for the multipart framing around a document of that size."""
     assert settings.REQUEST_BODY_MAX_SIZE > settings.ARTIFACT_MAX_UPLOAD_SIZE >= settings.SBOM_MAX_UPLOAD_SIZE

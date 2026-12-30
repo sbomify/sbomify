@@ -3,6 +3,14 @@
 	admin off
 	# Local certificates for development
 	local_certs
+
+	# Same as production: what frees a connection whose client stopped sending
+	# a request body, and lets the app's 408 for it reach the client.
+	servers {
+		timeouts {
+			read_body {$CADDY_READ_BODY_TIMEOUT:30m}
+		}
+	}
 }
 
 # Snippet: Request body limits
