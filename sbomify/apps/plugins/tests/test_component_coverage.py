@@ -54,7 +54,7 @@ READS = [
 ]
 
 
-def _component(name: str, **fields: Any) -> dict[str, Any]:
+def _component(name: str, structured: str = "unstructured", **fields: Any) -> dict[str, Any]:
     """A component that states every field any of the checks asks for."""
     return {
         "type": "library",
@@ -70,7 +70,7 @@ def _component(name: str, **fields: Any) -> dict[str, Any]:
             {"name": "bsi:component:filename", "value": f"{name}.so"},
             {"name": "bsi:component:executable", "value": "executable"},
             {"name": "bsi:component:archive", "value": "no archive"},
-            {"name": "bsi:component:structured", "value": "unstructured"},
+            {"name": "bsi:component:structured", "value": structured},
             {"name": "cdx:lifecycle:milestone:endOfSupport", "value": "2030-01-01"},
         ],
         **fields,
@@ -83,7 +83,7 @@ def _document() -> dict[str, Any]:
         "specVersion": "1.6",
         "version": 1,
         "metadata": {"component": _component("product", type="firmware")},
-        "components": [_component("library", components=[_component("nested")])],
+        "components": [_component("library", structured="structured", components=[_component("nested")])],
         "dependencies": [{"ref": "ref-product", "dependsOn": ["ref-library"]}],
     }
 
@@ -204,7 +204,8 @@ class TestEveryComponentIsChecked:
     @pytest.mark.parametrize("plugin", FOUR)
     def test_a_component_nested_in_the_primary_is_checked(self, plugin: type, tmp_path: Path) -> None:
         document = _document()
-        document["metadata"]["component"]["components"] = [{"type": "library", "name": "part"}]
+        parts = [{"type": "library", "name": "part"}]
+        document["metadata"]["component"] = _component("product", structured="structured", components=parts)
         document["components"] = []
         assert _failed(plugin, document, tmp_path) == set(plugin.COMPONENT_ELEMENTS) - {"component_name"}
 
@@ -474,8 +475,101 @@ class TestBSILogicalComponents:
         ]
         document = {"@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld", "@graph": graph}
         description = _results(BSI, document, tmp_path)["filename"].description
-        missing = description.split("Missing for: ")[1].split(". ")[0]
-        assert set(missing.split(", ")) == expected
+        assert set(description.split("Missing for: ")[1].split(", ")) == expected
+
+
+class TestBSIPartsOfAnUnstructuredComponent:
+    """Section 3.2.1: what "is not available due to the way a component is assembled has to be omitted"."""
+
+    NOTE = "Not required of the parts of an unstructured component (§3.2.1): zlib"
+
+    @staticmethod
+    def _part(name: str = "zlib", **fields: Any) -> dict[str, Any]:
+        """A library linked into something else: described, but with no file of its own."""
+        part = _component(name)
+        del part["hashes"], part["properties"]
+        return {**part, **fields}
+
+    @pytest.mark.parametrize("place", ["primary", "listed"])
+    def test_it_may_leave_out_what_describes_a_file(self, place: str, tmp_path: Path) -> None:
+        document = _document()
+        firmware = _component("firmware", type="firmware", components=[self._part()])
+        if place == "primary":
+            document["metadata"]["component"] = firmware
+        else:
+            document["components"] = [firmware]
+        found = _results(BSI, document, tmp_path)
+        for element in FILE_ELEMENTS:
+            assert found[element].status == "pass"
+            assert found[element].description.endswith(self.NOTE)
+
+    @pytest.mark.parametrize("structured", ["structured", "", "other"])
+    def test_not_where_the_one_around_it_does_not_say_so(self, structured: str, tmp_path: Path) -> None:
+        document = _document()
+        document["components"] = [_component("archive", structured=structured, components=[self._part()])]
+        failed = _failed(BSI, document, tmp_path)
+        assert failed == FILE_ELEMENTS
+        assert "Missing for: zlib" in _results(BSI, document, tmp_path)["filename"].description
+
+    def test_not_where_it_is_listed_openly_as_well(self, tmp_path: Path) -> None:
+        document = _document()
+        document["components"] = [_component("firmware", components=[self._part()]), self._part()]
+        assert _failed(BSI, document, tmp_path) == FILE_ELEMENTS
+
+    @pytest.mark.parametrize(
+        ("structured", "failed"), [(None, set()), ("unstructured", set()), ("structured", FILE_ELEMENTS)]
+    )
+    def test_a_part_of_a_part(self, structured: str | None, failed: set[str], tmp_path: Path) -> None:
+        """One that says nothing is no more open than what it is in."""
+        inner = self._part("inner") if structured is None else _component("inner", structured=structured)
+        inner["components"] = [self._part()]
+        document = {**_document(), "components": [_component("firmware", components=[inner])]}
+        assert _failed(BSI, document, tmp_path) == failed
+
+    @pytest.mark.parametrize(
+        ("fields", "failed"),
+        [
+            ({"version": ""}, "component_version"),
+            ({"licenses": []}, "distribution_licences"),
+            ({"hashes": [{"alg": "SHA-256", "content": "ab" * 32}]}, "hash_value"),
+            ({"properties": [{"name": "bsi:component:archive", "value": "maybe"}]}, "archive_property"),
+        ],
+    )
+    def test_what_it_states_has_to_be_right(self, fields: dict[str, Any], failed: str, tmp_path: Path) -> None:
+        document = {**_document(), "components": [_component("firmware", components=[self._part(**fields)])]}
+        assert _failed(BSI, document, tmp_path) == {failed}
+
+    @pytest.mark.parametrize(
+        ("purposes", "also_in", "failed"),
+        [
+            (["firmware"], [], set()),
+            (["container"], [], FILE_ELEMENTS),
+            (["firmware"], [_relationship("urn:other", "contains", "urn:zlib")], FILE_ELEMENTS),
+            (["firmware"], [_relationship("urn:zlib", "contains", "urn:zlib")], FILE_ELEMENTS),
+        ],
+        ids=["unstructured", "structured", "also in another", "in itself"],
+    )
+    def test_spdx_3_states_the_parts_with_contains(
+        self, purposes: list[str], also_in: list[Any], failed: set[str], tmp_path: Path
+    ) -> None:
+        firmware, file, *rest = _spdx3_package("firmware")
+        file["software_additionalPurpose"] = purposes
+        zlib, _, support, licence, _ = _spdx3_package("zlib")
+        inside = _relationship("urn:firmware", "contains", "urn:zlib")
+        document = _spdx3_document(firmware, file, *rest, zlib, support, licence, inside, *also_in)
+        assert _failed(BSI, document, tmp_path) == failed
+        assert (self.NOTE in _results(BSI, document, tmp_path)["filename"].description) is (not failed)
+
+    def test_spdx_3_follows_a_part_of_a_part(self, tmp_path: Path) -> None:
+        inner, _, *of_inner, _ = _spdx3_package("inner")
+        zlib, _, *of_zlib, _ = _spdx3_package("zlib")
+        document = _spdx3_document(
+            *_spdx3_package("firmware"),
+            *(inner, *of_inner, zlib, *of_zlib),
+            _relationship("urn:inner", "contains", "urn:zlib"),
+            _relationship("urn:firmware", "contains", "urn:inner"),
+        )
+        assert _failed(BSI, document, tmp_path) == set()
 
 
 class TestTheWalk:

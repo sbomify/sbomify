@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -80,6 +80,18 @@ def cyclonedx_components(data: dict[str, Any]) -> list[dict[str, Any]]:
     supplied" and "that manufactured the component that the BOM describes",
     so they speak for the primary where it names neither itself.
     """
+    return [component for component, _ in walk_cyclonedx_components(data, lambda entry, concealed: False)]
+
+
+def walk_cyclonedx_components(
+    data: dict[str, Any], conceals_parts: Callable[[dict[str, Any], bool], bool]
+) -> list[tuple[dict[str, Any], bool]]:
+    """``cyclonedx_components``, each with whether the component around it conceals it.
+
+    ``conceals_parts`` answers that for what is nested in an entry, given the
+    answer for the entry itself. A component that is listed openly as well is
+    not concealed.
+    """
     metadata = data.get("metadata")
     if not isinstance(metadata, dict):
         metadata = {}
@@ -89,22 +101,30 @@ def cyclonedx_components(data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # An explicit stack, since an upload decides how deep it nests.
     stated: dict[Any, list[dict[str, Any]]] = {}
-    pending = [*_reversed_list(data.get("components")), primary]
+    listed_openly: set[Any] = set()
+    pending = [(entry, False) for entry in (*_reversed_list(data.get("components")), primary)]
     while pending:
-        entry = pending.pop()
+        entry, concealed = pending.pop()
         if not isinstance(entry, dict):
             continue
-        pending.extend(_reversed_list(entry.get("components")))
+        if parts := _reversed_list(entry.get("components")):
+            conceals = conceals_parts(entry, concealed)
+            pending.extend((part, conceals) for part in parts)
+        key: Any = _identity(entry) or len(stated)
         if primary is not None and (entry is primary or _is_same(entry, primary)):
-            stated.setdefault("primary", []).append(entry)
-        else:
-            stated.setdefault(_identity(entry) or len(stated), []).append(entry)
+            key = "primary"
+        stated.setdefault(key, []).append(entry)
+        if not concealed:
+            listed_openly.add(key)
 
     if primary is not None:
         stated["primary"].append(
             {"supplier": metadata.get("supplier"), "manufacturer": metadata.get("manufacture")},
         )
-    return [_joined(entries) if len(entries) > 1 else entries[0] for entries in stated.values()]
+    return [
+        (_joined(entries) if len(entries) > 1 else entries[0], key not in listed_openly)
+        for key, entries in stated.items()
+    ]
 
 
 def _reversed_list(value: Any) -> list[Any]:
