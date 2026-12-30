@@ -65,6 +65,8 @@ class UTCZRenderer(JSONRenderer):
 _VALIDATION_ERRORS_SHOWN = 10
 _VALIDATION_ERRORS_LISTED_UP_TO = 1000
 _VALIDATION_TEXT_MAX = 300
+# A list of no more than the errors shown, and no longer than this in all, goes out as ninja wrote it.
+_VALIDATION_UNCHANGED_UP_TO = 4096
 
 
 def _clipped(value: Any) -> Any:
@@ -124,14 +126,18 @@ class CachedSchemaNinjaAPI(NinjaAPI):
 
         Ninja's own lists every error. One invalid list item can be several
         errors, and an enum error spells out every allowed value twice, so
-        2 KB of invalid licences was answered with 24 MB. This lists the first
-        few, without their context and with long text clipped, and says how
-        many more there are.
+        2 KB of invalid licences was answered with 24 MB. A short list is
+        ninja's own, unchanged. A longer one is cut to the first few errors,
+        without their context and with long text clipped, and says how many
+        more there are.
         """
         total = sum(context.pydantic_validation_error.error_count() for context in error_contexts)
         if total > _VALIDATION_ERRORS_LISTED_UP_TO:
             return NinjaValidationError([{"type": "too_many_errors", "loc": [], "msg": f"{total} validation errors"}])
-        errors = super().validation_error_from_error_contexts(error_contexts).errors
+        own = super().validation_error_from_error_contexts(error_contexts)
+        if total <= _VALIDATION_ERRORS_SHOWN and len(str(own.errors)) <= _VALIDATION_UNCHANGED_UP_TO:
+            return own
+        errors = own.errors
         shown: list[dict[str, Any]] = [
             {"type": error["type"], "loc": [_clipped(part) for part in error["loc"]], "msg": _clipped(error["msg"])}
             for error in errors[:_VALIDATION_ERRORS_SHOWN]

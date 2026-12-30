@@ -12,6 +12,7 @@ import json
 
 import pytest
 from django.conf import settings
+from ninja import NinjaAPI
 from ninja.parser import Parser
 
 from sbomify.apis import api, api_v2
@@ -59,14 +60,28 @@ def test_a_few_invalid_items_are_listed_without_the_values_they_could_have_been(
 
 
 @pytest.mark.django_db
-def test_an_ordinary_validation_error_reads_as_before(authenticated_api_client):
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("path", "body", "error_type"),
+    [
+        ("/products/doesnotexist1", {"name": "a" * 300}, "string_too_long"),
+        ("/products/doesnotexist1/identifiers", {"identifiers": [{"identifier_type": "nope", "value": "1"}]}, "enum"),
+    ],
+)
+def test_an_ordinary_validation_error_is_ninjas_own_with_its_context(
+    authenticated_api_client, mocker, version, path, body, error_type
+):
+    """v1 is frozen, and a client may read ``ctx``: the limit a string broke, the values an enum takes."""
     client, token = authenticated_api_client
+    ninjas_own = mocker.spy(NinjaAPI, "validation_error_from_error_contexts")
 
-    response = _patch_metadata(client, token, json.dumps({"release_date": "not a date"}).encode())
+    response = client.put(
+        f"/api/{version}{path}", data=json.dumps(body), content_type="application/json", **get_api_headers(token)
+    )
 
     assert response.status_code == 422
-    (error,) = response.json()["detail"]
-    assert error["loc"] == ["body", "metadata", "release_date"] and error["type"].startswith("date")
+    assert next(error for error in response.json()["detail"] if error["type"] == error_type)["ctx"]
+    assert response.json()["detail"] == json.loads(json.dumps(ninjas_own.spy_return.errors))
 
 
 @pytest.mark.django_db
