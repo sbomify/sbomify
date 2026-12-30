@@ -294,6 +294,35 @@ def test_an_xml_vex_of_tiny_elements_is_refused_before_it_is_parsed(
     parse.assert_not_called()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("head", "told"),
+    [
+        ("<!DOCTYPE bom>", "Invalid VEX: XML with a DOCTYPE declaration, which is not accepted"),
+        ("", "Invalid VEX: XML that declares more than 16 namespaces, which is not accepted"),
+    ],
+)
+def test_an_xml_vex_refused_for_what_it_declares_is_told_what_that_was(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    head: str,
+    told: str,
+):
+    """It is well formed and may otherwise be a good VEX, so "not XML" sends its owner looking in the wrong place."""
+    prefixes = "" if head else " ".join(f'xmlns:p{i}="urn:example:{i}"' for i in range(20))
+    body = f'{head}<bom xmlns="http://cyclonedx.org/schema/bom/1.6" {prefixes}><vulnerabilities/></bom>'.encode()
+
+    response = _post("vex_artifact_upload", sample_component, sample_access_token, body, "application/xml")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == told
+
+
+def test_a_document_that_is_not_xml_at_all_keeps_the_plain_refusal():
+    assert vex_formats.unreadable_reason(b"hello") == "not a JSON or CycloneDX XML document"
+    assert vex_formats.unreadable_reason(b"<bom><unclosed></bom>") == "XML that is not well formed"
+
+
 def test_a_closing_tag_is_not_charged_as_a_node():
     """It makes none. Counted, real XML that closes its elements was refused at half the size it need be."""
     assert parse_budget.xml_nodes(b'<a b="1"><c></c></a>') == 3

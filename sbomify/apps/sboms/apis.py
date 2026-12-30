@@ -800,7 +800,7 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
     )
 
     try:
-        from sbomify.apps.vulnerability_scanning.vex_formats import looks_like_xml, parse_vex_bytes
+        from sbomify.apps.vulnerability_scanning.vex_formats import looks_like_xml, parse_vex_bytes, unreadable_reason
 
         # Who may upload here is settled before the body is read or parsed.
         component = Component.objects.filter(id=component_id).first()
@@ -823,7 +823,7 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
 
         document = parse_vex_bytes(request.body)
         if document is None:
-            return 400, {"detail": "Invalid VEX: not a JSON or CycloneDX XML document"}
+            return 400, {"detail": f"Invalid VEX: {unreadable_reason(request.body)}"}
 
         vex_format = detect_vex_format(document)
         # The session upload flow treats any document with specVersion as
@@ -1484,11 +1484,12 @@ def sbom_upload_file(
                 detect_vex_format,
                 looks_like_xml,
                 parse_vex_bytes,
+                unreadable_reason,
             )
 
             document = parse_vex_bytes(file_content)
             if document is None:
-                return 400, {"detail": "Invalid VEX: not a JSON or CycloneDX XML document"}
+                return 400, {"detail": f"Invalid VEX: {unreadable_reason(file_content)}"}
             vex_format = detect_vex_format(document)
             is_xml = looks_like_xml(file_content)
             if vex_format in (VEX_FORMAT_OPENVEX, VEX_FORMAT_CSAF) or (is_xml and vex_format == VEX_FORMAT_CYCLONEDX):
