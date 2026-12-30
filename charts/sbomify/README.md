@@ -432,9 +432,11 @@ apply. Neither can serve a domain a customer added a minute ago.
 Caddy's on-demand TLS can: on the first TLS handshake for an unknown hostname it
 calls `/api/v1/internal/domains?domain=…`, and the app answers `200` for domains
 it recognises (main domain, trust-center subdomains, and custom domains on
-Business/Enterprise plans) or `404` otherwise. A certificate appears without a
-redeploy, and an unrecognised domain gets nothing, which is what stops the
-endpoint from becoming a way to burn ACME rate limits.
+Business/Enterprise plans) or `404` otherwise. With billing on, a custom domain
+also needs the TXT record from the workspace's settings page first, which shows
+that its owner chose that workspace. A certificate appears without a redeploy,
+and an unrecognised domain gets nothing, which is what stops the endpoint from
+becoming a way to burn ACME rate limits.
 
 Two secondary benefits: it is the same proxy and the same `Caddyfile` semantics
 as `docker-compose.yml`, so local, compose and Kubernetes behave alike; and it
