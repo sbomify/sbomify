@@ -103,7 +103,8 @@ def pending_request_needs_nda(user: User | AnonymousUser, team: Workspace | None
     from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 
     pending = (
-        AccessRequest.objects.filter(team=team, user=user, status=AccessRequest.Status.PENDING)
+        AccessRequest.objects.asked_for()
+        .filter(team=team, user=user, status=AccessRequest.Status.PENDING)
         .order_by("-requested_at")
         .first()
     )
@@ -311,7 +312,8 @@ def check_component_access(
         from sbomify.apps.documents.access_models import AccessRequest
 
         access_request = (
-            AccessRequest.objects.filter(
+            AccessRequest.objects.asked_for()
+            .filter(
                 team=team,
                 user=request.user,
                 status__in=(AccessRequest.Status.PENDING, AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED),

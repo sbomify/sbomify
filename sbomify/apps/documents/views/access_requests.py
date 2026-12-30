@@ -3,12 +3,10 @@ import logging
 from typing import Any, cast
 from urllib.parse import quote
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.cache import cache
-from django.core.mail import EmailMultiAlternatives
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
@@ -25,7 +23,6 @@ from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
-from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
@@ -39,6 +36,7 @@ from sbomify.apps.teams.branding import build_branding_context
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
 from sbomify.apps.teams.queries import invitation_email
+from sbomify.apps.teams.services.invitations import invite_guest
 from sbomify.apps.teams.utils import (
     find_invitation_by_token,
     switch_active_workspace,
@@ -122,7 +120,8 @@ def _get_pending_access_requests(team: Workspace) -> QuerySet[AccessRequest]:
     requires_nda = company_nda is not None
 
     base_queryset = (
-        AccessRequest.objects.filter(team=team, status=AccessRequest.Status.PENDING)
+        AccessRequest.objects.asked_for()
+        .filter(team=team, status=AccessRequest.Status.PENDING)
         .select_related("user", "decided_by")
         .prefetch_related("nda_signatures__nda_document")
         .order_by("-requested_at")
@@ -195,6 +194,26 @@ def _annotate_nda_signature_status(requests: list[AccessRequest], company_nda: D
             req.has_current_nda_signature = True  # type: ignore[attr-defined]
 
 
+def _queue_context(team: Workspace) -> dict[str, Any]:
+    """What the queue section shows: the requests by state, and the invitations nobody has accepted yet."""
+    company_nda = team.get_company_nda_document()
+    pending_requests = list(_get_pending_access_requests(team))
+    approved_requests = list(_get_approved_access_requests(team))
+    _annotate_nda_signature_status(pending_requests, company_nda)
+    _annotate_nda_signature_status(approved_requests, company_nda)
+    invitations = Invitation.objects.filter(team=team).select_related("invited_by").order_by("-created_at")
+    return {
+        "team": team,
+        "pending_requests": pending_requests,
+        "approved_requests": approved_requests,
+        "rejected_requests": list(_get_rejected_access_requests(team)),
+        "pending_invitations": [
+            {"invitation": invitation, "inviter_email": invitation.invited_by.email if invitation.invited_by else None}
+            for invitation in invitations
+        ],
+    }
+
+
 def _dismiss_access_request_notification_if_no_pending(request: HttpRequest, team: Workspace) -> None:
     """Dismiss the access request notification if there are no more pending requests."""
     # Check if there are any pending requests left
@@ -248,9 +267,11 @@ class AccessRequestView(View):
 
         # Check if there's a pending request
         if request.user.is_authenticated:
-            pending_request = AccessRequest.objects.filter(
-                team=team, user=request.user, status=AccessRequest.Status.PENDING
-            ).first()
+            pending_request = (
+                AccessRequest.objects.asked_for()
+                .filter(team=team, user=request.user, status=AccessRequest.Status.PENDING)
+                .first()
+            )
             if pending_request:
                 messages.info(request, "Your access request is pending approval.")
                 return redirect("core:workspace_public", workspace_key=workspace_key)
@@ -319,9 +340,9 @@ class AccessRequestView(View):
         requires_nda = company_nda is not None
 
         # Check for pending request
-        pending_request = AccessRequest.objects.filter(
-            team=team, user=user, status=AccessRequest.Status.PENDING
-        ).first()
+        pending_request = (
+            AccessRequest.objects.asked_for().filter(team=team, user=user, status=AccessRequest.Status.PENDING).first()
+        )
         if pending_request:
             # Check if NDA is required and not signed yet
             if requires_nda:
@@ -350,6 +371,9 @@ class AccessRequestView(View):
                 elif existing_request.status == AccessRequest.Status.PENDING:
                     # Request already exists and is pending
                     access_request = existing_request
+                    if existing_request.decided_by_id:
+                        existing_request.claim()
+                        request_state_changed = True
                 else:
                     # Request is APPROVED - user already has access
                     access_request = existing_request
@@ -733,54 +757,6 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         except Member.DoesNotExist:
             return error_response(request, HttpResponse(status=403, content="Access denied"))
 
-        # Get pending, approved, and rejected requests using helper functions
-        company_nda = team.get_company_nda_document()
-        pending_requests = list(_get_pending_access_requests(team))
-        approved_requests = list(_get_approved_access_requests(team))
-        rejected_requests = list(_get_rejected_access_requests(team))
-
-        # Annotate requests with current NDA signature status
-        _annotate_nda_signature_status(pending_requests, company_nda)
-        _annotate_nda_signature_status(approved_requests, company_nda)
-
-        # Get pending invitations (invited but not yet accepted)
-        pending_invitations = Invitation.objects.filter(team=team).order_by("-created_at")
-
-        # Try to get inviter info from cache for each invitation
-        # Fallback: check AccessRequest if user already exists
-        invitations_with_inviter = []
-        for invitation in pending_invitations:
-            inviter_email = None
-            cache_key = f"invitation_inviter:{invitation.token}"
-            inviter_id = cache.get(cache_key)
-            if inviter_id:
-                try:
-                    inviter = User.objects.get(id=inviter_id)
-                    inviter_email = inviter.email
-                except User.DoesNotExist:
-                    # Inviter user not found in cache, continue without inviter_email
-                    pass
-
-            # Fallback: check if user exists and has an AccessRequest with decided_by set
-            if not inviter_email:
-                try:
-                    invited_user = User.objects.get(email__iexact=invitation.email)
-                    access_request = AccessRequest.objects.filter(
-                        team=team, user=invited_user, decided_by__isnull=False
-                    ).first()
-                    if access_request and access_request.decided_by:
-                        inviter_email = access_request.decided_by.email
-                except (User.DoesNotExist, User.MultipleObjectsReturned):
-                    # Invited user not found, continue without inviter_email
-                    pass
-
-            invitations_with_inviter.append(
-                {
-                    "invitation": invitation,
-                    "inviter_email": inviter_email,
-                }
-            )
-
         # Check if this is a partial request (for embedding in trust center tab)
         # is_partial = request.headers.get("HX-Request") == "true" or request.GET.get("partial") == "true"
 
@@ -791,13 +767,7 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         return render(
             request,
             template_name,
-            {
-                "team": team,
-                "pending_requests": pending_requests,
-                "approved_requests": approved_requests,
-                "rejected_requests": rejected_requests,
-                "pending_invitations": invitations_with_inviter,
-            },
+            _queue_context(team),
         )
 
     def post(self, request: HttpRequest, workspace_key: str) -> HttpResponse:  # noqa: C901
@@ -846,62 +816,9 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
 
                 # For HTMX requests, return the updated access request queue
                 if request.headers.get("HX-Request") == "true":
-                    # Get updated requests using helper functions
-                    company_nda = team.get_company_nda_document()
-                    pending_requests = list(_get_pending_access_requests(team))
-                    approved_requests = list(_get_approved_access_requests(team))
-                    rejected_requests = list(_get_rejected_access_requests(team))
-                    _annotate_nda_signature_status(pending_requests, company_nda)
-                    _annotate_nda_signature_status(approved_requests, company_nda)
-
-                    # Get pending invitations
-                    pending_invitations_list = Invitation.objects.filter(team=team).order_by("-created_at")
-
-                    # Try to get inviter info from cache for each invitation
-                    # Fallback: check AccessRequest if user already exists
-                    invitations_with_inviter = []
-                    for inv in pending_invitations_list:
-                        inviter_email = None
-                        cache_key_inv = f"invitation_inviter:{inv.token}"
-                        inviter_id = cache.get(cache_key_inv)
-                        if inviter_id:
-                            UserModel = get_user_model()
-                            try:
-                                inviter = UserModel.objects.get(id=inviter_id)
-                                inviter_email = inviter.email
-                            except UserModel.DoesNotExist:
-                                # Inviter user not found in cache, continue without inviter_email
-                                pass
-
-                        # Fallback: check if user exists and has an AccessRequest with decided_by set
-                        if not inviter_email:
-                            try:
-                                invited_user = User.objects.get(email__iexact=inv.email)
-                                access_request = AccessRequest.objects.filter(
-                                    team=team, user=invited_user, decided_by__isnull=False
-                                ).first()
-                                if access_request and access_request.decided_by:
-                                    inviter_email = access_request.decided_by.email
-                            except (User.DoesNotExist, User.MultipleObjectsReturned):
-                                # Invited user not found, continue without inviter_email
-                                pass
-
-                        invitations_with_inviter.append(
-                            {
-                                "invitation": inv,
-                                "inviter_email": inviter_email,
-                            }
-                        )
-
                     html = render_to_string(
                         "documents/access_request_queue_content.html.j2",
-                        {
-                            "team": team,
-                            "pending_requests": pending_requests,
-                            "approved_requests": approved_requests,
-                            "rejected_requests": rejected_requests,
-                            "pending_invitations": invitations_with_inviter,
-                        },
+                        _queue_context(team),
                         request=request,
                     )
                     response = HttpResponse(html)
@@ -939,158 +856,24 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                     return response
                 return redirect("documents:access_request_queue", workspace_key=workspace_key)
 
-            # Check if user is already a member
-            UserModel = get_user_model()
-            try:
-                invitee = UserModel.objects.get(email__iexact=email)
-                if Member.objects.filter(team=team, user=invitee).exists():
-                    messages.error(request, f"{email} is already a member of this workspace")
-                    if active_tab == "trust-center":
-                        response = redirect(
-                            reverse("workspaces:team_settings", kwargs={"workspace_key": workspace_key})
-                            + f"#{active_tab}"
-                        )
-                        response["HX-Trigger"] = "refreshAccessRequests"
-                        return response
-                    return redirect("documents:access_request_queue", workspace_key=workspace_key)
-            except (UserModel.DoesNotExist, UserModel.MultipleObjectsReturned):
-                # User doesn't exist yet, will be created when they accept invitation
-                pass
-
-            # Check if invitation already exists (non-expired)
-            existing_invitation = Invitation.objects.filter(email__iexact=email, team=team).first()
-            if existing_invitation:
-                if existing_invitation.has_expired:
-                    existing_invitation.delete()
-                else:
-                    messages.error(request, f"Invitation already sent to {email}")
-                    if active_tab == "trust-center":
-                        response = redirect(
-                            reverse("workspaces:team_settings", kwargs={"workspace_key": workspace_key})
-                            + f"#{active_tab}"
-                        )
-                        response["HX-Trigger"] = "refreshAccessRequests"
-                        return response
-                    return redirect("documents:access_request_queue", workspace_key=workspace_key)
-
-            # Create invitation
-            invitation = Invitation.objects.create(team=team, email=email, role="guest")
-
-            # Store inviter info in cache for later use when auto-approving access request
-            # This allows us to set decided_by to the person who sent the invitation
-            cache_key = f"invitation_inviter:{invitation.token}"
-            cache.set(cache_key, user.id, timeout=60 * 60 * 24 * 7)  # 7 days (same as invitation expiry)
-
-            # If user already exists, create/update AccessRequest with inviter set as decided_by.
-            # Only an account that confirmed the address counts as its holder.
-            try:
-                invited_user = UserModel.objects.get(email__iexact=email, email_verified=True)
-                access_request, created = AccessRequest.objects.get_or_create(
-                    team=team,
-                    user=invited_user,
-                    defaults={
-                        "status": AccessRequest.Status.PENDING,
-                        "decided_by": user,  # Set inviter as decided_by
-                    },
-                )
-                # If AccessRequest already exists, update decided_by if not set
-                if not created and not access_request.decided_by:
-                    access_request.decided_by = user
-                    access_request.save(update_fields=["decided_by"])
-            except (UserModel.DoesNotExist, UserModel.MultipleObjectsReturned):
-                # User doesn't exist yet, will be handled when they accept invitation
-                pass
-
-            # Send invitation email
-
-            email_context = {
-                "team": team,
-                "invitation": invitation,
-                "user": user,
-                "base_url": get_base_url(),
-            }
-            trust_email = EmailMultiAlternatives(
-                subject=f"You're invited to the {team.name} Trust Center",
-                body=render_to_string("teams/emails/trust_center_invite_email.txt", email_context),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                to=[email],
-                reply_to=["hello@sbomify.com"],
-            )
-            trust_email.attach_alternative(
-                render_to_string("teams/emails/trust_center_invite_email.html.j2", email_context), "text/html"
-            )
-            trust_email.send()
+            result = invite_guest(team, email, user)
+            if not result.ok:
+                messages.error(request, result.error or "The invitation was not sent")
+                if active_tab == "trust-center":
+                    response = redirect(
+                        reverse("workspaces:team_settings", kwargs={"workspace_key": workspace_key}) + f"#{active_tab}"
+                    )
+                    response["HX-Trigger"] = "refreshAccessRequests"
+                    return response
+                return redirect("documents:access_request_queue", workspace_key=workspace_key)
 
             messages.success(request, f"Invitation sent to {email}")
 
             # For HTMX requests, return the updated access request queue
             if request.headers.get("HX-Request") == "true":
-                # Get updated requests (same logic as GET method)
-                company_nda = team.get_company_nda_document()
-                requires_nda = company_nda is not None
-
-                if requires_nda:
-                    signed_request_ids = (
-                        NDASignature.objects.live().values_list("access_request_id", flat=True).distinct()
-                    )
-                    pending_requests = list(
-                        AccessRequest.objects.filter(
-                            team=team, status=AccessRequest.Status.PENDING, id__in=signed_request_ids
-                        )
-                        .select_related("user", "decided_by")
-                        .prefetch_related("nda_signatures__nda_document")
-                        .order_by("-requested_at")
-                    )
-                else:
-                    pending_requests = list(
-                        AccessRequest.objects.filter(team=team, status=AccessRequest.Status.PENDING)
-                        .select_related("user", "decided_by")
-                        .prefetch_related("nda_signatures__nda_document")
-                        .order_by("-requested_at")
-                    )
-
-                approved_requests = list(
-                    AccessRequest.objects.filter(team=team, status=AccessRequest.Status.APPROVED)
-                    .select_related("user", "decided_by")
-                    .prefetch_related("nda_signatures__nda_document")
-                    .order_by("-decided_at")
-                )
-
-                rejected_requests = list(_get_rejected_access_requests(team))
-
-                # Get pending invitations
-                pending_invitations_list = Invitation.objects.filter(team=team).order_by("-created_at")
-
-                # Try to get inviter info from cache for each invitation
-                invitations_with_inviter = []
-                for invitation in pending_invitations_list:
-                    inviter_email = None
-                    cache_key = f"invitation_inviter:{invitation.token}"
-                    inviter_id = cache.get(cache_key)
-                    if inviter_id:
-                        try:
-                            inviter = User.objects.get(id=inviter_id)
-                            inviter_email = inviter.email
-                        except User.DoesNotExist:
-                            # Inviter user not found in cache, continue without inviter_email
-                            pass
-
-                    invitations_with_inviter.append(
-                        {
-                            "invitation": invitation,
-                            "inviter_email": inviter_email,
-                        }
-                    )
-
                 html = render_to_string(
                     "documents/access_request_queue_content.html.j2",
-                    {
-                        "team": team,
-                        "pending_requests": pending_requests,
-                        "approved_requests": approved_requests,
-                        "rejected_requests": rejected_requests,
-                        "pending_invitations": invitations_with_inviter,
-                    },
+                    _queue_context(team),
                     request=request,
                 )
                 response = HttpResponse(html)
@@ -1119,7 +902,8 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             # Lock the access request row to prevent race conditions
             try:
                 access_request = (
-                    AccessRequest.objects.select_for_update()
+                    AccessRequest.objects.asked_for()
+                    .select_for_update()
                     .select_related("user", "team")
                     .get(id=request_id, team=team)
                 )
@@ -1297,59 +1081,9 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
 
         # For HTMX requests, return the updated access request queue content
         if request.headers.get("HX-Request") == "true":
-            # Get updated requests using helper functions
-            company_nda = team.get_company_nda_document()
-            pending_requests = list(_get_pending_access_requests(team))
-            approved_requests = list(_get_approved_access_requests(team))
-            rejected_requests = list(_get_rejected_access_requests(team))
-            _annotate_nda_signature_status(pending_requests, company_nda)
-            _annotate_nda_signature_status(approved_requests, company_nda)
-
-            # Get pending invitations
-            UserModel = get_user_model()
-            pending_invitations_list = Invitation.objects.filter(team=team).order_by("-created_at")
-
-            # Try to get inviter info from cache for each invitation
-            invitations_with_inviter = []
-            for inv in pending_invitations_list:
-                inviter_email = None
-                cache_key_inv = f"invitation_inviter:{inv.token}"
-                inviter_id = cache.get(cache_key_inv)
-                if inviter_id:
-                    try:
-                        inviter = UserModel.objects.get(id=inviter_id)
-                        inviter_email = inviter.email
-                    except UserModel.DoesNotExist:
-                        pass
-
-                # Fallback: check if user exists and has an AccessRequest with decided_by set
-                if not inviter_email:
-                    try:
-                        invited_user = UserModel.objects.get(email__iexact=inv.email)
-                        ar = AccessRequest.objects.filter(
-                            team=team, user=invited_user, decided_by__isnull=False
-                        ).first()
-                        if ar and ar.decided_by:
-                            inviter_email = ar.decided_by.email
-                    except (UserModel.DoesNotExist, UserModel.MultipleObjectsReturned):
-                        pass
-
-                invitations_with_inviter.append(
-                    {
-                        "invitation": inv,
-                        "inviter_email": inviter_email,
-                    }
-                )
-
             html = render_to_string(
                 "documents/access_request_queue_content.html.j2",
-                {
-                    "team": team,
-                    "pending_requests": pending_requests,
-                    "approved_requests": approved_requests,
-                    "rejected_requests": rejected_requests,
-                    "pending_invitations": invitations_with_inviter,
-                },
+                _queue_context(team),
                 request=request,
             )
             response = HttpResponse(html)

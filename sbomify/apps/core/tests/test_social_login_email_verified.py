@@ -38,7 +38,6 @@ from sbomify.apps.core.keycloak_events import KeycloakEventPoller
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.account_deletion import soft_delete_user_account
 from sbomify.apps.core.services.keycloak_access import _deactivate
-from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
 from sbomify.apps.teams.models import Invitation, Member, Workspace
@@ -451,21 +450,6 @@ class TestInvitations:
         _invite(Workspace.objects.create(name="Inviting Workspace"))
 
         assert (check_member_removal(admin, membership) is None) is verified
-
-    @pytest.mark.parametrize("verified", [True, False])
-    def test_a_trust_center_invitation_files_a_request_only_for_a_confirmed_account(
-        self, client: Client, team_with_business_plan: Workspace, sample_user: User, verified: bool
-    ) -> None:
-        invitee = _invitee(verified)
-        setup_authenticated_client_session(client, team_with_business_plan, sample_user)
-
-        client.post(
-            reverse("documents:access_request_queue", kwargs={"workspace_key": team_with_business_plan.key}),
-            {"action": "invite", "email": invitee.email},
-        )
-
-        assert Invitation.objects.filter(team=team_with_business_plan, email=invitee.email).exists()
-        assert AccessRequest.objects.filter(team=team_with_business_plan, user=invitee).exists() is verified
 
     @pytest.mark.parametrize("verified", [True, False])
     def test_pending_invitations_are_shown_only_for_a_confirmed_email(self, verified: bool) -> None:

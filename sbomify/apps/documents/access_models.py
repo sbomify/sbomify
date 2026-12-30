@@ -9,6 +9,21 @@ from sbomify.apps.teams.models import Workspace
 User = get_user_model()
 
 
+class AccessRequestQuerySet(models.QuerySet["AccessRequest"]):
+    def asked_for(self) -> "AccessRequestQuerySet":
+        """Leave out pending requests that the person in them never made.
+
+        Inviting an address used to file one for the account that has it, with
+        the inviter as ``decided_by``. That told the workspace whose address it
+        is, and let it approve the request itself. Nothing files them any more.
+        One that is left becomes the person's own when they sign the NDA, or by
+        ``AccessRequest.claim``.
+        """
+        signed = NDASignature.objects.live().filter(access_request=models.OuterRef("pk"))
+        filed_for_them = models.Q(status=AccessRequest.Status.PENDING, decided_by__isnull=False)
+        return self.exclude(filed_for_them & ~models.Exists(signed))
+
+
 class AccessRequest(models.Model):
     """Access request for gated components.
 
@@ -31,6 +46,8 @@ class AccessRequest(models.Model):
             models.Index(fields=["requested_at"]),
         ]
         ordering = ["-requested_at"]
+
+    objects = AccessRequestQuerySet.as_manager()
 
     id = models.CharField(max_length=20, primary_key=True, default=generate_id)
     team = models.ForeignKey(
@@ -88,6 +105,12 @@ class AccessRequest(models.Model):
             live = [s for s in cache["nda_signatures"] if s.superseded_at is None]
             return max(live, key=lambda s: s.signed_at) if live else None
         return self.nda_signatures.live().order_by("-signed_at").first()
+
+    def claim(self) -> None:
+        """Make a pending request somebody else filed the requester's own. See ``asked_for``."""
+        self.decided_by = None
+        self.requested_at = timezone.now()
+        self.save(update_fields=["decided_by", "requested_at"])
 
     def reopen(self) -> None:
         """Ask again after a rejection or revocation.
