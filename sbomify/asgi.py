@@ -115,15 +115,29 @@ class _BodyCap:
     the transport keeps calling ``receive`` after that to notice a hang-up
     while it streams its answer.
 
+    With ``min_rate`` the deadline moves with the body: every byte received
+    adds the time it takes at that rate. A large upload on a slow link then has
+    the time it needs, while a body that only trickles still runs out.
+
     It also keeps the answer's status and, unless ``keep_answer`` is off, its
     first and last bytes, so the router can audit a call the app rejected
     before any tool ran.
     """
 
-    def __init__(self, receive: Receive, send: Send, cap: int, seconds: float, *, keep_answer: bool = True) -> None:
+    def __init__(
+        self,
+        receive: Receive,
+        send: Send,
+        cap: int,
+        seconds: float,
+        *,
+        keep_answer: bool = True,
+        min_rate: float | None = None,
+    ) -> None:
         self._receive = receive
         self._send = send
         self.keep_answer = keep_answer
+        self.min_rate = min_rate
         self.cap = cap
         self.deadline = asyncio.get_running_loop().time() + seconds
         self.seen = 0
@@ -145,8 +159,9 @@ class _BodyCap:
             return {"type": "http.disconnect"}
         if self.body_done:
             return await self._receive()
+        deadline = self.deadline + (self.seen / self.min_rate if self.min_rate else 0.0)
         try:
-            async with asyncio.timeout_at(self.deadline):
+            async with asyncio.timeout_at(deadline):
                 message = await self._receive()
         except TimeoutError:
             self.timed_out = True
@@ -321,16 +336,22 @@ class MCPRouter:
         it routes, runs middleware or authenticates, so nothing inside Django
         can refuse a body by its size: without this, anyone could post without
         end to any URL, a 404 included. Past ``REQUEST_BODY_MAX_SIZE`` the
-        answer is a 413, and a body still arriving after
-        ``REQUEST_BODY_SECONDS`` gets a 408. A stated length over the cap is
-        refused before a byte of it is read.
+        answer is a 413. A stated length over the cap is refused before a byte
+        of it is read.
+
+        A body has ``REQUEST_BODY_SECONDS`` to arrive, plus the time what has
+        arrived so far takes at ``REQUEST_BODY_MIN_BYTES_PER_SECOND``, then a
+        408. So a body that keeps up with that rate is never cut, whatever its
+        size, and one that stalls or trickles is.
         """
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
         if stated is not None and not _states_at_most(stated, cap):
             await _send_detail(send, 413, f"Request body over {cap} bytes.")
             return
-        body = _BodyCap(receive, send, cap, seconds, keep_answer=False)
+        body = _BodyCap(
+            receive, send, cap, seconds, keep_answer=False, min_rate=settings.REQUEST_BODY_MIN_BYTES_PER_SECOND
+        )
         try:
             await self.django_app(scope, body.receive, body.send)
         except Exception:
@@ -338,7 +359,7 @@ class MCPRouter:
             if not body.cut:
                 raise
         if body.timed_out and not body.started:
-            await _send_detail(send, 408, f"Request body not received within {seconds:g} seconds.")
+            await _send_detail(send, 408, "Request body arrived too slowly.")
         elif body.exceeded and not body.started:
             await _send_detail(send, 413, f"Request body over {cap} bytes.")
 

@@ -49,6 +49,11 @@ app:
   extraEnv: []
   #  - name: SENTRY_ENVIRONMENT
   #    value: production
+  #  Upload and request body limits the app reads from its environment:
+  #  - name: DATA_UPLOAD_MAX_MEMORY_SIZE_MB  # largest artifact upload; raise caddy.requestBodyMaxSize with it
+  #    value: "100"
+  #  - name: REQUEST_BODY_SECONDS  # how long a body may take before it must keep up with 1 Mbit/s
+  #    value: "300"
   # Extra envFrom sources (ConfigMap/Secret refs) applied to every sbomify workload.
   extraEnvFrom: []
   #  - secretRef:

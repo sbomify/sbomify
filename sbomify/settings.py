@@ -222,7 +222,13 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 2_621_440
 # only limit a stranger's upload meets. A megabyte over the artifact ceiling,
 # for the multipart framing around a document of exactly that size.
 REQUEST_BODY_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE + 1024 * 1024
+# A body has this long, plus the time what has arrived so far takes at the
+# minimum rate below. A flat deadline had to be either too long for a stalled
+# client or too short for a large upload on a slow link: 300 seconds for 100 MB
+# is 2.8 Mbit/s sustained. At 1 Mbit/s the largest body gets about 19 minutes
+# in all, and a client that sends nothing still gets these 300 seconds only.
 REQUEST_BODY_SECONDS = _env_positive_float(os.environ.get("REQUEST_BODY_SECONDS"), 300.0)
+REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
 
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.

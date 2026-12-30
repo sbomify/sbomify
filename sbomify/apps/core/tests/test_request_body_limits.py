@@ -205,6 +205,57 @@ async def test_a_body_that_arrives_too_slowly_gets_a_408(anyio_backend, settings
     assert answer.status == 408
 
 
+def _paced(chunk: bytes, count: int, every: float):
+    """A receive channel that delivers ``count`` chunks, one every ``every`` seconds, then waits."""
+    sent = 0
+
+    async def receive():
+        nonlocal sent
+        if sent == count:
+            await asyncio.Event().wait()
+        await asyncio.sleep(every)
+        sent += 1
+        return {"type": "http.request", "body": chunk, "more_body": sent < count}
+
+    return receive
+
+
+async def _reads_the_body_and_answers(scope, receive, send):
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return
+        if not message.get("more_body"):
+            break
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+@pytest.mark.anyio
+async def test_a_body_that_keeps_up_with_the_minimum_rate_has_the_time_it_needs(anyio_backend, settings) -> None:
+    """A large upload on a slow link is not a stalled one: every byte received buys time at the minimum rate."""
+    settings.REQUEST_BODY_SECONDS = 0.05
+    settings.REQUEST_BODY_MIN_BYTES_PER_SECOND = 1_000
+
+    answer = _Answer()
+    # 200 bytes every 20 ms, ten times the minimum rate, for six times the 50 ms a silent body gets.
+    await MCPRouter(_reads_the_body_and_answers, None)(_scope(), _paced(b"x" * 200, 15, 0.02), answer)
+
+    assert answer.status == 200
+
+
+@pytest.mark.anyio
+async def test_a_body_that_trickles_below_the_minimum_rate_gets_a_408(anyio_backend, settings) -> None:
+    settings.REQUEST_BODY_SECONDS = 0.05
+    settings.REQUEST_BODY_MIN_BYTES_PER_SECOND = 1_000
+
+    answer = _Answer()
+    # One byte every 20 ms is 50 bytes a second.
+    await MCPRouter(_reads_the_body_and_answers, None)(_scope(), _paced(b"x", 1_000, 0.02), answer)
+
+    assert answer.status == 408
+
+
 @pytest.mark.anyio
 async def test_a_request_within_the_cap_passes_through_untouched(anyio_backend) -> None:
     async def django(scope, receive, send):
