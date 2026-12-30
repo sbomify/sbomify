@@ -108,16 +108,21 @@ pods that crash at startup.
 {{- end }}
 
 {{/*
-An explicit body limit goes into the Caddyfile as written, and one Caddy
-cannot read means an edge that does not start. The /tmp limit goes into the
-pod spec, and one that is not a quantity means a Deployment that is refused.
-Empty is fine for all three: the limits are derived, the volume is unbounded.
+An explicit body limit or read timeout goes into the Caddyfile as written, and
+one Caddy cannot read means an edge that does not start. The /tmp limit goes
+into the pod spec, and one that is not a quantity means a Deployment that is
+refused. Empty is fine for each: the limits are derived, the timeout is 30m,
+the volume is unbounded.
 */}}
 {{- range $name := list "requestBodyMaxSize" "mcpRequestBodyMaxSize" }}
 {{- $size := index $.Values.caddy $name | default "" | toString }}
-{{- if and $size (not (regexMatch "^[0-9]+(\\.[0-9]+)? ?([kKmMgGtT]i?[bB])?$" $size)) }}
-{{- fail (printf "sbomify: caddy.%s must be a size Caddy can read, such as 110MiB, got %q. Leave it empty to derive it from the app's upload ceiling." $name $size) }}
+{{- if and $size (not (regexMatch "^[0-9]+(\\.[0-9]+)?[kKmMgGtT]i?[bB]$" $size)) }}
+{{- fail (printf "sbomify: caddy.%s must be a size with its unit and no space, such as 110MiB, got %q. Leave it empty to derive it from the app's upload ceiling." $name $size) }}
 {{- end }}
+{{- end }}
+{{- $readBody := .Values.caddy.timeouts.readBody | default "" | toString }}
+{{- if and $readBody (not (regexMatch "^([0-9]+(\\.[0-9]+)?(ms|s|m|h|d))+$" $readBody)) }}
+{{- fail (printf "sbomify: caddy.timeouts.readBody must be a duration with its unit, such as 30m, got %q. Leave it empty for 30m." $readBody) }}
 {{- end }}
 {{- $tmp := .Values.web.tmpSizeLimit | default "" | toString }}
 {{- if and $tmp (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $tmp)) }}

@@ -149,6 +149,9 @@ jobs:
             --values "$CHART/values-local.yaml" \
             --set caddy.trustUpstreamTls.enabled=true \
             --set 'caddy.trustUpstreamTls.fromCidrs={10.0.0.0/8,172.16.0.0/12}'
+          check "edge read timeout unset, as an upgrade that reuses old values leaves it" \
+            --values "$CHART/values-local.yaml" \
+            --set caddy.timeouts.readBody=null
           check "extra routes" \
             --values "$CHART/values-local.yaml" \
             --set 'caddy.extraRoutes[0].host=sso.example.com' \

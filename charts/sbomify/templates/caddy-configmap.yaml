@@ -51,7 +51,7 @@ data:
         # above the longest upload the app allows, about 20 minutes for the
         # largest body at the app's minimum rate.
         timeouts {
-          read_body {{ .Values.caddy.timeouts.readBody }}
+          read_body {{ .Values.caddy.timeouts.readBody | default "30m" }}
         }
         {{- with .Values.caddy.trustedProxies }}
         {{/*
