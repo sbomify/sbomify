@@ -14,10 +14,11 @@ import pytest
 from django.conf import settings
 from ninja import NinjaAPI
 from ninja.parser import Parser
+from pydantic import ValidationError
 
 from sbomify.apis import api, api_v2
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
-from sbomify.apps.sboms.schemas import MAX_METADATA_LIST_ITEMS, ComponentMetaDataPatch
+from sbomify.apps.sboms.schemas import MAX_METADATA_LIST_ITEMS, ComponentMetaDataPatch, SupplierSchema
 
 BOUNDED = 8192
 
@@ -99,21 +100,34 @@ def test_a_list_over_its_length_is_one_error_and_its_items_are_not_validated(aut
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("path", "body"),
+    ("path", "body", "said"),
     [
-        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"contacts": [1] * 501}}),
-        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"url": [1] * 501}}),
-        ("/api/v1/workspaces/nokey/contact-profiles/noprofile", {"entities": [1] * 501}),
+        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"contacts": [1] * 501}}, "contacts should have at"),
+        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"url": [1] * 501}}, "url should have at most"),
+        ("/api/v1/workspaces/nokey/contact-profiles/noprofile", {"entities": [1] * 501}, "List should have at most"),
     ],
 )
-def test_the_other_lists_measured_to_cost_most_have_a_length_too(authenticated_api_client, path, body):
+def test_the_other_lists_measured_to_cost_most_have_a_length_too(authenticated_api_client, path, body, said):
+    """One error for the list, and none for the items in it: they are not validated."""
     client, token = authenticated_api_client
 
     response = client.patch(path, data=json.dumps(body), content_type="application/json", **get_api_headers(token))
 
     assert response.status_code == 422
     (error,) = response.json()["detail"]
-    assert error["type"] == "too_long"
+    assert said in error["msg"] and "500" in error["msg"]
+
+
+def test_a_supplier_stored_longer_than_a_request_may_send_is_still_read():
+    """A response is built from the same schema, and a contact profile's entity has no such length."""
+    contacts = [{"name": "A person"}] * (MAX_METADATA_LIST_ITEMS + 1)
+    urls = ["https://example.com"] * (MAX_METADATA_LIST_ITEMS + 1)
+
+    stored = SupplierSchema.model_validate({"contacts": contacts, "url": urls})
+
+    assert len(stored.contacts) == len(stored.url) == MAX_METADATA_LIST_ITEMS + 1
+    with pytest.raises(ValidationError):
+        ComponentMetaDataPatch.model_validate({"supplier": {"contacts": contacts}})
 
 
 def test_the_longest_list_a_request_may_carry_validates():

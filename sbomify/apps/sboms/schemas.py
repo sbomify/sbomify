@@ -5,10 +5,19 @@ import re
 from datetime import date, datetime
 from enum import Enum
 from types import ModuleType
-from typing import Any
+from typing import Annotated, Any
 
 from ninja import Schema
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.core.utils import set_values_if_not_empty
@@ -344,19 +353,12 @@ class ComponentAuthorSchema(BaseModel):
         return data
 
 
-# How many authors, licences, supplier contacts or supplier URLs a metadata
-# request may carry. Without a length every item is validated, and an item
-# that fails leaves an error behind for each thing it could have been. Past
-# the length pydantic reports one error and reads no further.
-MAX_METADATA_LIST_ITEMS = 500
-
-
 class SupplierSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str | None = Field(default=None)
-    url: list[str] | None = Field(default=None, max_length=MAX_METADATA_LIST_ITEMS)
+    url: list[str] | None = Field(default=None)
     address: str | None = Field(default=None)
-    contacts: list[ComponentSupplierContactSchema] = Field(default_factory=list, max_length=MAX_METADATA_LIST_ITEMS)
+    contacts: list[ComponentSupplierContactSchema] = Field(default_factory=list)
 
     @field_validator("url", mode="before")
     @classmethod
@@ -598,13 +600,38 @@ class ComponentMetaData(BaseModel):
         return result
 
 
+# How many authors, licences, supplier contacts or supplier URLs a metadata
+# request may carry. Without a length every item is validated, and an item
+# that fails leaves an error behind for each thing it could have been. Past
+# the length pydantic reports one error and reads no further.
+MAX_METADATA_LIST_ITEMS = 500
+
+
+def _supplier_lists_within_length(supplier: Any) -> Any:
+    """Refuse a request's supplier whose contacts or URLs are over the length, before any is validated.
+
+    On the request models and not on ``SupplierSchema``, which is also what a
+    response is built from: a length there fails the read of anything stored
+    longer, and a contact profile's entity may hold more.
+    """
+    if isinstance(supplier, dict):
+        for name in ("contacts", "url"):
+            items = supplier.get(name)
+            if isinstance(items, list) and len(items) > MAX_METADATA_LIST_ITEMS:
+                raise ValueError(f"{name} should have at most {MAX_METADATA_LIST_ITEMS} items, not {len(items)}")
+    return supplier
+
+
+_RequestSupplier = Annotated[SupplierSchema, BeforeValidator(_supplier_lists_within_length)]
+
+
 class ComponentMetaDataUpdate(BaseModel):
     """Schema for updating component metadata (excludes read-only fields like id and name)."""
 
     model_config = ConfigDict(extra="ignore")
 
     contact_profile_id: str | None = None
-    supplier: SupplierSchema = Field(default_factory=SupplierSchema)
+    supplier: _RequestSupplier = Field(default_factory=SupplierSchema)
     authors: list[ComponentAuthorSchema] = Field(default_factory=list, max_length=MAX_METADATA_LIST_ITEMS)
     licenses: list[LicenseSchema | CustomLicenseSchema | str] = Field(
         default_factory=list, max_length=MAX_METADATA_LIST_ITEMS
@@ -650,7 +677,7 @@ class ComponentMetaDataPatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     contact_profile_id: str | None = None
-    supplier: SupplierSchema | None = None
+    supplier: _RequestSupplier | None = None
     authors: list[ComponentAuthorSchema] | None = Field(default=None, max_length=MAX_METADATA_LIST_ITEMS)
     licenses: list[LicenseSchema | CustomLicenseSchema | str] | None = Field(
         default=None, max_length=MAX_METADATA_LIST_ITEMS
