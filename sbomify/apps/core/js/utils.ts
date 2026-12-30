@@ -61,6 +61,21 @@ export function isHttpUrl(value: string): boolean {
   }
 }
 
+/**
+ * An API error's `detail` as one line of text. A 422 sends a list of errors,
+ * each with where it is and what is wrong, which `new Error(detail)` shows as
+ * "[object Object]".
+ */
+export function apiErrorText(detail: unknown): string {
+  if (!Array.isArray(detail)) {
+    return typeof detail === 'string' ? detail : '';
+  }
+  return detail
+    .map((error: { loc?: unknown[]; msg?: string }) =>
+      [error?.loc?.slice(2).join('.'), error?.msg].filter(Boolean).join(': '))
+    .join('; ');
+}
+
 export function parseJsonScript<T = unknown>(elementId: string): T | null {
   const scriptEl = document.getElementById(elementId);
   if (!scriptEl?.textContent || scriptEl.textContent === 'null') {
