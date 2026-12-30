@@ -9,7 +9,7 @@ from typing import Any
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.core.serializers.json import DjangoJSONEncoder
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI
 from ninja.errors import Throttled, ValidationErrorContext
@@ -20,7 +20,7 @@ from ninja.renderers import JSONRenderer
 from sbomify.api_schema_variants import SchemaVariants
 from sbomify.api_versioning import clone_router
 from sbomify.apps.access_tokens.throttling import AccessTokenRateThrottle, AnonymousIPRateThrottle
-from sbomify.apps.core.parse_budget import within_parse_budget
+from sbomify.apps.core.parse_budget import parsed_size_estimate
 from sbomify.apps.core.schemas import DEFAULT_ERROR_CODE_BY_STATUS
 
 try:
@@ -71,21 +71,29 @@ def _clipped(value: Any) -> Any:
     return value[:_VALIDATION_TEXT_MAX] if isinstance(value, str) else value
 
 
+class _TooManyValues(ValueError):
+    """What ``BudgetedParser`` refuses a body with. Ninja wraps it, and ``on_exception`` reads it back."""
+
+
+_TOO_MANY_VALUES = "This request holds too many small values to process at once. Send it in smaller parts."
+
+
 class BudgetedParser(Parser):
     """Ninja's JSON parser, refusing a body that would parse into many times its size.
 
     Django holds the body to ``DATA_UPLOAD_MAX_MEMORY_SIZE``, but a body of tiny
     values still becomes a great many objects, and where they fail a schema
-    pydantic keeps an error for each one, a few hundred bytes apiece. Sized
-    from the bytes, a quarter above the ceiling so a dense body of exactly the
-    ceiling fits. Ninja reports a refusal here as it does any body it cannot
-    parse.
+    pydantic keeps an error for each one: several hundred bytes apiece, and
+    one for every member of a union that tried the value. Sized from the
+    bytes, at five times the ceiling. The densest real call measured, four
+    thousand full triage decisions, comes to two thirds of that, and a body
+    of plain text at the ceiling to two fifths.
     """
 
     def parse_body(self, request: HttpRequest) -> Any:
         body = request.body
-        if not within_parse_budget(body, settings.DATA_UPLOAD_MAX_MEMORY_SIZE * 5 // 4):
-            raise ValueError("the body has too many small values")
+        if parsed_size_estimate(body) > 5 * settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+            raise _TooManyValues
         return json.loads(body)
 
 
@@ -131,6 +139,16 @@ class CachedSchemaNinjaAPI(NinjaAPI):
         if total > len(shown):
             shown.append({"type": "more_errors", "loc": [], "msg": f"and {total - len(shown)} more"})
         return NinjaValidationError(shown)
+
+    def on_exception(self, request: HttpRequest, exc: Any) -> HttpResponse:
+        """Tell the caller why ``BudgetedParser`` refused a body.
+
+        Ninja answers whatever a parser raises with "Cannot parse request
+        body", which sends the owner of valid JSON looking for a syntax error.
+        """
+        if isinstance(getattr(exc, "__cause__", None), _TooManyValues):
+            return self.create_response(request, {"detail": _TOO_MANY_VALUES}, status=400)
+        return super().on_exception(request, exc)
 
     def get_openapi_schema(self, *, path_prefix: str | None = None, path_params: dict[str, Any] | None = None) -> Any:
         if path_prefix is None:
@@ -305,7 +323,8 @@ def _register_too_big_handler(api_object: NinjaAPI) -> None:
 
     @api_object.exception_handler(RequestDataTooBig)
     def _on_too_big(request: Any, exc: RequestDataTooBig) -> Any:
-        return api_object.create_response(request, {"detail": "Request body too large."}, status=413)
+        detail = f"Request body over {settings.DATA_UPLOAD_MAX_MEMORY_SIZE} bytes."
+        return api_object.create_response(request, {"detail": detail}, status=413)
 
 
 _register_throttle_handler(api)

@@ -82,6 +82,25 @@ def test_a_list_over_its_length_is_one_error_and_its_items_are_not_validated(aut
     assert error["type"] == "too_long"
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"contacts": [1] * 501}}),
+        ("/api/v1/components/doesnotexist1/metadata", {"supplier": {"url": [1] * 501}}),
+        ("/api/v1/workspaces/nokey/contact-profiles/noprofile", {"entities": [1] * 501}),
+    ],
+)
+def test_the_other_lists_measured_to_cost_most_have_a_length_too(authenticated_api_client, path, body):
+    client, token = authenticated_api_client
+
+    response = client.patch(path, data=json.dumps(body), content_type="application/json", **get_api_headers(token))
+
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["type"] == "too_long"
+
+
 def test_the_longest_list_a_request_may_carry_validates():
     ComponentMetaDataPatch.model_validate({"licenses": ["MIT"] * MAX_METADATA_LIST_ITEMS})
 
@@ -91,13 +110,42 @@ def test_a_body_of_tiny_values_is_refused_before_it_is_parsed(authenticated_api_
     """Inside the byte ceiling, but hundreds of thousands of values: an error apiece if they fail a schema."""
     client, token = authenticated_api_client
     parse = mocker.spy(json, "loads")
-    body = b'{"authors":[' + b"1," * 500_000 + b"1]}"
-    assert len(body) < settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+    body = b'{"authors":[' + b"1," * 250_000 + b"1]}"
+    assert len(body) < settings.DATA_UPLOAD_MAX_MEMORY_SIZE // 5
 
     response = _patch_metadata(client, token, body)
 
     assert response.status_code == 400
+    assert response.json()["detail"].startswith("This request holds too many small values")
+    assert response.json()["error_code"] == "BAD_REQUEST"
     assert all(len(call.args[0]) < 1024 for call in parse.call_args_list), "the body was parsed"
+
+
+@pytest.mark.django_db
+def test_a_dense_but_real_call_is_inside_the_budget(authenticated_api_client):
+    """Four thousand triage decisions with every field set: the largest call the budget was sized against."""
+    client, token = authenticated_api_client
+    decision = {
+        "vuln_id": "CVE-2026-00001",
+        "purl": "pkg:pypi/example@1.0.0",
+        "state": "not_affected",
+        "justification": "code_not_reachable",
+        "detail": "x" * 300,
+        "aliases": ["GHSA-aaaa-bbbb-cccc"],
+        "anchor_purl": "pkg:pypi/example@1.0.0",
+        "accepted_until": None,
+        "risk_owner": None,
+    }
+    body = json.dumps({"decisions": [decision] * 4000}).encode()
+
+    response = client.post(
+        "/api/v1/vulnerability-scanning/components/doesnotexist1/triage",
+        data=body,
+        content_type="application/json",
+        **get_api_headers(token),
+    )
+
+    assert response.status_code == 404, response.content[:200]
 
 
 def test_both_api_versions_parse_bodies_through_the_budget():

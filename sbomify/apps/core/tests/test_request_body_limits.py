@@ -620,7 +620,7 @@ def test_an_oversize_body_to_a_json_route_is_refused_without_being_parsed(versio
     response = Client().post(f"/api/{version}/auth/oidc/github/exchange", data=body, content_type="application/json")
 
     assert response.status_code == 413
-    assert response.json() == {"detail": "Request body too large."}
+    assert response.json() == {"detail": "Request body over 2621440 bytes."}
     parse.assert_not_called()
 
 

@@ -344,12 +344,19 @@ class ComponentAuthorSchema(BaseModel):
         return data
 
 
+# How many authors, licences, supplier contacts or supplier URLs a metadata
+# request may carry. Without a length every item is validated, and an item
+# that fails leaves an error behind for each thing it could have been. Past
+# the length pydantic reports one error and reads no further.
+MAX_METADATA_LIST_ITEMS = 500
+
+
 class SupplierSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str | None = Field(default=None)
-    url: list[str] | None = Field(default=None)
+    url: list[str] | None = Field(default=None, max_length=MAX_METADATA_LIST_ITEMS)
     address: str | None = Field(default=None)
-    contacts: list[ComponentSupplierContactSchema] = Field(default_factory=list)
+    contacts: list[ComponentSupplierContactSchema] = Field(default_factory=list, max_length=MAX_METADATA_LIST_ITEMS)
 
     @field_validator("url", mode="before")
     @classmethod
@@ -589,13 +596,6 @@ class ComponentMetaData(BaseModel):
         ]:
             result.lifecycles = [CycloneDx.Lifecycles(phase=self.lifecycle_phase)]
         return result
-
-
-# How many authors or licences a metadata request may carry. Without a length
-# every item is validated, and an item that is no licence costs 12 KB of
-# errors before anything is answered: each names every SPDX id it could have
-# been. Past the length pydantic reports one error and reads no further.
-MAX_METADATA_LIST_ITEMS = 500
 
 
 class ComponentMetaDataUpdate(BaseModel):
