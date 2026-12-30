@@ -42,6 +42,7 @@ def leave_workspace(component: Component, target: Workspace) -> tuple[list[str],
     moved it, and the releases that lost an artifact.
     """
     from sbomify.apps.compliance.models import OSCALObservation
+    from sbomify.apps.plugins.models import AssessmentRunRelease
     from sbomify.apps.security_advisories.models import AdvisoryComponent, AdvisoryProductStatus
     from sbomify.apps.vulnerability_scanning.services.vex_submissions import withdraw_component_submissions
 
@@ -55,6 +56,8 @@ def leave_workspace(component: Component, target: Workspace) -> tuple[list[str],
     )
     releases = list(Release.objects.filter(artifacts__in=pins).select_related("product__team").distinct())
     pins.delete()
+    # A queued task also removes these once a pin is gone. Until it ran, the new workspace could read the names.
+    AssessmentRunRelease.objects.filter(assessment_run__sbom__component_id=component.pk).delete()
 
     # The old workspace granted these repositories access. The new one has to grant its own.
     # Each binding's delete signal removes its bot user, membership and tokens.

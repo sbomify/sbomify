@@ -25,6 +25,7 @@ from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.documents.models import Document
 from sbomify.apps.oidc.models import OIDCBinding
 from sbomify.apps.oidc.services import provision_bot_user_for_binding
+from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM, Component, Product
 from sbomify.apps.security_advisories.models import AdvisoryComponent, SecurityAdvisory
 from sbomify.apps.teams.models import ContactProfile, Member, Workspace
@@ -318,6 +319,29 @@ class TestWhatStaysBehind:
         assert not ReleaseArtifact.objects.filter(sbom=moved).exists()
         assert list(release.artifacts.values_list("sbom_id", flat=True)) == [kept.id]
         assert SBOM.objects.filter(pk=moved.pk, component=component).exists()
+
+    def test_its_assessments_no_longer_name_the_old_workspaces_releases(
+        self, sample_user, team_with_business_plan, component, target
+    ):
+        product = Product.objects.create(name="Shop", team=team_with_business_plan)
+        component.products.add(product)
+        sbom = self._sbom(component)
+        release = Release.objects.create(product=product, name="Unannounced", version="1")
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        run = AssessmentRun.objects.create(
+            sbom=sbom, plugin_name="ntia", plugin_version="1.0", category="compliance", status="completed"
+        )
+        run.releases.add(release)
+
+        assert _transfer(sample_user, component, target).status_code == 302
+
+        client = Client()
+        setup_authenticated_client_session(client, target, sample_user)
+        answer = client.get(f"/api/v1/plugins/assessments/{sbom.id}")
+        assert answer.status_code == 200, answer.content
+        assert str(run.id) in answer.content.decode()
+        assert "Unannounced" not in answer.content.decode()
+        assert release.id not in answer.content.decode()
 
     def test_the_old_workspaces_trusted_publishers_lose_access(
         self, sample_user, team_with_business_plan, component, target
