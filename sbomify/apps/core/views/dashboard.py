@@ -46,7 +46,9 @@ class ValidateWorkspaceMixin:
         current_team = request.session.get("current_workspace", {})
         workspace_key = current_team.get("key")
 
-        if workspace_key:
+        # A session can name a workspace and have no user (a Trust Center session, a
+        # deactivated account). That is a sign-in to ask for, not a membership to recover.
+        if workspace_key and request.user.is_authenticated:
             # Check if user is still a member of this workspace
             is_member = get_member_role_by_key(request.user, workspace_key) is not None
 

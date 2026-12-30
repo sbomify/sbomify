@@ -256,6 +256,17 @@ class TestScopedSession:
 
         assert response.status_code == 302
 
+    @pytest.mark.parametrize("page", ["dashboard", "dashboard_trends", "repository_setup"])
+    def test_a_member_is_asked_to_sign_in_on_a_page_of_the_app(self, team, reader, page):
+        Member.objects.create(team=team, user=reader, role="member")
+        client = _signed_in_trust_center(team, reader)
+        assert client.session["current_workspace"]["key"] == team.key
+
+        response = client.get(reverse(f"core:{page}"))
+
+        assert response.status_code == 302
+        assert "/login/" in response["Location"]
+
     def test_the_session_does_not_reach_another_workspace(self, team, reader):
         other = _workspace("Other Co", "trust.other.example.com")
         elsewhere = _gated_document(other, "Elsewhere")
