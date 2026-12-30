@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils.http import content_disposition_header
 from ninja import File, Query, Router, UploadedFile
 from ninja.decorators import decorate_view
 from ninja.security import django_auth
@@ -1238,7 +1239,7 @@ def download_sbom(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, An
             response = HttpResponse(sbom_data, content_type="application/json")
             # Use SBOM name for filename
             filename = f"{sbom.name}.json" if sbom.name else f"sbom_{sbom.uuid}.json"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
             return response
         else:
             return 404, {"detail": "SBOM file not found"}
@@ -1347,7 +1348,7 @@ def download_sbom_signed(
             response = HttpResponse(sbom_data, content_type="application/json")
             # Use SBOM name for filename
             filename = f"{sbom.name}.json" if sbom.name else f"sbom_{sbom.id}.json"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
             return response
         else:
             return 404, {"detail": "SBOM file not found"}

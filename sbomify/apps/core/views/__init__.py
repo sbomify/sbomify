@@ -26,7 +26,7 @@ from django.http import (
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import content_disposition_header, url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
@@ -615,7 +615,7 @@ def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponse
                 sbom_content = f.read()
 
             response = HttpResponse(sbom_content, content_type="application/json")
-            response["Content-Disposition"] = f"attachment; filename={filename}"
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
 
             return response
     except ValueError:
