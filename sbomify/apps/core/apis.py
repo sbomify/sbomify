@@ -28,6 +28,7 @@ from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_
 from sbomify.apps.core.analytics import events
 from sbomify.apps.core.api.errors import CSV_RESPONSE_DOCS
 from sbomify.apps.core.authz import MANAGE, READ_INTERNAL, can
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.queries import (
     get_team_asset_count,
@@ -2936,7 +2937,7 @@ def download_product_sbom(
             filename = _download_filename(product.name, "", extension)
 
             with open(sbom_path, "rb") as f:
-                response = HttpResponse(f.read(), content_type="application/json")
+                response = download_response(request, f.read(), content_type="application/json")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
             return response
@@ -2984,9 +2985,9 @@ def download_product_cbom(request: HttpRequest, product_id: str, version: str = 
     if document is None:
         return 404, {"detail": "No CBOM available for this product", "error_code": ErrorCode.NOT_FOUND}
 
-    content = json.dumps(document, indent=2)
+    content = json.dumps(document, indent=2).encode()
     filename = _download_filename(product.name, release.name, ".cbom.cdx.json")
-    response = HttpResponse(content, content_type="application/json")
+    response = download_response(request, content, content_type="application/json")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     capture_for_request(
         request,
@@ -4076,14 +4077,14 @@ def download_release(
             )
 
             # Read the generated SBOM file
-            with open(sbom_file_path, "r") as f:
+            with open(sbom_file_path, "rb") as f:
                 sbom_content = f.read()
 
             # Determine file extension based on format
             extension = ".spdx.json" if format_lower == "spdx" else ".cdx.json"
             filename = _download_filename(release.product.name, release.name, extension)
 
-            response = HttpResponse(sbom_content, content_type="application/json")
+            response = download_response(request, sbom_content, content_type="application/json")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
             # Vendor-scoped, like the release VEX/CBOM downloads: the pull of a
@@ -4172,9 +4173,9 @@ def download_release_vex(request: HttpRequest, release_id: str) -> Any:
     if document.get("__absent__"):
         return 404, {"detail": "No VEX available for this release", "error_code": ErrorCode.NOT_FOUND}
 
-    content = json.dumps(document, indent=2)
+    content = json.dumps(document, indent=2).encode()
     filename = _download_filename(release.product.name, release.name, ".vex.cdx.json")
-    response = HttpResponse(content, content_type="application/json")
+    response = download_response(request, content, content_type="application/json")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     # Attributed to the vendor workspace: "your release VEX was pulled" is the
     # value signal, and the consumer may well be anonymous (public Trust Center).
@@ -4250,9 +4251,9 @@ def download_release_cbom(request: HttpRequest, release_id: str, version: str = 
     if document is None:
         return 404, {"detail": "No CBOM available for this release", "error_code": ErrorCode.NOT_FOUND}
 
-    content = json.dumps(document, indent=2)
+    content = json.dumps(document, indent=2).encode()
     filename = _download_filename(release.product.name, release.name, ".cbom.cdx.json")
-    response = HttpResponse(content, content_type="application/json")
+    response = download_response(request, content, content_type="application/json")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     capture_for_request(
         request,

@@ -1175,7 +1175,7 @@ def download_cipher_suite_inventory_csv(request: HttpRequest, sbom_id: str) -> A
                     "; ".join(suite.get("weaknesses") or []),
                 ]
             )
-    response = HttpResponse(buffer.getvalue(), content_type="text/csv")
+    response = download_response(request, buffer.getvalue().encode(), content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="cipher-suite-inventory-{sbom_id}.csv"'
     # This route answers for public SBOMs and refuses the rest, so the same URL
     # serves an authorised body to one caller and a 403 to the next. Without an

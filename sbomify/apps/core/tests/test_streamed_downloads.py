@@ -23,10 +23,12 @@ from urllib.parse import urlsplit
 import pytest
 from botocore.exceptions import ClientError
 from django.conf import settings as django_settings
+from django.core.cache import cache
 from django.db import connection
 from django.test import Client
 from django.urls import reverse
 
+from sbomify.apps.core.models import Product, Release, ReleaseArtifact
 from sbomify.apps.core.object_store import GCSObjectStoreClient
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
@@ -37,8 +39,28 @@ MIB = 1024 * 1024
 # The most a download may read ahead of what the client has taken.
 PIECE = MIB
 LARGE = bytes(range(251)) * (6 * MIB // 251) + b"the end"
-SMALL = b'{"small": true}'
+# As an SBOM, a CBOM and a VEX at once, a file that makes whatever is built from it large.
+TEXT = "x" * (4 * MIB)
+LARGE_BOM = json.dumps(
+    {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [
+            {
+                "type": "cryptographic-asset",
+                "bom-ref": "tls",
+                "name": "tls",
+                "cryptoProperties": {
+                    "assetType": "protocol",
+                    "protocolProperties": {"type": "tls", "version": "1.3", "cipherSuites": [{"name": TEXT}]},
+                },
+            }
+        ],
+        "vulnerabilities": [{"id": "CVE-2026-1", "analysis": {"state": "not_affected", "detail": TEXT}}],
+    }
+).encode()
 
+# Read from storage as the client takes it.
 DOWNLOADS = [
     "sbom page",
     "sbom api",
@@ -50,6 +72,16 @@ DOWNLOADS = [
     "document api",
     "document signed url",
     "nda",
+]
+# Built for the request.
+READ_AT_ONCE = [
+    "product page",
+    "product api",
+    "product cbom",
+    "release api",
+    "release vex",
+    "release cbom",
+    "cipher suites",
 ]
 
 
@@ -147,6 +179,15 @@ def url_of(team_with_business_plan, sample_user) -> Callable[[str], str]:
         signature_type="cosign-bundle",
         provenance_blob_key="sbom/a.provenance.json",
     )
+    product = Product.objects.create(name="app", team=team, is_public=True)
+    product.components.add(sboms)
+    release = Release.objects.create(product=product, name="v1")
+    ReleaseArtifact.objects.create(release=release, sbom=sbom)
+    for bom_type in (SBOM.BomType.CBOM, SBOM.BomType.VEX):
+        bom = SBOM.objects.create(
+            name=bom_type, version="1", format="cyclonedx", sbom_filename="b.json", component=sboms, bom_type=bom_type
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=bom)
     document = Document.objects.create(
         name="€ report", version="1", document_filename="d.bin", component=documents, content_type="application/pdf"
     )
@@ -164,6 +205,13 @@ def url_of(team_with_business_plan, sample_user) -> Callable[[str], str]:
         "sbom signed url": reverse("api-1:download_sbom_signed", args=[sbom.id]) + f"?token={sbom_token}",
         "sbom signature": reverse("api-1:download_signature", args=[sbom.id]),
         "sbom provenance": reverse("api-1:download_provenance", args=[sbom.id]),
+        "product page": reverse("core:sbom_download_product", args=[product.id]),
+        "product api": reverse("api-1:download_product_sbom", args=[product.id]),
+        "product cbom": reverse("api-1:download_product_cbom", args=[product.id]),
+        "release api": reverse("api-1:download_release", args=[release.id]),
+        "release vex": reverse("api-1:download_release_vex", args=[release.id]),
+        "release cbom": reverse("api-1:download_release_cbom", args=[release.id]),
+        "cipher suites": reverse("api-1:download_cipher_suite_inventory_csv", args=[sbom.id]),
         "document page": reverse("documents:document_download", args=[document.id]),
         "document inline": reverse("documents:document_download", args=[document.id]) + "?view=inline",
         "document api": reverse("api-1:download_document", args=[document.id]),
@@ -252,17 +300,21 @@ def test_storage_is_read_no_faster_than_the_client_takes_it(storage, url_of, ses
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("name", DOWNLOADS)
+@pytest.mark.parametrize("name", DOWNLOADS + READ_AT_ONCE)
 def test_a_streamed_download_has_the_headers_of_a_small_one(storage, url_of, session_cookie, name):
-    large = asyncio.run(_Download(url_of(name), cookie=session_cookie).run())
-    storage.content = SMALL
-    small = asyncio.run(_Download(url_of(name), cookie=session_cookie).run())
+    cookie = session_cookie if name == "nda" else b""  # a member's release SBOM is not the stored one
+    storage.content = LARGE_BOM
+    large = asyncio.run(_Download(url_of(name), cookie=cookie).run())
+    storage.content = LARGE_BOM.replace(TEXT.encode(), b"x")
+    cache.clear()  # the merged documents
+    small = asyncio.run(_Download(url_of(name), cookie=cookie).run())
 
-    assert small.received == int(small.headers.pop("Content-Length")) == len(SMALL)
-    assert int(large.headers.pop("Content-Length")) == len(LARGE)
-    for headers in (large.headers, small.headers):
-        headers.pop("X-Ratelimit-Remaining", None)
-        headers.pop("X-Ratelimit-Reset", None)
+    assert (large.status, small.status) == (200, 200)
+    assert small.received < PIECE < large.received
+    for download in (large, small):
+        assert int(download.headers.pop("Content-Length")) == download.received
+        download.headers.pop("X-Ratelimit-Remaining", None)
+        download.headers.pop("X-Ratelimit-Reset", None)
     assert large.headers == small.headers
     assert large.headers["X-Content-Type-Options"] == "nosniff"
 
@@ -280,6 +332,27 @@ def test_a_download_takes_a_few_pieces_of_memory(storage, url_of, name):
         tracemalloc.stop()
 
     assert peak < 6 * PIECE < len(storage.content) / 4
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("name", READ_AT_ONCE)
+def test_what_is_read_at_once_is_not_held_for_the_client(storage, url_of, name):
+    storage.content = LARGE_BOM
+    asyncio.run(_Download(url_of(name)).run())  # imports and caches, once
+    held = []
+
+    async def on_chunk(_download):
+        held.append(tracemalloc.get_traced_memory()[0])
+
+    tracemalloc.start()
+    try:
+        download = asyncio.run(_Download(url_of(name), on_chunk=on_chunk).run())
+    finally:
+        tracemalloc.stop()
+
+    assert (download.status, download.complete) == (200, True)
+    assert len(TEXT) < download.received == int(download.headers["Content-Length"])
+    assert max(held) < 3 * PIECE
 
 
 @pytest.mark.django_db(transaction=True)
