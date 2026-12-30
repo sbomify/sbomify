@@ -449,7 +449,8 @@ def get_sbom_assessments(
     """Get assessment runs for an SBOM: the latest per plugin, plus recent history.
 
     Every run and its findings go to those who may read the component's results: its
-    workspace, and for a gated component the guests it approved. On a public component
+    workspace, the CI token of a publisher the component trusts, and for a gated
+    component the guests it approved. On a public component
     everyone else gets what its public page shows: the latest run of each check that
     passed, without its findings, and nothing about vulnerability scans. The status
     summary then covers those runs only.

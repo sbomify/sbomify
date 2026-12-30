@@ -116,9 +116,16 @@ def reads_every_result(request: Any, component: Any) -> bool:
     On a gated one it does: a guest the workspace approved was given the vulnerability information too.
     """
     from sbomify.apps.core.authz import can
+    from sbomify.apps.oidc.permissions import bound_component_id_for_request
 
-    is_public = component.visibility == component.Visibility.PUBLIC
-    return bool(can(request, "component:read_internal" if is_public else "component:access", component))
+    if component.visibility != component.Visibility.PUBLIC:
+        return bool(can(request, "component:access", component))
+    if can(request, "component:read_internal", component):
+        return True
+    # A trusted publisher's CI token holds no internal read, but its pipeline gates on the results
+    # of the component it publishes to. Left out without a word, a failure would read as a pass.
+    is_its_own = bound_component_id_for_request(request) == str(component.id)
+    return is_its_own and bool(can(request, "artifact:publish", component))
 
 
 def passing_public_runs(sbom_ids: list[str]) -> list[AssessmentRun]:

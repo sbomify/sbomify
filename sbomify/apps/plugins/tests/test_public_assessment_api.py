@@ -5,20 +5,24 @@ assessment and badge routes answer without a sign-in too, so they keep to the sa
 rule, and those who may read the component's results still get all of them.
 """
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from sbomify.apps.access_tokens.models import AccessToken
-from sbomify.apps.access_tokens.utils import create_personal_access_token
+from sbomify.apps.access_tokens.utils import TOKEN_TYPE_OIDC, create_personal_access_token
 from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, register_plugin, setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
+from sbomify.apps.oidc.models import OIDCBinding
+from sbomify.apps.oidc.services import provision_bot_user_for_binding
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member, Workspace
@@ -171,6 +175,45 @@ def test_a_token_that_may_read_still_reads_every_result(team, scopes):
     )
 
     assert _plugins(Client(), sbom, **get_api_headers(token)) == EVERY_PLUGIN
+
+
+def _publisher_headers(component: Component) -> dict[str, str]:
+    """The headers of a CI job that publishes to the component with its short-lived token."""
+    binding = OIDCBinding.objects.create(component=component, repository="acme/widget")
+    bot = provision_bot_user_for_binding(binding)
+    binding.bot_user = bot
+    binding.save(update_fields=["bot_user"])
+    expires_at = timezone.now() + timedelta(minutes=15)
+    encoded = create_personal_access_token(bot, expires_at=expires_at.timestamp(), token_type=TOKEN_TYPE_OIDC)
+    token = AccessToken.objects.create(
+        user=bot, team=component.team, encoded_token=encoded, token_type=TOKEN_TYPE_OIDC, expires_at=expires_at
+    )
+    return get_api_headers(token)
+
+
+def test_a_trusted_publisher_still_reads_every_result_of_its_own_component(team):
+    """A pipeline that gates on the badge must not turn green because the failures were left out."""
+    sbom = _assessed_sbom(team, Component.Visibility.PUBLIC)
+    headers = _publisher_headers(sbom.component)
+
+    assert _plugins(Client(), sbom, **headers) == EVERY_PLUGIN
+    badge = Client().get(f"/api/v1/plugins/assessments/{sbom.id}/badge", **headers).json()
+    assert badge["overall_status"] == "has_failures"
+
+
+def test_a_trusted_publisher_is_an_outsider_on_any_other_component(team):
+    sbom = _assessed_sbom(team, Component.Visibility.PUBLIC)
+    other = Component.objects.create(name="other", team=team, visibility=Component.Visibility.PUBLIC)
+
+    assert _plugins(Client(), sbom, **_publisher_headers(other)) == {"ntia"}
+
+
+def test_a_trusted_publisher_of_a_component_that_changed_workspace_is_an_outsider(team):
+    sbom = _assessed_sbom(team, Component.Visibility.PUBLIC)
+    headers = _publisher_headers(sbom.component)
+    Component.objects.filter(pk=sbom.component_id).update(team=Workspace.objects.create(name="New owner"))
+
+    assert _plugins(Client(), sbom, **headers) == {"ntia"}
 
 
 def test_an_approved_guest_of_a_gated_component_still_reads_every_result(team):
