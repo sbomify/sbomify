@@ -526,6 +526,21 @@ def _build_item_response(
     raise ValueError(f"Unknown item_type: {item_type!r}")
 
 
+# A component's metadata comes back whole in every answer that names the
+# component, lists and public pages included. As JSON text, in characters.
+MAX_COMPONENT_METADATA_LENGTH = 100_000
+
+
+def _component_metadata_refused(new: dict[str, Any] | None, stored: dict[str, Any] | None = None) -> Any:
+    """The 400 for metadata over the limit, or ``None``. A longer value stored earlier may be sent back unchanged."""
+    if not new or new == stored or len(json.dumps(new, ensure_ascii=False)) <= MAX_COMPONENT_METADATA_LENGTH:
+        return None
+    return 400, {
+        "detail": f"Component metadata must be {MAX_COMPONENT_METADATA_LENGTH:,} characters of JSON or fewer",
+        "error_code": ErrorCode.VALIDATION_ERROR,
+    }
+
+
 # What an anonymous caller gets for page_size=-1: this many rows a page instead
 # of every row. Ten full pages, so the lists people publish still come whole.
 MAX_ANONYMOUS_PAGE_SIZE = 1000
@@ -1865,6 +1880,9 @@ def create_component(request: HttpRequest, payload: ComponentCreateSchema) -> An
                     "error_code": ErrorCode.INVALID_DATA,
                 }
 
+            if refused := _component_metadata_refused(payload.metadata):
+                return refused
+
             allow_private = _private_items_allowed(team)
 
             # Set visibility based on is_public (for backward compatibility)
@@ -2111,6 +2129,9 @@ def update_component(request: HttpRequest, component_id: str, payload: Component
                 # Clear NDA if switching away from approval_plus_nda
                 component.nda_document = None
 
+            if refused := _component_metadata_refused(payload.metadata, component.metadata):
+                return refused
+
             component.name = payload.name
             component.component_type = payload.component_type
             component.visibility = new_visibility  # type: ignore[assignment]
@@ -2191,6 +2212,9 @@ def patch_component(request: HttpRequest, component_id: str, payload: ComponentP
                     "detail": "Only document components can be marked as workspace-wide",
                     "error_code": ErrorCode.INVALID_DATA,
                 }
+            if refused := _component_metadata_refused(update_data.get("metadata"), component.metadata):
+                return refused
+
             # Handle visibility field (new) or is_public (legacy)
             new_visibility = update_data.get("visibility")
             new_is_public = update_data.get("is_public")
@@ -3834,6 +3858,15 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
                         "automatically managed releases."
                     ),
                     "error_code": ErrorCode.DUPLICATE_NAME,
+                }
+
+            # The limit create and PUT have. The release editor sends every
+            # field, trimmed, so a longer description stored earlier passes.
+            description = (update_data.get("description") or "").strip()
+            if len(description) > 1000 and description != release.description.strip():
+                return 400, {
+                    "detail": "Release description must be 1,000 characters or fewer",
+                    "error_code": ErrorCode.VALIDATION_ERROR,
                 }
 
             # Normalize nullable fields that can't be NULL in the DB
