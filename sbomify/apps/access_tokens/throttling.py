@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
+from ipaddress import IPv6Network, ip_address
 from math import ceil
 
 from django.conf import settings
@@ -181,6 +182,19 @@ class AccessTokenHeavyRateThrottle(AccessTokenRateThrottle):
         super().__init__(rate or settings.API_TOKEN_HEAVY_RATE_LIMIT)
 
 
+def _counted_as(address: str) -> str:
+    """The caller an address stands for. For IPv6 that is its /64: one connection is given all of it."""
+    try:
+        ip = ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 4:
+        return address
+    if ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(IPv6Network((int(ip), 64), strict=False))
+
+
 class AnonymousIPRateThrottle(AccessTokenRateThrottle):
     """Per-IP limit for the surfaces no token throttle can reach.
 
@@ -226,7 +240,7 @@ class AnonymousIPRateThrottle(AccessTokenRateThrottle):
         # unidentifiable shares one bucket instead: worst case a few callers
         # contend, which is a far better failure than none being limited.
         client_ip = get_client_ip(request) or "unknown"
-        return f"{self.cache_key_prefix}_{client_ip}"
+        return f"{self.cache_key_prefix}_{_counted_as(client_ip)}"
 
 
 class OnDemandTLSRateThrottle(AnonymousIPRateThrottle):

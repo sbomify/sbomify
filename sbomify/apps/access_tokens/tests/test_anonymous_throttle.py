@@ -105,6 +105,24 @@ class TestSpoofing:
         assert forwarded != direct
 
 
+class TestIPv6:
+    """One connection is given a /64, so its owner picks from more addresses than any limit could count."""
+
+    @staticmethod
+    def _keys(*addresses: str) -> set[str | None]:
+        return {AnonymousIPRateThrottle().get_cache_key(_request(address)) for address in addresses}
+
+    def test_one_network_shares_a_budget(self):
+        assert len(self._keys("2001:db8:1:1::1", "2001:db8:1:1:ffff::2", "2001:DB8:1:1::3")) == 1
+
+    def test_two_networks_do_not(self):
+        assert len(self._keys("2001:db8:1:1::1", "2001:db8:1:2::1")) == 2
+
+    def test_ipv4_addresses_written_as_ipv6_stay_apart(self):
+        """They all fall in one /64."""
+        assert len(self._keys("::ffff:203.0.113.7", "::ffff:203.0.113.8", "203.0.113.7")) == 2
+
+
 class TestEnforcement:
     def test_the_budget_runs_out(self):
         throttle = AnonymousIPRateThrottle(rate="3/min")
