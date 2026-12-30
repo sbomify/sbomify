@@ -8,6 +8,8 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from sbomify.apps.plugins.builtins.bsi import BSICompliancePlugin
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import AssessmentResult
@@ -33,7 +35,7 @@ def create_base_cyclonedx_sbom() -> dict:
                 },
                 "purl": "pkg:pypi/example-component@1.0.0",
                 "licenses": [{"expression": "MIT", "acknowledgement": "concluded"}],
-                "hashes": [{"alg": "SHA-512", "content": "abc123" * 20}],
+                "hashes": [{"alg": "SHA-512", "content": "abc123de" * 16}],
                 "properties": [
                     {"name": "bsi:component:filename", "value": "example-component.whl"},
                     {"name": "bsi:component:executable", "value": "non-executable"},
@@ -103,7 +105,7 @@ def create_base_spdx3_sbom() -> dict:
                 "spdxId": "SPDXRef-File-1",
                 "creationInfo": "_:creationInfo",
                 "name": "example-package.whl",
-                "verifiedUsing": [{"type": "Hash", "algorithm": "sha512", "hashValue": "abc123" * 20}],
+                "verifiedUsing": [{"type": "Hash", "algorithm": "sha512", "hashValue": "abc123de" * 16}],
                 "software_additionalPurpose": ["archive", "container"],
             },
             {
@@ -680,7 +682,7 @@ class TestHashValidation:
             {
                 "type": "distribution",
                 "url": "https://example.com/package.whl",
-                "hashes": [{"alg": "SHA-512", "content": "abc123" * 20}],
+                "hashes": [{"alg": "SHA-512", "content": "abc123de" * 16}],
             }
         ]
         result = assess_sbom(sbom)
@@ -689,16 +691,63 @@ class TestHashValidation:
         assert finding is not None
         assert finding.status == "pass"
 
-    def test_sha256_only_gives_warning(self):
-        """Component with only SHA-256 hash should give warning (SHA-512 recommended)."""
+    @pytest.mark.parametrize(
+        "hashes",
+        [
+            [{"alg": "SHA-256", "content": "abc123de" * 8}],
+            [{"alg": "MD5", "content": "abc123de" * 4}],
+            [{"alg": "SHA3-512", "content": "abc123de" * 16}],
+            [{"alg": "SHA-512", "content": "abc123de" * 8}],
+            [{"alg": "SHA-512"}],
+        ],
+    )
+    def test_a_hash_that_is_no_sha512_fails(self, hashes):
+        """Table 3 asks for the hash as SHA-512, so no other digest meets it."""
         sbom = create_base_cyclonedx_sbom()
-        sbom["components"][0]["hashes"] = [{"alg": "SHA-256", "content": "abc123" * 10}]
+        sbom["components"][0]["hashes"] = hashes
         result = assess_sbom(sbom)
 
         finding = get_finding(result, "bsi-tr03183:hash-value")
         assert finding is not None
-        assert finding.status == "warning"
-        assert "SHA-512" in finding.description
+        assert finding.status == "fail"
+        assert "example-component (has a hash, but no valid SHA-512)" in finding.description
+        assert "requires SHA-512" in finding.remediation
+
+    def test_a_sha512_beside_another_hash_passes(self):
+        sbom = create_base_cyclonedx_sbom()
+        sbom["components"][0]["hashes"].insert(0, {"alg": "SHA-256", "content": "abc123de" * 8})
+        finding = get_finding(assess_sbom(sbom), "bsi-tr03183:hash-value")
+        assert finding is not None
+        assert finding.status == "pass"
+
+    @pytest.mark.parametrize("field", ["hashes", "externalReferences"])
+    @pytest.mark.parametrize("value", [None, "SHA-512", {"alg": "SHA-512"}, ["SHA-512", None]])
+    def test_a_malformed_hash_field_fails_the_element_and_not_the_run(self, field, value):
+        sbom = create_base_cyclonedx_sbom()
+        del sbom["components"][0]["hashes"]
+        sbom["components"][0][field] = value
+        result = assess_sbom(sbom)
+        finding = get_finding(result, "bsi-tr03183:hash-value")
+        assert result.summary.error_count == 0
+        assert finding is not None
+        assert finding.status == "fail"
+
+    @pytest.mark.parametrize(
+        ("verified_using", "expected"),
+        [
+            ([{"type": "Hash", "algorithm": "sha512", "hashValue": "abc123de" * 16}], "pass"),
+            ([{"type": "Hash", "algorithm": "sha256", "hashValue": "abc123de" * 8}], "fail"),
+            ([{"type": "Hash", "algorithm": "sha512", "hashValue": "abc123de"}], "fail"),
+            ([], "fail"),
+        ],
+    )
+    def test_an_spdx3_distribution_file_needs_a_sha512(self, verified_using, expected):
+        sbom = create_base_spdx3_sbom()
+        file_element = next(e for e in sbom["@graph"] if e["type"] == "software_File")
+        file_element["verifiedUsing"] = verified_using
+        finding = get_finding(assess_sbom(sbom), "bsi-tr03183:hash-value")
+        assert finding is not None
+        assert finding.status == expected
 
     def test_hash_missing_fails(self):
         """Component without hash should fail."""
@@ -1472,7 +1521,7 @@ class TestMultipleComponents:
             },
             "purl": "pkg:pypi/second-component@2.0.0",
             "licenses": [{"expression": "Apache-2.0"}],
-            "hashes": [{"alg": "SHA-512", "content": "def456" * 20}],
+            "hashes": [{"alg": "SHA-512", "content": "def456de" * 16}],
             "properties": [
                 {"name": "bsi:component:filename", "value": "second-component.whl"},
                 {"name": "bsi:component:executable", "value": "executable"},

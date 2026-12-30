@@ -106,6 +106,18 @@ CYCLONEDX_SERIAL_NUMBER_URN = re.compile(
     r"^urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 
+SHA512_HEX = re.compile(r"[0-9a-fA-F]{128}")
+
+
+def _is_sha512(value: Any) -> bool:
+    """Whether value is a SHA-512 digest in hex, and not only labelled as one."""
+    return isinstance(value, str) and bool(SHA512_HEX.fullmatch(value))
+
+
+def _dict_entries(value: Any) -> list[dict[str, Any]]:
+    """The dicts of a list, and nothing for any other shape an uploaded document can hold."""
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
 
 def _is_valid_email(value: str) -> bool:
     """Check if value is a valid email address."""
@@ -321,6 +333,9 @@ class BSICompliancePlugin(AssessmentPlugin):
             "to verify SBOM provenance and integrity (BSI TR-03183-2 §3.2, CRA Article 10)"
         ),
     }
+
+    # Follows the name of a component whose hashes include no SHA-512 digest.
+    OTHER_HASH_NOTE = "(has a hash, but no valid SHA-512)"
 
     # Supported attestation plugins — at least one must pass for BSI compliance.
     # The unified ``sbom-verification`` plugin (in the ``attestation`` category)
@@ -598,8 +613,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         creator_failures: list[str] = []
         filename_failures: list[str] = []
         licence_failures: list[str] = []
-        hash_failures: list[str] = []  # No hash at all
-        hash_warnings: list[str] = []  # Has hash but not SHA-512
+        hash_failures: list[str] = []
         executable_failures: list[str] = []
         archive_failures: list[str] = []
         structured_failures: list[str] = []
@@ -645,12 +659,12 @@ class BSICompliancePlugin(AssessmentPlugin):
             if not has_valid_licence:
                 licence_failures.append(component_name)
 
-            # 6. Hash value (SHA-512 preferred, other hashes acceptable with warning)
+            # 6. Hash value (SHA-512)
             hash_status = self._check_component_hash(component)
             if hash_status == "none":
                 hash_failures.append(component_name)
             elif hash_status == "other":
-                hash_warnings.append(component_name)
+                hash_failures.append(f"{component_name} {self.OTHER_HASH_NOTE}")
 
             # 7. Executable property
             executable = self._get_bsi_property(component, "executable")
@@ -734,28 +748,14 @@ class BSICompliancePlugin(AssessmentPlugin):
             )
         )
 
-        # Determine hash status: fail if no hash, warning if non-SHA-512, pass if SHA-512
-        if hash_failures:
-            hash_status = "fail"
-            hash_details = f"No hash found for: {', '.join(hash_failures)}"
-        elif hash_warnings:
-            hash_status = "warning"
-            hash_details = (
-                f"Non-SHA-512 hash found (acceptable but not ideal) for: {', '.join(hash_warnings)}. "
-                "BSI TR-03183-2 recommends SHA-512."
-            )
-        else:
-            hash_status = "pass"
-            hash_details = None
-
         findings.append(
             self._create_finding(
                 "hash_value",
-                status=hash_status,
-                details=hash_details,
+                status="fail" if hash_failures else "pass",
+                details=self._format_failure_details(hash_failures) if hash_failures else None,
                 remediation=(
-                    "Add hashes with alg='SHA-512' for each component. "
-                    "Other algorithms (SHA-256, etc.) are acceptable but SHA-512 is recommended."
+                    "Add the SHA-512 hash of each component to its externalReferences entry of type distribution. "
+                    "The guideline requires SHA-512; no other algorithm meets it."
                 ),
             )
         )
@@ -1000,8 +1000,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         creator_failures: list[str] = []
         filename_failures: list[str] = []
         licence_failures: list[str] = []
-        hash_failures: list[str] = []  # No hash at all
-        hash_warnings: list[str] = []  # Has hash but not SHA-512
+        hash_failures: list[str] = []
         executable_failures: list[str] = []
         archive_failures: list[str] = []
         structured_failures: list[str] = []
@@ -1034,14 +1033,16 @@ class BSICompliancePlugin(AssessmentPlugin):
                 gaps = {"filename", "no_hash", "executable", "archive", "structured"}
             for gap, failures in (
                 ("filename", filename_failures),
-                ("no_hash", hash_failures),
-                ("other_hash", hash_warnings),
                 ("executable", executable_failures),
                 ("archive", archive_failures),
                 ("structured", structured_failures),
             ):
                 if gap in gaps:
                     failures.append(pkg_name)
+            if "no_hash" in gaps:
+                hash_failures.append(pkg_name)
+            elif "other_hash" in gaps:
+                hash_failures.append(f"{pkg_name} {self.OTHER_HASH_NOTE}")
 
             # Licence
             has_licence = self._has_spdx3_licence(package, licensed)
@@ -1107,28 +1108,14 @@ class BSICompliancePlugin(AssessmentPlugin):
             )
         )
 
-        # Determine hash status: fail if no hash, warning if non-SHA-512, pass if SHA-512
-        if hash_failures:
-            hash_status = "fail"
-            hash_details = f"No hash found for: {', '.join(hash_failures)}"
-        elif hash_warnings:
-            hash_status = "warning"
-            hash_details = (
-                f"Non-SHA-512 hash found (acceptable but not ideal) for: {', '.join(hash_warnings)}. "
-                "BSI TR-03183-2 recommends SHA-512."
-            )
-        else:
-            hash_status = "pass"
-            hash_details = None
-
         findings.append(
             self._create_finding(
                 "hash_value",
-                status=hash_status,
-                details=hash_details,
+                status="fail" if hash_failures else "pass",
+                details=self._format_failure_details(hash_failures) if hash_failures else None,
                 remediation=(
                     "Add verifiedUsing with algorithm sha512 to software_File elements. "
-                    "Other algorithms (sha256, etc.) are acceptable but SHA-512 is recommended."
+                    "The guideline requires SHA-512; no other algorithm meets it."
                 ),
             )
         )
@@ -1674,31 +1661,19 @@ class BSICompliancePlugin(AssessmentPlugin):
     def _check_component_hash(self, component: dict[str, Any]) -> str:
         """Check CycloneDX component hash status.
 
-        BSI TR-03183-2 requires SHA-512, but we accept other hashes with a warning.
+        BSI TR-03183-2 maps the hash to the distribution external reference.
+        The component's own hashes are read too, being the field most tools fill.
 
         Returns:
             "sha512" if SHA-512 hash found, "other" if other hash found, "none" if no hash.
         """
-        has_other_hash = False
-
-        for ext_ref in component.get("externalReferences", []):
+        hashes = _dict_entries(component.get("hashes"))
+        for ext_ref in _dict_entries(component.get("externalReferences")):
             if ext_ref.get("type") == "distribution":
-                for hash_obj in ext_ref.get("hashes", []):
-                    alg = hash_obj.get("alg", "").upper()
-                    if alg == "SHA-512":
-                        return "sha512"
-                    if alg:
-                        has_other_hash = True
-
-        # Also check component-level hashes
-        for hash_obj in component.get("hashes", []):
-            alg = hash_obj.get("alg", "").upper()
-            if alg == "SHA-512":
-                return "sha512"
-            if alg:
-                has_other_hash = True
-
-        return "other" if has_other_hash else "none"
+                hashes += _dict_entries(ext_ref.get("hashes"))
+        if any(str(h.get("alg")).upper() == "SHA-512" and _is_sha512(h.get("content")) for h in hashes):
+            return "sha512"
+        return "other" if hashes else "none"
 
     def _check_cyclonedx_dependencies(
         self,
@@ -1791,7 +1766,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         if not file_elem.get("name"):
             gaps.add("filename")
 
-        # Check hash (SHA-512 preferred, other hashes acceptable with warning)
+        # Check hash (SHA-512)
         hash_status = self._check_spdx3_file_hash(file_elem)
         if hash_status != "sha512":
             gaps.add("no_hash" if hash_status == "none" else "other_hash")
@@ -1809,21 +1784,13 @@ class BSICompliancePlugin(AssessmentPlugin):
     def _check_spdx3_file_hash(self, file_elem: dict[str, Any]) -> str:
         """Check SPDX 3.x file element hash status.
 
-        BSI TR-03183-2 requires SHA-512, but we accept other hashes with a warning.
-
         Returns:
             "sha512" if SHA-512 hash found, "other" if other hash found, "none" if no hash.
         """
-        has_other_hash = False
-
-        for verified in spdx3_refs(file_elem.get("verifiedUsing")):
-            alg = verified.get("algorithm", "") if isinstance(verified, dict) else ""
-            if alg == "sha512":
-                return "sha512"
-            if alg:
-                has_other_hash = True
-
-        return "other" if has_other_hash else "none"
+        hashes = [verified for verified in spdx3_refs(file_elem.get("verifiedUsing")) if isinstance(verified, dict)]
+        if any(h.get("algorithm") == "sha512" and _is_sha512(h.get("hashValue")) for h in hashes):
+            return "sha512"
+        return "other" if hashes else "none"
 
     def _has_spdx3_licence(self, package: dict[str, Any], licensed: set[tuple[str, str]]) -> bool:
         """A concluded licence the document can actually resolve.
