@@ -253,7 +253,7 @@ web:
   #
   # The kubelet enforces it by evicting the pod, and it counts files that have
   # a name. A spooled body has none, so it is only seen where the cluster
-  # tracks ephemeral storage by project quota.
+  # tracks ephemeral storage by project quota. Empty means no limit.
   tmpSizeLimit: "2Gi"
 
   resources:
@@ -577,14 +577,17 @@ caddy:
     dial: "10s"
     responseHeader: "30s"
 
-  # Largest request body the edge forwards, in Caddy's size syntax. Binary
-  # units: the app's 100 MB artifact ceiling is 100 MiB, which "100MB" is short
-  # of. requestBodyMaxSize is that ceiling plus a megabyte for multipart
-  # framing. An MCP upload carries its artifact base64-encoded inside JSON, so
-  # /mcp gets three times MCP_MAX_UPLOAD_BYTES. The app enforces both itself;
-  # raise these with DATA_UPLOAD_MAX_MEMORY_SIZE_MB and MCP_MAX_UPLOAD_BYTES.
-  requestBodyMaxSize: "101MiB"
-  mcpRequestBodyMaxSize: "300MiB"
+  # Largest request body the edge forwards, in Caddy's size syntax (binary
+  # units: "100MB" is short of 100 MiB). Empty derives them from the app's own
+  # caps, which is what you want unless the edge fronts something else too:
+  # the artifact ceiling plus 10 MiB, and for /mcp three times the MCP upload
+  # limit plus 20 MiB. The ceiling is read from DATA_UPLOAD_MAX_MEMORY_SIZE_MB
+  # (and MCP_MAX_UPLOAD_BYTES) in app.extraEnv or web.extraEnv, so raising it
+  # there raises these with it. If you set it some other way, such as
+  # extraEnvFrom, set these by hand. The app enforces its caps itself and
+  # answers first; these are the backstop behind it.
+  requestBodyMaxSize: ""
+  mcpRequestBodyMaxSize: ""
 
   logFormat: "console"
   logLevel: "INFO"

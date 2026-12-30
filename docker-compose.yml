@@ -70,7 +70,8 @@ x-common-env: &common-env
   # healthcheck. Must look like /some-segment/.
   HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
   # Upload and request body limits (.env.example). Empty leaves the app's own
-  # defaults. Raise REQUEST_BODY_MAX_SIZE on the caddy service with the first.
+  # defaults. Raise CADDY_REQUEST_BODY_MAX_SIZE on the caddy service with the
+  # first.
   DATA_UPLOAD_MAX_MEMORY_SIZE_MB: ${DATA_UPLOAD_MAX_MEMORY_SIZE_MB:-}
   SBOM_MAX_UPLOAD_SIZE_MB: ${SBOM_MAX_UPLOAD_SIZE_MB:-}
   REQUEST_BODY_SECONDS: ${REQUEST_BODY_SECONDS:-}
@@ -182,8 +183,8 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
       ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
-      REQUEST_BODY_MAX_SIZE: ${REQUEST_BODY_MAX_SIZE:-101MiB}
-      MCP_REQUEST_BODY_MAX_SIZE: ${MCP_REQUEST_BODY_MAX_SIZE:-300MiB}
+      CADDY_REQUEST_BODY_MAX_SIZE: ${CADDY_REQUEST_BODY_MAX_SIZE:-110MiB}
+      CADDY_MCP_REQUEST_BODY_MAX_SIZE: ${CADDY_MCP_REQUEST_BODY_MAX_SIZE:-320MiB}
     depends_on:
       - sbomify-backend
     healthcheck:

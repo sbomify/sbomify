@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import pathlib
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -516,6 +518,40 @@ def test_an_unusable_body_deadline_falls_back_to_the_default(value: str) -> None
 
     assert _env_positive_float(value, 300.0) == 300.0
     assert _env_positive_float("450", 300.0) == 450.0
+
+
+_REPOSITORY = pathlib.Path(__file__).resolve().parents[4]
+_MIB = 1024 * 1024
+
+
+def _edge_defaults(file_name: str, pattern: str) -> dict[str, int]:
+    """The edge's default body limits written in one deployment file, in bytes."""
+    found = re.findall(pattern, (_REPOSITORY / file_name).read_text(encoding="utf-8"))
+    return {name: int(size) * _MIB for name, size in found}
+
+
+@pytest.mark.parametrize(
+    "file_name, pattern",
+    [
+        ("Caddyfile", r"\{\$(CADDY_\w+):(\d+)MiB\}"),
+        ("Caddyfile.dev", r"\{\$(CADDY_\w+):(\d+)MiB\}"),
+        ("docker-compose.yml", r"\$\{(CADDY_\w+_MAX_SIZE):-(\d+)MiB\}"),
+    ],
+)
+def test_the_edges_default_limits_sit_above_the_apps_own(file_name: str, pattern: str) -> None:
+    """The app answers an oversized body itself, in its own words. The edge is the backstop behind it.
+
+    At the same number the edge would always cut first, with a bare 413, and the
+    app's answer and the MCP audit event would never be seen. Too far above and
+    it is no backstop. The defaults are written out in each file because Caddy
+    cannot derive them, so this holds them to the settings they have to follow.
+    """
+    limits = _edge_defaults(file_name, pattern)
+
+    assert set(limits) == {"CADDY_REQUEST_BODY_MAX_SIZE", "CADDY_MCP_REQUEST_BODY_MAX_SIZE"}
+    assert settings.REQUEST_BODY_MAX_SIZE < limits["CADDY_REQUEST_BODY_MAX_SIZE"] <= settings.REQUEST_BODY_MAX_SIZE * 2
+    mcp_cap = 3 * settings.MCP_MAX_UPLOAD_BYTES
+    assert mcp_cap < limits["CADDY_MCP_REQUEST_BODY_MAX_SIZE"] <= mcp_cap * 2
 
 
 def test_the_door_admits_an_upload_of_exactly_the_artifact_ceiling() -> None:

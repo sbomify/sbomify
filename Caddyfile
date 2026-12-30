@@ -39,23 +39,25 @@
 
 # Snippet: Request body limits
 #
-# The app counts every body itself and answers 413 (sbomify/asgi.py). This is
-# the same limit one hop earlier, so an oversized or endless upload is refused
-# before it reaches a worker. Sizes are binary (MiB): the app's artifact ceiling
-# of 100 MB is 100 * 1024 * 1024 bytes, which Caddy's "100MB" is short of.
+# The app counts every body itself and answers 413 in its own words
+# (sbomify/asgi.py). These sit a little above the app's caps, so they are a
+# backstop behind it and not the answer a client normally sees. Sizes are
+# binary (MiB): Caddy reads "100MB" as 100,000,000 bytes.
 #
-# REQUEST_BODY_MAX_SIZE is the artifact ceiling (DATA_UPLOAD_MAX_MEMORY_SIZE_MB
-# in the app's environment) plus a megabyte for multipart framing. An MCP
-# upload carries its artifact base64-encoded inside JSON, so /mcp gets three
-# times MCP_MAX_UPLOAD_BYTES. Raise these together with the app's settings.
+# The app stops a body at its artifact ceiling (DATA_UPLOAD_MAX_MEMORY_SIZE_MB,
+# 100 by default) plus a megabyte, and a /mcp body at three times
+# MCP_MAX_UPLOAD_BYTES, since an MCP upload carries its artifact base64-encoded
+# inside JSON. Caddy cannot add, so these do not follow those settings: when
+# you raise one, set CADDY_REQUEST_BODY_MAX_SIZE to the ceiling plus 10 MiB or
+# CADDY_MCP_REQUEST_BODY_MAX_SIZE to three times the MCP limit plus 20 MiB.
 (body_limits) {
 	@mcp_body path /mcp /mcp/*
 	request_body @mcp_body {
-		max_size {$MCP_REQUEST_BODY_MAX_SIZE:300MiB}
+		max_size {$CADDY_MCP_REQUEST_BODY_MAX_SIZE:320MiB}
 	}
 	@other_body not path /mcp /mcp/*
 	request_body @other_body {
-		max_size {$REQUEST_BODY_MAX_SIZE:101MiB}
+		max_size {$CADDY_REQUEST_BODY_MAX_SIZE:110MiB}
 	}
 }
 

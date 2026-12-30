@@ -96,20 +96,26 @@ data:
       }
     }
 
-    (proxy_common) {
-      # The app counts every body itself and answers 413. This is the same
-      # limit one hop earlier, so an oversized or endless upload is refused
-      # before it reaches a pod. An MCP upload carries its artifact
-      # base64-encoded inside JSON, so /mcp gets its own, larger limit.
+    # Request body limits, in a snippet of their own for the same reason the
+    # health endpoints are: each site imports it once at its top level, so it
+    # covers every route the site proxies, the health route included.
+    #
+    # The app counts every body itself and answers 413 in its own words. These
+    # sit a little above the app's caps, so they are a backstop behind it and
+    # not the answer a client normally sees. An MCP upload carries its artifact
+    # base64-encoded inside JSON, so /mcp has its own, larger limit.
+    (body_limits) {
       @mcp_body path /mcp /mcp/*
       request_body @mcp_body {
-        max_size {{ .Values.caddy.mcpRequestBodyMaxSize }}
+        max_size {{ include "sbomify.caddyMcpRequestBodyMaxSize" . }}
       }
       @other_body not path /mcp /mcp/*
       request_body @other_body {
-        max_size {{ .Values.caddy.requestBodyMaxSize }}
+        max_size {{ include "sbomify.caddyRequestBodyMaxSize" . }}
       }
+    }
 
+    (proxy_common) {
       {{- if .Values.caddy.blockInternalApi }}
       # Internal endpoints must never be reachable from the internet. Note this
       # does NOT affect on-demand TLS: Caddy calls the `ask` endpoint directly
@@ -238,6 +244,7 @@ data:
         level {{ .Values.caddy.logLevel }}
       }
 
+      import body_limits
       import security_headers
       import health_endpoints
       import proxy_common
@@ -249,6 +256,8 @@ data:
         format {{ .Values.caddy.logFormat }}
         level {{ .Values.caddy.logLevel }}
       }
+
+      import body_limits
 
       # Before the HTTPS redirect, so probes and container-to-container health
       # checks are not bounced to a scheme they are not speaking.
