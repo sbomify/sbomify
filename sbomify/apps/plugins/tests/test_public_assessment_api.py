@@ -75,7 +75,7 @@ def _assessed_sbom(team: Workspace, visibility: str) -> SBOM:
         name="app", version="1.0", format="cyclonedx", format_version="1.6", sbom_filename="a.json", component=component
     )
     _run(sbom, "osv", "security", {"by_severity": {"critical": 1}})
-    passed = _run(sbom, "ntia", "compliance", {"pass_count": 1})
+    passed = _run(sbom, "ntia", "compliance", {"pass_count": 1}, error_message="secret first attempt")
     _run(sbom, "bsi", "compliance", {"pass_count": 1})
     _run(sbom, "bsi", "compliance", {"pass_count": 0, "fail_count": 1})
     _run(sbom, "fda", "compliance", {}, status="failed", error_message="secret host refused")

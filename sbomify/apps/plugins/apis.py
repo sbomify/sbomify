@@ -422,6 +422,8 @@ def _public_assessments(sbom_id: str, history_limit: int) -> SBOMAssessmentsResp
             # The rest of it is the plugin's own notes on the run, which the page leaves out.
             shown_metadata = {key: value for key, value in metadata.items() if key.startswith("standard_")}
             run.result = {**(run.result or {}), "metadata": shown_metadata}
+        # A run that passed on a later attempt can still hold the error of an earlier one.
+        run.error_message = ""
         # The page names no releases here, and one can belong to a private product.
         shown.append(_run_to_schema(run, display_names).model_copy(update={"release_ids": [], "release_names": []}))
     return SBOMAssessmentsResponse(
