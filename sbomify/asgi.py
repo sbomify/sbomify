@@ -403,8 +403,14 @@ class MCPRouter:
         Nobody is known yet, so a slot is made hard to sit on. It is taken on
         bytes that arrived, never on a length that was only stated. From then
         on the body has ``BODY_SLOT_GRACE_SECONDS`` of slack and must keep up
-        with the minimum rate. And it is given back when the app starts its
-        answer, not when the client has finished reading it.
+        with the minimum rate.
+
+        The slot is kept until Django returns, because that is when it lets
+        go of the temporary files the slot stands for. So the answer may not
+        take long to hand over either: while a slot is held, the app may spend
+        ``BODY_SLOT_GRACE_SECONDS`` in all waiting for the client to take it.
+        Past that the rest of the answer is dropped, Django finishes at once
+        and the server closes the connection.
         """
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
@@ -423,23 +429,31 @@ class MCPRouter:
             held = True
             return True
 
-        def give_back() -> None:
-            nonlocal held
-            if held:
-                held = False
-                self.body_slots.release()
+        waited = 0.0
+        abandoned = False
 
-        async def send_giving_back(message: Any) -> None:
-            if message["type"] == "http.response.start":
-                give_back()
-            await send(message)
+        async def send_while_held(message: Any) -> None:
+            nonlocal waited, abandoned
+            if not held:
+                await send(message)
+                return
+            if abandoned:
+                return
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            try:
+                async with asyncio.timeout(BODY_SLOT_GRACE_SECONDS - waited):
+                    await send(message)
+            except TimeoutError:
+                abandoned = True
+            waited += loop.time() - began
 
         # One finally gives the slot back however the request ends, a client
         # that hangs up while it waits included.
         try:
             body = _BodyCap(
                 receive,
-                send_giving_back,
+                send_while_held,
                 cap,
                 seconds,
                 keep_answer=False,
@@ -463,7 +477,8 @@ class MCPRouter:
             elif body.unadmitted:
                 await _send_busy(send)
         finally:
-            give_back()
+            if held:
+                self.body_slots.release()
 
 
 class LifespanApp:

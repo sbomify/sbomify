@@ -368,26 +368,54 @@ async def test_a_length_that_is_only_stated_takes_no_slot(anyio_backend, one_slo
 
 
 @pytest.mark.anyio
-async def test_the_slot_is_free_again_once_the_answer_starts(anyio_backend, one_slot) -> None:
-    """A client that reads its answer slowly must not keep the slot while it does."""
-    started = asyncio.Event()
-    finish = asyncio.Event()
+async def test_a_client_that_takes_its_answer_too_slowly_does_not_keep_the_slot(
+    anyio_backend, one_slot, monkeypatch
+) -> None:
+    """The slot stands for the request's temporary files, which go when Django returns, so the answer is timed too."""
+    monkeypatch.setattr("sbomify.asgi.BODY_SLOT_GRACE_SECONDS", 0.05)
+    sent = []
+    finished = []
 
     async def django(scope, receive, send):
         await receive()
         await send({"type": "http.response.start", "status": 200, "headers": []})
-        started.set()
-        await finish.wait()
-        await send({"type": "http.response.body", "body": b"ok"})
+        await send({"type": "http.response.body", "body": b"first", "more_body": True})
+        await send({"type": "http.response.body", "body": b"second"})
+        finished.append(True)
+
+    async def a_client_that_stops_reading(message):
+        sent.append(message["type"])
+        if message["type"] == "http.response.body":
+            await asyncio.Event().wait()  # the transport's buffer is full and never drains
 
     router = MCPRouter(django, None)
-    running = asyncio.ensure_future(router(_scope([(b"content-length", b"20")]), _chunks(b"x" * 20), _Answer()))
-    await started.wait()
-    free_while_answering = not router.body_slots.locked()
-    finish.set()
-    await running
+    await asyncio.wait_for(
+        router(_scope([(b"content-length", b"20")]), _chunks(b"x" * 20), a_client_that_stops_reading), timeout=5
+    )
 
-    assert free_while_answering
+    assert sent == ["http.response.start", "http.response.body"]  # the rest was dropped, not waited for
+    assert finished == [True]  # so the app ran to its end and let go of its files
+    assert not router.body_slots.locked()
+
+
+@pytest.mark.anyio
+async def test_a_small_request_may_take_as_long_as_it_likes_to_be_answered(anyio_backend, one_slot, monkeypatch) -> None:
+    """No slot, no files on disk, so nothing to time: a streamed answer to an ordinary request is left alone."""
+    monkeypatch.setattr("sbomify.asgi.BODY_SLOT_GRACE_SECONDS", 0.01)
+
+    async def django(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def a_slow_client(message):
+        await asyncio.sleep(0.05)
+        await answer(message)
+
+    answer = _Answer()
+    await MCPRouter(django, None)(_scope([(b"content-length", b"5")]), _chunks(b"hello"), a_slow_client)
+
+    assert (answer.status, answer.body) == (200, b"ok")
 
 
 @pytest.mark.anyio

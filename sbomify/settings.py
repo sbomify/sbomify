@@ -235,8 +235,8 @@ REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
 # for a multipart upload (the body, then the file parsed out of it), so a
 # process takes in no more than slots x 2 x 101 MiB of temporary files at a
 # time. A body that finds no free slot waits, then gets a 503. Bodies under
-# 2.5 MB stay in memory and never need one. The slot is given back when the
-# app starts its answer; the files go when the answer has been sent.
+# 2.5 MB stay in memory and never need one. The slot is kept until the request
+# is finished, which is when its files go.
 REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
 
 # Prevent browsers from MIME-sniffing responses away from their declared
