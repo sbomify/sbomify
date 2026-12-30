@@ -1276,7 +1276,7 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # Note: Attestation check is added in assess() method after validation
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_spdx2_legacy(self, data: dict[str, Any]) -> list[Finding]:
         """Validate SPDX 2.x format SBOM (legacy, non-compliant with BSI 2.1.0).
@@ -1500,7 +1500,7 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # Note: Attestation check is added in assess() method after validation
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     # === Helper methods ===
 

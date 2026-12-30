@@ -43,9 +43,11 @@ def files_beside_components(data: dict[str, Any], entries: Sequence[dict[str, An
 
 
 def fail_when_nothing_is_listed(
-    findings: list[Finding], listed: Sequence[Any], elements: Sequence[str]
+    findings: list[Finding], listed: Sequence[Any], elements: Sequence[str], what: str = "component"
 ) -> list[Finding]:
     """Fail the per-component elements of a document that lists no component.
+
+    ``what`` is what the check looked for: a file-only SPDX document lists no package.
 
     A test over every component passes when there is none, so without this
     an empty document meets each of them.
@@ -57,7 +59,7 @@ def fail_when_nothing_is_listed(
             finding,
             status="fail",
             severity="medium",
-            description=f"{finding.description}. The document lists no component",
+            description=f"{finding.description}. The document lists no {what}",
             remediation="List the product and every component in it, each with this field.",
         )
         if finding.status == "pass" and (finding.metadata or {}).get("element") in elements

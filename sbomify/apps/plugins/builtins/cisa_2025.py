@@ -550,7 +550,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX document has generation context information.
@@ -799,7 +799,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx3_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX 3.0 document has generation context information.

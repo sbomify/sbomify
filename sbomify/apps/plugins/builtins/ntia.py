@@ -377,7 +377,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_spdx3(self, data: dict[str, Any]) -> list[Finding]:
         """Validate SPDX 3.0 format SBOM against NTIA minimum elements.
@@ -500,7 +500,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_cyclonedx(self, data: dict[str, Any]) -> list[Finding]:
         """Validate CycloneDX format SBOM against NTIA minimum elements.

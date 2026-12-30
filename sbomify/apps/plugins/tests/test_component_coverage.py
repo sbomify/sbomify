@@ -15,6 +15,7 @@ from sbomify.apps.plugins.builtins.cisa_2025 import CISA2025MinimumElementsPlugi
 from sbomify.apps.plugins.builtins.cisa_2026 import CISAMinimumElementsPlugin
 from sbomify.apps.plugins.builtins.fda_medical_device_cybersecurity import FDAMedicalDevicePlugin
 from sbomify.apps.plugins.builtins.ntia import NTIAMinimumElementsPlugin
+from sbomify.apps.sboms.spdx3_validation import spdx3_schema_errors
 
 NTIA, CISA, FDA, BSI = (
     NTIAMinimumElementsPlugin,
@@ -87,6 +88,87 @@ def _document() -> dict[str, Any]:
     }
 
 
+def _spdx3_package(name: str, type_: str = "software_Package", **fields: Any) -> list[dict[str, Any]]:
+    """An SPDX 3 package and the elements that state every field any of the checks asks for."""
+    spdx_id = f"urn:{name}"
+    return [
+        {
+            "type": type_,
+            "spdxId": spdx_id,
+            "creationInfo": "_:info",
+            "name": name,
+            "software_packageVersion": "1.0.0",
+            "software_packageUrl": f"pkg:generic/{name}@1.0.0",
+            "software_downloadLocation": f"https://example.com/{name}",
+            "software_primaryPurpose": "library",
+            "originatedBy": ["urn:maker"],
+            "suppliedBy": "urn:maker",
+            "releaseTime": "2026-01-01T00:00:00Z",
+            "validUntilTime": "2030-01-01T00:00:00Z",
+            "verifiedUsing": [{"type": "Hash", "algorithm": "sha512", "hashValue": "ab" * 64}],
+            **fields,
+        },
+        {
+            "type": "software_File",
+            "spdxId": f"{spdx_id}:file",
+            "creationInfo": "_:info",
+            "name": f"{name}.so",
+            "software_additionalPurpose": ["executable", "firmware"],
+            "verifiedUsing": [{"type": "Hash", "algorithm": "sha512", "hashValue": "ab" * 64}],
+        },
+        {
+            "type": "Annotation",
+            "spdxId": f"{spdx_id}:support",
+            "creationInfo": "_:info",
+            "annotationType": "other",
+            "subject": spdx_id,
+            "statement": "cle:supportStatus=active",
+        },
+        _relationship(spdx_id, "hasConcludedLicense", "https://spdx.org/licenses/MIT"),
+        _relationship(spdx_id, "hasDistributionArtifact", f"{spdx_id}:file"),
+    ]
+
+
+def _relationship(source: str, kind: str, *targets: str) -> dict[str, Any]:
+    return {
+        "type": "Relationship",
+        "spdxId": f"{source}:{kind}",
+        "creationInfo": "_:info",
+        "from": source,
+        "relationshipType": kind,
+        "to": list(targets),
+        "completeness": "complete",
+    }
+
+
+def _spdx3_document(*elements: dict[str, Any]) -> dict[str, Any]:
+    info = {
+        "type": "CreationInfo",
+        "@id": "_:info",
+        "specVersion": "3.0.1",
+        "created": "2026-01-01T00:00:00Z",
+        "createdBy": ["urn:maker"],
+    }
+    site = {
+        "type": "ExternalIdentifier",
+        "externalIdentifierType": "urlScheme",
+        "identifier": "https://example.com",
+    }
+    maker = {
+        "type": "Organization",
+        "spdxId": "urn:maker",
+        "creationInfo": "_:info",
+        "name": "Example Corp",
+        "externalIdentifier": [site],
+    }
+    document = {
+        "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+        "@graph": [info, maker, *elements],
+    }
+    assert spdx3_schema_errors(document, "3.0.1") == []
+    return document
+
+
 def _results(plugin: type, document: Any, tmp_path: Path) -> dict[str, Any]:
     path = tmp_path / "sbom.json"
     path.write_text(json.dumps(document))
@@ -131,6 +213,34 @@ class TestEveryComponentIsChecked:
         document = _document()
         del document["components"][0]["components"][0]["name"]
         assert _failed(plugin, document, tmp_path) == {"component_name"}
+
+
+class TestAIAndDatasetPackages:
+    """SPDX 3.0.1 makes both a SubclassOf /Software/Package."""
+
+    @staticmethod
+    def _document(**dataset: Any) -> dict[str, Any]:
+        return _spdx3_document(
+            *_spdx3_package("model", "ai_AIPackage"),
+            *_spdx3_package("data", "dataset_DatasetPackage", dataset_datasetType=["text"], **dataset),
+            _relationship("urn:model", "dependsOn", "urn:data"),
+        )
+
+    @pytest.mark.parametrize("plugin", FIVE)
+    def test_a_document_made_of_them_passes(self, plugin: type, tmp_path: Path) -> None:
+        assert _failed(plugin, self._document(), tmp_path) == set()
+
+    @pytest.mark.parametrize("plugin", FIVE)
+    def test_a_field_missing_on_one_of_them_fails(self, plugin: type, tmp_path: Path) -> None:
+        version = "version" if plugin in (NTIA, FDA) else "component_version"
+        document = self._document(software_packageVersion="")
+        assert _failed(plugin, document, tmp_path) == {version}
+        assert _results(plugin, document, tmp_path)[version].description.endswith("Missing for: data")
+
+    @pytest.mark.parametrize("path", ["Software/Package", "AI/AIPackage", "Dataset/DatasetPackage"])
+    def test_a_type_written_as_a_full_iri_is_read_too(self, path: str, tmp_path: Path) -> None:
+        document = {"@graph": [{"type": f"https://spdx.org/rdf/3.0.1/terms/{path}", "name": "a"}]}
+        assert _failed(NTIA, document, tmp_path) == {"supplier_name", "version", "unique_identifiers"}
 
 
 class TestAComponentCountsOnce:
@@ -246,16 +356,19 @@ class TestNothingToCheckIsNoPass:
             {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []},
             {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": "none", "metadata": {"component": None}},
             {"spdxVersion": "SPDX-2.3", "packages": []},
+            {"spdxVersion": "SPDX-2.3", "files": [{"SPDXID": "SPDXRef-a", "fileName": "./a.c"}]},
             {"@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld", "@graph": []},
+            {"@graph": [{"type": "software_File", "spdxId": "urn:a", "name": "a.c"}]},
         ],
-        ids=["cyclonedx", "cyclonedx malformed", "spdx 2", "spdx 3"],
+        ids=["cyclonedx", "cyclonedx malformed", "spdx 2", "spdx 2 files", "spdx 3", "spdx 3 files"],
     )
     def test_a_document_that_lists_no_component_fails_every_component_element(
         self, plugin: type, document: dict[str, Any], tmp_path: Path
     ) -> None:
         found = _results(plugin, document, tmp_path)
         assert {found[e].status for e in plugin.COMPONENT_ELEMENTS} == {"fail"}
-        assert "lists no component" in found["component_name"].description
+        listed = "component" if "bomFormat" in document else "package"
+        assert f"lists no {listed}" in found["component_name"].description
         assert found["component_name"].remediation
 
     @pytest.mark.parametrize("plugin", FOUR)

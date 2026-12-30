@@ -522,7 +522,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx_supported_ids(self, data: dict[str, Any]) -> set[str]:
         """SPDXIDs a document-level annotation gives a valid CLE support status.
@@ -809,7 +809,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             )
         )
 
-        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx3_supported_ids(self, data: dict[str, Any]) -> set[str]:
         """Ids of the elements an Annotation gives a valid CLE support status.

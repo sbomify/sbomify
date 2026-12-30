@@ -5,7 +5,8 @@ flat document model of SPDX 2.x. This module provides common extraction
 logic so plugins can handle both formats without duplicating graph-parsing.
 
 Field mappings (SPDX 2.x → 3.0.1):
-    packages[]              → @graph elements with type "software_Package"
+    packages[]              → @graph elements with type "software_Package",
+                              "ai_AIPackage" or "dataset_DatasetPackage"
     creationInfo.creators   → CreationInfo.createdBy → Agent externalIdentifier
     creationInfo.created    → CreationInfo.created
     package.versionInfo     → software_packageVersion
@@ -41,6 +42,12 @@ _SPDX_ORGANIZATION_AGENT = {"type": "Organization", "name": "SPDX"}
 # unprefixed tail — substring tests would put "SoftwareAgent" wherever
 # "Agent" matches.
 _AGENT_TYPES = frozenset({"Person", "Organization", "SoftwareAgent", "Agent"})
+
+# Package and its subclasses in the AI and Dataset profiles, which carry every
+# field a package does. Exact tails again, bare for a type written as a full IRI.
+_PACKAGE_TYPES = frozenset(
+    {"software_Package", "Package", "ai_AIPackage", "AIPackage", "dataset_DatasetPackage", "DatasetPackage"}
+)
 
 _UNIQUE_ID_TYPES = frozenset({"packageUrl", "packageURL", "purl", "cpe22", "cpe23", "swid", "gitoid", "swhid"})
 _PURL_ID_TYPES = frozenset({"packageUrl", "packageURL", "purl"})
@@ -210,7 +217,7 @@ def extract_spdx3_elements(
         bare_type = elem_type.rsplit("/", 1)[-1]
         if "CreationInfo" in elem_type:
             creation_info = element
-        elif "software_Package" in elem_type or elem_type == "Package":
+        elif "software_Package" in elem_type or bare_type in _PACKAGE_TYPES:
             packages.append(element)
         elif "Relationship" in elem_type:
             relationships.append(element)
