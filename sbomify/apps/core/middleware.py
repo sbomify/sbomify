@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gzip
 import io
 import ipaddress
 import json
@@ -673,19 +672,55 @@ def _carries_signed_token(request: HttpRequest) -> bool:
     return True
 
 
+_GZIP_CHUNK = 64 * 1024
+
+# How many gzip members one body may be made of. Clients write one. Files joined
+# or compressed in blocks have more, and each costs work even when it is empty.
+MAX_GZIP_MEMBERS = 1000
+
+
+class _TooManyGzipMembers(ValueError):
+    """The body has more than ``MAX_GZIP_MEMBERS`` members."""
+
+
 class _InflatedBody(io.RawIOBase):
-    """A gzip body inflated as it is read, a little at a time however much is asked for."""
+    """A gzip body inflated as it is read, a little at a time however much is asked for.
+
+    Not ``gzip.GzipFile``, which goes through any number of empty members in one
+    read, so the caller cannot stop it, and copies what is left at each of them.
+    """
 
     def __init__(self, compressed: bytes) -> None:
-        self._gzip = gzip.GzipFile(fileobj=io.BytesIO(compressed))
+        self._compressed = io.BytesIO(compressed)
+        self._pending = b""
+        self._members = 0
+        self._member: Any = None
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buffer: Any) -> int:
-        chunk = self._gzip.read(min(len(buffer), 64 * 1024))
-        buffer[: len(chunk)] = chunk
-        return len(chunk)
+        while pending := self._pending or self._compressed.read(_GZIP_CHUNK):
+            if self._member is None:
+                # Zeros may follow a member. Anything else begins another one.
+                self._pending = pending = pending.lstrip(b"\0") if self._members else pending
+                if not pending:
+                    continue
+                self._members += 1
+                if self._members > MAX_GZIP_MEMBERS:
+                    raise _TooManyGzipMembers
+                self._member = zlib.decompressobj(wbits=31)  # 31: a gzip header and checksum
+            chunk: bytes = self._member.decompress(pending, min(len(buffer), _GZIP_CHUNK))
+            if self._member.eof:
+                self._pending, self._member = self._member.unused_data, None
+            else:
+                self._pending = self._member.unconsumed_tail
+            if chunk:
+                buffer[: len(chunk)] = chunk
+                return len(chunk)
+        if self._member is not None:
+            raise EOFError("The body ends inside a gzip member")
+        return 0
 
 
 class GzipRequestDecompressionMiddleware:
@@ -697,7 +732,8 @@ class GzipRequestDecompressionMiddleware:
     sees normal uncompressed data.
 
     A size limit (``settings.GZIP_REQUEST_MAX_SIZE``, the ceiling an uncompressed
-    body gets) guards against zip bombs.
+    body gets) guards against zip bombs, and ``MAX_GZIP_MEMBERS`` against a body
+    of many members that inflate to little.
 
     This runs before any view checks who is asking, so only a caller holding a
     token we signed gets this far, and the body is measured here, not kept. It is
@@ -744,13 +780,16 @@ class GzipRequestDecompressionMiddleware:
 
         decompressed_size = 0
         try:
-            with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as gz:
-                while chunk := gz.read(64 * 1024):
+            with _InflatedBody(compressed) as body:
+                while chunk := body.read(_GZIP_CHUNK):
                     decompressed_size += len(chunk)
                     if decompressed_size > max_size:
                         logger.warning("Gzip request body exceeded %d byte limit from %s", max_size, request.path)
                         return HttpResponseBadRequest(f"Decompressed request body exceeds the {max_size} byte limit")
-        except (gzip.BadGzipFile, OSError, EOFError, zlib.error):
+        except _TooManyGzipMembers:
+            logger.warning("Gzip request body for %s has more than %d members", request.path, MAX_GZIP_MEMBERS)
+            return HttpResponseBadRequest(f"Compressed request body has more than {MAX_GZIP_MEMBERS:,} gzip members")
+        except (EOFError, zlib.error):
             logger.warning("Invalid gzip data in request body for %s", request.path)
             return HttpResponseBadRequest("Invalid gzip data in request body")
 

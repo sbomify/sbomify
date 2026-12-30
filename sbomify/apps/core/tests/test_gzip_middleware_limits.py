@@ -23,7 +23,7 @@ from django.test import RequestFactory, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 
 from sbomify.apps.access_tokens.utils import TOKEN_TYPE_OIDC, create_personal_access_token
-from sbomify.apps.core.middleware import GzipRequestDecompressionMiddleware
+from sbomify.apps.core.middleware import MAX_GZIP_MEMBERS, GzipRequestDecompressionMiddleware
 from sbomify.apps.core.request_body import read_body
 
 BODY = b'{"bomFormat": "CycloneDX"}'
@@ -207,6 +207,49 @@ def test_an_inflated_body_is_held_in_memory_once(payload):
 def test_a_damaged_body_is_refused_as_invalid():
     request = _large_request(b"a body long enough to be worth compressing " * 40)
     request._body = request._body[:20] + bytes(20) + request._body[40:]
+
+    response, reached = _run(request)
+
+    assert (response.status_code, response.content) == (400, b"Invalid gzip data in request body")
+    assert reached == []
+
+
+def _members(count: int, content: bytes = b"") -> HttpRequest:
+    request = _large_request(b"")
+    request._body = gzip.compress(content) * count
+    return request
+
+
+def test_a_body_of_many_empty_members_is_refused_without_reading_them_all():
+    """Each inflates to nothing, so the size limit alone never stops them."""
+    request = _members(50_000)
+    started = time.process_time()
+
+    response, reached = _run(request)
+
+    assert (response.status_code, response.content) == (
+        400,
+        b"Compressed request body has more than 1,000 gzip members",
+    )
+    assert reached == []
+    assert time.process_time() - started < 1  # GzipFile needs about 4 seconds
+
+
+def test_a_body_joined_from_several_members_arrives_whole():
+    """What joining compressed files gives, with the zeros the format allows after a member."""
+    for request in (_members(MAX_GZIP_MEMBERS, BODY), _members(3, BODY + bytes(200_000))):
+        expected = gzip.decompress(request._body)
+        request._body += bytes(100_000)
+
+        _, reached = _run(request)
+
+        assert read_body(reached[0], len(expected)) == expected
+
+
+@pytest.mark.parametrize("tail", [b"x", b"\0\0not gzip", gzip.compress(BODY)[:-1]], ids=["byte", "text", "cut"])
+def test_what_follows_a_member_has_to_be_another_whole_one(tail):
+    request = _members(1, BODY)
+    request._body += tail
 
     response, reached = _run(request)
 
