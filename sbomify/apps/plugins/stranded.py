@@ -16,6 +16,10 @@ leaving the row pending "leaves the SBOM detail page spinning indefinitely".
 None of those are worth chasing individually, because they share a shape: a row
 in a non-terminal state with nothing scheduled against it. This sweeps by that
 shape, so a fourth way of stranding a row is covered before anyone finds it.
+
+A run that is still waiting for a worker is sent again before it is given up on.
+Its message was lost, or never sent because the broker was down, and everything
+that is needed to run it is in the database.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from sbomify.apps.plugins.announce import announce_assessment_settled
+from sbomify.apps.plugins.latest import BACKGROUND_REFRESHES
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.logging import getLogger
@@ -38,6 +43,10 @@ logger = getLogger(__name__)
 #: creation). Deferred runs get the same grace after their scheduled attempt,
 #: since rate limits can legitimately ask the worker to wait longer than an hour.
 STRANDED_AFTER = timedelta(hours=1)
+
+#: How old a waiting run may be and still be sent again. Each run is sent at most once per
+#: STRANDED_AFTER, and a message that was only slow finds its run dealt with and does nothing.
+SEND_AGAIN_FOR = timedelta(hours=24)
 
 _UNSETTLED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
 
@@ -61,38 +70,88 @@ def is_run_in_progress(sbom_id: str, plugin_name: str) -> bool:
     )
 
 
+def _send_again(run: AssessmentRun) -> bool:
+    """Queue a waiting run once more. Returns False when the workspace may no longer run the plugin."""
+    from sbomify.apps.plugins.models import RegisteredPlugin, TeamPluginSettings
+    from sbomify.apps.plugins.services.access import team_has_plugin_access
+    from sbomify.apps.plugins.tasks import run_assessment_task
+
+    team = run.sbom.component.team
+    settings = TeamPluginSettings.objects.filter(team=team).first()
+    if (
+        settings is None
+        or not settings.is_plugin_enabled(run.plugin_name)
+        or not RegisteredPlugin.objects.filter(name=run.plugin_name, is_enabled=True).exists()
+        or not team_has_plugin_access(team, run.plugin_name)
+    ):
+        return False
+
+    run_assessment_task.send(
+        sbom_id=run.sbom_id,
+        plugin_name=run.plugin_name,
+        run_reason=run.run_reason,
+        config=settings.get_plugin_config(run.plugin_name) or None,
+        triggered_by_user_id=run.triggered_by_user_id,
+        triggered_by_token_id=str(run.triggered_by_token_id) if run.triggered_by_token_id else None,
+        _existing_run_id=str(run.id),
+    )
+    # After the send, so a run that could not be sent is tried again by the next sweep.
+    AssessmentRun.objects.filter(id=run.id, status=RunStatus.PENDING.value).update(retry_at=timezone.now())
+    logger.info("[PLUGIN] sent run %s (%s) for SBOM %s again", run.id, run.plugin_name, run.sbom_id)
+    return True
+
+
 def sweep_stranded_runs() -> int:
-    """Finalise every run stuck in a non-terminal state. Returns how many.
+    """Send again or finalise every run stuck in a non-terminal state. Returns how many it finalised.
 
     Settles through ``finalize_stranded`` rather than writing status directly:
     it is idempotent and settles the row through a conditional update, so a
     worker that wakes up and completes the run honestly at the same moment wins
     rather than being clobbered.
 
-    A re-run that never started is removed instead. It has no outcome, and as the
-    latest completed run it would replace the result it was meant to renew.
+    A re-run or a refresh that never started is removed instead. It has no outcome, and as the
+    latest completed run it would replace the result it was meant to renew. For the same reason
+    a refresh that started and never finished is failed rather than completed with an error.
     """
-    from sbomify.apps.plugins.orchestrator import PluginOrchestrator
+    from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
     from sbomify.apps.plugins.tasks import _drop_pending_run
 
-    cutoff = timezone.now() - STRANDED_AFTER
+    now = timezone.now()
+    cutoff = now - STRANDED_AFTER
     stale = (
         AssessmentRun.objects.filter(status__in=_UNSETTLED)
         .annotate(since=_SINCE)
         .filter(since__lt=cutoff)
         # The sweep takes rows in any order; the model's default would sort them.
         .order_by()
-        .values_list("id", "sbom_id", "plugin_name", "run_reason", "started_at")
+        .select_related("sbom__component__team")
+        .defer("result")
     )
 
     orchestrator = PluginOrchestrator()
-    settled = 0
-    for run_id, sbom_id, plugin_name, run_reason, started_at in stale.iterator():
+    settled = sent_again = 0
+    for waiting in stale.iterator():
+        run_id = waiting.id
         try:
-            if run_reason == RunReason.MANUAL.value and started_at is None:
-                if _drop_pending_run(str(run_id), sbom_id, plugin_name):
+            # A long sweep reads its rows well before it gets to them, and a worker may have one by now.
+            if not stale.filter(pk=run_id).exists():
+                continue
+            if (
+                waiting.status == RunStatus.PENDING.value
+                and waiting.created_at > now - SEND_AGAIN_FOR
+                and _send_again(waiting)
+            ):
+                sent_again += 1
+                continue
+            if waiting.started_at is None and waiting.run_reason in (RunReason.MANUAL.value, *BACKGROUND_REFRESHES):
+                if _drop_pending_run(str(run_id), waiting.sbom_id, waiting.plugin_name):
                     settled += 1
-                    announce_assessment_settled(sbom_id, plugin_name, "skipped")
+                    announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, "skipped")
+                continue
+            if waiting.run_reason in BACKGROUND_REFRESHES:
+                orchestrator._mark_failed(waiting, _STRANDED_MESSAGE)
+                settled += 1
+                announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, waiting.status)
                 continue
             run = orchestrator.finalize_stranded(str(run_id), _STRANDED_MESSAGE)
             # It hands back the row even when a worker finished the run between
@@ -106,11 +165,15 @@ def sweep_stranded_runs() -> int:
                     run.plugin_name,
                     run.sbom_id,
                 )
+        except RunTakenError:
+            logger.info("[PLUGIN] run %s was settled by its worker first", run_id)
         except Exception:
             # One row that refuses to settle must not strand the rest of the
             # sweep, which is the failure this whole module exists to end.
             logger.exception("[PLUGIN] could not settle stranded run %s", run_id)
 
+    if sent_again:
+        logger.warning("[PLUGIN] sent %d waiting assessment run(s) again", sent_again)
     if settled:
         logger.warning("[PLUGIN] settled %d stranded assessment run(s)", settled)
     return settled
