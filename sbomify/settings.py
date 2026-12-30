@@ -229,6 +229,13 @@ REQUEST_BODY_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE + 1024 * 1024
 # in all, and a client that sends nothing still gets these 300 seconds only.
 REQUEST_BODY_SECONDS = _env_positive_float(os.environ.get("REQUEST_BODY_SECONDS"), 300.0)
 REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
+# How many request bodies large enough to be written to disk one worker process
+# takes in at once. Each is at most REQUEST_BODY_MAX_SIZE on disk, twice that
+# for a multipart upload (the body, then the file parsed out of it), so a
+# process holds no more than slots x 2 x 101 MiB of temporary files. A body
+# that finds no free slot waits, then gets a 503. Bodies under 2.5 MB stay in
+# memory and never need one.
+REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
 
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.

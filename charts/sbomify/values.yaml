@@ -54,6 +54,8 @@ app:
   #    value: "100"
   #  - name: REQUEST_BODY_SECONDS  # how long a body may take before it must keep up with 1 Mbit/s
   #    value: "300"
+  #  - name: REQUEST_BODY_LARGE_SLOTS  # bodies over 2.5 MB one worker takes in at once; see web.tmpSizeLimit
+  #    value: "4"
   # Extra envFrom sources (ConfigMap/Secret refs) applied to every sbomify workload.
   extraEnvFrom: []
   #  - secretRef:
@@ -241,11 +243,17 @@ web:
   preStopSleep: 5
   terminationGracePeriodSeconds: 45
 
-  # Size limit of the web pods' /tmp emptyDir. The app spools each request body
-  # there before it routes or authenticates the request, at most about 101 MiB
-  # apiece, so this is what a flood of uploads from anyone can fill. Past it
-  # the kubelet evicts the pod. Raise it with the artifact ceiling
+  # Size limit of the web pods' /tmp emptyDir. A backstop: what bounds the
+  # request bodies spooled there is the app. Each worker process takes in at
+  # most REQUEST_BODY_LARGE_SLOTS (4) bodies over 2.5 MB at once, each up to
+  # about 101 MiB on disk and twice that for a multipart upload, so the two
+  # default workers hold 1.6 GiB at most. Keep this above
+  # workers x slots x 2 x the body cap, and raise it with the artifact ceiling
   # (DATA_UPLOAD_MAX_MEMORY_SIZE_MB).
+  #
+  # The kubelet enforces it by evicting the pod, and it counts files that have
+  # a name. A spooled body has none, so it is only seen where the cluster
+  # tracks ephemeral storage by project quota.
   tmpSizeLimit: "2Gi"
 
   resources:

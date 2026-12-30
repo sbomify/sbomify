@@ -126,13 +126,18 @@ def _chunks(*chunks: bytes):
 
 
 class _Answer:
+    """What the client was sent. A second answer to one request is a failure of its own."""
+
     def __init__(self) -> None:
         self.status = 0
+        self.headers: list[tuple[bytes, bytes]] = []
         self.body = b""
 
     async def __call__(self, message) -> None:
         if message["type"] == "http.response.start":
+            assert self.status == 0, "the request was answered twice"
             self.status = message["status"]
+            self.headers = list(message.get("headers") or [])
         elif message["type"] == "http.response.body":
             self.body += message.get("body", b"")
 
@@ -254,6 +259,97 @@ async def test_a_body_that_trickles_below_the_minimum_rate_gets_a_408(anyio_back
     await MCPRouter(_reads_the_body_and_answers, None)(_scope(), _paced(b"x", 1_000, 0.02), answer)
 
     assert answer.status == 408
+
+
+# A body Django would write to disk needs a slot: the cap bounds one body, the slots bound their sum.
+
+
+@pytest.fixture
+def one_slot(settings, monkeypatch):
+    """One slot, a ten-byte threshold for the disk, and a short wait for a free slot."""
+    settings.REQUEST_BODY_LARGE_SLOTS = 1
+    settings.FILE_UPLOAD_MAX_MEMORY_SIZE = 10
+    monkeypatch.setattr("sbomify.asgi.BODY_SLOT_WAIT_SECONDS", 0.05)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "headers, chunks, takes_a_slot",
+    [
+        ([(b"content-length", b"20")], [b"x" * 20], True),
+        ([], [b"x" * 6, b"x" * 6], True),
+        ([(b"content-length", b"10")], [b"x" * 10], False),
+        ([], [b"x" * 5, b"x" * 5], False),
+    ],
+    ids=["states more", "grows past it", "states no more", "stays within it"],
+)
+async def test_a_body_that_would_be_written_to_disk_holds_a_slot_until_it_is_answered(
+    anyio_backend, one_slot, headers, chunks, takes_a_slot
+) -> None:
+    held = []
+
+    async def django(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        held.append(router.body_slots.locked())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    router = MCPRouter(django, None)
+    answer = _Answer()
+    await router(_scope(headers), _chunks(*chunks), answer)
+
+    assert answer.status == 200
+    assert held == [takes_a_slot]
+    assert not router.body_slots.locked()  # given back
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("headers", [[(b"content-length", b"20")], []], ids=["stated length", "no stated length"])
+async def test_a_large_body_that_finds_no_free_slot_is_told_to_retry(anyio_backend, one_slot, headers) -> None:
+    first_is_in = asyncio.Event()
+    finish_first = asyncio.Event()
+    reached = []
+
+    async def django(scope, receive, send):
+        reached.append(scope["path"])
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if not message.get("more_body"):
+                break
+        first_is_in.set()
+        await finish_first.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    router = MCPRouter(django, None)
+    first, second = _Answer(), _Answer()
+    running = asyncio.ensure_future(router(_scope(headers, "/first"), _chunks(b"x" * 10, b"x" * 10), first))
+    await first_is_in.wait()
+
+    await router(_scope(headers, "/second"), _chunks(b"x" * 10, b"x" * 10), second)
+    finish_first.set()
+    await running
+
+    assert (first.status, second.status) == (200, 503)
+    assert json.loads(second.body) == {"detail": "The server is busy with other large uploads. Retry in a moment."}
+    assert (b"retry-after", b"5") in second.headers
+    assert not router.body_slots.locked()
+
+
+@pytest.mark.anyio
+async def test_the_slot_is_given_back_when_the_app_fails(anyio_backend, one_slot) -> None:
+    async def django(scope, receive, send):
+        await receive()
+        raise RuntimeError("the view failed")
+
+    router = MCPRouter(django, None)
+    with pytest.raises(RuntimeError):
+        await router(_scope([(b"content-length", b"20")]), _chunks(b"x" * 20), _Answer())
+
+    assert not router.body_slots.locked()
 
 
 @pytest.mark.anyio
