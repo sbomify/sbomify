@@ -8,7 +8,8 @@ access-request POST, the OIDC exchange) had no limit of any kind.
 from __future__ import annotations
 
 import time
-from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -173,6 +174,30 @@ class TestConcurrentRequests:
         allowed = [throttle.allow_request(_request()) for _ in range(6)]
 
         assert allowed == [True, True, True, False, False, False]
+
+    def test_a_burst_from_one_caller_gets_its_limit_and_no_more(self, mocker):
+        """Every request reads its window before a slow cache lets any of them write it back."""
+        throttle = AnonymousIPRateThrottle(rate="5/min")
+        window = AnonymousIPRateThrottle.cache.fget(throttle)
+
+        def slow_get(key, default=None):
+            found = window.get(key, default)
+            time.sleep(0.01)
+            return found
+
+        mocker.patch.object(
+            AnonymousIPRateThrottle, "cache", mocker.Mock(get=mocker.Mock(side_effect=slow_get), set=window.set)
+        )
+        together = Barrier(20)
+
+        def send(_):
+            together.wait(timeout=10)
+            return throttle.allow_request(_request())
+
+        with ThreadPoolExecutor(20) as pool:
+            allowed = list(pool.map(send, range(20)))
+
+        assert allowed.count(True) == 5
 
     def test_the_wait_is_the_refused_callers_own(self):
         throttle = AnonymousIPRateThrottle(rate="1/min")

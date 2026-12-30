@@ -8,22 +8,45 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from ipaddress import IPv6Network, ip_address
 from math import ceil
+from threading import RLock
 
 from django.conf import settings
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 from django.http import HttpRequest, HttpResponse
+from django_redis.cache import RedisCache
 from django_redis.exceptions import ConnectionInterrupted
 from ninja.throttling import SimpleRateThrottle
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
+from redis.exceptions import RedisError
 
 from sbomify.backend_outage import report_backend_outage
 
-#: What a throttle treats as "the backend is unreachable": django-redis wraps
-#: the redis error in ConnectionInterrupted, but IGNORE_EXCEPTIONS is off on
-#: the throttle alias so the raw errors can surface too.
-_THROTTLE_BACKEND_ERRORS = (ConnectionInterrupted, RedisConnectionError, RedisTimeoutError)
+#: What a throttle treats as "the backend is unreachable": the script below runs on
+#: the redis client itself, so its errors come raw, while django-redis wraps the ones
+#: it sees in ConnectionInterrupted.
+_THROTTLE_BACKEND_ERRORS = (ConnectionInterrupted, RedisError)
+
+#: Counts a request in its caller's window if there is room, as one step on the server.
+#: The window is a list of request times, oldest first.
+#: KEYS: the window. ARGV: the time now, the period in seconds, the limit.
+#: Returns whether the request was counted, how many the window holds, and the oldest.
+_COUNT_IF_ROOM = """
+local oldest = redis.call('LINDEX', KEYS[1], 0)
+while oldest and tonumber(oldest) <= ARGV[1] - ARGV[2] do
+  redis.call('LPOP', KEYS[1])
+  oldest = redis.call('LINDEX', KEYS[1], 0)
+end
+local held = redis.call('LLEN', KEYS[1])
+if held >= tonumber(ARGV[3]) then
+  return {0, held, oldest or ARGV[1]}
+end
+redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return {1, held + 1, oldest or ARGV[1]}
+"""
+
+#: Does the same for the in-memory cache that tests use, which lives in one process.
+_in_memory_window = RLock()
 
 #: The Retry-After a refused caller sees while Redis recovers. Short, because
 #: a blip usually is: the same figure the redis clients use as their retry
@@ -91,10 +114,6 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         Ninja's own version keeps the key, the window and the time on the throttle,
         which every request shares. A request on another thread would replace them
         halfway through, and this one's window would be saved under its key.
-
-        The limit is not exact. The window is read and written back in two steps, so
-        requests that one caller sends at the same time do not see each other, and
-        with enough of them it gets several times its limit.
         """
         _refused_for.set(None)
         key = self.get_cache_key(request)
@@ -103,12 +122,7 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         limit, duration = self.num_requests or 0, self.duration or 0
         now = time.time()
         try:
-            # Newest first.
-            history = [ts for ts in self.cache.get(key, []) if ts > now - duration]
-            allowed = len(history) < limit
-            if allowed:
-                history.insert(0, now)
-                self.cache.set(key, history, duration)
+            allowed, held, oldest = self._count_if_room(key, now, duration, limit)
             # Backend reachable again, so the next failure is a new outage and
             # is logged. Cleared on the class for the same reason it is set
             # there: one recovered request means the backend is back for every
@@ -140,8 +154,8 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
             #
             # An unreachable Redis is reported through the shared outage line,
             # like every other caller, so it reaches Sentry only if it lasts.
-            # Anything else django-redis wrapped (an OOM, a read-only replica)
-            # is a fault in its own right and keeps its own report.
+            # Anything else Redis answers with (an OOM, a read-only replica) is a
+            # fault in its own right and keeps its own report.
             cls = type(self)
             if (
                 time.monotonic() >= cls._backend_refusal_until
@@ -154,8 +168,8 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
             cls._backend_refusal_until = time.monotonic() + _BACKEND_OUTAGE_RETRY_SECONDS
             _refused_for.set(float(_BACKEND_OUTAGE_RETRY_SECONDS))
             return False
-        remaining = max(0, limit - len(history))
-        frees_at = (history[-1] if history else now) + duration
+        remaining = max(0, limit - held)
+        frees_at = oldest + duration
         if not allowed:
             _refused_for.set(frees_at - now)
         # ceil so the reset is never reported earlier than a slot actually frees.
@@ -167,6 +181,29 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         if current is None or (remaining, reset) < (current[1], current[2]):
             setattr(request, "_access_token_ratelimit", budget)
         return allowed
+
+    def _count_if_room(self, key: str, now: float, duration: int, limit: int) -> tuple[bool, int, float]:
+        """Whether the request fits its caller's window, how many that then holds, and the oldest.
+
+        One step, so that each of the requests a caller sends at the same time sees
+        the ones counted before it.
+        """
+        cache = self.cache
+        if isinstance(cache, RedisCache):
+            # A name of its own: earlier releases keep a pickled list under the bare
+            # key, and they run beside this one during a rollout.
+            window = cache.make_key(f"{key}:window")
+            client = cache.client.get_client(write=True)
+            allowed, held, oldest = client.eval(_COUNT_IF_ROOM, 1, window, now, duration, limit)
+            return bool(allowed), held, float(oldest)
+        with _in_memory_window:
+            # Newest first.
+            history = [ts for ts in cache.get(key, []) if ts > now - duration]
+            has_room = len(history) < limit
+            if has_room:
+                history.insert(0, now)
+                cache.set(key, history, duration)
+            return has_room, len(history), history[-1] if history else now
 
 
 class AccessTokenHeavyRateThrottle(AccessTokenRateThrottle):
