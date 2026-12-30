@@ -60,6 +60,7 @@ def nda_storage():
     with patch("sbomify.apps.documents.access_apis.StorageClient") as storage:
         client = MagicMock()
         client.get_document_data.return_value = NDA_CONTENT
+        client.get_download.return_value = NDA_CONTENT
         storage.return_value = client
         yield client
 

@@ -249,7 +249,7 @@ def test_sbom_download(sample_sbom: SBOM, mocker: MockerFixture):  # noqa: F811
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"name": "com.github.test/test", "a": 1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"name": "com.github.test/test", "a": 1}')
 
     client = Client()
 
@@ -273,7 +273,7 @@ def test_public_sbom_download(sample_sbom: SBOM, mocker: MockerFixture):  # noqa
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"name": "com.github.test/test", "a": 1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"name": "com.github.test/test", "a": 1}')
 
     sample_sbom.component.visibility = Component.Visibility.PUBLIC
     sample_sbom.component.save()
@@ -486,7 +486,7 @@ def test_sbom_download_capture_called_for_authenticated_user(sample_sbom: SBOM, 
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=True)
 
@@ -510,7 +510,7 @@ def test_sbom_download_capture_skipped_when_anonymous(sample_sbom: SBOM, mocker:
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=True)
     mocker.patch("sbomify.apps.core.posthog_service.get_distinct_id", return_value="anonymous")
@@ -535,7 +535,7 @@ def test_sbom_download_capture_skipped_when_disabled(sample_sbom: SBOM, mocker: 
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=False)
 

@@ -8,7 +8,7 @@ scope grants the action. A full (unscoped) token keeps today's behaviour.
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
@@ -44,7 +44,8 @@ def company_nda(team_with_business_plan):
 @pytest.fixture(autouse=True)
 def nda_storage():
     with patch("sbomify.apps.documents.access_apis.StorageClient") as storage:
-        storage.return_value = MagicMock(get_document_data=MagicMock(return_value=NDA_CONTENT))
+        storage.return_value.get_document_data.return_value = NDA_CONTENT
+        storage.return_value.get_download.return_value = NDA_CONTENT
         yield
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import mimetypes
 import re
 
-from django.http import HttpResponse
+from django.http import HttpResponseBase
 from django.utils.http import content_disposition_header
 
 # Content types browsers render but that cannot execute script. Deliberately
@@ -45,12 +45,12 @@ def _normalize_content_type(content_type: str | None) -> str:
 
 
 def apply_safe_download_headers(
-    response: HttpResponse,
+    response: HttpResponseBase,
     *,
     content_type: str | None,
     filename: str | None,
     inline: bool,
-) -> HttpResponse:
+) -> HttpResponseBase:
     """Set safe Content-Type / Content-Disposition / nosniff headers on ``response``.
 
     ``inline`` is honoured only for inert content types; every other type is
