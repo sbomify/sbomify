@@ -263,6 +263,10 @@ class ComponentItemView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         if not can(request, "component:read_internal", component):
             return ComponentItemPublicView().get(request, component_id, item_type, item_id)
 
+        # That answer is about the component in the URL, so the artifact has to be one of its own.
+        if not ComponentItemPublicView._owns_artifact(item_type, item_id, component_id):
+            return error_response(request, HttpResponseNotFound("Artifact not found"))
+
         vulnerability_summary = None
         assessment_runs = None
         signature_status = None

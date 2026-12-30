@@ -18,6 +18,7 @@ from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, register_plugin, setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest
+from sbomify.apps.documents.models import Document
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member, Workspace
@@ -210,3 +211,20 @@ def test_the_internal_artifact_page_is_the_public_one_for_an_outsider(team):
     assert "core/component_item_public.html.j2" in [template.name for template in seen.templates]
     assert "core/component_item_public.html.j2" not in [template.name for template in own.templates]
     assert "osv-finding" not in seen.content.decode()
+
+
+@pytest.mark.parametrize("item_type", ["sboms", "documents"])
+def test_the_internal_artifact_page_opens_only_what_the_component_in_its_address_holds(team, item_type):
+    """It asks who the reader is on that component, which says nothing about an artifact of another one."""
+    sbom = _assessed_sbom(team, Component.Visibility.PUBLIC)
+    document = Document.objects.create(name="manual", component=sbom.component, document_filename="m.pdf")
+    item_id = sbom.id if item_type == "sboms" else document.id
+    mine = Workspace.objects.create(name="Mine")
+    reader, client = _user("reader", mine, "owner"), Client()
+    setup_authenticated_client_session(client, mine, reader)
+    own = Component.objects.create(name="own", team=mine)
+
+    assert client.get(reverse("core:component_item", args=[own.id, item_type, item_id])).status_code == 404
+
+    Member.objects.create(team=team, user=reader, role="member")
+    assert client.get(reverse("core:component_item", args=[sbom.component_id, item_type, item_id])).status_code == 200
