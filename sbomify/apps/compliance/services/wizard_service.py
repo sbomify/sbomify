@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 
+from sbomify.apps.compliance.audit import log_assessment_event
 from sbomify.apps.compliance.models import (
     CRAAssessment,
     CRAExportPackage,
@@ -231,6 +232,7 @@ def get_or_create_assessment(
         existing = CRAAssessment.objects.get(product=product)
         return ServiceResult.success(existing)
 
+    log_assessment_event("cra.assessment.created", user=user, assessment=assessment)
     return ServiceResult.success(assessment)
 
 
@@ -774,8 +776,7 @@ def save_step_data(
 
         log_step_save(
             user=user,
-            assessment_id=str(result.value.pk),
-            team_id=result.value.team_id,
+            assessment=result.value,
             step=step,
             before=before,
             after=_audit_snapshot(result.value, step),
@@ -1642,6 +1643,7 @@ def save_scope_screening(
     log_scope_screening_change(
         user=user,
         product_id=str(product.id),
+        product_name=product.name,
         team_id=product.team_id,
         before=before,
         after=after,
@@ -1650,8 +1652,7 @@ def save_scope_screening(
         flipped_assessment, prior_status, after_status, reason = transition
         log_assessment_stale_transition(
             user=user,
-            assessment_id=str(flipped_assessment.pk),
-            team_id=flipped_assessment.team_id,
+            assessment=flipped_assessment,
             before_status=prior_status,
             after_status=after_status,
             reason=reason,

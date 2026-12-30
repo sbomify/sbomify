@@ -14,6 +14,7 @@ from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import User
 
+from .audit import log_assessment_event
 from .models import CRAAssessment, CRAExportPackage, OSCALFinding, OSCALObservation
 from .permissions import check_cra_access
 from .schemas import (
@@ -374,6 +375,15 @@ def create_observation(
         method=payload.method,
         evidence_document=evidence_doc,
     )
+    log_assessment_event(
+        "cra.evidence.added",
+        user=request.user,  # type: ignore[arg-type]
+        assessment=result,
+        finding_id=str(finding.pk),
+        observation_id=str(obs.pk),
+        method=obs.method,
+        evidence_document_id=payload.evidence_document_id or None,
+    )
 
     return 201, ObservationSchema(
         id=obs.id,
@@ -409,6 +419,14 @@ def generate_document(request: HttpRequest, assessment_id: str, kind: str) -> _R
 
     assert gen.value is not None
     doc = gen.value
+    log_assessment_event(
+        "cra.document.generated",
+        user=request.user,  # type: ignore[arg-type]
+        assessment=result,
+        kind=doc.document_kind,
+        version=doc.version,
+        content_hash=doc.content_hash,
+    )
     return 200, DocumentSchema(
         id=doc.id,
         document_kind=doc.document_kind,
@@ -657,6 +675,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             assessment=result,
             document_kind=CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY,
         ).update(is_stale=True)
+    log_assessment_event("cra.declaration.signed", user=user, assessment=result, signed_at=result.signed_at)
 
     return 200, SignatureResponseSchema(
         place=result.signature_place,

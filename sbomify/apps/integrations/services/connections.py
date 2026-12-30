@@ -329,9 +329,9 @@ def disconnect(team: Workspace, provider_key: str) -> ServiceResult[bool]:
                 "This connection changed while you were disconnecting it. Reload the page to see it.",
                 status_code=409,
             )
-        ControlCatalog.objects.filter(team=team, source=provider_key, is_published=True).update(
-            is_published=False, updated_at=timezone.now()
-        )
+        for catalog in ControlCatalog.objects.filter(team=team, source=provider_key, is_published=True):
+            catalog.is_published = False
+            catalog.save(update_fields=["is_published", "updated_at"])
         deleted_token = locked.access_token
         locked.delete()
 

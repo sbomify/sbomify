@@ -14,16 +14,22 @@ is kept. The design decisions are in [ADR-010](ADR/0010-append-only-audit-log.md
 | Signing in and out | `auth.signed_in`, `auth.signed_out` | one event in each workspace the person is an internal member of |
 | An MCP tool call, read or write | `agent.tool_call` | `{"tool": "create_contact_profile", "writes": true}` |
 | Exporting the log | `audit_log.exported` | the format and the filters used |
+| Work on the CRA record of a product | `cra.scope_screening.write`, `cra.assessment.*`, `cra.finding.update`, `cra.evidence.added`, `cra.document.generated`, `cra.declaration.signed`, `cra.export.*`, `cra.report.*` | `cra.finding.update` with `{"control_id": "…", "changes": {"status": {"from": "unanswered", "to": "satisfied"}}, "changed": ["notes"]}` |
+| Importing control mappings in bulk | `control_mapping.imported` | how many were added |
 | Any other state-changing request | `request.post`, `request.put`, `request.patch`, `request.delete` | the route, the status, and the `*_action` field of the settings form submitted |
 
 The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:
 the workspace itself, members, invitations, parties, API tokens, products,
 components, the links between them, artifacts, documents, a product's VEX
 rules, releases, the supersession links between releases, trusted publishers,
-advisories and integrations. An update is recorded only when a watched field changes, so
+advisories, integrations, control catalogs, control statuses, their evidence and
+the mappings between controls. An update is recorded only when a watched field changes, so
 housekeeping writes such as a token's last-used time are not. Fields whose value
 is a secret or long free text (an integration's credentials, a product's
-description, the reason given for a supersession) are recorded by name only.
+description, the reason given for a supersession, the notes on a control) are
+recorded by name only. The `cra.*` events do the same for notes, justifications
+and anything that names a person, such as the authorised representative. They are
+listed in `sbomify/apps/compliance/audit.py`.
 
 ### Release lifecycle
 

@@ -113,15 +113,22 @@ def update_patch_sla(workspace_key: str, targets: dict[str, int | None]) -> Serv
 
 
 def update_support_period(workspace_key: str, years: int | None) -> ServiceResult[None]:
-    if not Workspace.objects.filter(key=workspace_key).update(default_support_period_years=years):
+    workspace = Workspace.objects.filter(key=workspace_key).first()
+    if workspace is None:
         return ServiceResult.failure("Workspace not found", status_code=404)
+    workspace.default_support_period_years = years
+    workspace.save(update_fields=["default_support_period_years"])
     return ServiceResult.success()
 
 
 def update_advisory_ids(workspace_key: str, prefix: str, start_at: int) -> ServiceResult[None]:
     """Change how new advisories are numbered. Advisories already published keep their ids."""
-    if not Workspace.objects.filter(key=workspace_key).update(advisory_id_prefix=prefix, advisory_id_start_at=start_at):
+    workspace = Workspace.objects.filter(key=workspace_key).first()
+    if workspace is None:
         return ServiceResult.failure("Workspace not found", status_code=404)
+    workspace.advisory_id_prefix = prefix
+    workspace.advisory_id_start_at = start_at
+    workspace.save(update_fields=["advisory_id_prefix", "advisory_id_start_at"])
     return ServiceResult.success()
 
 

@@ -100,8 +100,7 @@ def sign_export(
 
     audit.log_export_signed(
         user=user,
-        assessment_id=locked.assessment_id,
-        team_id=package.assessment.team_id,
+        assessment=package.assessment,
         package_id=locked.id,
         content_hash=locked.content_hash,
         signed_by=identity,
