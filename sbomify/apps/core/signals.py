@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
 from django.dispatch import receiver
 
+from sbomify.apps.core.services.stored_files import FILE_COLUMNS, note_files_of_deleted
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -708,6 +709,16 @@ def tell_releases_shipping_the_new_newest(sender: Any, instance: Any, **kwargs: 
     )
     if newest and newest[1] <= instance.created_at:
         _tell_releases_shipping([newest[0]])
+
+
+def delete_files_of_deleted_record(sender: Any, instance: Any, origin: Any = None, **kwargs: Any) -> None:
+    note_files_of_deleted(instance, origin)
+
+
+for _label in FILE_COLUMNS:
+    post_delete.connect(
+        delete_files_of_deleted_record, sender=_label, dispatch_uid=f"sbomify.core.signals.delete_files:{_label}"
+    )
 
 
 @receiver(post_save, sender="core.User")

@@ -11,6 +11,7 @@ import json
 from typing import Any, Callable, Generator
 from unittest.mock import MagicMock, Mock
 
+import dramatiq
 import pytest
 from pytest_mock import MockerFixture
 
@@ -240,9 +241,25 @@ class MemoryObjectStore:
             self.objects.pop(key, None)
 
 
+def queued_file_deletes() -> list[dramatiq.Message[Any]]:
+    """Take what the deletes so far queued for the ``stored_files`` worker, in the form it would read."""
+    queue = getattr(dramatiq.get_broker(), "queues").get("stored_files")
+    messages = []
+    while queue and not queue.empty():
+        messages.append(dramatiq.Message.decode(queue.get_nowait()))
+    return messages
+
+
+def run_file_deletes() -> None:
+    """Run what the deletes so far queued, as the worker would."""
+    for message in queued_file_deletes():
+        dramatiq.get_broker().get_actor(message.actor_name)(*message.args, **message.kwargs)
+
+
 @pytest.fixture
 def object_store(mocker: MockerFixture) -> MemoryObjectStore:
     """Every ``StorageClient`` the code under test makes writes to this one store."""
+    queued_file_deletes()  # what earlier tests left
     store = MemoryObjectStore()
     mocker.patch("sbomify.apps.core.object_store._create_store", return_value=store)
     return store

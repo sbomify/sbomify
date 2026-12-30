@@ -14,7 +14,6 @@ from sbomify.apps.core.authz import Decision
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.sboms.apis import sbom_upload_cyclonedx, sbom_upload_spdx
 from sbomify.apps.sboms.models import SBOM, Component, Product, ProductComponent
-from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.teams.models import Workspace
 
 
@@ -79,8 +78,7 @@ class Command(BaseCommand):
         # Delete all test data in the correct order to handle foreign key constraints.
         # A stored file another SBOM still uses, in any workspace, stays.
         if test_sboms.exists():
-            with deleting_sbom_files(test_sboms.values_list("sbom_filename", flat=True)):
-                test_sboms.delete()
+            test_sboms.delete()
             self.stdout.write("Deleted test SBOMs from database")
 
         if test_components.exists():

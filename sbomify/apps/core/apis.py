@@ -51,7 +51,6 @@ from sbomify.apps.core.services.validation_response import validation_error_resp
 from sbomify.apps.core.url_utils import get_component_public_slug
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
 from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema
-from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.sboms.utils import get_product_sbom_package, get_release_sbom_package
 from sbomify.apps.teams.apis import serialize_contact_profile
 from sbomify.apps.teams.models import ContactProfile, Workspace
@@ -2307,9 +2306,7 @@ def delete_component(request: HttpRequest, component_id: str) -> Any:
     component_name = component.name
 
     try:
-        # CASCADE removes the SBOM rows; their stored files go only when no other row uses them.
-        with deleting_sbom_files(component.sbom_set.values_list("sbom_filename", flat=True)):
-            component.delete()
+        component.delete()
 
         # Broadcast to workspace for real-time UI updates (after transaction commits)
         if workspace_key:
