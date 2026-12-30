@@ -657,8 +657,11 @@ def create_version_object(version: Any) -> Any:
         return cdx16.Version(str(version))
 
 
-def create_external_reference(sbom_filename: str, sbom_id: str, user: Any = None) -> Any:
-    """Create an external reference for the SBOM with proper validation and signed URLs for private components."""
+def create_external_reference(sbom_id: str, user: Any = None) -> Any:
+    """Create an external reference for the SBOM with proper validation and signed URLs for private components.
+
+    It carries the SHA-256 recorded for the file at upload, or no hash when none was recorded.
+    """
     cdx16 = _get_cyclonedx_model()
     if cdx16 is None:
         return None
@@ -668,23 +671,22 @@ def create_external_reference(sbom_filename: str, sbom_id: str, user: Any = None
         log.warning(f"Creating external reference for potentially invalid SBOM endpoint: {sbom_id}")
 
     # Get the SBOM instance to check if it's private and generate appropriate URL
+    digest = None
     try:
         from sbomify.apps.sboms.models import SBOM
 
         sbom = SBOM.objects.select_related("component").get(id=sbom_id)
         download_url = get_download_url_for_sbom(sbom, user, settings.APP_BASE_URL)
+        digest = sbom.sha256_hash
     except Exception as e:
         log.warning(f"Failed to get SBOM {sbom_id} for URL generation: {e}")
         # Fallback to regular URL
         download_url = f"{settings.APP_BASE_URL}/api/v1/sboms/{sbom_id}/download"
 
-    # Create hash of filename for reference
-    filename_hash = hashlib.sha256(sbom_filename.encode("utf-8")).hexdigest()
-
     return cdx16.ExternalReference(
         type=cdx16.Type3.other,
         url=download_url,
-        hashes=[cdx16.Hash(alg="SHA-256", content=cdx16.HashContent(filename_hash))],
+        hashes=[cdx16.Hash(alg="SHA-256", content=cdx16.HashContent(digest))] if _is_sha256_hex(digest) else None,
     )
 
 
@@ -1293,7 +1295,7 @@ class ProductSBOMBuilder:
                 component.version = version_obj
 
             # Add external reference to the original SBOM
-            component.externalReferences = [create_external_reference(sbom_filename, sbom_id, self.user)]
+            component.externalReferences = [create_external_reference(sbom_id, self.user)]
 
             return component
 
@@ -1553,7 +1555,7 @@ class ReleaseSBOMBuilder:
                 component.version = version_obj
 
             # Add external reference to the original SBOM
-            component.externalReferences = [create_external_reference(sbom_filename, sbom_id, self.user)]
+            component.externalReferences = [create_external_reference(sbom_id, self.user)]
 
             return component
 
@@ -1836,7 +1838,7 @@ def compute_release_aggregate_fingerprint(release: Any) -> str:
     reliance on a delimiter byte that a name/URL could itself contain. (ADR-004:
     member artifacts are immutable, so the filename is a faithful fingerprint.)
     """
-    digest = hashlib.sha256(b"v5")
+    digest = hashlib.sha256(b"v6")
 
     def feed(*parts: Any) -> None:
         for part in parts:

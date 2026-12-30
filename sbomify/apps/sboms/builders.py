@@ -485,7 +485,7 @@ class ReleaseCycloneDXBuilder(BaseCycloneDXBuilder):
                     component.version = version_obj
 
                 # Add external reference to original SBOM
-                ext_ref = create_external_reference(sbom_path.name, sbom_id, self.user)
+                ext_ref = create_external_reference(sbom_id, self.user)
                 if ext_ref:
                     component.externalReferences = [ext_ref]
 
