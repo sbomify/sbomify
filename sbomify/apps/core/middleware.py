@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import zlib
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 import requests
@@ -642,7 +643,7 @@ def _carries_signed_token(request: HttpRequest) -> bool:
 
     That checks the signature and the required claims, plus the expiry and
     audience on an OIDC token. It reads no database row, so a revoked token still
-    passes here; the view's own auth refuses it after the middleware inflates the
+    passes here; the view's own auth refuses it before anything keeps the inflated
     body. A full check here would record every authentication twice.
 
     A token that fails here is refused before the view's auth ever sees it, so
@@ -672,6 +673,21 @@ def _carries_signed_token(request: HttpRequest) -> bool:
     return True
 
 
+class _InflatedBody(io.RawIOBase):
+    """A gzip body inflated as it is read, a little at a time however much is asked for."""
+
+    def __init__(self, compressed: bytes) -> None:
+        self._gzip = gzip.GzipFile(fileobj=io.BytesIO(compressed))
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        chunk = self._gzip.read(min(len(buffer), 64 * 1024))
+        buffer[: len(chunk)] = chunk
+        return len(chunk)
+
+
 class GzipRequestDecompressionMiddleware:
     """Decompress gzip-encoded request bodies.
 
@@ -684,8 +700,10 @@ class GzipRequestDecompressionMiddleware:
     body gets) guards against zip bombs.
 
     This runs before any view checks who is asking, so only a caller holding a
-    token we signed gets a body inflated. Browsers never compress request bodies;
-    the upload clients that do all send a bearer token.
+    token we signed gets this far, and the body is measured here, not kept. It is
+    inflated into memory by the view that reads it, which has its own auth and
+    its own ceiling. Browsers never compress request bodies; the upload clients
+    that do all send a bearer token.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -724,31 +742,25 @@ class GzipRequestDecompressionMiddleware:
         if compressed is None:
             return HttpResponseBadRequest(f"Compressed request body exceeds the {max_size} byte limit")
 
+        decompressed_size = 0
         try:
-            decompressed_stream = io.BytesIO()
             with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as gz:
-                total = 0
                 while chunk := gz.read(64 * 1024):
-                    total += len(chunk)
-                    if total > max_size:
+                    decompressed_size += len(chunk)
+                    if decompressed_size > max_size:
                         logger.warning("Gzip request body exceeded %d byte limit from %s", max_size, request.path)
                         return HttpResponseBadRequest(f"Decompressed request body exceeds the {max_size} byte limit")
-                    decompressed_stream.write(chunk)
-            decompressed_stream.seek(0)
-        except (gzip.BadGzipFile, OSError, EOFError):
+        except (gzip.BadGzipFile, OSError, EOFError, zlib.error):
             logger.warning("Invalid gzip data in request body for %s", request.path)
             return HttpResponseBadRequest("Invalid gzip data in request body")
 
-        decompressed_size = decompressed_stream.getbuffer().nbytes
-        logger.debug(
-            "Decompressed gzip request body for %s: %d -> %d bytes", request.path, len(compressed), decompressed_size
-        )
+        logger.debug("Gzip request body for %s: %d -> %d bytes", request.path, len(compressed), decompressed_size)
         # Handed on as an unread stream of a stated length, not as request.body.
         # Whatever reads it next then holds the inflated size to its own
         # ceiling: DATA_UPLOAD_MAX_MEMORY_SIZE for request.body, the route's own
         # for read_body. Left in request._body it would skip both.
         del request._body  # noqa: SLF001 (intentional Django internal access)
-        request._stream = decompressed_stream  # noqa: SLF001 – reuse stream, avoid extra copy
+        request._stream = io.BufferedReader(_InflatedBody(compressed))  # noqa: SLF001
         request._read_started = False  # type: ignore[attr-defined]  # noqa: SLF001 (not in django-stubs)
         request.META["CONTENT_LENGTH"] = str(decompressed_size)
         del request.META["HTTP_CONTENT_ENCODING"]

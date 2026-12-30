@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import time
 import tracemalloc
 from types import SimpleNamespace
@@ -16,8 +17,10 @@ import jwt
 import pytest
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpRequest, HttpResponse
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 
 from sbomify.apps.access_tokens.utils import TOKEN_TYPE_OIDC, create_personal_access_token
 from sbomify.apps.core.middleware import GzipRequestDecompressionMiddleware
@@ -165,19 +168,71 @@ def test_an_upload_route_reads_an_inflated_body_with_its_own_limit():
     assert read_body(_inflated_request(), len(BODY) - 1) is None
 
 
-def test_an_inflated_body_is_held_in_memory_once():
-    inflated = 8 * 1024 * 1024
-    payload = bytes(inflated)
-    request = _compressed_request(f"Bearer {create_personal_access_token(SimpleNamespace(pk=1))}")
-    request._body = gzip.compress(payload)
-
+def _traced(call):
     tracemalloc.start()
     try:
-        response, reached = _run(request)
-        _, peak = tracemalloc.get_traced_memory()
+        return call(), tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
 
+
+def _large_request(payload: bytes) -> HttpRequest:
+    request = _compressed_request(f"Bearer {create_personal_access_token(SimpleNamespace(pk=1))}")
+    request._body = gzip.compress(payload)
+    return request
+
+
+def test_a_body_is_not_inflated_into_memory_until_something_reads_it():
+    """The middleware runs ahead of routing and auth, on every path."""
+    inflated = 8 * 1024 * 1024
+    request = _large_request(bytes(inflated))
+
+    (response, reached), peak = _traced(lambda: _run(request))
+
     assert response.status_code == 200
-    assert reached[0].read() == payload
-    assert peak < inflated * 3 // 2
+    assert reached[0].META["CONTENT_LENGTH"] == str(inflated)
+    assert peak < 1024 * 1024
+
+
+@pytest.mark.parametrize("payload", [bytes(8 * 1024 * 1024), os.urandom(8 * 1024 * 1024)], ids=["dense", "random"])
+def test_an_inflated_body_is_held_in_memory_once(payload):
+    _, reached = _run(_large_request(payload))
+
+    body, peak = _traced(lambda: read_body(reached[0], len(payload)))
+
+    assert body == payload
+    assert peak < len(payload) * 5 // 4
+
+
+def test_a_damaged_body_is_refused_as_invalid():
+    request = _large_request(b"a body long enough to be worth compressing " * 40)
+    request._body = request._body[:20] + bytes(20) + request._body[40:]
+
+    response, reached = _run(request)
+
+    assert (response.status_code, response.content) == (400, b"Invalid gzip data in request body")
+    assert reached == []
+
+
+def test_a_compressed_form_with_a_file_still_arrives_whole():
+    """The multipart parser stops at the stated length, so that has to be the inflated one."""
+    token = create_personal_access_token(SimpleNamespace(pk=1))
+    form = encode_multipart(BOUNDARY, {"note": "n", "file": SimpleUploadedFile("a.bin", BODY * 5000)})
+    seen = {}
+
+    def view(r: HttpRequest) -> HttpResponse:
+        seen.update(note=r.POST["note"], file=r.FILES["file"].read())
+        return HttpResponse("ok")
+
+    request = RequestFactory().generic(
+        "POST",
+        "/",
+        gzip.compress(form),
+        content_type=MULTIPART_CONTENT,
+        HTTP_CONTENT_ENCODING="gzip",
+        HTTP_AUTHORIZATION=f"Bearer {token}",
+    )
+    response = GzipRequestDecompressionMiddleware(view)(request)
+
+    assert response.status_code == 200
+    assert seen == {"note": "n", "file": BODY * 5000}
