@@ -59,8 +59,9 @@ def test_production_does_not_start_on_the_compose_fallbacks(service: str) -> Non
     result = _start(service, PRODUCTION)
 
     assert result.returncode != 0
-    # Compose hands the client secret to the backend only.
-    expected = set(OWN_SECRETS) if service == "sbomify-backend" else set(OWN_SECRETS) - {"KEYCLOAK_CLIENT_SECRET"}
+    # Not every service is handed the client secret, and one without it has none to refuse.
+    environment = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())["services"][service]["environment"]
+    expected = set(OWN_SECRETS) - ({"KEYCLOAK_CLIENT_SECRET"} - set(environment))
     assert set(re.findall(r"^- (\w+): ", result.stderr, re.MULTILINE)) == expected
 
 
