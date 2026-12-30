@@ -32,7 +32,7 @@ class TestFDAPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "fda-medical-device-2025"
-        assert metadata.version == "1.0.0"
+        assert metadata.version == "1.1.0"
         assert metadata.category == AssessmentCategory.COMPLIANCE
 
     def test_plugin_standard_info(self) -> None:

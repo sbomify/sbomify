@@ -140,7 +140,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "FDA Cybersecurity in Medical Devices"
     STANDARD_VERSION = "2025-06"  # June 2025 guidance
     STANDARD_URL = "https://www.fda.gov/media/119933/download"

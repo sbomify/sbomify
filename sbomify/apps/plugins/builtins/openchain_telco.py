@@ -69,7 +69,7 @@ def _where_to_fix(slug: str, field: str) -> str:
 class OpenChainTelcoPlugin(AssessmentPlugin):
     """OpenChain Telco SBOM Guide v1.1 conformance checks."""
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "OpenChain Telco SBOM Guide"
     STANDARD_VERSION = "1.1"
     STANDARD_URL = "https://github.com/OpenChain-Project/Telco-WG/blob/main/OpenChain-Telco-SBOM-Guide_EN.md"

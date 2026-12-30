@@ -249,12 +249,12 @@ class TestBSIPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "bsi-tr03183-v2.1-compliance"
-        assert metadata.version == "1.0.0"
+        assert metadata.version == "1.1.0"
         assert metadata.category == AssessmentCategory.COMPLIANCE
 
     def test_plugin_constants(self):
         """Test that plugin constants are correctly defined."""
-        assert BSICompliancePlugin.VERSION == "1.0.0"
+        assert BSICompliancePlugin.VERSION == "1.1.0"
         assert BSICompliancePlugin.STANDARD_NAME == "BSI TR-03183-2: Cyber Resilience Requirements - Part 2: SBOM"
         assert BSICompliancePlugin.STANDARD_VERSION == "2.1.0"
         assert "bsi.bund.de" in BSICompliancePlugin.STANDARD_URL

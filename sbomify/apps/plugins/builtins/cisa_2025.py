@@ -169,7 +169,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "CISA 2025 Minimum Elements for a Software Bill of Materials (SBOM) - Public Comment Draft"
     STANDARD_VERSION = "2025-08-draft"  # August 2025 public comment draft
     STANDARD_URL = "https://www.cisa.gov/sites/default/files/2025-08/2025_CISA_SBOM_Minimum_Elements.pdf"

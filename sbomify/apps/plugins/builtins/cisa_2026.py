@@ -290,7 +290,7 @@ class _Tally:
 class CISAMinimumElementsPlugin(AssessmentPlugin):
     """Scores an SBOM against the seventeen CISA 2026 minimum data fields."""
 
-    VERSION = "2.0.0"
+    VERSION = "2.1.0"
     STANDARD_NAME = "2026 Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2026-07"
     STANDARD_URL = "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom"

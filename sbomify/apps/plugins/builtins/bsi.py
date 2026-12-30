@@ -207,7 +207,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         STANDARD_URL: Official URL to the guideline.
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "BSI TR-03183-2: Cyber Resilience Requirements - Part 2: SBOM"
     STANDARD_VERSION = "2.1.0"
     STANDARD_URL = "https://bsi.bund.de/dok/TR-03183-en"

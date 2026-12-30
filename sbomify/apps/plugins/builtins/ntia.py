@@ -88,7 +88,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "NTIA Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2021-07"  # July 2021 report
     STANDARD_URL = "https://www.ntia.gov/report/2021/minimum-elements-software-bill-materials-sbom"
