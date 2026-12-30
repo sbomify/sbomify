@@ -94,8 +94,8 @@ class StripePricingService:
         not stale, it is unpopulated, and there is nothing here to distrust.
 
         What this can and cannot see follows from ``last_synced_at``, which the
-        refresh loop stamps on every plan it writes — including one Stripe
-        returned no product for, whose prices it has just written as ``None``.
+        refresh loop stamps on every plan it writes, including one Stripe
+        returned no product for, whose stored prices it kept.
         So the field records when we last *talked to Stripe about* a plan, not
         when we last *got prices for* it.
 
@@ -225,10 +225,15 @@ class StripePricingService:
         # Now update database in a short transaction with locks
         with transaction.atomic():
             locked_plans = BillingPlan.objects.select_for_update().filter(key__in=plan_keys)
+            read_ids = {p.key: self._stripe_ids(p) for p in db_plans}
 
             for db_plan in locked_plans:
                 if db_plan.key not in pricing_updates:
                     logger.warning(f"No pricing data found for plan {db_plan.key}")
+                    continue
+
+                if self._stripe_ids(db_plan) != read_ids[db_plan.key]:
+                    logger.info("Plan %s was repriced during the refresh; leaving it to the next one", db_plan.key)
                     continue
 
                 updates = pricing_updates[db_plan.key]
@@ -261,13 +266,49 @@ class StripePricingService:
 
         return plans_pricing
 
+    @staticmethod
+    def _stripe_ids(plan: BillingPlan) -> tuple[str | None, str | None, str | None]:
+        return plan.stripe_product_id, plan.stripe_price_monthly_id, plan.stripe_price_annual_id
+
+    @staticmethod
+    def _find_price(plan_key: str | None, prices: list[Any], interval: str, stored_id: str | None) -> Any | None:
+        """The plan's price among the product's active ones, or None to keep what is stored.
+
+        The stored price stays the plan's price whatever else the product offers: a
+        second price can be one customer's deal. Another takes over only when there is
+        nothing to keep. For a plan without a price that is the oldest, as in the price
+        sync. For one whose price was archived it is the only one left, as when a price
+        is raised in Stripe. With several left, choosing is up to a person.
+        """
+        offered = [p for p in prices if p.recurring and p.recurring.interval == interval and p.unit_amount is not None]
+        stored = next((p for p in offered if p.id == stored_id), None)
+        if stored:
+            return stored
+        # A quarterly price has the interval "month" as well, with a count of three.
+        offered = [p for p in offered if p.recurring.interval_count == 1]
+        if not stored_id:
+            return min(offered, key=lambda p: p.created, default=None)
+        found = offered[0] if len(offered) == 1 else None
+        logger.warning(
+            "The %sly price stored for plan %s is not among the active ones of its product; %s",
+            interval,
+            plan_key,
+            "taking the one that is" if found else "keeping it",
+        )
+        return found
+
     def _process_stripe_data(self, db_plan: BillingPlan, stripe_data: dict[str, Any] | None) -> dict[str, Any]:
-        """Process Stripe product/price data into pricing dict."""
+        """Process Stripe product/price data into pricing dict, keeping what is stored where Stripe has no answer."""
+        if not stripe_data:
+            if db_plan.stripe_product_id:
+                logger.warning("Stripe lists no active product for plan %s; keeping its stored prices", db_plan.key)
+            return self._build_pricing_from_db([db_plan])[db_plan.key or ""]
+
         pricing: dict[str, Any] = {
-            "monthly_price": None,
-            "annual_price": None,
-            "monthly_id": None,
-            "annual_id": None,
+            "monthly_price": db_plan.monthly_price,
+            "annual_price": db_plan.annual_price,
+            "monthly_id": db_plan.stripe_price_monthly_id,
+            "annual_id": db_plan.stripe_price_annual_id,
             "discount_percent_monthly": 0,
             "discount_percent_annual": 0,
             "savings": None,
@@ -275,22 +316,20 @@ class StripePricingService:
             "annual_price_discounted": None,
         }
 
-        if not stripe_data:
-            return pricing
-
         prices = stripe_data["prices"]
         product_metadata = stripe_data["product"].metadata
 
         # Find monthly price
-        monthly = next((p for p in prices if p.recurring and p.recurring.interval == "month"), None)
-        if monthly and monthly.unit_amount is not None:
+        monthly = self._find_price(db_plan.key, prices, "month", db_plan.stripe_price_monthly_id)
+        if monthly:
             pricing["monthly_price"] = Decimal(monthly.unit_amount) / Decimal("100")
             pricing["monthly_id"] = monthly.id
+        if pricing["monthly_price"] is not None:
             pricing["monthly_price_base_annualized"] = pricing["monthly_price"] * Decimal("12")
 
         # Find annual price
-        annual = next((p for p in prices if p.recurring and p.recurring.interval == "year"), None)
-        if annual and annual.unit_amount is not None:
+        annual = self._find_price(db_plan.key, prices, "year", db_plan.stripe_price_annual_id)
+        if annual:
             pricing["annual_price"] = Decimal(annual.unit_amount) / Decimal("100")
             pricing["annual_id"] = annual.id
 

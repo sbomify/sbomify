@@ -1,6 +1,7 @@
 import datetime
 from contextlib import AbstractContextManager
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, patch
 
@@ -41,11 +42,13 @@ class TestStripePricingService:
         mock_price_monthly = MagicMock()
         mock_price_monthly.id = "price_biz_mo"
         mock_price_monthly.recurring.interval = "month"
+        mock_price_monthly.recurring.interval_count = 1
         mock_price_monthly.unit_amount = 2000  # $20.00
 
         mock_price_annual = MagicMock()
         mock_price_annual.id = "price_biz_yr"
         mock_price_annual.recurring.interval = "year"
+        mock_price_annual.recurring.interval_count = 1
         mock_price_annual.unit_amount = 20000  # $200.00
 
         mock_stripe_client.get_all_products_with_prices.return_value = [
@@ -67,6 +70,122 @@ class TestStripePricingService:
         assert biz_pricing["savings"] == Decimal("40.00")
         # Discount %: 40/240 = 16.66% -> 16.7%
         assert biz_pricing["annual_savings_percent"] == 16.7
+
+    @staticmethod
+    def _price(
+        price_id: str, amount: int | None, interval: str = "month", count: int = 1, created: int = 0
+    ) -> SimpleNamespace:
+        recurring = SimpleNamespace(interval=interval, interval_count=count)
+        return SimpleNamespace(id=price_id, unit_amount=amount, recurring=recurring, created=created)
+
+    @staticmethod
+    def _stripe_lists(
+        client: MagicMock, *prices: SimpleNamespace, product: str = "prod_business", **metadata: str
+    ) -> None:
+        """Stripe's answer, newest price first as it sends them."""
+        client.get_all_products_with_prices.return_value = [
+            {"product": SimpleNamespace(id=product, metadata=metadata), "prices": list(prices)}
+        ]
+
+    @pytest.fixture
+    def pinned(self, mock_plans: list[BillingPlan]) -> BillingPlan:
+        plan = mock_plans[0]
+        BillingPlan.objects.filter(pk=plan.pk).update(
+            monthly_price=Decimal("199.00"),
+            annual_price=Decimal("1908.00"),
+            stripe_price_monthly_id="price_month",
+            stripe_price_annual_id="price_year",
+            discount_percent_annual=10,
+        )
+        plan.refresh_from_db()
+        return plan
+
+    @staticmethod
+    def _stored(plan: BillingPlan) -> tuple[str | None, Decimal | None, str | None, Decimal | None]:
+        plan.refresh_from_db()
+        return plan.stripe_price_monthly_id, plan.monthly_price, plan.stripe_price_annual_id, plan.annual_price
+
+    def test_a_second_price_does_not_replace_the_stored_one(self, service, mock_stripe_client, pinned):
+        self._stripe_lists(
+            mock_stripe_client,
+            self._price("price_deal_year", 100, "year", created=4),
+            self._price("price_deal", 100, created=3),
+            self._price("price_year", 200000, "year", created=2),
+            self._price("price_month", 20000, created=1),
+        )
+
+        pricing = service.get_all_plans_pricing(force_refresh=True)["business"]
+
+        assert self._stored(pinned) == ("price_month", Decimal("200.00"), "price_year", Decimal("2000.00"))
+        assert (pricing["monthly_id"], pricing["annual_id"]) == ("price_month", "price_year")
+
+    @pytest.mark.parametrize("product_id", ["prod_business", "", None])
+    def test_a_product_stripe_does_not_list_keeps_what_is_stored(self, service, mock_stripe_client, pinned, product_id):
+        BillingPlan.objects.filter(pk=pinned.pk).update(stripe_product_id=product_id)
+        self._stripe_lists(mock_stripe_client, self._price("price_other", 100), product="prod_other")
+
+        pricing = service.get_all_plans_pricing(force_refresh=True)["business"]
+
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        assert pinned.discount_percent_annual == 10
+        assert (pricing["monthly_id"], pricing["monthly_price"]) == ("price_month", Decimal("199.00"))
+
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            pytest.param([], id="nothing"),
+            pytest.param([("price_a", 100, "month", 1), ("price_b", 200, "month", 1)], id="several_to_choose_from"),
+            pytest.param([("price_quarter", 100, "month", 3)], id="quarterly"),
+            pytest.param([("price_week", 100, "week", 1)], id="another_interval"),
+            pytest.param([("price_tiered", None, "month", 1)], id="no_amount"),
+        ],
+    )
+    def test_a_stored_price_stripe_no_longer_lists_is_kept(self, service, mock_stripe_client, pinned, listed):
+        self._stripe_lists(mock_stripe_client, *[self._price(*price) for price in listed])
+
+        service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+
+    def test_the_only_price_left_follows_an_archived_one(self, service, mock_stripe_client, pinned):
+        """Raising a price in Stripe means adding a new one and archiving the old one, which can no longer be bought."""
+        self._stripe_lists(
+            mock_stripe_client, self._price("price_raised", 24900), self._price("price_year", 190800, "year")
+        )
+
+        service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned) == ("price_raised", Decimal("249.00"), "price_year", Decimal("1908.00"))
+
+    def test_a_plan_without_a_price_takes_the_oldest(self, service, mock_stripe_client, mock_plans):
+        self._stripe_lists(
+            mock_stripe_client,
+            self._price("price_deal", 100, created=3),
+            self._price("price_month", 19900, created=2),
+            self._price("price_quarter", 49900, count=3, created=1),
+        )
+
+        service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(mock_plans[0]) == ("price_month", Decimal("199.00"), None, None)
+
+    def test_a_price_changed_during_the_refresh_stands(self, service, mock_stripe_client, pinned):
+        self._stripe_lists(
+            mock_stripe_client, self._price("price_month", 19900), self._price("price_year", 190800, "year")
+        )
+        listed = mock_stripe_client.get_all_products_with_prices.return_value
+
+        def reprice_meanwhile() -> list[dict[str, object]]:
+            BillingPlan.objects.filter(pk=pinned.pk).update(
+                stripe_price_monthly_id="price_admin", monthly_price=Decimal("249.00")
+            )
+            return listed
+
+        mock_stripe_client.get_all_products_with_prices.side_effect = reprice_meanwhile
+
+        service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned)[:2] == ("price_admin", Decimal("249.00"))
 
     def test_get_all_plans_pricing_returns_cached_on_stripe_failure(self, service, mock_stripe_client, mock_plans, db):
         from sbomify.apps.billing.stripe_client import StripeError
