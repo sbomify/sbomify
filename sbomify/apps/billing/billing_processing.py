@@ -46,8 +46,12 @@ logger = getLogger(__name__)
 stripe_client = get_stripe_client()
 
 
-def cancel_replaced_subscription(subscription_id: str) -> None:
-    """Cancel the subscription a completed checkout replaced, unless it has already ended.
+def replace_stored_subscription(stored_subscription_id: str, subscription: Any) -> bool:
+    """Cancel the stored subscription if a completed checkout's ``subscription`` replaces it.
+
+    Returns False, and cancels nothing, when a newer live subscription is stored. A
+    checkout stays complete for good, so its return URL can be opened again and its
+    event sent again long after another subscription took over.
 
     Called by the checkout webhook and by the browser's return from checkout,
     whichever lands first, so the workspace never pays through two subscriptions.
@@ -56,13 +60,16 @@ def cancel_replaced_subscription(subscription_id: str) -> None:
     that event read the locked row.
     """
     try:
-        subscription = stripe_client.get_subscription(subscription_id)
+        stored = stripe_client.get_subscription(stored_subscription_id)
     except StripeResourceMissingError:
-        return
-    if subscription.status in TERMINAL_SUBSCRIPTION_STATUSES:
-        return
-    stripe_client.cancel_subscription(subscription_id)
+        return True
+    if stored.status in TERMINAL_SUBSCRIPTION_STATUSES:
+        return True
+    if subscription.created < stored.created:
+        return False
+    stripe_client.cancel_subscription(stored_subscription_id)
     logger.info("Canceled the subscription a checkout replaced")
+    return True
 
 
 def _best_effort(description: str, fn: Any, *args: Any, **kwargs: Any) -> None:
@@ -1025,6 +1032,9 @@ def handle_checkout_completed(session: Any) -> None:
         plan = BillingPlan.objects.get(key=plan_key)
 
         subscription = stripe_client.get_subscription(session.subscription)
+        if subscription.status in TERMINAL_SUBSCRIPTION_STATUSES:
+            logger.info("Ignoring a checkout whose subscription has ended")
+            return
 
         with transaction.atomic():
             team = Workspace.objects.select_for_update().get(pk=team.pk)
@@ -1043,7 +1053,11 @@ def handle_checkout_completed(session: Any) -> None:
             if existing_subscription_id and existing_subscription_id != session.subscription:
                 logger.info("Canceling old subscription to prevent double billing")
                 try:
-                    cancel_replaced_subscription(existing_subscription_id)
+                    if not replace_stored_subscription(existing_subscription_id, subscription):
+                        # Two checkouts completed and the newer one is stored already.
+                        stripe_client.cancel_subscription(session.subscription)
+                        logger.info("Canceled the subscription of a checkout that a newer one superseded")
+                        return
                 except StripeError as e:
                     # A failed cancel (often a transient Stripe outage) must NOT be
                     # acknowledged: returning 200 strands both subscriptions active

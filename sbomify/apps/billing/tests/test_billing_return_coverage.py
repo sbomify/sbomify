@@ -141,6 +141,7 @@ class TestBillingReturnIdempotency:
         mock_subscription = MagicMock()
         mock_subscription.id = "sub_new"
         mock_subscription.status = "active"
+        mock_subscription.created = 1700000000
         # Set up attribute access for items.data[0].plan.interval
         mock_plan = MagicMock()
         mock_plan.interval = "month"
@@ -328,6 +329,7 @@ class TestBillingReturnEdgeCases:
         mock_subscription = MagicMock()
         mock_subscription.id = "sub_123"
         mock_subscription.status = "active"
+        mock_subscription.created = 1700000000
         # Set up attribute access for items.data[0].plan.interval
         mock_plan = MagicMock()
         mock_plan.interval = "year"

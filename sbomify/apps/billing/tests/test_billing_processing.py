@@ -183,6 +183,7 @@ class TestBillingProcessing:
         mock_new_sub = MagicMock(
             id=new_sub_id, 
             status="active", 
+            created=1700000000,
             trial_end=None,
             items=MagicMock(data=[MagicMock(price=MagicMock(product="prod_123", metadata={"plan_key": "business"}))]),
             metadata={"plan_key": "business"}

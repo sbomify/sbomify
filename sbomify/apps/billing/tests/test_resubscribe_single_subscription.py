@@ -9,6 +9,10 @@ workspace alone, and the plan API refuses to open a second subscription.
 Stripe reports the cancel at once, while the checkout that made it still holds
 the workspace row. The last tests deliver that event from a second database
 connection at exactly that point.
+
+A checkout stays complete for good, so its return URL can be opened again and its
+event can arrive again long after the workspace moved to another subscription.
+Neither may bring the old one back.
 """
 
 from __future__ import annotations
@@ -34,6 +38,9 @@ from sbomify.apps.teams.models import Workspace
 pytestmark = pytest.mark.django_db
 
 
+CREATED = {"sub_old": 1_700_000_000, "sub_live": 1_700_000_000, "sub_new": 1_710_000_000, "sub_newer": 1_720_000_000}
+
+
 def _set_limits(team: Workspace, **limits) -> None:
     current = team.billing_plan_limits or {}
     current.update(limits)
@@ -48,6 +55,7 @@ def _subscription(sub_id: str, status: str, **fields) -> stripe.Subscription:
             "object": "subscription",
             "status": status,
             "customer": "cus_test123",
+            "created": CREATED[sub_id],
             "cancel_at": None,
             "cancel_at_period_end": False,
             "trial_end": None,
@@ -270,6 +278,94 @@ def test_the_downgrade_rolls_back_when_the_visibility_change_fails(team_with_bus
     assert set(Component.objects.filter(pk__in=private).values_list("visibility", flat=True)) == {
         Component.Visibility.PUBLIC
     }
+
+
+@pytest.mark.parametrize("checkout", ["return", "webhook"])
+@pytest.mark.parametrize("stored", ["sub_newer", "sub_new", None])
+def test_a_checkout_whose_subscription_has_ended_changes_nothing(
+    checkout, stored, stripe_client, team_with_business_plan, sample_user, ensure_billing_plans
+):
+    team = team_with_business_plan
+    _set_limits(team, stripe_subscription_id=stored, subscription_status="active" if stored == "sub_newer" else None)
+    private = Component.objects.create(name="Private", team=team, visibility=Component.Visibility.PRIVATE)
+    before = Workspace.objects.filter(pk=team.pk).values().get()
+    stripe_client.get_checkout_session.return_value = _checkout_session(team)
+    _stripe_has(
+        stripe_client, sub_new=_subscription("sub_new", "canceled"), sub_newer=_subscription("sub_newer", "active")
+    )
+
+    _complete_checkout(checkout, team, sample_user)
+
+    assert Workspace.objects.filter(pk=team.pk).values().get() == before
+    private.refresh_from_db()
+    assert private.visibility == Component.Visibility.PRIVATE
+    stripe_client.cancel_subscription.assert_not_called()
+
+
+@pytest.mark.parametrize("checkout", ["return", "webhook"])
+def test_an_older_live_subscription_never_replaces_a_newer_one(
+    checkout, stripe_client, team_with_business_plan, sample_user
+):
+    """Two checkouts were completed. The webhook ends the older one, opening a page never does."""
+    team = team_with_business_plan
+    _set_limits(team, stripe_subscription_id="sub_newer", subscription_status="active")
+    before = Workspace.objects.filter(pk=team.pk).values().get()
+    stripe_client.get_checkout_session.return_value = _checkout_session(team)
+    _stripe_has(
+        stripe_client, sub_new=_subscription("sub_new", "active"), sub_newer=_subscription("sub_newer", "active")
+    )
+
+    _complete_checkout(checkout, team, sample_user)
+
+    assert Workspace.objects.filter(pk=team.pk).values().get() == before
+    cancelled = [call.args for call in stripe_client.cancel_subscription.call_args_list]
+    assert cancelled == ([("sub_new",)] if checkout == "webhook" else [])
+
+
+def test_the_webhook_retries_when_the_superseded_subscription_cannot_be_cancelled(
+    stripe_client, team_with_business_plan
+):
+    """Acknowledged, it would leave both subscriptions billing."""
+    _set_limits(team_with_business_plan, stripe_subscription_id="sub_newer", subscription_status="active")
+    _stripe_has(
+        stripe_client, sub_new=_subscription("sub_new", "active"), sub_newer=_subscription("sub_newer", "active")
+    )
+    stripe_client.cancel_subscription.side_effect = BillingRetryableError("Stripe is unavailable")
+
+    with pytest.raises(BillingRetryableError):
+        billing_processing.handle_checkout_completed(_checkout_session(team_with_business_plan))
+
+
+@pytest.mark.parametrize("order", [("return", "webhook"), ("webhook", "return"), ("return",) * 2, ("webhook",) * 2])
+def test_a_first_checkout_activates_the_plan_whichever_lands_first(
+    order, stripe_client, team_with_community_plan, sample_user, ensure_billing_plans
+):
+    team = team_with_community_plan
+    stripe_client.get_checkout_session.return_value = _checkout_session(team)
+    _stripe_has(stripe_client, sub_new=_subscription("sub_new", "active"))
+
+    for checkout in order:
+        _complete_checkout(checkout, team, sample_user)
+
+    team.refresh_from_db()
+    assert team.billing_plan == "business"
+    assert team.has_selected_billing_plan
+    assert team.billing_plan_limits["stripe_subscription_id"] == "sub_new"
+    assert team.billing_plan_limits["subscription_status"] == "active"
+    stripe_client.cancel_subscription.assert_not_called()
+
+
+def test_an_out_of_date_return_says_so(stripe_client, team_with_business_plan, sample_user):
+    stripe_client.get_checkout_session.return_value = _checkout_session(team_with_business_plan)
+    _stripe_has(stripe_client, sub_new=_subscription("sub_new", "canceled"))
+    client = Client()
+    client.force_login(sample_user)
+
+    response = client.get(reverse("billing:billing_return") + "?session_id=cs_new")
+
+    assert [str(message) for message in get_messages(response.wsgi_request)] == [
+        "This checkout is out of date. Your plan has not changed."
+    ]
 
 
 def _change_plan(client: Client, team: Workspace):

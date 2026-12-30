@@ -62,6 +62,8 @@ pricing_service = StripePricingService()
 
 VALID_FLOW_TYPES = {"subscription_update", "subscription_cancel"}
 
+CHECKOUT_OUT_OF_DATE = "This checkout is out of date. Your plan has not changed."
+
 
 class _BaseEnterpriseContactView(View):
     """Base class for enterprise contact forms with shared form processing."""
@@ -631,6 +633,10 @@ class BillingReturnView(LoginRequiredMixin, View):
                 return redirect("billing:select_plan", workspace_key=workspace_key)
 
             subscription = stripe_client.get_subscription(session.subscription)
+            if subscription.status in TERMINAL_SUBSCRIPTION_STATUSES:
+                logger.info("Checkout return for a subscription that has ended, team %s", workspace_key)
+                messages.info(request, CHECKOUT_OUT_OF_DATE)
+                return redirect("core:dashboard")
             customer = stripe_client.get_customer(session.customer)
 
             plan_key = session.metadata.get("plan_key", BillingPlan.KEY_BUSINESS)
@@ -668,8 +674,12 @@ class BillingReturnView(LoginRequiredMixin, View):
                     # The checkout webhook cancels the subscription this one
                     # replaces, but only if it lands before this return. Whichever
                     # comes first has to, or both subscriptions keep billing.
-                    if existing_subscription_id:
-                        billing_processing.cancel_replaced_subscription(existing_subscription_id)
+                    if existing_subscription_id and not billing_processing.replace_stored_subscription(
+                        existing_subscription_id, subscription
+                    ):
+                        logger.info("Checkout return for a superseded subscription, team %s", workspace_key)
+                        messages.info(request, CHECKOUT_OUT_OF_DATE)
+                        return redirect("core:dashboard")
 
                     billing_period = "monthly"
                     items_data = getattr(subscription, "items", None)

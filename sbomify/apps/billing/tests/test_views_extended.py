@@ -63,6 +63,7 @@ class TestBillingReturnView:
         mock_subscription = MagicMock()
         mock_subscription.id = "sub_123"
         mock_subscription.status = "active"
+        mock_subscription.created = 1700000000
         mock_subscription.cancel_at_period_end = False
         mock_subscription.cancel_at = None
         # Set up attribute access for items.data[0].plan.interval
@@ -147,6 +148,7 @@ class TestBillingReturnView:
         mock_subscription = MagicMock()
         mock_subscription.id = "sub_trial_123"
         mock_subscription.status = "trialing"
+        mock_subscription.created = 1700000000
         mock_subscription.trial_end = 1700000000
         mock_subscription.cancel_at_period_end = False
         mock_subscription.cancel_at = None
