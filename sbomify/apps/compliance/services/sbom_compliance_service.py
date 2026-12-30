@@ -6,9 +6,9 @@ and evaluate overall SBOM compliance gates.
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
-from django.db.models import Prefetch
+from django.db.models import OuterRef, Prefetch, QuerySet, Subquery
 from packaging.version import Version
 
 from sbomify.apps.core.models import Component, Product
@@ -370,6 +370,23 @@ def _build_bsi_assessment_dict(run: AssessmentRun, sbom: SBOM | None = None) -> 
     }
 
 
+def components_with_latest_sbom(product: Product) -> QuerySet[Any]:
+    """The components a product's CRA package answers for, each with its newest SBOM as ``latest_sbom_id``.
+
+    One table holds every BOM type, so a component's newest row may be a VEX or
+    a CBOM, which must not stand in for its SBOM. A TEA subscription's SBOMs
+    live on the server it follows, so it is not one of the product's to answer for.
+    """
+    latest_sbom = SBOM.objects.filter(component=OuterRef("pk"), bom_type=SBOM.BomType.SBOM).order_by("-created_at")
+    return (
+        Component.objects.filter(products=product)
+        .exclude(component_type=Component.ComponentType.TEA_SUBSCRIPTION)
+        .order_by("name")
+        .distinct()
+        .annotate(latest_sbom_id=Subquery(latest_sbom.values("pk")[:1]))
+    )
+
+
 def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, object]]:
     """Query AssessmentRun for BSI plugin per product component.
 
@@ -377,19 +394,7 @@ def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, objec
     details and an overall summary.
 
     """
-    from django.db.models import OuterRef, Subquery
-
-    # Annotate each component with its latest SBOM id to avoid loading all history
-    latest_sbom_subquery = SBOM.objects.filter(component=OuterRef("pk")).order_by("-created_at").values("pk")[:1]
-
-    # A TEA subscription's SBOMs live on the server it follows, so it is not one of the product's to assess.
-    components = list(
-        Component.objects.filter(products=product)
-        .exclude(component_type=Component.ComponentType.TEA_SUBSCRIPTION)
-        .order_by("name")
-        .distinct()
-        .annotate(latest_sbom_id=Subquery(latest_sbom_subquery))
-    )
+    components = list(components_with_latest_sbom(product))
 
     # Batch-fetch the latest SBOMs and their BSI runs
     sbom_ids = [c.latest_sbom_id for c in components if c.latest_sbom_id]

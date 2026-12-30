@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from datetime import date
 from unittest.mock import MagicMock, patch
 
@@ -99,6 +101,12 @@ def capturing_s3():
     with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
         mock_s3_cls.return_value = _Capture()
         yield captured, mock_s3_cls
+
+
+def _bundle_files(zip_bytes: bytes, folder: str) -> dict[str, bytes]:
+    """The files of ``folder`` in a captured bundle, by name."""
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        return {name.split(folder)[1]: zf.read(name) for name in zf.namelist() if folder in name}
 
 
 @pytest.mark.django_db
@@ -511,6 +519,32 @@ class TestBuildExportPackage:
         # And the ZIP actually carries the file at that path.
         with zipfile.ZipFile(io.BytesIO(captured["bytes"])) as zf:
             assert entry["path"] in zf.namelist()
+
+    @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content")
+    def test_a_later_vex_does_not_replace_the_sbom(
+        self, mock_get_content, assessment_with_docs, sample_user, capturing_s3
+    ):
+        """The bundle's ``sboms/`` folder is Annex VII evidence, so a VEX uploaded later must not fill it."""
+        from sbomify.apps.core.models import Component
+        from sbomify.apps.sboms.models import SBOM
+
+        component = Component.objects.create(name="Part", team=assessment_with_docs.team)
+        assessment_with_docs.product.components.add(component)
+        for bom_type in (SBOM.BomType.SBOM, SBOM.BomType.VEX, SBOM.BomType.CBOM):
+            SBOM.objects.create(
+                name=bom_type,
+                component=component,
+                format="cyclonedx",
+                bom_type=bom_type,
+                sbom_filename=f"{bom_type}.cdx.json",
+            )
+        captured, s3 = capturing_s3
+        s3.return_value.get_sbom_data = lambda filename: filename.encode()
+        mock_get_content.return_value = b"mock content"
+
+        assert build_export_package(assessment_with_docs, sample_user).ok
+
+        assert _bundle_files(captured["bytes"], "/sboms/") == {f"part-{component.id}.cdx.json": b"sbom.cdx.json"}
 
     @patch("sbomify.apps.compliance.services.export_service.StorageClient")
     @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content")

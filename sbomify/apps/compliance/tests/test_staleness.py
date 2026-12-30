@@ -10,7 +10,8 @@ from sbomify.apps.compliance.models import CRAGeneratedDocument
 from sbomify.apps.compliance.services.document_generation_service import regenerate_all
 from sbomify.apps.compliance.services.staleness_service import check_staleness, mark_stale_documents
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact
 
 
@@ -119,6 +120,17 @@ class TestCheckStaleness:
 
         assert result.ok
         assert result.value["stale_steps"] == []
+
+    @pytest.mark.parametrize(("bom_type", "expected"), [("sbom", True), ("vex", False), ("cbom", False)])
+    def test_only_an_sbom_is_a_new_sbom(self, assessment_with_docs, bom_type, expected):
+        component = Component.objects.create(name="Part", team=assessment_with_docs.team)
+        assessment_with_docs.product.components.add(component)
+
+        SBOM.objects.create(name="later", component=component, format="cyclonedx", bom_type=bom_type)
+
+        data = check_staleness(assessment_with_docs).value
+        assert data["has_new_sbom"] is expected
+        assert ("risk_assessment" in data["stale_documents"]) is expected
 
     def test_no_docs_returns_empty(self, assessment):
         result = check_staleness(assessment)

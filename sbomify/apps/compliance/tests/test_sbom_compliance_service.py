@@ -500,6 +500,35 @@ class TestFormatCompliance:
 
 
 @pytest.mark.django_db
+class TestOtherBomTypesBesideTheSbom:
+    """A VEX, a CBOM or an AI BOM uploaded after the SBOM is not the component's SBOM."""
+
+    @pytest.mark.parametrize("bom_type", [t for t in SBOM.BomType.values if t != SBOM.BomType.SBOM])
+    def test_status_stays_with_the_sbom(self, sample_team_with_owner_member, bom_type):
+        product, component = _create_product_with_component(sample_team_with_owner_member.team)
+        _create_assessment_run(_create_sbom(component))
+        SBOM.objects.create(
+            component=component, name="later", format="cyclonedx", format_version="1.5", bom_type=bom_type
+        )
+
+        result = get_bsi_assessment_status(product)
+
+        assert result.value["components"][0]["sbom_format_version"] == "1.6"
+        assert result.value["summary"]["overall_gate"] is True
+
+    def test_a_vex_alone_is_no_sbom(self, sample_team_with_owner_member):
+        product, component = _create_product_with_component(sample_team_with_owner_member.team)
+        SBOM.objects.create(
+            component=component, name="vex", format="cyclonedx", format_version="1.6", bom_type=SBOM.BomType.VEX
+        )
+
+        result = get_bsi_assessment_status(product)
+
+        assert result.value["components"][0]["has_sbom"] is False
+        assert result.value["summary"]["components_with_sbom"] == 0
+
+
+@pytest.mark.django_db
 class TestCheckSbomGate:
     """Tests for check_sbom_gate()."""
 

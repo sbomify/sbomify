@@ -25,7 +25,7 @@ from sbomify.apps.compliance.services._reference_data import (
 )
 from sbomify.apps.compliance.services.oscal_service import serialize_assessment_results
 from sbomify.apps.compliance.services.pdf_service import markdown_to_pdf
-from sbomify.apps.core.models import Component
+from sbomify.apps.compliance.services.sbom_compliance_service import components_with_latest_sbom
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.sboms.models import SBOM
@@ -340,14 +340,7 @@ def build_export_package(
                     _write_to_zip(zf, full_path, content, manifest_files, cra_ref)
 
         # 4. SBOMs from product components — fetch only the latest SBOM per component
-        from django.db.models import OuterRef, Subquery
-
-        latest_sbom_subquery = SBOM.objects.filter(component=OuterRef("pk")).order_by("-created_at").values("pk")[:1]
-        components = list(
-            Component.objects.filter(products=product)
-            .distinct()
-            .annotate(latest_sbom_id=Subquery(latest_sbom_subquery))
-        )
+        components = list(components_with_latest_sbom(product))
         sbom_ids = [c.latest_sbom_id for c in components if c.latest_sbom_id]
         sboms_by_id = {s.pk: s for s in SBOM.objects.filter(pk__in=sbom_ids)} if sbom_ids else {}
 

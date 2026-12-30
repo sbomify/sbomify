@@ -52,8 +52,8 @@ def on_product_save(sender: type, instance: Any, created: bool, **kwargs: Any) -
 
 @receiver(post_save, sender="sboms.SBOM")
 def on_sbom_save(sender: type, instance: Any, created: bool, **kwargs: Any) -> None:
-    """When a new SBOM is uploaded, mark risk assessment stale."""
-    if not created:
+    """When a new SBOM is uploaded, mark risk assessment stale. A VEX or CBOM beside it is not one."""
+    if not created or instance.bom_type != instance.BomType.SBOM:
         return
     try:
         assessments = CRAAssessment.objects.filter(
