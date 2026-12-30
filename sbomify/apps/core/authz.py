@@ -363,6 +363,12 @@ SCOPE_PRESETS: dict[str, list[str] | None] = {
 }
 
 
+# What a session opened through a Trust Center may do (services/trust_center_session.py):
+# read and download, ask for access and sign the NDA. Whatever role its user holds, they
+# manage the workspace from the app.
+_TRUST_CENTER_SESSION_ACTIONS: frozenset[str] = frozenset(SCOPE_PRESETS["read_only"] or []) | _SELF_ACTIONS
+
+
 # Every scope list the AI agent preset has ever stored. Tokens keep the list they
 # were created with, so recognising an agent token means matching any of these,
 # not just today's preset.
@@ -490,6 +496,8 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
     token = getattr(request, "access_token_record", None)
     if token is not None and not scope_permits(token.scopes, action):
         return Decision(False, f"token scope does not grant {action!r}")
+    if getattr(request, "trust_center_scope_team", None) is not None and action not in _TRUST_CENTER_SESSION_ACTIONS:
+        return Decision(False, f"a Trust Center session does not grant {action!r}")
 
     if action in _ABAC_ACTIONS:
         component = getattr(resource, "component", resource)

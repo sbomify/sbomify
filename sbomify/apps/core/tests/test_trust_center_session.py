@@ -300,11 +300,13 @@ class TestScopedSession:
         url = reverse("core:sbom_download_product", kwargs={"product_id": product.id})
         assert client.get(url).status_code == 200
 
-    def test_the_session_does_not_change_artifacts_of_another_workspace(self, team, reader):
-        other = _workspace("Other Co", "trust.other.example.com")
-        Member.objects.create(team=other, user=reader, role="owner")
-        document = _gated_document(other)
-        component = Component.objects.create(name="App", team=other, visibility=Component.Visibility.PUBLIC)
+    @pytest.mark.parametrize("own", [True, False])
+    def test_the_session_changes_no_artifact(self, team, reader, own):
+        """Neither in another workspace nor in its own: an owner manages it from the app."""
+        workspace = team if own else _workspace("Other Co", "trust.other.example.com")
+        Member.objects.create(team=workspace, user=reader, role="owner")
+        document = _gated_document(workspace)
+        component = Component.objects.create(name="App", team=workspace, visibility=Component.Visibility.PUBLIC)
         sbom = SBOM.objects.create(name="app", component=component, format="cyclonedx", format_version="1.6")
 
         client = _signed_in_trust_center(team, reader)
