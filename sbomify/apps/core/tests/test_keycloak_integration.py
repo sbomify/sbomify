@@ -27,16 +27,6 @@ class TestKeycloakAuthenticationFlows:
         # Should redirect to Keycloak logout or login
         assert "logout" in response["Location"].lower() or "login" in response["Location"].lower()
 
-    def test_registration_redirect_flow(self, client: Client):
-        """Test registration redirects to Keycloak."""
-        client.logout()
-        # Registration should redirect to Keycloak registration
-        # In this setup, signup may show a form or redirect - both are valid
-        response = client.get("/accounts/signup/", follow=False)
-        # Signup can either redirect to Keycloak or show a form (200)
-        # Both behaviors are acceptable depending on configuration
-        assert response.status_code in (200, 301, 302)
-
     def test_callback_handles_success(self, client: Client):
         """Test OAuth callback handles successful authentication."""
         # The callback URL pattern is /accounts/oidc/<provider_id>/login/callback/

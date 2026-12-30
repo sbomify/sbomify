@@ -1099,6 +1099,9 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # AllAuth settings
+# Every account comes from the identity provider. This keeps allauth's own pages
+# for local accounts (sign-up, password, email address) off the URL map.
+SOCIALACCOUNT_ONLY = True
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
 SOCIALACCOUNT_EMAIL_REQUIRED = True
@@ -1110,7 +1113,7 @@ SOCIALACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomSocialAccountAdapter"
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*"]
 ACCOUNT_UNIQUE_EMAIL = True
-ACCOUNT_EMAIL_VERIFICATION = "mandatory"
+ACCOUNT_EMAIL_VERIFICATION = "none"  # SOCIALACCOUNT_ONLY requires it; the provider confirms addresses
 ACCOUNT_USER_MODEL_USERNAME_FIELD = None
 ACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomAccountAdapter"
 
