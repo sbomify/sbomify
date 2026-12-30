@@ -4,8 +4,8 @@ from django.apps import AppConfig
 from django.core.exceptions import ImproperlyConfigured
 
 # Secrets anyone can read in this repository, and how to replace each: the
-# docker-compose.yml fallbacks, and the placeholders in .env.example and
-# docs/deployment.md.
+# docker-compose.yml fallbacks, and the placeholders in .env.example and in the
+# quick start and variable lists of docs/deployment.md.
 _PUBLISHED_SECRETS = {
     "SECRET_KEY": (
         {
@@ -22,15 +22,16 @@ _PUBLISHED_SECRETS = {
         "set it to the output of `openssl rand -base64 32`. Download links already handed out stop working.",
     ),
     "KEYCLOAK_CLIENT_SECRET": (
-        {"dev-client-secret"},
+        {"dev-client-secret", "your-secret", "secret"},
         "set it, or OIDC_CLIENT_SECRET, to the client secret at your identity provider. If the client there uses "
         "this same value, generate a new one there first.",
     ),
     "DATABASE_PASSWORD": (
-        {"sbomify", "PASTE_GENERATED_PASSWORD_HERE", "your-generated-password"},
+        {"sbomify", "PASTE_GENERATED_PASSWORD_HERE", "your-generated-password", "password"},
         "on a new install whose database has never started, set it to the output of `openssl rand -hex 32`. An "
         "existing database keeps the password it was created with, and setting only the variable locks sbomify out "
-        "of it. Change it there first. This asks for the new password and touches no data:\n"
+        "of it. Change it there first. For the bundled database, this asks for the new password and touches no "
+        "data:\n"
         "    docker compose exec sbomify-db psql -U {USER} -d {NAME} -c '\\password'\n"
         "  Then set DATABASE_PASSWORD to the same value.",
     ),

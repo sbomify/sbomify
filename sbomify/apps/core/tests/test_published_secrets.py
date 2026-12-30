@@ -92,10 +92,19 @@ def production(settings: SettingsWrapper, monkeypatch: pytest.MonkeyPatch) -> Se
         ("SECRET_KEY", "change-me-in-production"),
         ("SECRET_KEY", "PASTE_GENERATED_SECRET_HERE"),
         ("SIGNED_URL_SALT", "PASTE_GENERATED_SALT_HERE"),
+        ("KEYCLOAK_CLIENT_SECRET", "your-secret"),
+        ("KEYCLOAK_CLIENT_SECRET", "secret"),
+        ("DATABASE_PASSWORD", "PASTE_GENERATED_PASSWORD_HERE"),
+        ("DATABASE_PASSWORD", "password"),
     ],
 )
-def test_a_documented_placeholder_is_refused(production: SettingsWrapper, name: str, value: str) -> None:
-    setattr(production, name, value)
+def test_a_documented_placeholder_is_refused(
+    production: SettingsWrapper, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    if name == "DATABASE_PASSWORD":
+        monkeypatch.setitem(production.DATABASES["default"], "PASSWORD", value)
+    else:
+        setattr(production, name, value)
     with pytest.raises(ImproperlyConfigured) as refusal:
         CoreConfig._refuse_published_secrets()
 
