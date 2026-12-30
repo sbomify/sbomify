@@ -64,14 +64,17 @@ class KeycloakManager:
 
     def create_user(
         self, username: str, email: str, first_name: str = "", last_name: str = "", enabled: bool = True
-    ) -> str:
-        """Create a user in Keycloak."""
+    ) -> tuple[str, bool]:
+        """Create a user in Keycloak, unless the address already has one.
+
+        Returns the Keycloak user ID, and whether this call created the user.
+        """
         try:
             # Check if user already exists by email
             existing_user = self.find_user_by_email(email)
             if existing_user:
                 logger.info(f"User with email {email} already exists in Keycloak")
-                return existing_user[0]["id"]  # type: ignore[no-any-return]
+                return existing_user[0]["id"], False
 
             # Create user
             user_data = {
@@ -90,7 +93,7 @@ class KeycloakManager:
             user_id = self.admin_client.create_user(user_data)
             logger.info(f"Created user {username} ({email}) in Keycloak with ID {user_id}")
 
-            return user_id
+            return user_id, True
         except Exception as e:
             logger.error(f"Failed to create user {username} in Keycloak: {str(e)}")
             raise
@@ -98,7 +101,7 @@ class KeycloakManager:
     def find_user_by_email(self, email: str) -> list[dict[str, Any]]:
         """Find a user in Keycloak by email."""
         try:
-            users = self.admin_client.get_users({"email": email})
+            users = self.admin_client.get_users({"email": email, "exact": True})
             return users
         except Exception as e:
             logger.error(f"Failed to find user with email {email} in Keycloak: {str(e)}")
