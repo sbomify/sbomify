@@ -166,3 +166,15 @@ class TestAudit:
         text = json.dumps([[event.target_label, event.metadata] for event in logged], default=str)
         for secret in ("SECRET-TITLE", "SECRET-BODY", "SECRET-NOTE", "SECRET-REPLY", "secret-finder@example.com"):
             assert secret not in text
+
+    def test_the_name_to_credit_is_audited_by_name_only(
+        self, team_with_enterprise_plan, sample_user, django_capture_on_commit_callbacks
+    ):
+        workspace = team_with_enterprise_plan
+        with audit_context(AuditContext(user=sample_user)), django_capture_on_commit_callbacks(execute=True):
+            assert services.submit_report(
+                workspace, email="finder@example.com", title="T", details="D", credit_name="SECRET-CREDIT"
+            ).ok
+
+        [created] = AuditEvent.objects.filter(workspace_id=workspace.pk, action="security_report.created")
+        assert "SECRET-CREDIT" not in json.dumps([created.target_label, created.metadata], default=str)

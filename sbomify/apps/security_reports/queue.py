@@ -18,6 +18,7 @@ from django.core.paginator import Page, Paginator
 from django.db.models import BooleanField, Count, ExpressionWrapper, Q, QuerySet
 from django.http import QueryDict
 
+from sbomify.apps.core.authz import can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.security_advisories.models import Severity
 
@@ -177,6 +178,12 @@ class Entry:
 def find_report(team: Any, report_id: str) -> SecurityReport | None:
     """The report, if it belongs to this workspace."""
     return SecurityReport.objects.filter(team=team, pk=report_id).select_related("assignee", "duplicate_of").first()
+
+
+def report_for_advisory(request: Any, team: Any, advisory_id: str) -> SecurityReport | None:
+    """The report an advisory was made from, if there is one and ``request`` may read it."""
+    report = SecurityReport.objects.filter(team=team, advisory_id=advisory_id).first()
+    return report if report is not None and can(request, "security_report:read", report) else None
 
 
 def history(report: SecurityReport) -> list[Entry]:

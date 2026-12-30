@@ -87,6 +87,36 @@ class TestTheForm:
         assert not PendingReport.objects.exists()
 
 
+class TestCreditOnTheForm:
+    def test_the_form_offers_credit_with_a_name_field(self, live, client):
+        page = client.get(url("report_form", live)).content.decode()
+        assert "Credit me if this becomes an advisory" in page
+        assert 'type="checkbox"' in page and 'name="credit"' in page
+        assert 'name="credit_name"' in page and 'maxlength="100"' in page
+
+    def test_a_ticked_box_carries_the_name(self, live, client):
+        send(client, live, credit="1", credit_name="Ada Lovelace")
+        assert PendingReport.objects.get(team=live).credit_name == "Ada Lovelace"
+
+    def test_an_unticked_box_drops_the_name(self, live, client):
+        send(client, live, credit_name="Ada Lovelace")
+        assert PendingReport.objects.get(team=live).credit_name == ""
+
+    def test_a_refused_name_keeps_what_was_typed(self, live, client):
+        response = send(client, live, credit="1", credit_name="x" * 101, title="Keep me")
+        assert response.status_code == 400
+        page = response.content.decode()
+        assert 'value="Keep me"' in page
+        assert f'value="{"x" * 101}"' in page
+        assert not PendingReport.objects.exists()
+
+    def test_the_name_is_plain_text(self, live, client):
+        response = send(client, live, credit="1", credit_name=PAYLOAD, **{"h-captcha-response": "bad"})
+        page = response.content.decode()
+        assert PAYLOAD not in page
+        assert "&lt;script&gt;" in page
+
+
 class TestConfirming:
     def test_opening_the_link_files_nothing(self, live, client, django_capture_on_commit_callbacks):
         with django_capture_on_commit_callbacks(execute=True):

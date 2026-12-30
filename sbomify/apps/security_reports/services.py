@@ -25,6 +25,7 @@ from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
+from sbomify.apps.security_advisories.services.advisories import create_advisory
 from sbomify.apps.teams.models import Member
 
 from . import notify
@@ -45,7 +46,13 @@ from .queue import waiting_count
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
+# Control characters, the direction marks, overrides and isolates that turn text around, and the
+# invisible spaces and separators. Joiners stay: some scripts and names need them.
+_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
 _TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
+_CREDIT_MAX = SecurityReport._meta.get_field("credit_name").max_length or 100
+# A person accepted the report, so it may become an advisory.
+ADVISORY_FROM = frozenset({Status.TRIAGED, Status.RETESTING, Status.RESOLVED})
 # PostgreSQL text holds no null character, and UTF-8 encodes no lone surrogate, which JSON can carry.
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 # The longest report or message anyone may send, in characters.
@@ -127,14 +134,22 @@ def researcher_for(workspace: Any, email: str, *, pgp_fingerprint: str = "") -> 
     return Researcher.objects.get_or_create(team=workspace, pgp_fingerprint=fingerprint, defaults={"email": email})[0]
 
 
-def check_report_fields(*, title: str, details: str, email: str) -> str | None:
+def check_report_fields(*, title: str, details: str, email: str, credit_name: str = "") -> str | None:
     """What is wrong with a report's fields, or ``None``."""
     if not (title.strip() and details.strip() and email.strip()):
         return "A report needs a title, details and an email address."
-    if _unstorable(title, details, email):
+    if _unstorable(title, details, email, credit_name):
         return "Remove the null or invalid characters from the report."
     if len(title.strip()) > _TITLE_MAX:
         return f"Keep the title under {_TITLE_MAX} characters."
+    if len(credit_name.strip()) > _CREDIT_MAX:
+        return f"Keep the name to credit under {_CREDIT_MAX} characters."
+    # The title and the name are published as typed if the report becomes an
+    # advisory, on the Trust Center and in CSAF.
+    if _HIDDEN.search(title.strip()):
+        return "Use only letters, numbers, spaces and punctuation in the title."
+    if _HIDDEN.search(credit_name):
+        return "Use only letters, numbers, spaces and punctuation in the name to credit."
     try:
         validate_email(email.strip())
     except ValidationError:
@@ -142,11 +157,16 @@ def check_report_fields(*, title: str, details: str, email: str) -> str | None:
     return None
 
 
-def submit_report(workspace: Any, *, email: str, title: str, details: str) -> ServiceResult[tuple[SecurityReport, str]]:
-    """File a report. Returns it with its link token, the one time the token exists in clear."""
+def submit_report(
+    workspace: Any, *, email: str, title: str, details: str, credit_name: str = ""
+) -> ServiceResult[tuple[SecurityReport, str]]:
+    """File a report. Returns it with its link token, the one time the token exists in clear.
+
+    ``credit_name`` is who to credit if the report becomes an advisory; blank means no credit.
+    """
     if not bug_bounty_available(workspace):
         return ServiceResult.failure("This workspace's plan does not include a bug bounty program.", 403)
-    if (problem := check_report_fields(title=title, details=details, email=email)) is not None:
+    if (problem := check_report_fields(title=title, details=details, email=email, credit_name=credit_name)) is not None:
         return ServiceResult.failure(problem, 400)
     title = title.strip()
 
@@ -157,6 +177,7 @@ def submit_report(workspace: Any, *, email: str, title: str, details: str) -> Se
             researcher=researcher_for(workspace, email),
             title=title,
             details=details,
+            credit_name=credit_name.strip(),
             token_hash=_hash(token),
         )
         _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)
@@ -310,6 +331,48 @@ def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[S
         _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
         _announce(report)
     return ServiceResult.success(report)
+
+
+def create_advisory_from_report(request: Any, report_id: str) -> ServiceResult[str]:
+    """Make a draft advisory from an accepted report and link the two. Returns the advisory's id.
+
+    Only a person who manages the workspace's advisories does this. The draft
+    takes the report's title and final severity. Its description stays empty
+    for the team to write, so nothing else the researcher wrote is published by
+    one click. The researcher is credited only if they asked to be.
+    """
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not (
+            person_can(request, "security_report:decide", report) and person_can(request, "advisory:manage", report)
+        ):
+            return ServiceResult.failure("Only an owner or admin can create an advisory from a report.", 403)
+        if report.advisory_id:
+            return ServiceResult.failure("This report already has an advisory.", 409)
+        if report.status not in ADVISORY_FROM:
+            return ServiceResult.failure("Triage the report before creating an advisory from it.", 409)
+        credit = report.credit_name
+        created = create_advisory(
+            report.team,
+            request.user,
+            title=report.title,
+            severity=report.severity,
+            acknowledgments=(
+                [{"name": credit, "organization": "", "summary": "Reported this vulnerability", "urls": []}]
+                if credit
+                else []
+            ),
+        )
+        if not created.ok or created.value is None:
+            transaction.set_rollback(True)
+            return ServiceResult.failure(created.error or "The advisory was not created.", created.status_code)
+        report.advisory_id = created.value
+        report.save(update_fields=["advisory", "updated_at"])
+        _event(report, _Kind.ADVISORY_CREATED, Actor.PERSON, request.user, {"advisory_id": created.value})
+        _announce(report)
+    return ServiceResult.success(created.value)
 
 
 def assignees(team_id: int) -> models.QuerySet[Member]:
