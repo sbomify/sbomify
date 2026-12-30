@@ -35,10 +35,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.db import transaction
 from django.utils import timezone
 
-from sbomify.apps.plugins.sdk.enums import RunStatus
+from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -149,12 +150,13 @@ def record_run(run: Any) -> dict[str, int]:
         seen += 1
 
     # Only close what no other scanner still reports. OSV and Dependency Track
-    # see different things, so one must not resolve the other's findings.
+    # see different things, so one must not resolve the other's findings. When
+    # a peer's evidence cannot be read, nothing is closed at all.
     peers = _still_reported_by_peers(component_id, run.plugin_name)
     stale = [
         row
         for advisory_id, row in existing.items()
-        if advisory_id not in present and row.resolved_at is None and advisory_id not in peers
+        if peers is not None and advisory_id not in present and row.resolved_at is None and advisory_id not in peers
     ]
     for row in stale:
         row.resolved_at = now
@@ -179,38 +181,57 @@ def record_run(run: Any) -> dict[str, int]:
     return {"opened": opened, "seen": seen, "resolved": len(stale)}
 
 
-def _still_reported_by_peers(component_id: str, plugin_name: str) -> set[str]:
-    """What the other plugins' most recent real scans still report.
+def _still_reported_by_peers(component_id: str, plugin_name: str) -> set[str] | None:
+    """What the other scanners' most recent real scans still report.
 
     Anything in here is off limits: some scanner looked recently and the
     finding was there, so the current plugin dropping it says only that this
     scanner no longer sees it.
 
     Only each peer's newest scanned run counts. Skipped and failed runs are
-    excluded rather than treated as clean, so a peer handed an SPDX SBOM falls
-    back to its last real evidence instead of silently releasing the finding.
+    excluded rather than treated as clean, by the test :func:`run_scanned`
+    applies to the run being folded, so a peer handed an SPDX SBOM or cut off
+    from its server falls back to its last real evidence instead of silently
+    releasing the finding.
+
+    That last real scan is superseded by the failure, so its payload may have
+    moved to object storage. ``None`` means it could not be read, which is not
+    the same answer as "reports nothing".
 
     Two phases so the fat ``result`` blob is fetched once per peer instead of
     once per run: the ids are picked from small columns first. Deliberately not
     DISTINCT ON, which is Postgres-only.
     """
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.result_store import ResultObjectMissing, load_result
 
     candidates = (
-        AssessmentRun.objects.filter(sbom__component_id=component_id, status=RunStatus.COMPLETED.value)
+        AssessmentRun.objects.filter(
+            sbom__component_id=component_id,
+            category=AssessmentCategory.SECURITY.value,
+            status=RunStatus.COMPLETED.value,
+        )
         .exclude(plugin_name=plugin_name)
         .exclude(result_skipped=True)
         .order_by("plugin_name", "-created_at", "-id")
-        .values_list("id", "plugin_name")
+        .values_list("id", "plugin_name", "result_summary__error_count")
     )
     newest_per_peer: dict[str, Any] = {}
-    for run_id, peer in candidates:
-        newest_per_peer.setdefault(peer, run_id)
+    for run_id, peer, error_count in candidates:
+        if not error_count:
+            newest_per_peer.setdefault(peer, run_id)
     if not newest_per_peer:
         return set()
 
     reported: set[str] = set()
-    for result in AssessmentRun.objects.filter(id__in=newest_per_peer.values()).values_list("result", flat=True):
-        if isinstance(result, dict):
-            reported.update(_advisories(result))
+    runs = AssessmentRun.objects.filter(id__in=newest_per_peer.values())
+    for run in runs.only("id", "plugin_name", "result", "result_object_key"):
+        try:
+            result = load_result(run)
+        except (ResultObjectMissing, BotoCoreError, ClientError):
+            logger.warning(
+                f"[LIFECYCLE] {run.plugin_name} run {run.id} is unreadable, resolving nothing", exc_info=True
+            )
+            return None
+        reported.update(_advisories(result or {}))
     return reported

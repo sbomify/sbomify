@@ -18,9 +18,15 @@ from sbomify.apps.plugins.models import AssessmentRun, VulnerabilityLifecycle
 pytestmark = pytest.mark.django_db
 
 
-def _result(*advisory_ids, skipped: bool = False, severity: str = "high") -> dict:
+def _result(*advisory_ids, skipped: bool = False, error: bool = False, severity: str = "high") -> dict:
     findings = [{"id": aid, "severity": severity} for aid in advisory_ids]
     result: dict = {"summary": {"total_findings": len(findings)}, "findings": findings}
+    if error:
+        # What every scanner stores when it could not scan: a completed run
+        # carrying one operational finding, told apart by the summary alone.
+        result["findings"] = [{"id": "scanner:error", "status": "error", "severity": "high"}]
+        result["summary"] = {"total_findings": 1, "error_count": 1}
+        result["metadata"] = {"error": True}
     if skipped:
         result["metadata"] = {"skipped": True}
     return result
@@ -37,14 +43,16 @@ def _run(sbom, *, plugin: str = "osv", status: str = "completed", **kwargs) -> A
     )
 
 
-def _scan(sbom, *advisory_ids, plugin: str = "osv", status: str = "completed", skipped: bool = False):
+def _scan(
+    sbom, *advisory_ids, plugin: str = "osv", status: str = "completed", skipped: bool = False, error: bool = False
+):
     run = AssessmentRun.objects.create(
         sbom=sbom,
         plugin_name=plugin,
         plugin_version="1.0.0",
         category="security",
         status=status,
-        result=_result(*advisory_ids, skipped=skipped),
+        result=_result(*advisory_ids, skipped=skipped, error=error),
     )
     return record_run(run)
 
@@ -175,6 +183,53 @@ class TestResolution:
 
         assert counts["resolved"] == 0
         assert VulnerabilityLifecycle.objects.get().is_open is True
+
+    @pytest.mark.parametrize(("failing", "running"), [("dependency-track", "osv"), ("osv", "dependency-track")])
+    def test_a_peers_failed_scan_does_not_erase_its_earlier_evidence(self, sample_sbom, failing, running):
+        """A scanner that could not reach its server said nothing about what is
+        still there, however often it tried."""
+        _scan(sample_sbom, "CVE-2021-44228", plugin=failing)
+        _scan(sample_sbom, plugin=failing, error=True)
+        _scan(sample_sbom, plugin=failing, error=True)
+
+        counts = _scan(sample_sbom, "CVE-2021-45046", plugin=running)
+
+        assert counts == {"opened": 1, "seen": 0, "resolved": 0}
+        assert VulnerabilityLifecycle.objects.get(advisory_id="CVE-2021-44228").is_open is True
+
+    def test_a_peer_that_never_scanned_does_not_hold_findings_open(self, sample_sbom):
+        """A scanner whose every run failed has no evidence to respect, so a
+        broken one does not freeze the figures of the one that works."""
+        _scan(sample_sbom, plugin="dependency-track", error=True)
+        _scan(sample_sbom, "CVE-2021-44228", plugin="osv")
+
+        assert _scan(sample_sbom, plugin="osv")["resolved"] == 1
+
+    def test_a_peers_last_real_scan_is_read_from_storage(self, sample_sbom, mocker):
+        """The failure supersedes it, so the offload sweep moves its payload."""
+        self._offloaded_peer_scan(sample_sbom)
+        stored = {"findings": [{"id": "CVE-2021-44228", "severity": "high"}], "summary": {"total_findings": 1}}
+        mocker.patch("sbomify.apps.plugins.result_store.get_result", return_value=stored)
+
+        assert _scan(sample_sbom, "CVE-2021-45046", plugin="osv")["resolved"] == 0
+
+    def test_a_peers_unreadable_scan_resolves_nothing(self, sample_sbom, mocker):
+        """Not knowing what the peer still reports is no reason to close it, and
+        no reason to lose what this scan did find."""
+        from sbomify.apps.plugins.result_store import ResultObjectMissing
+
+        self._offloaded_peer_scan(sample_sbom)
+        mocker.patch("sbomify.apps.plugins.result_store.get_result", side_effect=ResultObjectMissing("gone"))
+
+        counts = _scan(sample_sbom, "CVE-2021-45046", plugin="osv")
+
+        assert counts == {"opened": 1, "seen": 0, "resolved": 0}
+
+    @staticmethod
+    def _offloaded_peer_scan(sbom):
+        _scan(sbom, "CVE-2021-44228", plugin="dependency-track")
+        AssessmentRun.objects.update(result=None, result_object_key="assessment-results/x/y.json")
+        _scan(sbom, plugin="dependency-track", error=True)
 
     def test_it_resolves_once_the_last_scanner_stops_reporting_it(self, sample_sbom):
         _scan(sample_sbom, "CVE-2021-44228", plugin="dependency-track")
