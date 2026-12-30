@@ -32,7 +32,7 @@ from sbomify.apps.core.url_utils import build_custom_domain_url, get_base_url
 from sbomify.logging import getLogger
 
 from . import notify, services
-from .models import BugBountyProgram, PendingReport, SecurityReport
+from .models import MAX_RETENTION_YEARS, BugBountyProgram, PendingReport, SecurityReport
 
 logger = getLogger(__name__)
 
@@ -56,17 +56,27 @@ def program_live(workspace: Any) -> bool:
     return _refusal(workspace) is None and BugBountyProgram.objects.filter(team=workspace, enabled=True).exists()
 
 
-def set_program(request: Any, workspace: Any, *, enabled: bool, daily_cap: int) -> ServiceResult[BugBountyProgram]:
-    """Switch the program on or off. Switching off always works; switching on needs everything in place."""
+def set_program(
+    request: Any, workspace: Any, *, enabled: bool, daily_cap: int, retention_years: int | None = None
+) -> ServiceResult[BugBountyProgram]:
+    """Switch the program on or off, and set its limits.
+
+    Switching off always works; switching on needs everything in place.
+    ``retention_years`` is how long a closed report is kept before it is
+    deleted. Left out, the period stays as it is.
+    """
     if not can(request, "security_report:configure", workspace):
         return ServiceResult.failure("Only owners and admins can change the bug bounty program.", 403)
     if not 1 <= daily_cap <= MAX_DAILY_CAP:
         return ServiceResult.failure(f"Set a daily cap from 1 to {MAX_DAILY_CAP}.", 400)
+    if retention_years is not None and not 1 <= retention_years <= MAX_RETENTION_YEARS:
+        return ServiceResult.failure(f"Keep closed reports for 1 to {MAX_RETENTION_YEARS} years.", 400)
     if enabled and (refusal := _refusal(workspace)) is not None:
         return ServiceResult.failure(*refusal)
-    program, _ = BugBountyProgram.objects.update_or_create(
-        team=workspace, defaults={"enabled": enabled, "daily_cap": daily_cap}
-    )
+    values: dict[str, Any] = {"enabled": enabled, "daily_cap": daily_cap}
+    if retention_years is not None:
+        values["retention_years"] = retention_years
+    program, _ = BugBountyProgram.objects.update_or_create(team=workspace, defaults=values)
     return ServiceResult.success(program)
 
 
@@ -78,6 +88,8 @@ def program_settings(workspace: Any) -> dict[str, Any]:
         "enabled": bool(program and program.enabled),
         "daily_cap": program.daily_cap if program else BugBountyProgram._meta.get_field("daily_cap").default,
         "max_daily_cap": MAX_DAILY_CAP,
+        "retention_years": program.retention_years if program else services.RETENTION_YEARS,
+        "max_retention_years": MAX_RETENTION_YEARS,
         "live": bool(program and program.enabled) and refusal is None,
         "form_url": form_url(workspace),
         "refusal": refusal[0] if refusal else "",

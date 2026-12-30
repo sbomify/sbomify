@@ -17,6 +17,9 @@
         <p>
             Your security report to <strong>{{ workspace_name }}</strong> changed status. Its status is now {{ status }}.
         </p>
+        {% if closed_after_days %}
+            <p>It closed after {{ closed_after_days }} days with no answer to the team's question.</p>
+        {% endif %}
     {% endif %}
     {% include "core/emails/button.html.j2" with href=link label="Follow your report" %}
     <p>This link replaces the ones we sent before, which no longer work.</p>

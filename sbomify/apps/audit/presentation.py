@@ -55,6 +55,7 @@ _LABELS = {
     "workspace.updated": "Workspace settings changed",
     "audit_log.exported": "Audit log exported",
     "agent.tool_call": "Agent tool call",
+    "security_report.retention_deleted": "Expired bug bounty reports deleted",
 }
 
 

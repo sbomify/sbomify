@@ -763,13 +763,17 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return self._redirect_with_tab(request, workspace_key)
         try:
             daily_cap = int(request.POST.get("bug_bounty_daily_cap", ""))
+            retention_years = int(request.POST.get("bug_bounty_retention_years", ""))
         except ValueError:
-            messages.error(request, "Set the daily cap as a whole number.")
+            messages.error(request, "Set the daily cap and the years to keep closed reports as whole numbers.")
             return self._redirect_with_tab(request, workspace_key)
         enabled = self._parse_checkbox_value(request.POST.getlist("bug_bounty_enabled"), default=False)
-        result = set_program(request, team, enabled=enabled, daily_cap=daily_cap)
+        was_enabled = program_settings(team)["enabled"]
+        result = set_program(request, team, enabled=enabled, daily_cap=daily_cap, retention_years=retention_years)
         if not result.ok:
             messages.error(request, result.error or "The bug bounty program could not be changed.")
+        elif enabled == was_enabled:
+            messages.success(request, "Bug bounty settings saved.")
         elif enabled:
             messages.success(request, "The bug bounty program is on. security.txt now points researchers to its form.")
         else:

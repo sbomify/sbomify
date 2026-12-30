@@ -193,16 +193,46 @@ class TestFilters:
 
 
 class TestWaitingCount:
-    def test_counts_new_pending_review_and_proposed_closures_once_each(self, workspace, person, agent):
+    def test_counts_everything_waiting_for_a_person_once_each(self, workspace, person, agent):
         submit(workspace)
         moved(person, submit(workspace), S.PENDING_REVIEW)
         proposed = submit(workspace)
         assert services.propose_closure(agent, proposed.pk, S.NOT_APPLICABLE).ok
         moved(person, submit(workspace), S.TRIAGED)
+        # Moved there with no question, so it waits on the team, not the researcher.
         moved(person, submit(workspace), S.NEEDS_MORE_INFO)
         moved(person, submit(workspace), S.SPAM)
 
-        assert waiting_count(workspace.pk) == 3
+        assert waiting_count(workspace.pk) == 4
+
+    def test_a_question_that_reached_the_researcher_leaves_the_count(
+        self, workspace, person, django_capture_on_commit_callbacks
+    ):
+        report = submit(workspace)
+        with django_capture_on_commit_callbacks(execute=True):
+            assert services.ask_researcher(person, report.pk, "Which version?").ok
+
+        assert waiting_count(workspace.pk) == 0
+
+    def test_a_question_whose_email_failed_stays_with_the_team(
+        self, workspace, person, mocker, django_capture_on_commit_callbacks
+    ):
+        mocker.patch("django.core.mail.EmailMultiAlternatives.send", side_effect=OSError("mail is down"))
+        report = submit(workspace)
+        with django_capture_on_commit_callbacks(execute=True):
+            assert services.ask_researcher(person, report.pk, "Which version?").ok
+
+        assert waiting_count(workspace.pk) == 1
+
+    def test_a_question_from_before_the_latest_move_does_not_count(
+        self, workspace, person, django_capture_on_commit_callbacks
+    ):
+        report = submit(workspace)
+        with django_capture_on_commit_callbacks(execute=True):
+            assert services.ask_researcher(person, report.pk, "Which version?").ok
+        moved(person, report, S.PENDING_REVIEW, S.NEEDS_MORE_INFO)
+
+        assert waiting_count(workspace.pk) == 1
 
     def test_only_this_workspace(self, workspace, team_with_enterprise_plan):
         submit(team_with_enterprise_plan)

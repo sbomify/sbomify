@@ -38,6 +38,13 @@ bounty report, a researcher's email address) are recorded by name only.
 | `release_supersession.created` | Someone names a release's successor: on the new release, in its edit dialog, or as a `supersededBy` CLE event | `{"fields": {"from_release_id": "…", "to_release_id": "…", "successor_label": "1.0.1", "drop_in": true, "effective": "…"}}` |
 | `release_supersession.updated` | The link is removed (`withdrawn_at`), its date moves with the successor's release date (`effective`), or a successor named before it existed is created (`to_release_id`) | `{"changes": {"withdrawn_at": {"from": null, "to": "…"}}}` |
 
+### Bug bounty reports
+
+| Action | When | Example `metadata` |
+| --- | --- | --- |
+| `security_report.updated` | A report waiting on the researcher closes after 30 days with no answer. The actor is `system` | `{"changes": {"status": {"from": "needs_more_info", "to": "not_applicable"}}, "reason": "no_reply"}` |
+| `security_report.retention_deleted` | Closed reports past the workspace's retention period are deleted, with their history and messages. The actor is `system` | `{"count": 3}` |
+
 A successor outside sbomify, or in another product, has no `to_release_id`: the
 link names it by `successor_label` alone.
 

@@ -265,7 +265,7 @@ TRACKED: tuple[Tracked, ...] = (
         "bug_bounty_program",
         workspace=_team,
         label=lambda p: "Bug bounty program",
-        fields=("enabled", "daily_cap"),
+        fields=("enabled", "daily_cap", "retention_years"),
     ),
     Tracked(
         "security_reports.InternalNote",

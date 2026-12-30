@@ -12,13 +12,18 @@ import re
 import secrets
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import models, transaction
+from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models.functions import Greatest
+from django.utils import timezone
 
+from sbomify.apps.audit.recorder import record
+from sbomify.apps.audit.signals import record_update
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.authz import MANAGE, can, credential_channel, person_can
@@ -27,6 +32,7 @@ from sbomify.apps.core.services.review_queue import locked
 from sbomify.apps.security_advisories.models import Severity
 from sbomify.apps.security_advisories.services.advisories import create_advisory
 from sbomify.apps.teams.models import Member
+from sbomify.logging import getLogger
 
 from . import notify
 from .models import (
@@ -35,14 +41,18 @@ from .models import (
     PROPOSABLE,
     PROPOSE_FROM,
     Actor,
+    BugBountyProgram,
     InternalNote,
+    PendingReport,
     Researcher,
     ResearcherReply,
     SecurityReport,
     SecurityReportEvent,
     Status,
 )
-from .queue import waiting_count
+from .queue import AUTO_CLOSE_AFTER, NO_REPLY, unanswered, waiting_count
+
+logger = getLogger(__name__)
 
 _Kind = SecurityReportEvent.Kind
 _FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
@@ -60,6 +70,9 @@ MAX_TEXT = 20_000
 # The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
 MAX_RESEARCHER_REPLIES = 200
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
+RETENTION_YEARS = BugBountyProgram._meta.get_field("retention_years").default
+# How long auto-close keeps retrying the email that tells a researcher why their report closed.
+RESEND_FOR = timedelta(days=3)
 # Unicode's default ignorable code points, and other characters that draw nothing: the blank
 # Braille pattern, the Egyptian blanks, the Khitan filler and the null notehead.
 _DRAWS_NOTHING = (
@@ -512,6 +525,123 @@ def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
     return ServiceResult.success(reply)
 
 
+def close_silent_reports(now: datetime | None = None) -> int:
+    """Close each report whose researcher left the team's latest question unanswered for 30 days.
+
+    sbomify closes it as not applicable, and the researcher hears of it as of
+    any move. A report with a closure waiting for a person is left for them.
+    One report failing does not stop the rest. Returns how many closed.
+
+    First it retries the email for what earlier runs closed in the last few
+    days. The email covers only what the researcher has not heard of, so one
+    that went out is never sent twice.
+    """
+    now = now or timezone.now()
+    retry = SecurityReportEvent.objects.filter(
+        kind=_Kind.STATUS_CHANGED, actor_kind=Actor.SYSTEM, created_at__gte=now - RESEND_FOR, created_at__lt=now
+    ).values("report_id")
+    for closed_report in SecurityReport.objects.filter(pk__in=retry):
+        notify.notify_researcher(closed_report, Actor.SYSTEM, None)
+
+    # A closure or a question waiting for a person leaves the report for them.
+    silent = unanswered(SecurityReport.objects.all(), now - AUTO_CLOSE_AFTER).filter(
+        proposed_status="", proposed_question=""
+    )
+    closed = 0
+    for report_id in list(silent.values_list("pk", flat=True)):
+        try:
+            with transaction.atomic():
+                report = locked(SecurityReport.objects.all(), report_id)
+                # Every reply and move locks the report, so asking again under the lock sees the last word.
+                if (
+                    report is None
+                    or Actor.SYSTEM not in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset())
+                    or not silent.filter(pk=report_id).exists()
+                ):
+                    continue
+                before = {
+                    "status": report.status,
+                    "proposed_status": report.proposed_status,
+                    "duplicate_of_id": report.duplicate_of_id,
+                }
+                why = {"reason": NO_REPLY, "after_days": AUTO_CLOSE_AFTER.days}
+                _move(report, Status.NOT_APPLICABLE, Actor.SYSTEM, None, why=why)
+                # No request runs this, so the audit signals skip it: record it as sbomify's own change.
+                record_update(report, before, system={"reason": NO_REPLY})
+            closed += 1
+        except Exception:
+            logger.exception("Could not close bug bounty report %s", report_id)
+    return closed
+
+
+def delete_expired(now: datetime | None = None) -> int:
+    """Delete each closed report kept past its workspace's retention period, with everything about it.
+
+    The period runs from the last change to the report: the move that closed
+    it, or any note, reply or edit since. Its history and both threads go with
+    it, and so does its researcher once they have no report left. An advisory
+    made from it stays: that is its own record. Unconfirmed submissions whose
+    link has expired go too. One workspace failing does not stop the rest.
+    Returns how many reports were deleted.
+    """
+    now = now or timezone.now()
+    years = dict(BugBountyProgram.objects.values_list("team_id", "retention_years"))
+    closed = SecurityReport.objects.exclude(status__in=OPEN)
+    deleted = 0
+    for team_id, workspace_key in closed.order_by("team_id").values_list("team_id", "team__key").distinct():
+        cutoff = _years_before(now, years.get(team_id, RETENTION_YEARS))
+        try:
+            deleted += _delete_expired_in(team_id, workspace_key, cutoff)
+        except Exception:
+            logger.exception("Could not delete expired bug bounty reports in workspace %s", team_id)
+    try:
+        _delete_researchers_left_without_reports(now)
+    except Exception:
+        logger.exception("Could not delete bug bounty researchers left without reports")
+    PendingReport.objects.filter(expires_at__lte=now).delete()
+    return deleted
+
+
+def _delete_expired_in(team_id: int, workspace_key: str | None, cutoff: datetime) -> int:
+    def latest(model: Any) -> Subquery:
+        return Subquery(model.objects.filter(report=OuterRef("pk")).order_by("-created_at").values("created_at")[:1])
+
+    with transaction.atomic():
+        # Locked, so a report reopened meanwhile drops out rather than going.
+        expired = list(
+            SecurityReport.objects.filter(team_id=team_id)
+            .exclude(status__in=OPEN)
+            .annotate(changed_at=Greatest(latest(SecurityReportEvent), latest(InternalNote), latest(ResearcherReply)))
+            .filter(changed_at__lt=cutoff)
+            # An open report may still be closed as a duplicate of it.
+            .exclude(duplicates__status__in=OPEN)
+            .select_for_update(of=("self",))
+            .values_list("pk", flat=True)
+        )
+        if not expired:
+            return 0
+        SecurityReport.objects.filter(pk__in=expired).delete()
+        record("security_report.retention_deleted", workspace=team_id, metadata={"count": len(expired)}, system=True)
+        _announce_workspace(workspace_key, team_id)
+    return len(expired)
+
+
+def _delete_researchers_left_without_reports(now: datetime) -> None:
+    """Delete each researcher with no report left and no submission that could still file one.
+
+    Only retention leaves a researcher without a report, since a report and
+    its researcher are created together. One kept for a submission is
+    deleted by a later run, once it is filed or its link expires.
+    """
+    confirmable = PendingReport.objects.filter(team_id=OuterRef("team_id"), email=OuterRef("email"), expires_at__gt=now)
+    left = Researcher.objects.filter(reports__isnull=True).exclude(Q(pgp_fingerprint="") & Exists(confirmable))
+    with transaction.atomic():
+        # Locked first, then asked again: a report filed for one of them
+        # meanwhile commits before the second look, so it keeps them.
+        locked_ids = list(left.select_for_update(of=("self",)).values_list("pk", flat=True))
+        left.filter(pk__in=locked_ids).delete()
+
+
 def researcher_view(token: str) -> ServiceResult[ResearcherView]:
     """The report as its researcher sees it, through their private link."""
     report = SecurityReport.objects.filter(token_hash=_hash(token)).first()
@@ -545,6 +675,13 @@ def rotate_link(report: SecurityReport, actor_kind: str, actor: Any, payload: di
     report.save(update_fields=["token_hash"])
     _event(report, _Kind.LINK_SENT, actor_kind, actor, payload)
     return token
+
+
+def _years_before(moment: datetime, years: int) -> datetime:
+    try:
+        return moment.replace(year=moment.year - years)
+    except ValueError:  # 29 February, and that year has none
+        return moment.replace(year=moment.year - years, day=28)
 
 
 def _unstorable(*texts: str) -> bool:
@@ -601,7 +738,15 @@ def _original(report: SecurityReport, original_id: str | None) -> SecurityReport
     )
 
 
-def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None) -> None:
+def _move(
+    report: SecurityReport,
+    to: str,
+    actor_kind: str,
+    actor: Any,
+    *,
+    duplicate_of: Any = None,
+    why: dict[str, Any] | None = None,
+) -> None:
     previous = report.status
     report.status = to
     report.proposed_status = ""
@@ -612,6 +757,7 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
     payload: dict[str, Any] = {"from": previous, "to": to}
     if duplicate_of is not None:
         payload["duplicate_of"] = duplicate_of.pk
+    payload.update(why or {})
     _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
     _announce(report)
     notify.notify_status_changed(report, actor_kind, actor)
@@ -622,13 +768,15 @@ def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, dupli
 
 
 def _announce(report: SecurityReport) -> None:
-    """Tell the workspace's open queue and report pages that a report changed, once that is committed.
+    _announce_workspace(report.team.key, report.team_id)
+
+
+def _announce_workspace(workspace_key: str | None, team_id: int) -> None:
+    """Tell the workspace's open queue and report pages that its reports changed, once that is committed.
 
     Every member connected to the workspace receives it, so it carries only the
     waiting count; each page re-reads what its viewer may see.
     """
-    workspace_key = report.team.key
-    team_id = report.team_id
     if not workspace_key:
         return
 
