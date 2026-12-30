@@ -423,13 +423,18 @@ def auto_create_component_release_on_sbom_save(sender: Any, instance: Any, creat
         logger.error("Error auto-creating ComponentRelease for SBOM %s", instance.id, exc_info=True)
 
 
-def _fill_latest_release_slot(field: str, slot: Any) -> None:
+def _fill_latest_release_slot(field: str, slot: Any, origin: Any) -> None:
     """Have the newest artifact left in ``slot`` take its place in the latest releases that do not hold it.
 
     ``slot`` is the component's artifacts of the one kind a latest release holds
     one of, and ``field`` the ``ReleaseArtifact`` column they are pinned in.
+    ``origin`` is what the delete started from. An artifact goes with its
+    component only, which takes the whole slot, so then there is nothing to ask.
     """
     from sbomify.apps.core.models import Release, ReleaseArtifact
+
+    if getattr(origin, "model", type(origin)) is not slot.model:
+        return
 
     try:
         with transaction.atomic():
@@ -453,7 +458,7 @@ def _fill_latest_release_slot(field: str, slot: Any) -> None:
 
 
 @receiver(post_delete, sender="sboms.SBOM")
-def previous_sbom_takes_the_latest_release_slot(sender: Any, instance: Any, **kwargs: Any) -> None:
+def previous_sbom_takes_the_latest_release_slot(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
     """A VEX is pinned by the version it was written for, and ``schedule_vex_reapply`` re-pins those."""
     from sbomify.apps.sboms.models import SBOM
 
@@ -461,16 +466,18 @@ def previous_sbom_takes_the_latest_release_slot(sender: Any, instance: Any, **kw
         _fill_latest_release_slot(
             "sbom",
             SBOM.objects.filter(component_id=instance.component_id, format=instance.format, bom_type=instance.bom_type),
+            origin,
         )
 
 
 @receiver(post_delete, sender="documents.Document")
-def previous_document_takes_the_latest_release_slot(sender: Any, instance: Any, **kwargs: Any) -> None:
+def previous_document_takes_the_latest_release_slot(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
     from sbomify.apps.documents.models import Document
 
     _fill_latest_release_slot(
         "document",
         Document.objects.filter(component_id=instance.component_id, document_type=instance.document_type),
+        origin,
     )
 
 

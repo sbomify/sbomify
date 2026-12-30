@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from django.db import connection, transaction
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from pytest_mock import MockerFixture
 
@@ -116,8 +117,13 @@ def test_deleting_several_at_once_pins_the_newest_left(component: Component, sam
     SBOM.objects.filter(component=component, version__in=["3", "4"]).delete()
     assert _versions(sample_product) == ["cyclonedx sbom 2"]
 
-    component.delete()
+    with CaptureQueriesContext(connection) as queries:
+        component.delete()
     assert _versions(sample_product) == []
+    table = SBOM._meta.db_table
+    assert not [q for q in queries.captured_queries if f'ORDER BY "{table}"."created_at" DESC' in q["sql"]], (
+        "a component takes every artifact along, so none has to be looked for"
+    )
 
 
 def _run_together(*work: Callable[[], None]) -> list[BaseException]:
