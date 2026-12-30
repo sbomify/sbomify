@@ -109,6 +109,31 @@ def _public_runs(runs: list[AssessmentRun]) -> list[AssessmentRun]:
     return [run for run in runs if run.category != AssessmentCategory.SECURITY.value]
 
 
+def reads_every_result(request: Any, component: Any) -> bool:
+    """Whether the caller may read every assessment of a component, or only what its public page shows.
+
+    A public component lets everyone in, so ``component:access`` says nothing about the reader there.
+    On a gated one it does: a guest the workspace approved was given the vulnerability information too.
+    """
+    from sbomify.apps.core.authz import can
+
+    is_public = component.visibility == component.Visibility.PUBLIC
+    return bool(can(request, "component:read_internal" if is_public else "component:access", component))
+
+
+def passing_public_runs(sbom_ids: list[str]) -> list[AssessmentRun]:
+    """The runs a public page reflects, by plugin name, with their summary and metadata only.
+
+    The latest run per SBOM and plugin is picked by id, one probe per pair,
+    and only those runs are read. Only
+    ``result.summary`` and ``result.metadata`` leave the database:
+    scanner results carry the whole findings list, and a component with many
+    SBOM versions would otherwise pull every one of them into memory.
+    """
+    runs = _public_runs(status_runs(latest_run_ids(_settled_runs(), sbom_ids), "plugin_name"))
+    return [run for run in runs if _is_run_passing(run)]
+
+
 def _get_latest_assessment_runs_for_sbom(sbom_id: str) -> list[AssessmentRun]:
     """Get the latest assessment run per plugin for an SBOM.
 
@@ -279,20 +304,10 @@ def _collect_details(details_by_plugin: dict[str, PassingAssessment], assessment
 def _get_passing_assessments_by_sbom(
     sbom_ids: list[str], plugin_info: dict[str, tuple[str, str]]
 ) -> dict[str, list[PassingAssessment]]:
-    """Passing assessments for several SBOMs, each list sorted by plugin name.
-
-    The latest run per SBOM and plugin is picked by id, one probe per pair,
-    and only those runs are read. Only
-    ``result.summary`` and ``result.metadata`` leave the database:
-    scanner results carry the whole findings list, and a component with many
-    SBOM versions would otherwise pull every one of them into memory.
-    """
-
-    runs = _public_runs(status_runs(latest_run_ids(_settled_runs(), sbom_ids), "plugin_name"))
+    """Passing assessments for several SBOMs, each list sorted by plugin name."""
     passing_by_sbom: dict[str, list[PassingAssessment]] = {sbom_id: [] for sbom_id in sbom_ids}
-    for run in runs:
-        if _is_run_passing(run):
-            passing_by_sbom[str(run.sbom_id)].append(_passing_assessment_from_run(run, plugin_info))
+    for run in passing_public_runs(sbom_ids):
+        passing_by_sbom[str(run.sbom_id)].append(_passing_assessment_from_run(run, plugin_info))
     return passing_by_sbom
 
 

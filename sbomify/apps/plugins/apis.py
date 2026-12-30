@@ -29,6 +29,7 @@ from sbomify.logging import getLogger
 
 from .latest import latest_run_ids, status_runs
 from .models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from .public_assessment_utils import passing_public_runs, reads_every_result
 from .schemas import (
     AssessmentBadgeData,
     AssessmentRunSchema,
@@ -48,8 +49,7 @@ router = Router(tags=["plugins"])
 # not say. A scheduled scanner writes one run per SBOM per cycle, so an SBOM's
 # history is a function of how long it has existed rather than of anything the
 # caller asked for: at an hourly cadence the unbounded response grew by 24 runs
-# a day, each carrying its own findings array, on an endpoint reachable without
-# authentication for a public component.
+# a day, each carrying its own findings array.
 #
 # Generous rather than tight, because this is a default on a published contract:
 # enough that a history panel has something to page through, small enough that
@@ -410,6 +410,30 @@ def _history_runs(run_ids: list[UUID]) -> list[AssessmentRun]:
     return runs
 
 
+def _public_assessments(sbom_id: str, history_limit: int) -> SBOMAssessmentsResponse:
+    """What the public page shows of an SBOM's assessments, in the shape of the full answer."""
+    runs = _history_runs([run.id for run in passing_public_runs([sbom_id])])
+    runs.sort(key=lambda run: run.created_at, reverse=True)
+    display_names = _get_plugin_display_names_map({run.plugin_name for run in runs})
+    shown = []
+    for run in runs:
+        metadata = (run.result or {}).get("metadata")
+        if isinstance(metadata, dict):
+            # The rest of it is the plugin's own notes on the run, which the page leaves out.
+            shown_metadata = {key: value for key, value in metadata.items() if key.startswith("standard_")}
+            run.result = {**(run.result or {}), "metadata": shown_metadata}
+        # The page names no releases here, and one can belong to a private product.
+        shown.append(_run_to_schema(run, display_names).model_copy(update={"release_ids": [], "release_names": []}))
+    return SBOMAssessmentsResponse(
+        sbom_id=sbom_id,
+        status_summary=_compute_status_summary(runs),
+        latest_runs=shown,
+        # No older runs: a pass beside a missing latest one would say that the latest failed.
+        all_runs=shown[:history_limit],
+        all_runs_total=len(shown),
+    )
+
+
 @router.get("/assessments/{sbom_id}", response=SBOMAssessmentsResponse, auth=None)
 @decorate_view(optional_auth)
 def get_sbom_assessments(
@@ -422,11 +446,15 @@ def get_sbom_assessments(
 ) -> SBOMAssessmentsResponse:
     """Get assessment runs for an SBOM: the latest per plugin, plus recent history.
 
-    Three knobs, because the unbounded version of this response is a denial of
-    service on a public endpoint. ``auth=None``: for a public component, any
-    unauthenticated caller could make the server de-TOAST an SBOM's entire scan
-    history, and a scheduled scanner writes a run per SBOM per cycle, so that
-    history grows without limit for as long as the artifact exists.
+    Every run and its findings go to those who may read the component's results: its
+    workspace, and for a gated component the guests it approved. On a public component
+    everyone else gets what its public page shows: the latest run of each check that
+    passed, without its findings, and nothing about vulnerability scans. The status
+    summary then covers those runs only.
+
+    Three knobs, because the unbounded version of this response made the server
+    de-TOAST an SBOM's entire scan history, and a scheduled scanner writes a run
+    per SBOM per cycle, so that history grows for as long as the artifact exists.
 
     ``findings_limit`` bounds the findings carried per run. The artifact page's
     card shows counts from ``result.summary`` and exactly one title, and the
@@ -454,7 +482,8 @@ def get_sbom_assessments(
     # Only expose results for an SBOM whose component the caller may read (public, or an
     # authorized member/token). Otherwise return the empty "no assessments" shape so neither
     # the findings nor the SBOM's existence leak.
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         return SBOMAssessmentsResponse(
             sbom_id=sbom_id,
             status_summary=AssessmentStatusSummary(overall_status="no_assessments"),
@@ -463,11 +492,14 @@ def get_sbom_assessments(
             all_runs_total=0,
         )
 
+    history_limit = min(max(history_limit, 0), DEFAULT_HISTORY_LIMIT)
+    if not reads_every_result(request, sbom.component):
+        return _public_assessments(sbom_id, history_limit if include_history else 0)
+
     # The newest run per plugin comes from latest_run_ids, an index probe per
     # plugin, so a plugin whose last run predates the history window is still
     # found. The window is one bounded query over ids, with the same ``-id``
     # tie-break for runs written in one transaction, which share a timestamp.
-    history_limit = min(max(history_limit, 0), DEFAULT_HISTORY_LIMIT)
     runs = AssessmentRun.objects.filter(sbom_id=sbom_id)
     latest_ids: list[UUID] = latest_run_ids(AssessmentRun.objects.all(), [sbom_id])
     history_ids: list[UUID] = (
@@ -511,9 +543,11 @@ def get_sbom_assessments(
 def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentBadgeData:
     """Get minimal assessment data for badge display.
 
-    Returns only what's needed for the assessment badge component.
+    Returns only what's needed for the assessment badge component. It covers the
+    same runs for the same readers as ``get_sbom_assessments``.
     """
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         empty = _compute_status_summary([])
         return AssessmentBadgeData(
             sbom_id=sbom_id,
@@ -527,7 +561,10 @@ def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentB
         )
     # The latest run per plugin_name, without its findings: the status helpers
     # read only its summary and metadata.
-    latest_runs = status_runs(latest_run_ids(AssessmentRun.objects.all(), [sbom_id]), "-created_at")
+    if reads_every_result(request, sbom.component):
+        latest_runs = status_runs(latest_run_ids(AssessmentRun.objects.all(), [sbom_id]), "-created_at")
+    else:
+        latest_runs = passing_public_runs([sbom_id])
     status_summary = _compute_status_summary(latest_runs)
 
     # Prefetch display names once — avoids N+1 in the per-plugin loop below.

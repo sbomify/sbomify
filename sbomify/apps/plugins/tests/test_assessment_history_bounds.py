@@ -24,6 +24,7 @@ import pytest
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
+from sbomify.apps.core.tests.shared_fixtures import owner_request
 from sbomify.apps.plugins.apis import DEFAULT_HISTORY_LIMIT, get_sbom_assessments
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason, RunStatus
@@ -85,78 +86,71 @@ def _whole_blob_queries(captured: Any) -> list[str]:
     return [query["sql"] for query in captured.captured_queries if re.search(r'\."result"(?! - |\))', query["sql"])]
 
 
-def _call(rf, sbom_id: str, **kwargs: Any):
+def _call(sbom_id: str, **kwargs: Any):
     """Invoke the endpoint function directly, as the component page does."""
-    request = rf.get("/")
-    request.user = None  # anonymous: the public read path this endpoint serves
+    request = owner_request(SBOM.objects.get(pk=sbom_id).component.team)
     return get_sbom_assessments(request, sbom_id, **kwargs)
 
 
 @pytest.mark.django_db
 class TestTheHistoryIsBounded:
-    def test_a_long_history_is_truncated_to_the_limit(self, scanned_sbom, rf, monkeypatch):
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
+    def test_a_long_history_is_truncated_to_the_limit(self, scanned_sbom):
         for minute in range(1, 31):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, history_limit=10)
+        response = _call(scanned_sbom.id, history_limit=10)
 
         assert len(response.all_runs) == 10
         # …and the caller can tell it was truncated rather than guessing.
         assert response.all_runs_total == 30
 
-    def test_the_truncation_keeps_the_newest_runs(self, scanned_sbom, rf, monkeypatch):
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
+    def test_the_truncation_keeps_the_newest_runs(self, scanned_sbom):
         newest = _run(scanned_sbom, "osv", minutes_ago=1)
         for minute in range(2, 12):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, history_limit=3)
+        response = _call(scanned_sbom.id, history_limit=3)
 
         assert response.all_runs[0].id == str(newest.id)
         # Serialised with its findings, not degraded to result=None.
         assert response.latest_runs[0].result.findings[0].id == "CVE-2026-1"
 
-    def test_an_untruncated_history_reports_its_real_size(self, scanned_sbom, rf, monkeypatch):
+    def test_an_untruncated_history_reports_its_real_size(self, scanned_sbom):
         """``all_runs_total`` must equal len(all_runs) when nothing was dropped,
         or a caller cannot use it to detect truncation."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         for minute in range(1, 4):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id)
+        response = _call(scanned_sbom.id)
 
         assert response.all_runs_total == 3 == len(response.all_runs)
 
-    def test_the_default_limit_applies_when_the_caller_says_nothing(self, scanned_sbom, rf, monkeypatch):
+    def test_the_default_limit_applies_when_the_caller_says_nothing(self, scanned_sbom):
         """The whole point: an unauthenticated caller passing no parameters must
         not be able to ask for an unbounded response."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         for minute in range(1, DEFAULT_HISTORY_LIMIT + 6):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id)
+        response = _call(scanned_sbom.id)
 
         assert len(response.all_runs) == DEFAULT_HISTORY_LIMIT
         assert response.all_runs_total == DEFAULT_HISTORY_LIMIT + 5
 
-    def test_a_larger_history_limit_is_clamped_to_the_default(self, scanned_sbom, rf, monkeypatch):
+    def test_a_larger_history_limit_is_clamped_to_the_default(self, scanned_sbom):
         """A bound the caller can lift is not a bound."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         for minute in range(1, DEFAULT_HISTORY_LIMIT + 6):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, history_limit=10_000)
+        response = _call(scanned_sbom.id, history_limit=10_000)
 
         assert len(response.all_runs) == DEFAULT_HISTORY_LIMIT
         assert response.all_runs_total == DEFAULT_HISTORY_LIMIT + 5
 
-    def test_include_history_false_still_drops_it_entirely(self, scanned_sbom, rf, monkeypatch):
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
+    def test_include_history_false_still_drops_it_entirely(self, scanned_sbom):
         for minute in range(1, 6):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, include_history=False)
+        response = _call(scanned_sbom.id, include_history=False)
 
         assert response.all_runs == []
         # The count is still honest about what exists.
@@ -165,14 +159,13 @@ class TestTheHistoryIsBounded:
 
 @pytest.mark.django_db
 class TestAHistoryRowIsASummary:
-    def test_history_rows_carry_status_and_summary_but_no_findings(self, scanned_sbom, rf, monkeypatch):
+    def test_history_rows_carry_status_and_summary_but_no_findings(self, scanned_sbom):
         """The findings array is what grows with the SBOM. The latest run per
         plugin carries it; a history row carries the run's status and summary."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         for minute in range(1, 4):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id)
+        response = _call(scanned_sbom.id)
 
         assert [run.result.findings for run in response.all_runs] == [[], [], []]
         assert {(run.status, run.result.summary.total_findings) for run in response.all_runs} == {("completed", 1)}
@@ -181,16 +174,15 @@ class TestAHistoryRowIsASummary:
 
 @pytest.mark.django_db
 class TestAMalformedHistoryRowDegradesAlone:
-    def test_a_scalar_result_in_the_history_does_not_fail_the_response(self, scanned_sbom, rf, monkeypatch):
+    def test_a_scalar_result_in_the_history_does_not_fail_the_response(self, scanned_sbom):
         """A legacy row can hold a bare JSON value where the result object should
         be. Postgres cannot remove a key from a scalar, so cutting the findings out
         of it in SQL would fail the whole request; the row degrades instead."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         _run(scanned_sbom, "osv", minutes_ago=1)
         malformed = _run(scanned_sbom, "osv", minutes_ago=2)
         AssessmentRun.objects.filter(pk=malformed.pk).update(result="not a result object")
 
-        response = _call(rf, scanned_sbom.id)
+        response = _call(scanned_sbom.id)
 
         by_id = {run.id: run for run in response.all_runs}
         assert by_id[str(malformed.id)].result is None
@@ -199,16 +191,15 @@ class TestAMalformedHistoryRowDegradesAlone:
 
 @pytest.mark.django_db
 class TestLatestPerPluginSurvivesTruncation:
-    def test_a_quiet_plugin_outside_the_window_is_still_the_latest(self, scanned_sbom, rf, monkeypatch):
+    def test_a_quiet_plugin_outside_the_window_is_still_the_latest(self, scanned_sbom):
         """The regression this endpoint's shape invites: a compliance plugin that
         ran once a week ago, beside a scanner running hourly. Derive "latest"
         from the truncated history and the compliance card disappears."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         quiet = _run(scanned_sbom, "ntia-minimum-elements-2021", minutes_ago=10_000)
         for minute in range(1, 21):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, history_limit=5)
+        response = _call(scanned_sbom.id, history_limit=5)
 
         plugins = {run.plugin_name for run in response.latest_runs}
         assert plugins == {"osv", "ntia-minimum-elements-2021"}
@@ -216,15 +207,14 @@ class TestLatestPerPluginSurvivesTruncation:
         # It is outside the history window, which is the point of the test.
         assert str(quiet.id) not in {run.id for run in response.all_runs}
 
-    def test_the_status_summary_reads_the_latest_runs_not_the_window(self, scanned_sbom, rf, monkeypatch):
+    def test_the_status_summary_reads_the_latest_runs_not_the_window(self, scanned_sbom):
         """The summary counts one assessment per plugin. Computing it from a
         truncated window would have reported only the noisy plugin."""
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         _run(scanned_sbom, "ntia-minimum-elements-2021", minutes_ago=10_000)
         for minute in range(1, 21):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
-        response = _call(rf, scanned_sbom.id, history_limit=2)
+        response = _call(scanned_sbom.id, history_limit=2)
 
         assert response.status_summary.total_assessments == 2
 
@@ -235,15 +225,14 @@ class TestOnlySerialisedRunsAreFetched:
     history row reads the result without its findings array, so a long history
     is a bounded number of small envelopes rather than findings arrays."""
 
-    def test_no_query_projects_more_blobs_than_the_response_serialises(self, scanned_sbom, rf, monkeypatch):
+    def test_no_query_projects_more_blobs_than_the_response_serialises(self, scanned_sbom):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         runs = [_run(scanned_sbom, "osv", minutes_ago=minute) for minute in range(1, 41)]
 
         with CaptureQueriesContext(connection) as captured:
-            response = _call(rf, scanned_sbom.id, history_limit=5)
+            response = _call(scanned_sbom.id, history_limit=5)
 
         # One query reads whole blobs, for the latest run per plugin alone; the
         # five history rows read only their envelopes.
@@ -252,17 +241,16 @@ class TestOnlySerialisedRunsAreFetched:
         assert not any(str(run.id) in whole for run in runs[1:5])
         assert len(response.all_runs) == 5
 
-    def test_the_identity_pass_does_not_read_the_blob(self, scanned_sbom, rf, monkeypatch):
+    def test_the_identity_pass_does_not_read_the_blob(self, scanned_sbom):
         """A history far larger than the window must not be de-TOASTed to be counted."""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: scanned_sbom)
         for minute in range(1, 41):
             _run(scanned_sbom, "osv", minutes_ago=minute)
 
         with CaptureQueriesContext(connection) as captured:
-            response = _call(rf, scanned_sbom.id, include_history=False)
+            response = _call(scanned_sbom.id, include_history=False)
 
         assert response.all_runs_total == 40
         # Only the latest run per plugin: one plugin here, so one blob.

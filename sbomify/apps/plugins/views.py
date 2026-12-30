@@ -196,8 +196,8 @@ class AssessmentRunFindingsView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
     and fetches this when a reader opens it, so a scan with thousands of
     findings costs the page nothing until someone looks.
 
-    Authorized by the same ``component:access`` check the assessments API runs,
-    so this adds no reachable data beyond what that endpoint already answers.
+    Authorized by the checks the assessments API runs before it answers with
+    findings, so this adds no reachable data beyond what that endpoint answers.
     Guests are blocked on top of that, the way the page this belongs to is.
     ``component:access`` is the attribute path a guest legitimately reaches
     gated trust-center content through, so without the mixin a guest redirected
