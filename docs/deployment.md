@@ -44,6 +44,33 @@ later with `REDIS_IMAGE`: neither reads the other's data files, so stop the
 stack and remove `<project>_sbomify_valkey_data` first, or the new server exits
 at startup.
 
+### Upgrading from published database ports
+
+Earlier versions of `docker-compose.yml` published PostgreSQL (5432) and Valkey
+(6379) on every interface of the host. Docker opens published ports ahead of
+host firewalls such as ufw, so they were reachable from the network unless
+something in front of the host blocked them.
+
+Download the new `docker-compose.yml` and deploy. Both containers are recreated
+without a published port and keep their volumes. `POSTGRES_PORT` and
+`REDIS_PORT` no longer have an effect outside development.
+
+To reach the database from the host, run the client in the container:
+
+```bash
+docker compose exec sbomify-db psql -U sbomify sbomify
+```
+
+If a tool on the host needs the port, publish it on loopback in a
+`docker-compose.override.yml`, which Compose reads when no `-f` is given:
+
+```yaml
+services:
+  sbomify-db:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
 ## Quick Start
 
 ```bash

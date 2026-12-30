@@ -81,8 +81,8 @@ services:
       POSTGRES_USER: ${DATABASE_USER:-sbomify}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-sbomify}
       POSTGRES_DB: ${DATABASE_NAME:-sbomify}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    # No ports: Docker opens a published port ahead of the host's firewall.
+    # docker-compose.dev.yml publishes this and Valkey on loopback.
     volumes:
       - sbomify_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -95,17 +95,17 @@ services:
   # REDIS_IMAGE=redis:8-alpine runs Redis instead. Neither can read the
   # other's data files, so empty the volume when switching an existing stack.
   #
-  # The service keeps its old name so REDIS_URL overrides and the published
-  # port carry over an upgrade. The volume does not: Valkey refuses the RDB
-  # files Redis 8 writes and exits at startup, so reusing sbomify_redis_data
-  # would crash-loop. Everything stored here is the cache and the task queue,
-  # so starting empty is safe once the workers have drained it.
+  # The service keeps its old name so REDIS_URL overrides carry over an
+  # upgrade. The volume does not: Valkey refuses the RDB files Redis 8 writes
+  # and exits at startup, so reusing sbomify_redis_data would crash-loop.
+  # Everything stored here is the cache and the task queue, so starting empty
+  # is safe once the workers have drained it.
+  #
+  # It has no password, so it must stay unpublished.
   sbomify-redis:
     image: ${REDIS_IMAGE:-valkey/valkey:9-alpine}
     logging: *default-logging
     restart: ${REDIS_RESTART_POLICY:-always}
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
     volumes:
       - sbomify_valkey_data:/data
     healthcheck:
