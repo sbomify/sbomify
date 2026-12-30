@@ -75,12 +75,31 @@ def test_an_owner_can_leave_a_workspace_to_another_owner(team: Workspace, stripe
     assert Workspace.objects.filter(pk=team.pk).exists()
 
 
-def test_a_workspace_goes_with_the_last_account_that_is_not_deleted(team: Workspace) -> None:
-    owner = _member(team, "owner")
-    _member(team, "co-owner", **DELETED)
+def test_a_workspace_stays_while_a_deleted_co_owner_can_get_their_account_back(
+    team: Workspace, stripe_cleanup: MagicMock, django_capture_on_commit_callbacks: Any
+) -> None:
+    first = _member(team, "owner").user
+    second = _member(team, "co-owner").user
 
-    assert soft_delete_user_account(owner.user).ok
+    with django_capture_on_commit_callbacks(execute=True):
+        assert soft_delete_user_account(first).ok
+        assert soft_delete_user_account(second).ok
+
+    stripe_cleanup.assert_not_called()
+    User.objects.filter(pk=first.pk).update(is_active=True, deleted_at=None)
+    assert Member.objects.get(user=first).team == team
+
+
+def test_a_workspace_goes_at_once_with_its_only_member(
+    team: Workspace, stripe_cleanup: MagicMock, django_capture_on_commit_callbacks: Any
+) -> None:
+    owner = _member(team, "owner")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert soft_delete_user_account(owner.user).ok
+
     assert not Workspace.objects.filter(pk=team.pk).exists()
+    stripe_cleanup.assert_called_once_with("sub_test", "cus_test", "shared-key")
 
 
 def test_a_workspace_with_a_deactivated_member_is_not_deleted_under_them(team: Workspace) -> None:

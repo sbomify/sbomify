@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
@@ -16,6 +16,8 @@ from django.utils import timezone
 from sbomify.apps.core.services.results import ServiceResult
 
 if TYPE_CHECKING:
+    from django.db.models import QuerySet
+
     from sbomify.apps.core.models import User
     from sbomify.apps.teams.models import Workspace
 
@@ -78,13 +80,17 @@ def invalidate_user_sessions(user: User) -> int:
     return deleted_count
 
 
-def _get_orphaned_workspaces(user: User) -> Any:
-    """Find workspaces where user is sole owner AND sole member."""
-    from sbomify.apps.teams.models import Member
+def _workspaces_without_others(user: User) -> QuerySet[Workspace]:
+    """The workspaces that have no person in them besides ``user``.
 
-    owner_memberships = Member.objects.filter(user=user, role="owner").select_related("team")
+    Bots are CI identities, not people. Another deleted account still counts here,
+    unlike in ``_has_other_members``: it can be restored until it is purged, and
+    its workspace has to be there then.
+    """
+    from sbomify.apps.teams.models import Member, Workspace
 
-    return [m.team for m in owner_memberships if not _has_other_members(m.team, user)]
+    other_people = Member.objects.exclude(user=user).exclude(role="bot")
+    return Workspace.objects.filter(member__user=user).exclude(member__in=other_people)
 
 
 def cleanup_stripe_for_workspace(subscription_id: str | None, customer_id: str | None) -> bool:
@@ -214,7 +220,7 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
         if not result.ok:
             return ServiceResult.failure(result.error, status_code=result.status_code)  # type: ignore[arg-type]
 
-        for team in _get_orphaned_workspaces(locked_user):
+        for team in _workspaces_without_others(locked_user).filter(pk__in=owned):
             logger.info("Deleting orphaned workspace %s (team_key=%s)", team.name, team.key)
             delete_workspace_with_billing_cleanup(team)
 
@@ -262,14 +268,10 @@ def hard_delete_user(user: User) -> bool:
 
     logger.info("Hard-deleting user account")
 
-    from sbomify.apps.teams.models import Member, Workspace
     from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
 
     with transaction.atomic():
-        # Bots are CI identities, not people. Other deleted accounts still count
-        # here: they can be restored until they are purged themselves.
-        other_people = Member.objects.exclude(user=user).exclude(role="bot")
-        for team in Workspace.objects.filter(member__user=user).exclude(member__in=other_people):
+        for team in _workspaces_without_others(user):
             logger.info("Deleting workspace %s, which has no members left", team.key)
             delete_workspace_with_billing_cleanup(team)
         _delete_keycloak_user(user)
