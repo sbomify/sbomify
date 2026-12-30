@@ -15,7 +15,11 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth
-from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
+from sbomify.apps.access_tokens.throttling import (
+    AccessTokenHeavyRateThrottle,
+    AccessTokenRateThrottle,
+    AnonymousIPRateThrottle,
+)
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.sboms.models import SBOM
@@ -724,7 +728,7 @@ def _token_may_manage_plugins(request: HttpRequest, team: Workspace) -> bool:
     "/workspaces/{team_key}/settings",
     response={200: TeamPluginSettingsResponse, 403: ErrorResponse, 404: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
-    throttle=[AccessTokenRateThrottle()],
+    throttle=[AccessTokenRateThrottle(), AnonymousIPRateThrottle()],
 )
 def get_team_plugin_settings(request: HttpRequest, team_key: str) -> tuple[int, dict[str, Any]]:
     """Get plugin settings for a team.
@@ -792,7 +796,7 @@ def get_team_plugin_settings(request: HttpRequest, team_key: str) -> tuple[int, 
         404: ErrorResponse,
     },
     auth=(PersonalAccessTokenAuth(), django_auth),
-    throttle=[AccessTokenRateThrottle()],
+    throttle=[AccessTokenRateThrottle(), AnonymousIPRateThrottle()],
 )
 def update_team_plugin_settings(
     request: HttpRequest, team_key: str, payload: UpdateTeamPluginSettingsRequest
@@ -889,9 +893,9 @@ class AssessmentRerunResponse(BaseModel):
     },
     auth=(PersonalAccessTokenAuth(), django_auth),
     # A re-run enqueues a scan, so it carries the heavy limit as well as the
-    # global per-token one. Passing a per-op throttle replaces the global,
-    # hence both.
-    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle()],
+    # global ones. Passing a per-op throttle replaces the global list, hence
+    # all three: the per-IP one is what counts a signed-in browser.
+    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle(), AnonymousIPRateThrottle()],
 )
 def rerun_assessment(request: HttpRequest, sbom_id: str, plugin_name: str) -> tuple[int, Any]:
     """Queue a fresh run of one plugin against one SBOM.
