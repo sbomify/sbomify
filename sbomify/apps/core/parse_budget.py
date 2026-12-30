@@ -48,8 +48,13 @@ def opens_as_json(raw: bytes) -> bool:
 
 
 def xml_nodes(raw: bytes) -> int:
-    """Tags and attributes in ``raw``, by the ``<`` and ``=`` every encoding an XML parser reads keeps as bytes."""
-    return raw.count(b"<") + raw.count(b"=")
+    """Tags and attributes in ``raw``, by the ``<`` and ``=`` every encoding an XML parser reads keeps as bytes.
+
+    A closing tag makes no node, so its ``<`` is not counted where the
+    encoding leaves ``</`` together. Real documents close most of their
+    elements, and counting those twice refused them at half the size.
+    """
+    return raw.count(b"<") - raw.count(b"</") + raw.count(b"=")
 
 
 def within_document_budget(raw: bytes, ceiling: int) -> bool:
@@ -77,8 +82,8 @@ def over_budget_detail(raw: bytes, ceiling: int) -> str:
     """
     if opens_as_json(raw):
         return TOO_MANY_PARTS
-    allowed = PARSE_MEMORY_FACTOR * ceiling // XML_NODE_BYTES
+    allowed = max(0, PARSE_MEMORY_FACTOR * ceiling - 4 * len(raw)) // XML_NODE_BYTES
     return (
         f"This XML document has {xml_nodes(raw):,} tags and attributes. "
-        f"About {allowed:,} is the most that can be processed. Send it as JSON instead."
+        f"About {allowed:,} is the most one of its size can have. Send it as JSON instead."
     )

@@ -22,6 +22,7 @@ from pytest_mock import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
+from sbomify.apps.core import parse_budget
 from sbomify.apps.core.models import Component
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
 from sbomify.apps.sboms import apis
@@ -287,10 +288,15 @@ def test_an_xml_vex_of_tiny_elements_is_refused_before_it_is_parsed(
 
     assert response.status_code == 400
     assert response.json()["detail"] == (
-        "This XML document has 5,003 tags and attributes. "
-        "About 1,706 is the most that can be processed. Send it as JSON instead."
+        "This XML document has 5,002 tags and attributes. "
+        "About 1,445 is the most one of its size can have. Send it as JSON instead."
     )
     parse.assert_not_called()
+
+
+def test_a_closing_tag_is_not_charged_as_a_node():
+    """It makes none. Counted, real XML that closes its elements was refused at half the size it need be."""
+    assert parse_budget.xml_nodes(b'<a b="1"><c></c></a>') == 3
 
 
 def _pretty_xml_vex(size: int) -> bytes:
@@ -319,17 +325,17 @@ def _pretty_xml_vex(size: int) -> bytes:
     return f"{head}  <vulnerabilities>\n{statements}  </vulnerabilities>\n</bom>\n".encode()
 
 
-def test_a_pretty_printed_xml_vex_of_a_third_of_the_size_limit_fits(mocker: MockerFixture):
+def test_a_pretty_printed_xml_vex_of_two_thirds_of_the_size_limit_fits(mocker: MockerFixture):
     """XML is charged by the node, so its room is a share of the byte limit. This pins that share."""
     limit = 1024 * 1024
     mocker.patch.object(apis, "SBOM_MAX_UPLOAD_SIZE", limit)
 
-    third, two_thirds = _pretty_xml_vex(limit // 3), _pretty_xml_vex(2 * limit // 3)
+    two_thirds, whole = _pretty_xml_vex(2 * limit // 3), _pretty_xml_vex(limit)
 
-    assert vex_formats.parse_vex_bytes(third) is not None
-    assert apis.fits_parse_budget(third)
-    assert not apis.fits_parse_budget(two_thirds)
-    assert "Send it as JSON instead." in apis.over_budget_detail(two_thirds)
+    assert vex_formats.parse_vex_bytes(two_thirds) is not None
+    assert apis.fits_parse_budget(two_thirds)
+    assert not apis.fits_parse_budget(whole)
+    assert "Send it as JSON instead." in apis.over_budget_detail(whole)
 
 
 def test_an_xml_document_with_more_names_than_a_schema_has_is_not_parsed():
