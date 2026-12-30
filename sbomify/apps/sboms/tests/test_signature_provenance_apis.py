@@ -264,7 +264,7 @@ def test_signature_download_success(
 ) -> None:
     mocker.patch("boto3.resource")
     mocker.patch(
-        "sbomify.apps.core.object_store.StorageClient.get_download",
+        "sbomify.apps.core.object_store.StorageClient.get_sbom_data",
         return_value=b"raw-signature-data",
     )
 
@@ -563,7 +563,7 @@ def test_provenance_download_success(
     mocker.patch("boto3.resource")
     provenance_json = json.dumps({"predicateType": "test"}).encode()
     mocker.patch(
-        "sbomify.apps.core.object_store.StorageClient.get_download",
+        "sbomify.apps.core.object_store.StorageClient.get_sbom_data",
         return_value=provenance_json,
     )
 

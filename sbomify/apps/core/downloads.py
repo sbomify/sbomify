@@ -54,8 +54,9 @@ def download_response(
 ) -> HttpResponse | StreamingHttpResponse:
     """The body of a download. The caller sets the other headers.
 
-    ``stored`` comes from ``StorageClient.get_download``, or is a document the view
-    has built. That waits for the client in a temporary file, not in memory.
+    ``stored`` comes from ``StorageClient.get_download``, or is content the view
+    has in full: a document it built, or an object that can be replaced under its
+    key. That waits for the client in a temporary file, not in memory.
 
     Not a redirect to a signed storage URL: storage cannot send the headers that
     keep an uploaded file from running as a page, the URL would keep working for

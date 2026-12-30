@@ -843,8 +843,11 @@ class StorageClient:
         The content itself when it fits in one piece. Every further piece is a
         request of its own, so a caller who reads slowly or hangs up keeps no
         storage response open, and a store that closes idle connections does not
-        cut the slow one off. SBOMs and documents are stored under a hash of
-        their content, so all the pieces come from the same version.
+        cut the slow one off.
+
+        Only for SBOMs and documents, which are stored under a hash of their
+        content: the pieces of an object that can be replaced under its key,
+        such as a signature, could come from two versions of it.
         """
         bucket_name = getattr(settings, f"AWS_{self.bucket_type}_STORAGE_BUCKET_NAME")
         piece = self._store.get_object_prefix(bucket_name, object_name, DOWNLOAD_PIECE_BYTES)

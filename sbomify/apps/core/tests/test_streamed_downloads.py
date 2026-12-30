@@ -60,21 +60,21 @@ LARGE_BOM = json.dumps(
     }
 ).encode()
 
-# Read from storage as the client takes it.
+# Stored under a hash of the content, and read from storage as the client takes it.
 DOWNLOADS = [
     "sbom page",
     "sbom api",
     "sbom signed url",
-    "sbom signature",
-    "sbom provenance",
     "document page",
     "document inline",
     "document api",
     "document signed url",
     "nda",
 ]
-# Built for the request.
+# Built for the request, or stored where a later upload can replace it.
 READ_AT_ONCE = [
+    "sbom signature",
+    "sbom provenance",
     "product page",
     "product api",
     "product cbom",
@@ -353,6 +353,18 @@ def test_what_is_read_at_once_is_not_held_for_the_client(storage, url_of, name):
     assert (download.status, download.complete) == (200, True)
     assert len(TEXT) < download.received == int(download.headers["Content-Length"])
     assert max(held) < 3 * PIECE
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("name", ["sbom signature", "sbom provenance"])
+def test_a_file_replaced_during_its_download_is_sent_as_it_was(storage, url_of, name):
+    async def on_chunk(_download):
+        storage.content = LARGE[::-1]
+
+    download = asyncio.run(_Download(url_of(name), on_chunk=on_chunk).run())
+
+    assert download.received == len(LARGE)
+    assert download.matches
 
 
 @pytest.mark.django_db(transaction=True)

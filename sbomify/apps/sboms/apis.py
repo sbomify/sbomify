@@ -1775,7 +1775,8 @@ def _download_blob(
     """Answer with a blob from object storage."""
     try:
         s3 = StorageClient("SBOMS")
-        data = s3.get_download(blob_key)
+        # Its key is not a hash of its content: a new upload replaces it, so all of it is read at once.
+        data = s3.get_sbom_data(blob_key)
         if data is None:
             return 404, {"detail": "File not found in storage", "error_code": ErrorCode.NOT_FOUND}
         response = download_response(request, data, content_type=content_type)
