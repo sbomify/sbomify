@@ -117,14 +117,17 @@ def enqueue_dependents_for_completion(run: AssessmentRun) -> None:
     3. For each dependent, find its latest run on the same SBOM
        (any status). Three skip conditions:
 
-       a. PENDING/RUNNING latest → a refresh is already in flight,
-          don't double-queue.
+       a. PENDING latest → a refresh is already queued, don't
+          double-queue.
        b. No run at all → ON_UPLOAD's enqueue is already in the queue,
           don't compete.
-       c. COMPLETED with ``completed_at >= upstream.completed_at`` →
-          dependent already saw an at-least-as-fresh snapshot, no
-          refresh needed (also prevents ping-pong loops when the
-          dependent's own completion fires this handler).
+       c. RUNNING or COMPLETED, started at or after
+          ``upstream.completed_at`` → dependent already saw an
+          at-least-as-fresh snapshot, no refresh needed (also prevents
+          ping-pong loops when the dependent's own completion fires this
+          handler). One that started earlier may have looked before the
+          upstream had a result, so it runs again even if it finished,
+          or will finish, after it.
 
     4. Surviving dependents are enqueued with ``RunReason.DEPENDENCY_CHANGED``
        and the team's stored ``plugin_config`` for that plugin (so the
@@ -188,7 +191,7 @@ def enqueue_dependents_for_completion(run: AssessmentRun) -> None:
         for dep_name in dependents:
             latest = (
                 AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=dep_name)
-                .only("plugin_name", "status", "completed_at")
+                .only("plugin_name", "status", "started_at", "completed_at")
                 .order_by("-created_at")
                 .first()
             )
@@ -196,18 +199,18 @@ def enqueue_dependents_for_completion(run: AssessmentRun) -> None:
             # owns the first run; don't compete with that enqueue.
             if latest is None:
                 continue
-            # In-flight refresh wins — a PENDING/RUNNING run will pick
-            # up the newly-completed upstream when it executes, so
-            # don't queue another redundant task.
-            if latest.status in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+            # Queued refresh wins: a PENDING run will pick up the
+            # newly-completed upstream when it executes, so don't queue
+            # another redundant task.
+            if latest.status == RunStatus.PENDING.value:
                 continue
-            # Skip when the dependent's last completion is at least as
-            # fresh as ours (handles the dependent-completes-after-us
-            # ping-pong case naturally).
+            # A run reads its dependencies once, as it starts, so only one
+            # that started after us has seen our result.
+            read_at = latest.started_at or latest.completed_at
             if (
-                latest.status == RunStatus.COMPLETED.value
-                and latest.completed_at
-                and latest.completed_at >= upstream_completed_at
+                latest.status in (RunStatus.RUNNING.value, RunStatus.COMPLETED.value)
+                and read_at
+                and read_at >= upstream_completed_at
             ):
                 continue
 

@@ -27,7 +27,7 @@ from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
-from .latest import latest_run_ids, status_runs
+from .latest import latest_run_ids, shown_runs, status_runs
 from .models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from .public_assessment_utils import passing_public_runs, reads_every_result
 from .schemas import (
@@ -503,8 +503,8 @@ def get_sbom_assessments(
     # plugin, so a plugin whose last run predates the history window is still
     # found. The window is one bounded query over ids, with the same ``-id``
     # tie-break for runs written in one transaction, which share a timestamp.
-    runs = AssessmentRun.objects.filter(sbom_id=sbom_id)
-    latest_ids: list[UUID] = latest_run_ids(AssessmentRun.objects.all(), [sbom_id])
+    runs = shown_runs().filter(sbom_id=sbom_id)
+    latest_ids: list[UUID] = latest_run_ids(shown_runs(), [sbom_id])
     history_ids: list[UUID] = (
         list(runs.order_by("-created_at", "-id").values_list("id", flat=True)[:history_limit])
         if include_history
@@ -565,7 +565,7 @@ def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentB
     # The latest run per plugin_name, without its findings: the status helpers
     # read only its summary and metadata.
     if reads_every_result(request, sbom.component):
-        latest_runs = status_runs(latest_run_ids(AssessmentRun.objects.all(), [sbom_id]), "-created_at")
+        latest_runs = status_runs(latest_run_ids(shown_runs(), [sbom_id]), "-created_at")
     else:
         latest_runs = passing_public_runs([sbom_id])
     status_summary = _compute_status_summary(latest_runs)

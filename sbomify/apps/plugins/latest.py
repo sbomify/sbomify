@@ -15,6 +15,21 @@ from typing import Any
 from django.db.models import OuterRef, QuerySet, Subquery
 
 
+def shown_runs() -> QuerySet[Any]:
+    """The runs a page shows: all but a refresh nobody asked for that has not settled.
+
+    Taken as the newest run, such a refresh would put a spinner over the result
+    it renews, every hour for a Dependency Track scan.
+    """
+    from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
+
+    return AssessmentRun.objects.exclude(
+        run_reason__in=(RunReason.SCHEDULED_REFRESH.value, RunReason.DEPENDENCY_CHANGED.value),
+        status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value),
+    )
+
+
 def latest_run_ids(runs: QuerySet[Any], sbom_ids: Any) -> list[Any]:
     """Ids of the newest of ``runs`` per (SBOM, plugin), grouped by SBOM, plugins in name order.
 

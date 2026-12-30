@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -14,7 +15,7 @@ from sbomify.apps.plugins.orchestrator import (
     PluginOrchestrator,
     PluginOrchestratorError,
 )
-from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
+from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason, RunStatus
 from sbomify.apps.plugins.sdk.results import (
     AssessmentResult,
@@ -333,7 +334,10 @@ def test_only_the_first_attempt_of_a_manual_run_asks_a_plugin_to_start_over(
     orchestrator = PluginOrchestrator()
     existing = None
     if retry:
-        existing = orchestrator.run_assessment(sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason).id
+        with patch.object(MockPlugin, "assess", side_effect=RetryLaterError("busy")):
+            with pytest.raises(RetryLaterError) as waiting:
+                orchestrator.run_assessment(sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason)
+        existing = waiting.value.assessment_run_id
 
     orchestrator.run_assessment(
         sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason, existing_run_id=existing

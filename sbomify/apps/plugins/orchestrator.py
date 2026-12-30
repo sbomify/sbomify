@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import importlib
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from django.db import connection, transaction
+from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
 from django.db.models import F
 from django.db.models.functions import Coalesce
 from django.utils import timezone
+from dramatiq.middleware import TimeLimitExceeded
 
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import SBOMContentMissingError, SBOMDataError, get_sbom_data_bytes
@@ -33,6 +37,10 @@ if TYPE_CHECKING:
     from sbomify.apps.core.models import User
 
 logger = getLogger(__name__)
+
+#: How long a worker holds a run it has claimed. Longer than ``run_assessment_task`` may
+#: take, so a claim that has run out belongs to a worker that is gone.
+CLAIM_LASTS = timedelta(minutes=8)
 
 
 class DependencyCheckResult(TypedDict):
@@ -104,6 +112,21 @@ class SBOMGoneError(PluginOrchestratorError):
     """
 
 
+class RunTakenError(Exception):
+    """The run is not this worker's to do.
+
+    ``free_at`` is when the claim of the worker that has it runs out. It is
+    None when nothing is left to do: the run is settled, or its next attempt
+    has a message of its own.
+    """
+
+    def __init__(self, run_id: Any, free_at: datetime | None = None) -> None:
+        super().__init__(
+            f"AssessmentRun {run_id} is " + (f"claimed until {free_at}" if free_at else "already dealt with")
+        )
+        self.free_at = free_at
+
+
 class PluginOrchestrator:
     """Framework component that manages plugin execution.
 
@@ -138,12 +161,16 @@ class PluginOrchestrator:
         """Execute a plugin assessment with full lifecycle management.
 
         This method:
-        1. Creates an AssessmentRun record in PENDING state (or reuses existing)
+        1. Claims the existing AssessmentRun, or creates one, and commits it as RUNNING
         2. Fetches SBOM from object storage to temporary file
         3. Computes config_hash from plugin.config
         4. Calls plugin.assess() with sbom_id and file path
         5. Updates AssessmentRun with results
         6. Cleans up temporary file
+
+        No transaction is open while the plugin works, so everyone sees the run
+        in progress, a worker that dies leaves it behind, and its result lands
+        in one short transaction at the end. Do not call this inside one.
 
         Args:
             sbom_id: The SBOM's primary key.
@@ -165,6 +192,7 @@ class PluginOrchestrator:
         Raises:
             PluginOrchestratorError: If the SBOM cannot be fetched or
                 other orchestration errors occur.
+            RunTakenError: If another worker has the run, or settled it first.
         """
         # Verify SBOM exists and fetch bom_type in a single query (reused later via sbom_id)
         sbom_instance_check = SBOM.objects.filter(id=sbom_id).only("id", "bom_type", "has_crypto_assets").first()
@@ -180,50 +208,22 @@ class PluginOrchestrator:
             return None
         config_hash = compute_config_hash(plugin.config)
 
-        # Reuse existing run if provided (for retries), otherwise create new. The row can be
-        # gone: the stranded sweep removes a re-run whose message took over an hour to arrive.
-        assessment_run = AssessmentRun.objects.filter(id=existing_run_id).first() if existing_run_id else None
-        if assessment_run is not None:
-            # Validate that the existing run matches the current parameters
-            if assessment_run.sbom_id != sbom_id:
-                raise PluginOrchestratorError(
-                    f"AssessmentRun '{existing_run_id}' belongs to SBOM '{assessment_run.sbom_id}', not '{sbom_id}'"
-                )
-            if assessment_run.plugin_name != metadata.name:
-                raise PluginOrchestratorError(
-                    f"AssessmentRun '{existing_run_id}' belongs to plugin '{assessment_run.plugin_name}', "
-                    f"not '{metadata.name}'"
-                )
-
-            # Eager pending rows (created by ``_create_pending_assessment_run``
-            # in the task layer) leave the config hash empty because the
-            # plugin instance hadn't been resolved yet. Fill it in now so
-            # the run carries the same auditable provenance whether it
-            # came through the eager or lazy creation path.
-            update_fields = []
-            if not assessment_run.plugin_config_hash:
-                assessment_run.plugin_config_hash = config_hash
-                update_fields.append("plugin_config_hash")
-            # The eager row took its version from the registry. Record the code
-            # that is actually producing the result, since the page compares it
-            # against the current version to mark a result out of date.
-            if assessment_run.plugin_version != metadata.version:
-                assessment_run.plugin_version = metadata.version
-                update_fields.append("plugin_version")
-            if update_fields:
-                assessment_run.save(update_fields=update_fields)
-
+        # The row can be gone: the stranded sweep removes a re-run whose message took over an hour to arrive.
+        claimed = self._claim(existing_run_id, sbom_id, metadata, config_hash) if existing_run_id else None
+        if claimed is not None:
+            assessment_run, first_attempt = claimed
             logger.info(
                 f"[PLUGIN] Reusing existing run {assessment_run.id} for SBOM {sbom_id} "
                 f"with plugin {metadata.name} v{metadata.version}"
             )
         else:
-            # Create the AssessmentRun record in PENDING state. Under the
-            # scan-once-per-SBOM model, releases are attached via the M2M
+            # Under the scan-once-per-SBOM model, releases are attached via the M2M
             # at run completion (see _sync_run_releases), not at creation
             # time. The ``release_id`` argument threaded through callers
             # is kept only as an informational hint for plugins via
             # ``SBOMContext.release_id`` and is not written to a FK here.
+            now = timezone.now()
+            first_attempt = True
             assessment_run = AssessmentRun.objects.create(
                 sbom_id=sbom_id,
                 plugin_name=metadata.name,
@@ -231,7 +231,9 @@ class PluginOrchestrator:
                 plugin_config_hash=config_hash,
                 category=metadata.category.value,
                 run_reason=run_reason.value,
-                status=RunStatus.PENDING.value,
+                status=RunStatus.RUNNING.value,
+                started_at=now,
+                retry_at=now + CLAIM_LASTS,
                 triggered_by_user=triggered_by_user,
                 triggered_by_token=triggered_by_token,
             )
@@ -241,16 +243,6 @@ class PluginOrchestrator:
             )
 
         try:
-            # Update status to RUNNING
-            assessment_run.status = RunStatus.RUNNING.value
-            # Only set started_at on first attempt (not on retries)
-            first_attempt = assessment_run.started_at is None
-            if first_attempt:
-                assessment_run.started_at = timezone.now()
-                assessment_run.save(update_fields=["status", "started_at"])
-            else:
-                assessment_run.save(update_fields=["status"])
-
             # Fetch SBOM from storage
             sbom_instance, sbom_bytes = get_sbom_data_bytes(sbom_id)
 
@@ -362,13 +354,9 @@ class PluginOrchestrator:
             assessment_run.result = result.to_dict()
             assessment_run.result_schema_version = result.schema_version
             assessment_run.status = RunStatus.COMPLETED.value
-            # Settled under the missing-content report lock, so a check that
-            # is reading the preceding run either sees this success or settles
-            # before it. Without it, this could land between that read and the
-            # failure's own completed_at, and the failure would be ordered
-            # after a success it never saw.
-            with transaction.atomic():
-                self._lock_missing_content_report(assessment_run)
+            # The result and everything read from it land together, so a reader
+            # never finds one without the other.
+            with self._settling(assessment_run):
                 assessment_run.completed_at = timezone.now()
                 assessment_run.save(
                     update_fields=[
@@ -379,65 +367,69 @@ class PluginOrchestrator:
                     ]
                 )
 
-            # Fold the run into the component's vulnerability lifecycle. The
-            # stored run stays immutable (ADR-004); this is a separate index
-            # over it. A failure here must not lose a scan result that already
-            # succeeded, so it is logged rather than raised.
-            if assessment_run.category == AssessmentCategory.SECURITY.value:
-                try:
-                    from sbomify.apps.plugins.lifecycle import record_run
+                # Fold the run into the component's vulnerability lifecycle. The
+                # stored run stays immutable (ADR-004); this is a separate index
+                # over it. A failure here must not lose a scan result that already
+                # succeeded, so it is logged rather than raised.
+                if assessment_run.category == AssessmentCategory.SECURITY.value:
+                    try:
+                        from sbomify.apps.plugins.lifecycle import record_run
 
-                    record_run(assessment_run)
-                except Exception:
-                    logger.warning(
-                        f"[PLUGIN] lifecycle update failed for run {assessment_run.id}; keeping the scan result",
-                        exc_info=True,
-                    )
+                        record_run(assessment_run)
+                    except Exception:
+                        logger.warning(
+                            f"[PLUGIN] lifecycle update failed for run {assessment_run.id}; keeping the scan result",
+                            exc_info=True,
+                        )
 
-            # Populate the releases M2M from the CURRENT ReleaseArtifact state.
-            # This is the source-of-truth moment: whichever releases link to this
-            # SBOM at run-completion time are the releases the result covers.
-            # Security plugins have release-scoped results (DT/OSV); compliance
-            # plugins are deterministic on bytes so the M2M is informational for
-            # them but still populated so the UI can show "this compliance scan
-            # applies to: latest, v5.0.0" without a separate query.
-            self._sync_run_releases(assessment_run, sbom_id)
+                # Populate the releases M2M from the CURRENT ReleaseArtifact state.
+                # This is the source-of-truth moment: whichever releases link to this
+                # SBOM at run-completion time are the releases the result covers.
+                # Security plugins have release-scoped results (DT/OSV); compliance
+                # plugins are deterministic on bytes so the M2M is informational for
+                # them but still populated so the UI can show "this compliance scan
+                # applies to: latest, v5.0.0" without a separate query.
+                self._sync_run_releases(assessment_run, sbom_id)
+
+                # Project the findings into rows, for the same reason and with the
+                # same safety as the lifecycle: derived from the immutable run,
+                # rebuildable, and never the reason a good scan result is lost.
+                #
+                # After the releases, because the projection drops the rows of
+                # older runs this one supersedes, and a run supersedes another only
+                # by covering all of its releases. And last: the projection locks the
+                # finding records it points at until this transaction ends, so the
+                # shorter that stretch is, the less another scan sharing a new
+                # record waits.
+                if assessment_run.category == AssessmentCategory.SECURITY.value:
+                    from sbomify.apps.vulnerability_scanning.findings import sync_findings_safely
+
+                    sync_findings_safely(assessment_run, applied_vex, fresh=True)
 
             # Continuous plugins (scan_mode=CONTINUOUS) may keep release-scoped
             # state outside sbomify. After the M2M is populated, call
             # sync_release_tags so such a plugin can reconcile against the final
             # release set. No built-in plugin overrides it today, and one-shot
-            # plugins skip it: they keep no state outside sbomify.
+            # plugins skip it: they keep no state outside sbomify. Its calls to
+            # an outside service wait until the result is committed.
             if metadata.scan_mode == ScanMode.CONTINUOUS:
                 try:
                     plugin.sync_release_tags(sbom_id=sbom_id, run_id=str(assessment_run.id), release=None)
                 except Exception:
                     logger.warning(
-                        "[PLUGIN] sync_release_tags raised for run %s — M2M is still "
+                        "[PLUGIN] sync_release_tags raised for run %s; M2M is still "
                         "populated correctly; downstream tags may be stale until next sync",
                         assessment_run.id,
                         exc_info=True,
                     )
 
-            # Project the findings into rows, for the same reason and with the
-            # same safety as the lifecycle: derived from the immutable run,
-            # rebuildable, and never the reason a good scan result is lost.
-            #
-            # After the releases, because the projection drops the rows of
-            # older runs this one supersedes, and a run supersedes another only
-            # by covering all of its releases. And last, after the downstream
-            # tag sync's HTTP calls: the projection locks the finding records it
-            # points at until this task's transaction ends, so the shorter that
-            # stretch is, the less another scan sharing a new record waits.
-            if assessment_run.category == AssessmentCategory.SECURITY.value:
-                from sbomify.apps.vulnerability_scanning.findings import sync_findings_safely
-
-                sync_findings_safely(assessment_run, applied_vex, fresh=True)
-
             logger.info(
                 f"[PLUGIN] Completed run {assessment_run.id} for SBOM {sbom_id} "
                 f"with {result.summary.total_findings} findings"
             )
+
+        except RunTakenError:
+            raise
 
         except SBOMContentMissingError as e:
             # The stored document is gone, and it will still be gone on the next
@@ -450,8 +442,7 @@ class PluginOrchestrator:
             # and the write that the next check reads are made under one lock.
             # A second worker waits here until the first has committed its
             # failure, and then sees it.
-            with transaction.atomic():
-                self._lock_missing_content_report(assessment_run)
+            with self._settling(assessment_run):
                 if self._previous_run_failed_with(assessment_run, str(e)):
                     logger.warning(f"[PLUGIN] SBOM content still missing for run {assessment_run.id}: {e}")
                 else:
@@ -468,10 +459,24 @@ class PluginOrchestrator:
             # This is expected for transient conditions (e.g., attestations not yet processed).
             logger.info(f"[PLUGIN] Transient condition for run {assessment_run.id}, will be retried by task layer")
             # Mark as pending so it can be retried
-            assessment_run.status = RunStatus.PENDING.value
-            assessment_run.save(update_fields=["status"])
+            if not self._release(assessment_run):
+                raise RunTakenError(assessment_run.id) from e
             # Attach run ID to exception for task layer to use
             e.assessment_run_id = str(assessment_run.id)
+            raise
+
+        except TimeLimitExceeded:
+            # Trying again would take as long. Recorded, so the page says so and
+            # the scheduled scans back off, rather than retried without a trace.
+            logger.error(f"[PLUGIN] Run {assessment_run.id} for SBOM {sbom_id} with {metadata.name} ran out of time")
+            self._mark_failed(assessment_run, "The assessment took too long and was stopped. Re-run it to try again.")
+
+        except (OperationalError, InterfaceError, IntegrityError):
+            # The database went away, or a release was deleted while its row was
+            # written. Neither says anything about the SBOM, so the task layer
+            # tries the whole run again.
+            connection.close_if_unusable_or_obsolete()
+            self._release(assessment_run, unstarted=first_attempt)
             raise
 
         except Exception as e:
@@ -480,6 +485,89 @@ class PluginOrchestrator:
             self._mark_failed(assessment_run, str(e))
 
         return assessment_run
+
+    def _claim(
+        self, run_id: str, sbom_id: str, metadata: PluginMetadata, config_hash: str
+    ) -> tuple[AssessmentRun, bool] | None:
+        """Take a queued run for this worker and commit that, so that no other starts it too.
+
+        Returns the run and whether this is its first attempt, or None when the
+        row is gone. A run left behind by a worker that died is taken over once
+        its claim has run out. Never waits on a lock: whoever holds the row is
+        at work on it.
+        """
+        now = timezone.now()
+        with transaction.atomic():
+            run = AssessmentRun.objects.select_for_update(skip_locked=True, no_key=True).filter(id=run_id).first()
+            if run is None:
+                if AssessmentRun.objects.filter(id=run_id).exists():
+                    raise RunTakenError(run_id, now + CLAIM_LASTS)
+                return None
+            # Validate that the existing run matches the current parameters
+            if run.sbom_id != sbom_id:
+                raise PluginOrchestratorError(
+                    f"AssessmentRun '{run_id}' belongs to SBOM '{run.sbom_id}', not '{sbom_id}'"
+                )
+            if run.plugin_name != metadata.name:
+                raise PluginOrchestratorError(
+                    f"AssessmentRun '{run_id}' belongs to plugin '{run.plugin_name}', not '{metadata.name}'"
+                )
+            if run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+                raise RunTakenError(run_id)
+            if run.retry_at is not None and run.retry_at > now:
+                # A pending run is waiting for a message that was sent with its retry.
+                raise RunTakenError(run_id, run.retry_at if run.status == RunStatus.RUNNING.value else None)
+
+            # A claim that ends this long after the start was the first attempt's, and it did not get to its end.
+            first_attempt = run.started_at is None or run.retry_at == run.started_at + CLAIM_LASTS
+            if first_attempt:
+                run.started_at = now
+            run.status = RunStatus.RUNNING.value
+            run.retry_at = now + CLAIM_LASTS
+            # Eager pending rows (created by ``_create_pending_assessment_run``
+            # in the task layer) leave the config hash empty because the
+            # plugin instance hadn't been resolved yet. Fill it in now so
+            # the run carries the same auditable provenance whether it
+            # came through the eager or lazy creation path.
+            run.plugin_config_hash = run.plugin_config_hash or config_hash
+            # The eager row took its version from the registry. Record the code
+            # that is actually producing the result, since the page compares it
+            # against the current version to mark a result out of date.
+            run.plugin_version = metadata.version
+            run.save(update_fields=["status", "started_at", "retry_at", "plugin_config_hash", "plugin_version"])
+        return run, first_attempt
+
+    @staticmethod
+    def _release(assessment_run: AssessmentRun, *, unstarted: bool = False) -> bool:
+        """Put a claimed run back for its next attempt. Returns False when this worker no longer holds it."""
+        released = AssessmentRun.objects.filter(
+            id=assessment_run.id, status=RunStatus.RUNNING.value, retry_at=assessment_run.retry_at
+        ).update(
+            status=RunStatus.PENDING.value,
+            retry_at=timezone.now(),
+            started_at=None if unstarted else assessment_run.started_at,
+        )
+        return bool(released)
+
+    @contextmanager
+    def _settling(self, assessment_run: AssessmentRun) -> Iterator[None]:
+        """The one short transaction that settles a run. The first to settle it wins, and a result never changes.
+
+        The row is locked first and the report lock taken second, the order every
+        settling path uses, so two of them on one run cannot deadlock. Settled
+        under the missing-content report lock, so a check that is reading the
+        preceding run either sees this outcome or settles before it. Without it,
+        this could land between that read and the failure's own completed_at, and
+        the failure would be ordered after an outcome it never saw.
+        """
+        with transaction.atomic():
+            open_run = AssessmentRun.objects.select_for_update(no_key=True).filter(
+                id=assessment_run.id, status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value)
+            )
+            if open_run.values_list("id", flat=True).first() is None:
+                raise RunTakenError(assessment_run.id)
+            self._lock_missing_content_report(assessment_run)
+            yield
 
     @staticmethod
     def _lock_missing_content_report(assessment_run: AssessmentRun) -> None:
@@ -525,8 +613,7 @@ class PluginOrchestrator:
         # Any failure resets the missing-content report just as a success
         # does, so it settles under the same lock. Advisory locks stack, so
         # the missing-content handler, which already holds it, is unaffected.
-        with transaction.atomic():
-            self._lock_missing_content_report(assessment_run)
+        with self._settling(assessment_run):
             assessment_run.completed_at = timezone.now()
             assessment_run.save(update_fields=["status", "error_message", "completed_at"])
 
@@ -663,11 +750,10 @@ class PluginOrchestrator:
             # completed_at, ordering the failure after a run it never saw.
             #
             # The row is locked first, and the report lock only once it is
-            # held. A worker still on this run holds the row from its RUNNING
-            # save until its task transaction ends, and takes the report lock
-            # inside that; taking them here in the other order would deadlock
-            # against it. Waiting on the row instead lets the worker settle,
-            # and the filter below then finds nothing left to finalise.
+            # held. A worker that is settling this run takes them in that order
+            # too; the other order would deadlock against it. Waiting on the row
+            # instead lets the worker settle, and the filter below then finds
+            # nothing left to finalise.
             locked = (
                 AssessmentRun.objects.select_for_update()
                 .filter(id=run_id, status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value))

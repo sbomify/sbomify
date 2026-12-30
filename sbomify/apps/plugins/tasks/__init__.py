@@ -46,7 +46,7 @@ from sbomify.apps.core.utils import broadcast_to_workspace, push_notification
 from sbomify.task_utils import format_task_error
 
 from ..announce import announce_assessment_settled
-from ..orchestrator import PluginOrchestrator, PluginOrchestratorError, SBOMGoneError
+from ..orchestrator import PluginOrchestrator, PluginOrchestratorError, RunTakenError, SBOMGoneError
 from ..sdk.base import RetryLaterError
 from ..sdk.enums import RunReason, RunStatus, ScanMode
 from ..services.access import plugin_plan_requirement, team_has_plugin_access
@@ -432,8 +432,6 @@ def run_assessment_task(
     # Ensure database connection is fresh
     connection.ensure_connection()
 
-    # Track retry info if RetryLaterError occurs (set inside atomic block)
-    # This allows the transaction to commit before scheduling the retry
     retry_later_info: dict[str, Any] | None = None
     # Stays None only when the orchestrator skips: the retry branch below always returns.
     assessment_run = None
@@ -458,30 +456,24 @@ def run_assessment_task(
             except AccessToken.DoesNotExist:
                 logger.warning(f"[TASK_run_assessment] Token {triggered_by_token_id} not found")
 
-        # Run the assessment within a transaction for atomicity
-        with transaction.atomic():
-            orchestrator = PluginOrchestrator()
-            try:
-                assessment_run = orchestrator.run_assessment_by_name(
-                    sbom_id=sbom_id,
-                    plugin_name=plugin_name,
-                    run_reason=reason,
-                    config=config,
-                    triggered_by_user=triggered_by_user,
-                    triggered_by_token=triggered_by_token,
-                    existing_run_id=_existing_run_id,
-                    release_id=release_id,
-                )
-            except RetryLaterError as e:
-                # Capture retry info inside atomic block so transaction commits
-                # with the AssessmentRun in PENDING state (not rolled back)
-                retry_later_info = {
-                    "run_id": getattr(e, "assessment_run_id", None),
-                    "error": e,
-                }
-                # Don't re-raise - let transaction commit with the PENDING run
+        # Not in a transaction: the orchestrator commits the run before the work and the result after it.
+        try:
+            assessment_run = PluginOrchestrator().run_assessment_by_name(
+                sbom_id=sbom_id,
+                plugin_name=plugin_name,
+                run_reason=reason,
+                config=config,
+                triggered_by_user=triggered_by_user,
+                triggered_by_token=triggered_by_token,
+                existing_run_id=_existing_run_id,
+                release_id=release_id,
+            )
+        except RetryLaterError as e:
+            retry_later_info = {
+                "run_id": getattr(e, "assessment_run_id", None),
+                "error": e,
+            }
 
-        # Handle retry AFTER transaction commits (AssessmentRun is now persisted)
         if retry_later_info:
             run_id = retry_later_info["run_id"]
             retry_error = retry_later_info["error"]
@@ -511,6 +503,16 @@ def run_assessment_task(
                 if run_id is not None:
                     retry_kwargs["_existing_run_id"] = run_id
 
+                # Re-enqueue the task with incremented retry count. Sent before the
+                # row says when: a worker that dies in between leaves two messages,
+                # and the later one finds nothing to do. The other way round it
+                # would leave none.
+                run_assessment_task.send_with_options(
+                    args=(),
+                    kwargs=retry_kwargs,
+                    delay=delay_ms,
+                )
+
                 # The stranded-run sweep must allow this wait, even when the
                 # external service's reset is hours after the first attempt.
                 if run_id is not None:
@@ -519,13 +521,6 @@ def run_assessment_task(
                     AssessmentRun.objects.filter(id=run_id, status=RunStatus.PENDING.value).update(
                         retry_at=timezone.now() + timedelta(milliseconds=delay_ms)
                     )
-
-                # Re-enqueue the task with incremented retry count
-                run_assessment_task.send_with_options(
-                    args=(),
-                    kwargs=retry_kwargs,
-                    delay=delay_ms,
-                )
 
                 # Return a pending status - the task will continue later
                 response: dict[str, Any] = {
@@ -642,6 +637,17 @@ def run_assessment_task(
             "error": assessment_run.error_message or None,
         }
 
+    except RunTakenError as e:
+        logger.info(f"[TASK_run_assessment] Not ours to run: {e}")
+        if e.free_at is not None:
+            # The worker that has it may be gone. Looked at again once its claim has run
+            # out, when the run is either settled or free to take over. The retries of the
+            # message bound how many workers one artifact can bring down.
+            wait = max(e.free_at - timezone.now(), timedelta())
+            raise dramatiq.Retry(str(e), delay=int(wait.total_seconds() * 1000) + 1000) from e
+        _announce_settled_again(_existing_run_id)
+        return {"status": "skipped", "reason": str(e), "sbom_id": sbom_id, "task": "run_assessment"}
+
     except SBOMGoneError as e:
         # The artifact was deleted between queueing and running. Nothing to
         # assess and nothing to fix, so it is reported as the ordinary outcome
@@ -664,6 +670,20 @@ def run_assessment_task(
         raise  # Re-raise for Dramatiq retry
 
 
+def _announce_settled_again(run_id: str | None) -> None:
+    """Repeat what follows a settled run, for a worker that died after the result was committed.
+
+    Safe to repeat: pages only repaint, and a dependent that has seen the result is not run again.
+    """
+    from ..models import AssessmentRun
+    from ..signals import enqueue_dependents_for_completion
+
+    run = AssessmentRun.objects.defer("result").filter(id=run_id).first() if run_id else None
+    if run is not None and run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+        announce_assessment_settled(str(run.sbom_id), run.plugin_name, run.status)
+        enqueue_dependents_for_completion(run)
+
+
 def _drop_pending_run(run_id: str | None, sbom_id: str, plugin_name: str) -> bool:
     """Remove the row a queued run was given, unless the run got further than pending. Returns whether it did."""
     from ..models import AssessmentRun
@@ -672,7 +692,7 @@ def _drop_pending_run(run_id: str | None, sbom_id: str, plugin_name: str) -> boo
         return False
     with transaction.atomic():
         # delete() picks the rows first and then removes them by id, whatever became of them since.
-        # A row that is locked belongs to a worker whose transaction has not ended.
+        # A row that is locked belongs to a worker that is about to change it.
         run = (
             AssessmentRun.objects.select_for_update(skip_locked=True)
             .filter(id=run_id, sbom_id=sbom_id, plugin_name=plugin_name, status=RunStatus.PENDING.value)

@@ -13,6 +13,7 @@ from packaging.version import Version
 
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.plugins.latest import shown_runs
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import sbom_was_generated_by_sbomify_action
@@ -398,7 +399,7 @@ def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, objec
         sbom_qs = SBOM.objects.filter(pk__in=sbom_ids).prefetch_related(
             Prefetch(
                 "assessment_runs",
-                queryset=AssessmentRun.objects.filter(plugin_name=BSI_PLUGIN_NAME).order_by("-created_at"),
+                queryset=shown_runs().filter(plugin_name=BSI_PLUGIN_NAME).order_by("-created_at"),
                 to_attr="prefetched_bsi_runs",
             )
         )

@@ -1,0 +1,310 @@
+"""A run is in the database before its work starts, and its result lands at the end.
+
+An assessment used to run inside one transaction. Nobody could see it, a worker
+that died left no trace, and whoever looked in between started it again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
+
+import dramatiq
+import pytest
+from django.db import connection
+from django.db.utils import OperationalError
+from django.utils import timezone
+from dramatiq.middleware import TimeLimitExceeded
+
+from sbomify.apps.core.models import Component
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
+from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason
+from sbomify.apps.plugins.sdk.results import AssessmentResult, AssessmentSummary, PluginMetadata
+from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
+from sbomify.apps.plugins.tasks import run_assessment_task
+from sbomify.apps.sboms.models import SBOM
+
+PLUGIN = "committed-first"
+
+
+class WorkerKilled(BaseException):
+    """Stands in for a worker that is gone: nothing after it runs."""
+
+
+class WatchedPlugin(AssessmentPlugin):
+    """Runs whatever the test put in ``during`` while it is at work."""
+
+    VERSION = "1.0.0"
+    during: Callable[[], None] = staticmethod(lambda: None)
+    attempts = 0
+
+    def get_metadata(self) -> PluginMetadata:
+        return PluginMetadata(name=PLUGIN, version=self.VERSION, category=AssessmentCategory.COMPLIANCE)
+
+    def assess(self, sbom_id: str, sbom_path: Any, *args: Any, **kwargs: Any) -> AssessmentResult:
+        type(self).attempts += 1
+        type(self).during()
+        return AssessmentResult(
+            plugin_name=PLUGIN,
+            plugin_version=self.VERSION,
+            category=AssessmentCategory.COMPLIANCE.value,
+            assessed_at=timezone.now().isoformat(),
+            summary=AssessmentSummary(total_findings=1, pass_count=1),
+            findings=[],
+        )
+
+
+@contextmanager
+def working(during: Callable[[], None]) -> Iterator[None]:
+    with patch.object(WatchedPlugin, "during", staticmethod(during)):
+        yield
+
+
+@pytest.fixture
+def sbom(transactional_db, team_with_business_plan, mocker) -> SBOM:
+    RegisteredPlugin.objects.create(
+        name=PLUGIN,
+        display_name="Committed first",
+        category="compliance",
+        version="1.0.0",
+        plugin_class_path=f"{__name__}.WatchedPlugin",
+        is_enabled=True,
+    )
+    component = Component.objects.create(name="watched", team=team_with_business_plan)
+    sbom = SBOM.objects.create(
+        name="watched", version="1", format="cyclonedx", format_version="1.6", sbom_filename="w.json", component=component
+    )
+    mocker.patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(sbom, b"{}"))
+    mocker.patch.object(WatchedPlugin, "attempts", 0)
+    return sbom
+
+
+@pytest.fixture
+def queued(sbom) -> AssessmentRun:
+    return AssessmentRun.objects.create(
+        sbom=sbom, plugin_name=PLUGIN, plugin_version="1.0.0", category="compliance", run_reason="on_upload"
+    )
+
+
+def deliver(sbom: SBOM, run: AssessmentRun | None = None, **kwargs: Any) -> dict[str, Any]:
+    """One delivery of the message, without the pauses of the in-process retry."""
+    task: Any = run_assessment_task.fn
+    with patch.object(task.retry, "sleep"):
+        return task(sbom.id, PLUGIN, RunReason.ON_UPLOAD.value, _existing_run_id=str(run.id) if run else None, **kwargs)
+
+
+def seen_by_others(run_id: Any = None) -> list[str]:
+    """The statuses another connection reads, which is what every other process sees."""
+    other = connection.copy()
+    try:
+        with other.cursor() as cursor:
+            cursor.execute(f"SELECT status FROM {AssessmentRun._meta.db_table}")
+            return [status for (status,) in cursor.fetchall()]
+    finally:
+        other.close()
+
+
+def end_claim(run: AssessmentRun) -> None:
+    AssessmentRun.objects.filter(id=run.id).update(retry_at=timezone.now() - timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("has_row", [True, False])
+def test_everyone_sees_a_run_while_it_is_at_work(sbom, queued, has_row) -> None:
+    seen: list[Any] = []
+    if not has_row:
+        queued.delete()
+
+    with working(lambda: seen.append((seen_by_others(), connection.in_atomic_block))):
+        result = deliver(sbom, queued if has_row else None)
+
+    assert seen == [(["running"], False)]
+    assert result["status"] == "completed"
+    assert seen_by_others() == ["completed"]
+
+
+def test_a_run_whose_worker_died_is_taken_over_and_not_started_twice(sbom, queued) -> None:
+    def die() -> None:
+        raise WorkerKilled
+
+    with working(die), pytest.raises(WorkerKilled):
+        deliver(sbom, queued)
+    assert seen_by_others() == ["running"]
+    assert is_run_in_progress(sbom.id, PLUGIN)
+
+    # The broker hands the message to another worker while the claim still stands.
+    with pytest.raises(dramatiq.Retry) as waiting:
+        deliver(sbom, queued)
+    assert waiting.value.delay is not None and 7 * 60_000 < waiting.value.delay <= 8 * 60_000 + 1000
+
+    end_claim(queued)
+    assert deliver(sbom, queued)["assessment_run_id"] == str(queued.id)
+    assert seen_by_others() == ["completed"]
+
+
+def test_two_workers_with_one_message_do_the_work_once(sbom, queued) -> None:
+    refused: list[BaseException] = []
+
+    def second_worker() -> None:
+        try:
+            deliver(sbom, queued)
+        except dramatiq.Retry as exc:
+            refused.append(exc)
+
+    with working(second_worker):
+        assert deliver(sbom, queued)["status"] == "completed"
+
+    assert len(refused) == 1
+    assert WatchedPlugin.attempts == 1
+
+
+def test_a_message_for_a_settled_run_changes_nothing_and_finishes_what_followed(sbom, queued, mocker) -> None:
+    deliver(sbom, queued)
+    before = AssessmentRun.objects.values().get(id=queued.id)
+    announced = mocker.patch("sbomify.apps.plugins.tasks.announce_assessment_settled")
+    dependents = mocker.patch("sbomify.apps.plugins.signals.enqueue_dependents_for_completion")
+
+    assert deliver(sbom, queued)["status"] == "skipped"
+
+    assert AssessmentRun.objects.values().get(id=queued.id) == before
+    assert WatchedPlugin.attempts == 1
+    announced.assert_called_once_with(sbom.id, PLUGIN, "completed")
+    assert dependents.call_args.args[0].id == queued.id
+
+
+def test_a_result_that_is_settled_first_stays(sbom, queued) -> None:
+    """A worker that was given up on may still finish. The run was closed without it."""
+
+    def swept() -> None:
+        AssessmentRun.objects.filter(id=queued.id).update(retry_at=timezone.now() - timedelta(hours=2))
+        assert sweep_stranded_runs() == 1
+
+    with working(swept):
+        assert deliver(sbom, queued)["status"] == "skipped"
+
+    queued.refresh_from_db()
+    assert queued.result["metadata"] == {"stranded": True}
+
+
+def test_a_run_that_runs_out_of_time_says_so(sbom, queued, mocker) -> None:
+    broadcast = mocker.patch("sbomify.apps.plugins.tasks.broadcast_to_workspace")
+
+    def too_long() -> None:
+        raise TimeLimitExceeded
+
+    with working(too_long):
+        assert deliver(sbom, queued)["status"] == "failed"
+
+    queued.refresh_from_db()
+    assert (queued.status, queued.error_message[:29]) == ("failed", "The assessment took too long ")
+    assert broadcast.call_args.kwargs["data"]["status"] == "failed"
+
+
+def test_a_database_fault_puts_the_run_back(sbom, queued) -> None:
+    faults = [OperationalError("server closed the connection"), None]
+
+    def fault_once() -> None:
+        if fault := faults.pop(0):
+            raise fault
+
+    with working(fault_once):
+        assert deliver(sbom, queued)["status"] == "completed"
+
+    assert WatchedPlugin.attempts == 2
+    assert seen_by_others() == ["completed"]
+
+
+def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, queued, mocker) -> None:
+    def busy() -> None:
+        raise RetryLaterError("busy")
+
+    send = mocker.patch.object(run_assessment_task, "send_with_options")
+    with working(busy):
+        assert deliver(sbom, queued)["status"] == "pending_retry"
+    queued.refresh_from_db()
+    assert queued.status == "pending" and queued.retry_at > timezone.now()
+
+    assert deliver(sbom, queued)["status"] == "skipped"
+    assert WatchedPlugin.attempts == 1
+
+    end_claim(queued)
+    assert deliver(sbom, queued, _retry_later_count=1)["status"] == "completed"
+    assert send.call_count == 1
+
+
+def test_a_claim_outlasts_the_longest_run() -> None:
+    from sbomify.apps.plugins.orchestrator import CLAIM_LASTS
+
+    assert CLAIM_LASTS.total_seconds() * 1000 > run_assessment_task.options["time_limit"]
+
+
+@pytest.mark.parametrize(
+    ("status", "started_after_upstream", "runs_again"),
+    [("running", False, True), ("running", True, False), ("completed", False, True), ("completed", True, False)],
+)
+def test_a_dependent_that_looked_too_early_runs_again(sbom, status, started_after_upstream, runs_again) -> None:
+    """Running or finished by now makes no difference: it read the upstream when it started."""
+    RegisteredPlugin.objects.create(
+        name="upstream", display_name="Upstream", category="attestation", version="1", plugin_class_path="x.Y"
+    )
+    RegisteredPlugin.objects.filter(name=PLUGIN).update(
+        dependencies={"requires_one_of": [{"type": "category", "value": "attestation"}]}
+    )
+    with patch("sbomify.apps.plugins.signals.enqueue_assessments_for_existing_sboms_task"):
+        TeamPluginSettings.objects.create(team=sbom.component.team, enabled_plugins=["upstream", PLUGIN])
+    done = timezone.now()
+    offset = timedelta(seconds=1 if started_after_upstream else -1)
+    AssessmentRun.objects.create(
+        sbom=sbom,
+        plugin_name=PLUGIN,
+        plugin_version="1",
+        category="compliance",
+        run_reason="on_upload",
+        status=status,
+        started_at=done + offset,
+        completed_at=done + timedelta(seconds=5) if status == "completed" else None,
+    )
+
+    with patch("sbomify.apps.plugins.signals.enqueue_assessment") as enqueue:
+        AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="upstream",
+            plugin_version="1",
+            category="attestation",
+            run_reason="on_upload",
+            status="completed",
+            completed_at=done,
+        )
+
+    assert enqueue.called is runs_again
+
+
+@pytest.mark.parametrize(
+    ("run_reason", "shown"),
+    [("scheduled_refresh", "completed"), ("dependency_changed", "completed"), ("manual", "running")],
+)
+def test_a_background_refresh_leaves_the_last_result_on_the_page(sbom, sample_user, run_reason, shown) -> None:
+    """The refresh is in the database while it runs now, and as the newest run it would replace the result."""
+    from django.test import Client
+
+    from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+    from sbomify.apps.teams.models import Member
+
+    team = sbom.component.team
+    Member.objects.get_or_create(user=sample_user, team=team, defaults={"role": "owner"})
+    client = Client()
+    setup_authenticated_client_session(client, team, sample_user)
+    deliver(sbom)
+    AssessmentRun.objects.create(
+        sbom=sbom, plugin_name=PLUGIN, plugin_version="1", category="compliance", run_reason=run_reason, status="running"
+    )
+
+    page = client.get(f"/api/v2/plugins/assessments/{sbom.id}").json()
+    badge = client.get(f"/api/v2/plugins/assessments/{sbom.id}/badge").json()
+
+    assert [run["status"] for run in page["latest_runs"]] == [shown]
+    assert [plugin["status"] for plugin in badge["plugins"]] == [{"completed": "pass", "running": "pending"}[shown]]
+    assert page["all_runs_total"] == (1 if shown == "completed" else 2)
