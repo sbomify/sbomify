@@ -10,10 +10,12 @@ from django.http import HttpRequest, JsonResponse
 from django.urls import reverse
 from django.views import View
 
+from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.spotlight import ASSET_BASE_SCORE, SECTION_LABELS, search_destinations
 from sbomify.apps.core.utils import get_team_id_from_session
+from sbomify.apps.teams.models import Workspace
 from sbomify.apps.teams.permissions import GuestAccessBlockedMixin
 from sbomify.apps.teams.queries import get_member_role_by_key
 from sbomify.apps.vulnerability_scanning.services.vulnerability_search import (
@@ -88,9 +90,11 @@ class SearchView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         )
 
         team_id = get_team_id_from_session(request)
-        if not team_id:
-            # No workspace in session still gets the navigation half — the
-            # palette's main job does not depend on having picked a workspace.
+        workspace = Workspace.objects.filter(pk=team_id).first() if team_id else None
+        if team_id is None or workspace is None or not can(request, "workspace:read", workspace):
+            # Without a workspace the user may read now, the navigation half is
+            # still answered: the palette's main job does not depend on one. The
+            # session alone proves nothing, as it outlives the membership.
             return JsonResponse({"products": [], "components": [], "results": destinations})
 
         id_filter = _id_filter(query)
