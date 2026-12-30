@@ -28,6 +28,7 @@ from sbomify.apps.audit import mcp as audit_mcp
 from sbomify.apps.audit.context import enter as enter_audit_context
 from sbomify.apps.audit.context import leave as leave_audit_context
 from sbomify.apps.core.authz import scope_permits
+from sbomify.apps.core.parse_budget import holds_more_values_than
 from sbomify.apps.sboms.schemas import validation_summary
 
 from .. import registry
@@ -147,18 +148,6 @@ million one character values, and each one that fails validation costs several
 hundred bytes of error."""
 
 
-def _holds_more_values_than(arguments: Any, most: int) -> bool:
-    stack, seen = [arguments], 0
-    while stack and seen <= most:
-        value = stack.pop()
-        seen += 1
-        if isinstance(value, dict):
-            stack.extend(value.values())
-        elif isinstance(value, list):
-            stack.extend(value)
-    return seen > most
-
-
 def _refuse_unknown_arguments(mcp: FastMCP, name: str) -> None:
     """Make the tool refuse an argument it does not take, and say so in its schema.
 
@@ -185,7 +174,7 @@ def _refuse_unknown_arguments(mcp: FastMCP, name: str) -> None:
         invalid list items was answered with 1.6 MB, and pydantic holds an
         error for every one of them while it works.
         """
-        if _holds_more_values_than(obj, MAX_ARGUMENT_VALUES):
+        if holds_more_values_than(obj, MAX_ARGUMENT_VALUES):
             raise ToolError(f"These arguments hold more than {MAX_ARGUMENT_VALUES} values, the most one call takes.")
         try:
             return validate(obj, **kwargs)

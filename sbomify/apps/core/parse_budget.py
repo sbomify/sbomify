@@ -33,6 +33,24 @@ def within_parse_budget(raw: bytes, ceiling: int) -> bool:
     return len(raw) <= ceiling and parsed_size_estimate(raw) <= PARSE_MEMORY_FACTOR * ceiling
 
 
+def holds_more_values_than(parsed: object, most: int) -> bool:
+    """Whether parsed JSON holds more than ``most`` values, counting every list item and object member.
+
+    For input that is validated against a schema item by item: each value
+    that fails costs several hundred bytes of error, whatever the answer says.
+    Stops counting once past ``most``.
+    """
+    stack, seen = [parsed], 0
+    while stack and seen <= most:
+        value = stack.pop()
+        seen += 1
+        if isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return seen > most
+
+
 XML_NODE_BYTES = 384
 """What one XML tag or attribute is charged once parsed.
 

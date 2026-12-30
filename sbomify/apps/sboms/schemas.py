@@ -227,7 +227,7 @@ def validation_summary(error: ValueError) -> str:
     summary = f"{count} validation error{'' if count == 1 else 's'}"
     if count <= _ERRORS_LISTED_UP_TO:
         shown = error.errors(include_url=False, include_context=False, include_input=False)[:_ERRORS_SHOWN]
-        summary += ": " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in shown)
+        summary += ": " + "; ".join(": ".join(filter(None, (".".join(map(str, e["loc"])), e["msg"]))) for e in shown)
         if count > len(shown):
             summary += f"; and {count - len(shown)} more"
     return summary[:_SUMMARY_MAX_CHARS]

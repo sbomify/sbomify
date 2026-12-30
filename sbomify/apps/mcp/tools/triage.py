@@ -239,7 +239,7 @@ def register_tools(mcp: FastMCP) -> None:
                 )
             except ValidationError as exc:
                 raise ToolError(f"Invalid decisions: {validation_summary(exc)}") from exc
-            status, body = apis.submit_vex_ruling(principal.request, component_id, payload)
+            status, body = apis.create_vex_submission(principal.request, component_id, payload)
             if status == 409 and isinstance(body, dict) and isinstance(body.get("detail"), str):
                 detail = _REST_CHECK.sub(r'get_vex_submission with submission_id "\1"', body["detail"])
                 body = {**body, "detail": detail}
