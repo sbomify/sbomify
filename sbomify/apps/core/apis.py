@@ -50,7 +50,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.url_utils import get_component_public_slug
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
-from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema
+from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema, validation_summary
 from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.sboms.utils import get_product_sbom_package, get_release_sbom_package
 from sbomify.apps.teams.apis import serialize_contact_profile
@@ -2624,9 +2624,9 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
         _broadcast_component_updated(component)
         return 204, None
     except ValidationError as ve:
-        log.error(f"Pydantic validation error for component {component_id}: {ve.errors()}")
+        log.error(f"Pydantic validation error for component {component_id}: {validation_summary(ve)}")
         log.error(f"Failed validation data: {metadata.model_dump()}")
-        return 422, {"detail": str(ve.errors())}
+        return 422, {"detail": validation_summary(ve)}
     except Exception:
         log.exception(f"Error updating component metadata for {component_id}")
         return 500, {"detail": "Failed to update component metadata", "error_code": ErrorCode.INTERNAL_ERROR}

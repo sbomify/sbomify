@@ -18,6 +18,7 @@ from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
 
 from sbomify.apps.core.errors import error_response
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode
 from sbomify.apps.core.utils import get_client_ip
 from sbomify.apps.teams.utils import normalize_host
@@ -714,10 +715,14 @@ class GzipRequestDecompressionMiddleware:
 
         max_size: int = getattr(settings, "GZIP_REQUEST_MAX_SIZE", 200 * 1024 * 1024)
 
+        # Not request.body: that is held to the ceiling for forms and JSON
+        # calls, and a compressed artifact is larger than that.
         try:
-            compressed = request.body
+            compressed = read_body(request, max_size)
         except Exception:
             return HttpResponseBadRequest("Failed to read request body")
+        if compressed is None:
+            return HttpResponseBadRequest(f"Compressed request body exceeds the {max_size} byte limit")
 
         try:
             decompressed_stream = io.BytesIO()
@@ -738,8 +743,13 @@ class GzipRequestDecompressionMiddleware:
         logger.debug(
             "Decompressed gzip request body for %s: %d -> %d bytes", request.path, len(compressed), decompressed_size
         )
-        request._body = decompressed_stream.getvalue()  # noqa: SLF001 – intentional Django internal access
+        # Handed on as an unread stream of a stated length, not as request.body.
+        # Whatever reads it next then holds the inflated size to its own
+        # ceiling: DATA_UPLOAD_MAX_MEMORY_SIZE for request.body, the route's own
+        # for read_body. Left in request._body it would skip both.
+        del request._body  # noqa: SLF001 (intentional Django internal access)
         request._stream = decompressed_stream  # noqa: SLF001 – reuse stream, avoid extra copy
+        request._read_started = False  # type: ignore[attr-defined]  # noqa: SLF001 (not in django-stubs)
         request.META["CONTENT_LENGTH"] = str(decompressed_size)
         del request.META["HTTP_CONTENT_ENCODING"]
 

@@ -15,11 +15,13 @@ from types import SimpleNamespace
 import jwt
 import pytest
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.http import HttpRequest, HttpResponse
 from django.test import override_settings
 
 from sbomify.apps.access_tokens.utils import TOKEN_TYPE_OIDC, create_personal_access_token
 from sbomify.apps.core.middleware import GzipRequestDecompressionMiddleware
+from sbomify.apps.core.request_body import read_body
 
 BODY = b'{"bomFormat": "CycloneDX"}'
 
@@ -140,8 +142,27 @@ def test_a_compressed_body_with_an_in_date_oidc_token_is_inflated():
     assert reached[0].body == BODY
 
 
-def test_a_compressed_body_inflates_no_further_than_an_uncompressed_body_may_weigh():
-    assert settings.GZIP_REQUEST_MAX_SIZE <= settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+def test_a_compressed_body_inflates_no_further_than_an_uncompressed_artifact_may_weigh():
+    assert settings.GZIP_REQUEST_MAX_SIZE <= settings.ARTIFACT_MAX_UPLOAD_SIZE
+
+
+def _inflated_request() -> HttpRequest:
+    token = create_personal_access_token(SimpleNamespace(pk=1))
+    _, reached = _run(_compressed_request(f"Bearer {token}"))
+    return reached[0]
+
+
+@override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=len(BODY) - 1)
+def test_an_inflated_body_is_held_to_the_ceiling_of_whatever_reads_it():
+    """Compression is not a way past the ceiling a JSON route's body is held to."""
+    with pytest.raises(RequestDataTooBig):
+        _inflated_request().body
+
+
+@override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=len(BODY) - 1)
+def test_an_upload_route_reads_an_inflated_body_with_its_own_limit():
+    assert read_body(_inflated_request(), len(BODY)) == BODY
+    assert read_body(_inflated_request(), len(BODY) - 1) is None
 
 
 def test_an_inflated_body_is_held_in_memory_once():
