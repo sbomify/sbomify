@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field, ValidationError
 
+from sbomify.apps.sboms.schemas import validation_summary
 from sbomify.apps.vulnerability_scanning.services.fix_prompt import (
     MAX_ADVISORY_LENGTH,
     MAX_ALIAS_LENGTH,
@@ -237,7 +238,7 @@ def register_tools(mcp: FastMCP) -> None:
                     fix_reference=fix_reference,
                 )
             except ValidationError as exc:
-                raise ToolError(f"Invalid decisions: {exc}") from exc
+                raise ToolError(f"Invalid decisions: {validation_summary(exc)}") from exc
             status, body = apis.submit_vex_ruling(principal.request, component_id, payload)
             if status == 409 and isinstance(body, dict) and isinstance(body.get("detail"), str):
                 detail = _REST_CHECK.sub(r'get_vex_submission with submission_id "\1"', body["detail"])
