@@ -307,8 +307,7 @@ def test_transfer_component_to_team(
     sample_component: Component,  # noqa: F811
 ):
     """Test transferring a component to another team."""
-    # The target has no plan, so it takes public components only.
-    target = Workspace.objects.create(name="Target")
+    target = Workspace.objects.create(name="Target", billing_plan=sample_component.team.billing_plan)
     Member.objects.create(team=target, user=sample_team_with_owner_member.user, role="owner")
     sample_component.visibility = Component.Visibility.PUBLIC
     sample_component.save()
