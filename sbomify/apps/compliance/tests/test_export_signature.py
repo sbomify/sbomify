@@ -262,7 +262,10 @@ class TestSignExport:
         assert len(events) == 1
         assert events[0].package_id == package.id
         assert events[0].content_hash == SIGNED_DIGEST
-        assert (events[0].signed_by, events[0].issuer) == (SIGNER, GOOGLE)
+        assert events[0].issuer == GOOGLE
+        # The package names the signer, who may be a person. The trail points to the package.
+        assert SIGNER not in events[0].getMessage()
+        assert not hasattr(events[0], "signed_by")
         assert events[0].user_id == sample_user.id
 
 

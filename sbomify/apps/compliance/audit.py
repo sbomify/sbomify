@@ -234,17 +234,18 @@ def log_export_signed(
     assessment: CRAAssessment,
     package_id: str,
     content_hash: str,
-    signed_by: str,
     issuer: str,
 ) -> None:
-    """Record a verified Sigstore signature attached to a CRA bundle, and who made it."""
+    """Record a verified Sigstore signature attached to a CRA bundle.
+
+    The package holds the identity that signed, which for a person is an email address.
+    """
     log_assessment_event(
         "cra.export.signed",
         user=user,
         assessment=assessment,
         package_id=package_id,
         content_hash=content_hash,
-        signed_by=signed_by,
         issuer=issuer,
     )
 

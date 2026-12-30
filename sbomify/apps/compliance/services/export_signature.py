@@ -103,7 +103,6 @@ def sign_export(
         assessment=package.assessment,
         package_id=locked.id,
         content_hash=locked.content_hash,
-        signed_by=identity,
         issuer=issuer,
     )
     return ServiceResult.success(locked)
