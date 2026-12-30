@@ -1395,6 +1395,10 @@ API_ANONYMOUS_RATE_LIMIT = os.environ.get("API_ANONYMOUS_RATE_LIMIT", "120/min")
 # produces; the decision cache in front of the endpoint absorbs the repeats.
 ON_DEMAND_TLS_RATE_LIMIT = os.environ.get("ON_DEMAND_TLS_RATE_LIMIT", "600/min")
 
+# The TEA API, per client IP and apart from the anonymous budget above. A TEA client
+# makes about three requests a release, so reading a product with 50 releases takes 150.
+TEA_RATE_LIMIT = os.environ.get("TEA_RATE_LIMIT", "600/min")
+
 # OIDC Trusted Publishing — see sbomify.apps.oidc.
 # Action workflows request an ID token with this audience; the backend
 # enforces the ``aud`` claim against it during verification.

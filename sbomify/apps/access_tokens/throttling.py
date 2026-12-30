@@ -257,6 +257,22 @@ class OnDemandTLSRateThrottle(AnonymousIPRateThrottle):
         super().__init__(rate or settings.ON_DEMAND_TLS_RATE_LIMIT)
 
 
+class TeaRateThrottle(AnonymousIPRateThrottle):
+    """Budget for the TEA API, separate from the other public surfaces.
+
+    TEA has no bulk read: a client asks for each release, its artifacts and its
+    lifecycle in turn, so an ordinary read of one product outruns the anonymous
+    budget. In that shared bucket it would also take the OIDC exchange and the
+    artifact downloads from the same address down with it. The distinct
+    ``cache_key_prefix`` is what separates the two.
+    """
+
+    cache_key_prefix = "throttle_tea"
+
+    def __init__(self, rate: str | None = None) -> None:
+        super().__init__(rate or settings.TEA_RATE_LIMIT)
+
+
 class RateLimitHeadersMiddleware:
     """Surface the per-token throttle budget as X-RateLimit-* response headers (#1076).
 

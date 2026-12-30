@@ -15,7 +15,7 @@ from ninja.openapi.docs import Swagger
 from ninja.types import DictStrAny
 
 from sbomify.apis import UTCZRenderer
-from sbomify.apps.access_tokens.throttling import AnonymousIPRateThrottle
+from sbomify.apps.access_tokens.throttling import TeaRateThrottle
 from sbomify.apps.tea.apis import router
 from sbomify.apps.tea.mappers import TEA_API_VERSION
 from sbomify.backend_outage import unavailable_backend
@@ -69,7 +69,7 @@ class MountAwareNinjaAPI(NinjaAPI):
 # This allows TEA to have its own OpenAPI docs
 tea_api = MountAwareNinjaAPI(
     # Every route is anonymous, so there is no token to limit by.
-    throttle=[AnonymousIPRateThrottle()],
+    throttle=[TeaRateThrottle()],
     renderer=UTCZRenderer(),
     title="Transparency Exchange API (TEA)",
     version=TEA_API_VERSION,

@@ -364,8 +364,8 @@ class TestKeysAnAnonymousCallerCanCreate:
 class TestThrottle:
     def test_an_address_over_its_budget_is_refused_in_the_tea_error_shape(self, tea_enabled_product, client):
         url = f"/public/{tea_enabled_product.team.key}{TEA_URL_PREFIX}/products"
-        budget = int(settings.API_ANONYMOUS_RATE_LIMIT.split("/")[0])
-        cache.set("throttle_anon_ip_198.51.100.7", [time.time()] * (budget - 1), 60)
+        budget = int(settings.TEA_RATE_LIMIT.split("/")[0])
+        cache.set("throttle_tea_198.51.100.7", [time.time()] * (budget - 1), 60)
 
         assert client.get(url, REMOTE_ADDR="198.51.100.7").status_code == 200
         refused = client.get(url, REMOTE_ADDR="198.51.100.7")
@@ -373,6 +373,20 @@ class TestThrottle:
         assert refused.status_code == 429
         assert refused.json() == {"error": "TOO_MANY_REQUESTS", "message": "Too many requests."}
         assert 1 <= int(refused["Retry-After"]) <= 60
+        assert client.get(url, REMOTE_ADDR="198.51.100.8").status_code == 200
+
+    def test_tea_and_the_rest_of_the_api_do_not_spend_each_others_budget(self, tea_enabled_product, client):
+        """A client reading TEA then publishes over OIDC, or downloads an artifact, from the same address."""
+        url = f"/public/{tea_enabled_product.team.key}{TEA_URL_PREFIX}/products"
+        spent = [time.time()] * 100_000
+        exchange = "/api/v1/auth/oidc/github/exchange"
+
+        cache.set("throttle_tea_198.51.100.7", spent, 60)
+        assert client.get(url, REMOTE_ADDR="198.51.100.7").status_code == 429
+        assert client.post(exchange, REMOTE_ADDR="198.51.100.7").status_code != 429
+
+        cache.set("throttle_anon_ip_198.51.100.8", spent, 60)
+        assert client.post(exchange, REMOTE_ADDR="198.51.100.8").status_code == 429
         assert client.get(url, REMOTE_ADDR="198.51.100.8").status_code == 200
 
 
