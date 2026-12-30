@@ -90,8 +90,11 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
 
         Ninja's own version keeps the key, the window and the time on the throttle,
         which every request shares. A request on another thread would replace them
-        halfway through, and this one's window would be saved under its key: under
-        load a caller got several times its limit.
+        halfway through, and this one's window would be saved under its key.
+
+        The limit is not exact. The window is read and written back in two steps, so
+        requests that one caller sends at the same time do not see each other, and
+        with enough of them it gets several times its limit.
         """
         _refused_for.set(None)
         key = self.get_cache_key(request)
