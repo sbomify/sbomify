@@ -109,7 +109,7 @@ MCP OAuth does not work there. Use a personal access token on that stack.
 | --- | --- |
 | `APP_BASE_URL` | Its hostname is added to the MCP `Host` allow-list |
 | `MCP_ALLOWED_HOSTS` | Comma-separated extra hostnames (staging aliases, extra CNAMEs) |
-| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: `DATA_UPLOAD_MAX_MEMORY_SIZE`, 100 MB) |
+| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: the artifact upload ceiling set by `DATA_UPLOAD_MAX_MEMORY_SIZE_MB`, 100 MB) |
 | `MCP_MAX_ARTIFACT_PARSE_BYTES` | Largest stored artifact `get_artifact_packages` will parse (default 25 MB). Parsing takes two to four times an SBOM's size in memory; a document built of so many small parts that it would take more than eight times this is refused too |
 | `MCP_MAX_RESPONSE_BYTES` | Ceiling on one tool's response (default 1 MB) |
 | `MCP_MAX_REQUEST_BYTES` | Largest request body from a caller that cannot upload artifacts; a larger one is refused before it is read (default 1 MiB) |
