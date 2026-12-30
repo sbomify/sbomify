@@ -142,10 +142,10 @@ def _annotations(*, title: str, writes: bool, idempotent: bool | None) -> ToolAn
 MAX_ARGUMENT_VALUES = 50_000
 """How many values the arguments of one call may hold, counting every list item and object member.
 
-The largest call a tool is built for, a thousand triage rulings with their
-aliases, is under half of this. A request body is a megabyte, which is half a
-million one character values, and each one that fails validation costs several
-hundred bytes of error."""
+The largest call a tool is built for, a thousand triage rulings with twenty
+aliases each, is 27,000. A request body is a megabyte, which is half a million
+one character values, and each one that fails validation costs several hundred
+bytes of error."""
 
 
 def _refuse_unknown_arguments(mcp: FastMCP, name: str) -> None:
