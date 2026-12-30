@@ -28,9 +28,10 @@ BucketType = Literal["MEDIA", "SBOMS", "DOCUMENTS"]
 #: listens for deletes of each, and a file any of these columns names is kept.
 FILE_COLUMNS: dict[str, tuple[BucketType, tuple[str, ...]]] = {
     "sboms.SBOM": ("SBOMS", ("sbom_filename", "signature_blob_key", "provenance_blob_key")),
+    "documents.Document": ("DOCUMENTS", ("document_filename",)),
 }
 
-_LOCK_NAMES: dict[BucketType, str] = {"SBOMS": "sbom-file"}
+_LOCK_NAMES: dict[BucketType, str] = {"SBOMS": "sbom-file", "DOCUMENTS": "document-file"}
 
 #: Files per task. None of the columns above is indexed, so each task reads the
 #: whole table once per column, and it holds one lock per file while it runs.

@@ -7,7 +7,9 @@ from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.stored_files import lock_files
 from sbomify.apps.core.utils import broadcast_to_workspace
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.schemas import DocumentUpdateRequest
@@ -18,6 +20,17 @@ from sbomify.apps.documents.utils import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def upload_document_file(s3: StorageClient, data: bytes) -> str:
+    """Store a document's bytes and return their key. The caller saves the row in this same transaction.
+
+    See ``upload_sbom_file``: identical bytes share one key across every
+    workspace, and the lock keeps the removal of a deleted document's file from
+    taking the object before the new row commits.
+    """
+    lock_files("DOCUMENTS", [StorageClient.document_object_name(data)])
+    return s3.upload_document(data)
 
 
 def serialize_document(document: Document) -> dict[str, Any]:
