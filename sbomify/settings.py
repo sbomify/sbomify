@@ -1232,11 +1232,6 @@ TRUST_CENTER_STALE_CACHE_TTL = int(os.environ.get("TRUST_CENTER_STALE_CACHE_TTL"
 # At most one rewrite of a page's stored copy per this many seconds.
 TRUST_CENTER_STALE_CACHE_REFRESH = int(os.environ.get("TRUST_CENTER_STALE_CACHE_REFRESH", "60"))
 TRUST_CENTER_STALE_CACHE_MAX_BYTES = int(os.environ.get("TRUST_CENTER_STALE_CACHE_MAX_BYTES", str(1024 * 1024)))
-# What one workspace may store per TTL: about 1,300 pages of 40 KB. A copy lives into
-# the next period, so up to twice this is held at once.
-TRUST_CENTER_STALE_CACHE_BUDGET_BYTES = int(
-    os.environ.get("TRUST_CENTER_STALE_CACHE_BUDGET_BYTES", str(50 * 1024 * 1024))
-)
 
 # Internationalization
 # https://docs.djangoproject.com/en/5.0/topics/i18n/

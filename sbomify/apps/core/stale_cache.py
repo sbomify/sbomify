@@ -14,6 +14,8 @@ instead. Only content any anonymous visitor would see is stored:
 
 * the host is a Trust Center (custom domain or Trust Center subdomain), spelled
   as the workspace spells it,
+* the path is one of a fixed set, or its view vouches for it with
+  ``keep_outage_copy``,
 * a plain ``GET`` with no query string, no session or auth credentials and no
   HTMX headers,
 * a complete ``200`` response that sets no cookie, is not marked private or
@@ -22,12 +24,10 @@ instead. Only content any anonymous visitor would see is stored:
 Anything else — gated documents behind a Trust Center session, signed-in users,
 forms, downloads — is never cached, so it can never be replayed to someone else.
 
-The TEA API is left out too: one answer there has any number of paths, and it has
-its own cache.
-
-A visitor chooses the URL, and many URLs lead to one page: a slug is normalised
-before it is looked up, so ``/product/acme!/`` is ``/product/acme/``. Each would be
-a copy of its own, so a workspace may store only so many bytes of pages per TTL.
+A visitor writes the URL, and any number of URLs can lead to one page: a slug is
+normalised before it is looked up, so ``/product/acme!/`` is ``/product/acme/``.
+A copy under each would let anyone fill the cache, so a path with an identifier in
+it is stored only if that is the object's own. The APIs are left out altogether.
 
 It sits at the top of the stack because the database errors it is there for are
 raised in middleware as well as views. Django turns each of those into a 500
@@ -57,9 +57,9 @@ logger = logging.getLogger(__name__)
 DATABASE_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, InterfaceError)
 
 _DB_UNAVAILABLE_ATTR = "_sbomify_database_unavailable"
+_KEEP_ATTR = "_sbomify_keep_outage_copy"
 _KEY_PREFIX = "tc-stale:v1:"
 _FRESH_KEY_PREFIX = "tc-stale-fresh:v1:"
-_USED_KEY_PREFIX = "tc-stale-used:v1:"
 
 # Headers recomputed for the replayed response, or that must not be replayed.
 _SKIPPED_HEADERS = frozenset({"content-length", "set-cookie", "date", "age", "cache-control", "x-cache"})
@@ -95,6 +95,25 @@ def _request_key(prefix: str, request: HttpRequest) -> str:
     return _cache_key(prefix, request.get_host(), request.path)
 
 
+def keep_outage_copy(request: HttpRequest, *named: tuple[str, Any]) -> None:
+    """Vouch for the path of a page that names an object, so that a copy of it may be kept.
+
+    ``named`` pairs each identifier in the path that is looked up loosely with the
+    object it led to. Only the object's own id or slug counts, as those are what
+    sbomify links to.
+    """
+    setattr(request, _KEEP_ATTR, all(identifier in (obj.pk, obj.slug) for identifier, obj in named))
+
+
+def _is_page_address(request: HttpRequest) -> bool:
+    """Whether the path is one of as many as there are pages, and not one of many for the same page."""
+    match = request.resolver_match
+    if match is None or request.path_info.startswith(("/api/", "/tea/")):
+        return False
+    # A route without parameters reads the same as the only path it matches.
+    return request.path_info == f"/{match.route}" or bool(getattr(request, _KEEP_ATTR, False))
+
+
 def _is_anonymous_shareable_request(request: HttpRequest) -> bool:
     """Whether the request could only ever be answered with public content."""
     if request.META.get("QUERY_STRING"):
@@ -124,30 +143,6 @@ def _is_storable_response(response: HttpResponse) -> bool:
     return len(response.content) <= max_bytes
 
 
-def _is_tea_request(request: HttpRequest) -> bool:
-    match = request.resolver_match
-    return match is not None and "tea" in match.namespaces
-
-
-def _has_room(workspace_id: int, key: str, size: int) -> bool:
-    """Count a page against what its workspace may store, once per period of one TTL.
-
-    A page counted already can be refreshed for the rest of the period. In the next
-    one it counts again, or copies that are kept alive would add up without end.
-    """
-    ttl = _ttl()
-    period = int(time.time() // ttl)
-    counted_key = f"{_USED_KEY_PREFIX}{period}:{key}"
-    if cache.has_key(counted_key):
-        return True
-    used_key = f"{_USED_KEY_PREFIX}{period}:{workspace_id}"
-    cache.add(used_key, 0, ttl)
-    if cache.incr(used_key, size) > settings.TRUST_CENTER_STALE_CACHE_BUDGET_BYTES:
-        return False
-    cache.set(counted_key, 1, ttl)
-    return True
-
-
 class TrustCenterStaleCacheMiddleware:
     """Replay a stored public Trust Center page when the database is unavailable."""
 
@@ -169,27 +164,24 @@ class TrustCenterStaleCacheMiddleware:
             and getattr(request, "is_custom_domain", False)
             and workspace is not None
             and is_workspace_host(request.get_host(), workspace)
-            and not _is_tea_request(request)
+            and _is_page_address(request)
             and _is_anonymous_shareable_request(request)
             and _is_storable_response(response)
         ):
-            self._store(request, response, workspace.pk)
+            self._store(request, response)
 
         return response
 
-    def _store(self, request: HttpRequest, response: HttpResponse, workspace_id: int) -> None:
+    def _store(self, request: HttpRequest, response: HttpResponse) -> None:
         refresh = int(getattr(settings, "TRUST_CENTER_STALE_CACHE_REFRESH", 60))
         try:
             # One small SET NX per URL per refresh window, rather than rewriting
             # the whole page into Redis on every hit.
             if refresh > 0 and not cache.add(_request_key(_FRESH_KEY_PREFIX, request), 1, refresh):
                 return
-            key = _request_key(_KEY_PREFIX, request)
-            if not _has_room(workspace_id, key, len(response.content)):
-                return
             headers = [(k, v) for k, v in response.items() if k.lower() not in _SKIPPED_HEADERS]
             entry = {"content": response.content, "headers": headers, "stored_at": time.time()}
-            cache.set(key, entry, _ttl())
+            cache.set(_request_key(_KEY_PREFIX, request), entry, _ttl())
         except Exception:  # pragma: no cover - the cache must never cost the page
             logger.warning("Could not store Trust Center stale copy", exc_info=True)
 
