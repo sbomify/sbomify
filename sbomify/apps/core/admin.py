@@ -191,6 +191,14 @@ class ProductAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         """Display the workspace (team) name for the Product."""
         return obj.team.name if obj.team else "No Team"
 
+    def get_deleted_objects(self, objs: Any, request: Any) -> Any:
+        """Have the confirmation page refuse a product whose export packages must be kept, as the product API does."""
+        from sbomify.apps.compliance.models import CRAExportPackage
+
+        to_delete, model_count, perms_needed, protected = super().get_deleted_objects(objs, request)
+        kept = [str(package) for package in CRAExportPackage.still_retained(objs)]
+        return to_delete, model_count, perms_needed, [*protected, *kept]
+
     def delete_model(self, request: Any, obj: Any) -> None:
         """Queue the Dependency-Track reconciles the cascade cannot, as the product API does."""
         from django.db import transaction
