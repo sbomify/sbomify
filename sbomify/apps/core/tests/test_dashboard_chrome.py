@@ -10,7 +10,7 @@ from pytest_mock import MockerFixture
 
 from sbomify.apps.core.models import User
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
-from sbomify.apps.teams.models import Member
+from sbomify.apps.teams.models import Member, Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -259,3 +259,18 @@ def test_an_open_browser_of_a_deactivated_account_is_asked_to_sign_in(
 
     assert response.status_code == 302
     assert "/login/" in response["Location"]
+
+
+def test_a_removed_member_is_moved_to_another_workspace_of_theirs(
+    client: Client, sample_user: User, sample_team_with_owner_member: Member
+) -> None:
+    other = Workspace.objects.create(name="Still a member")
+    Member.objects.create(team=other, user=sample_user, role="member")
+    setup_authenticated_client_session(client, sample_team_with_owner_member.team, sample_user)
+    sample_team_with_owner_member.delete()
+
+    response = client.get(reverse("core:dashboard"))
+
+    assert response.status_code == 302
+    assert response["Location"] == reverse("core:dashboard")
+    assert client.session["current_workspace"]["key"] == other.key
