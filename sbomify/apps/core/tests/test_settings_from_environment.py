@@ -31,3 +31,9 @@ def _setting(name: str, **env: str) -> str:
 def test_the_trust_center_domain_is_spelled_as_browsers_send_it(written, read):
     """It is compared with the Host header, and a difference silently turns caching off."""
     assert _setting("TRUST_CENTER_DOMAIN", TRUST_CENTER_DOMAIN=written) == read
+
+
+@pytest.mark.parametrize(("written", "read"), [("", "600/min"), ("50/min", "50/min")])
+def test_an_empty_tea_rate_limit_is_an_unset_one(written, read):
+    """The throttle would replace an empty rate with the lower one of the other anonymous routes."""
+    assert _setting("TEA_RATE_LIMIT", TEA_RATE_LIMIT=written) == read
