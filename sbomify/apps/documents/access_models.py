@@ -9,19 +9,35 @@ from sbomify.apps.teams.models import Workspace
 User = get_user_model()
 
 
+def _filed_by_invitation() -> models.Q:
+    """Pending requests that the person in them may never have made.
+
+    Inviting an address used to file one for the account that has it, with the
+    inviter as ``decided_by``. That told the workspace whose address it is, and let
+    it approve the request itself. Nothing files them any more. One that is left
+    becomes the person's own when they sign the NDA, or by ``AccessRequest.claim``.
+
+    Inviting someone who had asked themselves left the same mark, so their request
+    counts too, unless they signed an NDA or had asked again after a decision. They
+    have to ask once more. The date of the invitation cannot tell the two apart: it
+    may have replaced the one that filed the request.
+    """
+    of_request = models.OuterRef("pk")
+    return (
+        models.Q(status=AccessRequest.Status.PENDING, decided_by__isnull=False)
+        & ~models.Exists(NDASignature.objects.filter(access_request=of_request))
+        & ~models.Exists(AccessRequestDecision.objects.filter(access_request=of_request))
+    )
+
+
 class AccessRequestQuerySet(models.QuerySet["AccessRequest"]):
     def asked_for(self) -> "AccessRequestQuerySet":
-        """Leave out pending requests that the person in them never made.
+        """Leave out the requests that only an invitation filed."""
+        return self.exclude(_filed_by_invitation())
 
-        Inviting an address used to file one for the account that has it, with
-        the inviter as ``decided_by``. That told the workspace whose address it
-        is, and let it approve the request itself. Nothing files them any more.
-        One that is left becomes the person's own when they sign the NDA, or by
-        ``AccessRequest.claim``.
-        """
-        signed = NDASignature.objects.live().filter(access_request=models.OuterRef("pk"))
-        filed_for_them = models.Q(status=AccessRequest.Status.PENDING, decided_by__isnull=False)
-        return self.exclude(filed_for_them & ~models.Exists(signed))
+    def filed_by_invitation(self) -> "AccessRequestQuerySet":
+        """Only the requests that ``asked_for`` leaves out."""
+        return self.filter(_filed_by_invitation())
 
 
 class AccessRequest(models.Model):
@@ -107,7 +123,7 @@ class AccessRequest(models.Model):
         return self.nda_signatures.live().order_by("-signed_at").first()
 
     def claim(self) -> None:
-        """Make a pending request somebody else filed the requester's own. See ``asked_for``."""
+        """Make a pending request somebody else filed the requester's own. See ``_filed_by_invitation``."""
         self.decided_by = None
         self.requested_at = timezone.now()
         self.save(update_fields=["decided_by", "requested_at"])

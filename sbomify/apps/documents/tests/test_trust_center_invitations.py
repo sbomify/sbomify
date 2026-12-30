@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from sbomify.apps.core.context_processors import pending_access_requests_context
 from sbomify.apps.core.models import User
+from sbomify.apps.core.services.account_deletion import hard_delete_user
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
@@ -227,6 +228,49 @@ class TestARequestNobodyMade:
         )
 
         assert _admins_see(admin, team, sample_user) == [1, 1, 1, 1]
+
+    def test_asking_again_after_a_rejection_makes_it_theirs(
+        self, admin: Client, team: Workspace, sample_user: User
+    ) -> None:
+        asked = AccessRequest.objects.create(
+            team=team, user=_account(), status=AccessRequest.Status.REJECTED, decided_by=sample_user
+        )
+        asked.reopen()
+        AccessRequest.objects.filter(pk=asked.pk).update(decided_by=sample_user)
+
+        assert _admins_see(admin, team, sample_user) == [1, 1, 1, 1]
+
+    def test_it_goes_with_the_account_that_filed_it(self, admin: Client, team: Workspace, sample_user: User) -> None:
+        """Without the inviter it would look like a request the person made."""
+        inviter = User.objects.create_user(username="inviter", email="inviter@example.com", is_active=False)
+        inviter.deleted_at = timezone.now()
+        inviter.save()
+        _filed_for(team, _account(), inviter)
+
+        assert hard_delete_user(inviter)
+
+        assert _admins_see(admin, team, sample_user) == [0, 0, 0, 0]
+        assert not AccessRequest.objects.exists()
+
+    def test_what_a_person_did_themselves_outlives_the_account_that_invited_them(
+        self, admin: Client, team: Workspace, sample_user: User, nda: Document
+    ) -> None:
+        inviter = User.objects.create_user(username="inviter", email="inviter@example.com")
+        signed = _filed_for(team, _account(), inviter)
+        NDASignature.objects.create(
+            access_request=signed, nda_document=nda, nda_content_hash=nda.content_hash, signed_name="Ada Byron"
+        )
+        approved = AccessRequest.objects.create(
+            team=team, user=sample_user, decided_by=inviter, status=AccessRequest.Status.APPROVED
+        )
+
+        inviter.delete()
+
+        assert set(AccessRequest.objects.values_list("pk", "status")) == {
+            (signed.pk, "pending"),
+            (approved.pk, "approved"),
+        }
+        assert NDASignature.objects.count() == 1
 
     def test_the_person_is_not_told_they_are_waiting(self, team: Workspace, sample_user: User) -> None:
         invitee = _account()
