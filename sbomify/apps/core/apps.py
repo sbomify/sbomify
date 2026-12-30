@@ -111,7 +111,10 @@ class CoreConfig(AppConfig):
             raise ImproperlyConfigured(
                 "sbomify does not start in production on a secret that is published in its repository. "
                 "Replace these:\n" + "\n".join(steps) + "\n"
-                "Put the values in override.env and start with `docker compose --env-file ./override.env up -d`. "
+                "Put the values in the file that has your other settings, override.env or .env. If they are already "
+                "there, this start did not read that file. Compose reads .env by itself, and override.env only with "
+                "`--env-file ./override.env`, which replaces .env: a setting that is only in .env then goes back to "
+                "its default. "
                 "For development, add docker-compose.dev.yml (./bin/developer_mode.sh start). "
                 'See "Upgrading from default secrets" in docs/deployment.md.'
             )

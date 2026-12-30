@@ -84,6 +84,14 @@ found. An install that sets all four needs no change.
 | `KEYCLOAK_CLIENT_SECRET` or `OIDC_CLIENT_SECRET` | The client secret at your identity provider | If the client there uses `dev-client-secret`, generate a new one there first. |
 | `DATABASE_PASSWORD` | `openssl rand -hex 32` | See below. |
 
+Put the new values in the file that has your other settings. The commands in
+this guide and `deploy.sh` read `override.env`. If your settings are in `.env`,
+add the values there and leave `--env-file ./override.env` out of the commands,
+or move everything to `override.env`. **Do not split them over the two files:**
+`--env-file` replaces `.env`, so a setting that is only in `.env`, such as the
+database name or the storage endpoint, goes back to its default without a
+warning.
+
 On a new install whose database has never started, setting `DATABASE_PASSWORD`
 is enough. An existing database keeps the password its volume was created with,
 which is `sbomify` if you never set one. **Setting only the variable then locks
@@ -94,9 +102,10 @@ needs no old password and leaves the data as it is:
 docker compose exec sbomify-db psql -U sbomify -d sbomify -c '\password'
 ```
 
-Then set `DATABASE_PASSWORD` to the same value in `override.env` and deploy. Do
-the two together: until the deploy, the running app cannot open new database
-connections.
+Then set `DATABASE_PASSWORD` to the same value and deploy. Do the two together:
+until the deploy, the running app cannot open new database connections.
+
+For an external database, change the password there instead.
 
 Download the new `deploy.sh` as well. It checks the configuration before it
 replaces anything that runs. To run that check yourself:

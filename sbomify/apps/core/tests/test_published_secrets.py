@@ -123,6 +123,8 @@ def test_the_database_refusal_says_how_to_keep_the_data(
         CoreConfig._refuse_published_secrets()
 
     assert r"docker compose exec sbomify-db psql -U owner -d boms -c '\password'" in str(refusal.value)
+    # Else the start that follows can be on another database: DATABASE_NAME is one of the settings lost.
+    assert "`--env-file ./override.env`, which replaces .env" in str(refusal.value)
 
 
 def test_a_start_outside_compose_is_left_alone(production: SettingsWrapper, monkeypatch: pytest.MonkeyPatch) -> None:
