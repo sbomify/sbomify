@@ -38,47 +38,10 @@ def schedule_installation_usage_report() -> None:
     transaction.on_commit(_send)
 
 
-@dramatiq.actor(queue_name="installation_usage", max_retries=1, time_limit=300000)
-def report_installation_usage() -> Any:
-    """Send the telemetry project the size of this installation: users, workspaces, products, components."""
-    from django.contrib.auth import get_user_model
-
-    from sbomify.apps.core import posthog_service
-    from sbomify.apps.core.analytics import events
-    from sbomify.apps.plugins.utils import get_sbomify_version
-    from sbomify.apps.sboms.models import Component, Product
-    from sbomify.apps.teams.models import Workspace
-
-    # Cleared before counting, so a change made while this runs queues the next report.
-    cache.delete(USAGE_REPORT_PENDING_KEY)
-
-    if not posthog_service.is_telemetry_enabled():
-        return
-
-    installation_id = posthog_service.get_installation_id()
-    if not installation_id:
-        logger.warning("Skipping installation usage report: no installation id")
-        return
-
-    properties = {
-        "user_count": get_user_model().objects.count(),
-        "workspace_count": Workspace.objects.count(),
-        "product_count": Product.objects.count(),
-        "component_count": Component.objects.count(),
-        "sbomify_version": get_sbomify_version(),
-    }
-    posthog_service.capture_telemetry(
-        installation_id,
-        events.INSTALLATION_USAGE_REPORTED,
-        properties,
-        groups={"installation": installation_id},
-    )
-    logger.info("Installation usage reported: %s", properties)
-
-
 # Dramatiq's own backoff spreads twenty retries over about a month, so there is time
-# to grant a permission that was missing.
-@dramatiq.actor(queue_name="default", max_retries=20, on_retry_exhausted="report_abandoned_cleanup")
+# to grant a permission that was missing. A queue of its own: a worker from before this
+# task does not read it, so a deploy drops nothing.
+@dramatiq.actor(queue_name="keycloak_access", max_retries=20, on_retry_exhausted="report_abandoned_cleanup")
 def end_keycloak_access(action: str, uid: str) -> None:
     """Disable or delete the Keycloak user of a deleted account. ``action`` is "disable" or "delete".
 
@@ -124,3 +87,41 @@ def report_abandoned_cleanup(message: dict[str, Any], retry_info: dict[str, Any]
         message["args"][-1],
         retry_info["max_retries"],
     )
+
+
+@dramatiq.actor(queue_name="installation_usage", max_retries=1, time_limit=300000)
+def report_installation_usage() -> Any:
+    """Send the telemetry project the size of this installation: users, workspaces, products, components."""
+    from django.contrib.auth import get_user_model
+
+    from sbomify.apps.core import posthog_service
+    from sbomify.apps.core.analytics import events
+    from sbomify.apps.plugins.utils import get_sbomify_version
+    from sbomify.apps.sboms.models import Component, Product
+    from sbomify.apps.teams.models import Workspace
+
+    # Cleared before counting, so a change made while this runs queues the next report.
+    cache.delete(USAGE_REPORT_PENDING_KEY)
+
+    if not posthog_service.is_telemetry_enabled():
+        return
+
+    installation_id = posthog_service.get_installation_id()
+    if not installation_id:
+        logger.warning("Skipping installation usage report: no installation id")
+        return
+
+    properties = {
+        "user_count": get_user_model().objects.count(),
+        "workspace_count": Workspace.objects.count(),
+        "product_count": Product.objects.count(),
+        "component_count": Component.objects.count(),
+        "sbomify_version": get_sbomify_version(),
+    }
+    posthog_service.capture_telemetry(
+        installation_id,
+        events.INSTALLATION_USAGE_REPORTED,
+        properties,
+        groups={"installation": installation_id},
+    )
+    logger.info("Installation usage reported: %s", properties)
