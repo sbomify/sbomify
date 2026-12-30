@@ -1,13 +1,16 @@
 """page_size=-1 is every row to a signed-in caller and a page of bounded size to anyone else.
 
 The public list endpoints take page_size from the query string without asking
-who is reading.
+who is reading. The rows behind them are batched too, so what an answer costs
+in queries does not depend on how many it lists.
 """
 
 from __future__ import annotations
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
@@ -104,3 +107,43 @@ def test_our_own_public_pages_list_every_row(published):
     for url, name in pages:
         content = Client().get(url, HTTP_HX_REQUEST="true").content.decode()
         assert [i for i in range(5) if name.format(i) not in content] == [], url
+
+
+@pytest.mark.django_db
+def test_a_longer_list_takes_no_more_queries(published):
+    product, component = published
+    urls = [
+        reverse("api-1:list_all_releases") + f"?product_id={product.id}",
+        reverse("api-1:list_component_releases", args=[component.id]),
+        reverse("api-1:list_component_documents", args=[component.id]),
+    ]
+
+    def queries(url: str) -> int:
+        Client().get(url)
+        with CaptureQueriesContext(
+            connection,
+        ) as captured:
+            assert Client().get(url).status_code == 200
+        return len(captured)
+
+    before = [queries(url) for url in urls]
+    for i in range(5, 10):
+        _add_release(product, component, i)
+    assert [queries(url) for url in urls] == before
+
+
+@pytest.mark.django_db
+def test_the_batched_counts_are_each_releases_own(published):
+    product, component = published
+    bare = Release.objects.create(product=product, name="empty")
+    documents_only = Release.objects.create(product=product, name="documents")
+    ReleaseArtifact.objects.create(
+        release=documents_only, document=Document.objects.get(component=component, version="1")
+    )
+
+    items = Client().get(reverse("api-1:list_all_releases") + f"?product_id={product.id}&page_size=50").json()["items"]
+    counts = {item["id"]: item["artifacts_count"] for item in items}
+
+    assert counts[bare.id] == 0
+    assert counts[documents_only.id] == 1
+    assert counts[Release.objects.get(product=product, name="v0").id] == 2

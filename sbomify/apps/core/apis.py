@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -2740,13 +2740,8 @@ def list_component_releases(
 
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
-            # Count artifacts for this release
-            artifact_count = _listed_artifacts(release).count()
-
-            # Check if release has SBOMs for download capability
-            has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
             response_data.append(
                 {
                     "id": str(release.id),
@@ -2759,8 +2754,7 @@ def list_component_releases(
                     "is_public": release.product.is_public,  # Inherit from product
                     "created_at": release.created_at,
                     "released_at": release.released_at,
-                    "artifacts_count": artifact_count,
-                    "has_sboms": has_sboms,
+                    "artifacts_count": artifact_counts.get(release.id, 0),
                     "product": {
                         "id": str(release.product.id),
                         "name": release.product.name,
@@ -3043,7 +3037,6 @@ def list_all_releases(
     page_size: int = Query(15),  # type: ignore[type-arg]
 ) -> Any:
     """List all releases across all products for the current user's team, optionally filtered by product and version."""
-    from sbomify.apps.sboms.models import SBOM
 
     try:
         # Special handling for public product access
@@ -3127,14 +3120,9 @@ def list_all_releases(
         # Build response items
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
             try:
-                # Count artifacts for this release
-                artifact_count = _listed_artifacts(release).count()
-
-                # Check if release has SBOMs for download capability
-                has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
                 # Ensure the product exists
                 if not release.product:
                     log.error(f"Release {release.id} has no product - skipping")
@@ -3153,8 +3141,7 @@ def list_all_releases(
                         "is_public": release.product.is_public,  # Inherit from product
                         "created_at": release.created_at,
                         "released_at": release.released_at,
-                        "artifacts_count": artifact_count,
-                        "has_sboms": has_sboms,
+                        "artifacts_count": artifact_counts.get(release.id, 0),
                         "product": {
                             "id": str(release.product.id),
                             "name": release.product.name,
@@ -3246,6 +3233,12 @@ def _release_edges(release: Release) -> dict[str, list[dict[str, Any]]]:
 def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
     """A release's SBOMs and documents. A remote pin has no shape here; the TEA subscriptions API serves it."""
     return release.artifacts.filter(remote_artifact__isnull=True)
+
+
+def _listed_artifact_counts(releases: list[Release]) -> dict[str, int]:
+    """How many ``_listed_artifacts`` each release has, in one query. A release with none is absent."""
+    rows = ReleaseArtifact.objects.filter(release__in=releases, remote_artifact__isnull=True)
+    return dict(rows.values_list("release_id").annotate(Count("id")))
 
 
 def _build_release_response(request: HttpRequest, release: Release, include_artifacts: bool = False) -> dict[str, Any]:
@@ -5743,16 +5736,19 @@ def list_component_documents(
 
         # Build response items with releases
         items = []
-        for document in paginated_documents:
-            # Get releases that contain this document
-            releases = []
-            release_artifacts = ReleaseArtifact.objects.filter(document=document).select_related(
-                "release", "release__product"
-            )
-            if not has_workspace_access:
-                release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        # Releases that contain these documents, in one query for the page
+        release_artifacts = ReleaseArtifact.objects.filter(document__in=paginated_documents).select_related(
+            "release", "release__product"
+        )
+        if not has_workspace_access:
+            release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        artifacts_by_document: dict[Any, list[ReleaseArtifact]] = {}
+        for artifact in release_artifacts:
+            artifacts_by_document.setdefault(artifact.document_id, []).append(artifact)
 
-            for artifact in release_artifacts:
+        for document in paginated_documents:
+            releases = []
+            for artifact in artifacts_by_document.get(document.id, []):
                 releases.append(
                     {
                         "id": str(artifact.release.id),
