@@ -114,13 +114,17 @@ def test_staff_can_overrule_both_ways(realm: Realm) -> None:
     assert not _is_active(user)
 
 
-def test_any_enabled_identity_keeps_the_account(realm: Realm) -> None:
+@pytest.mark.parametrize("last", ["disabled", "deleted"])
+def test_any_enabled_identity_keeps_the_account(realm: Realm, last: str) -> None:
     user = _member(realm, "two", "two-other")
     realm.users["two"] = False
     cron.sync_keycloak_access()
     assert _is_active(user)
 
-    realm.users["two-other"] = False
+    if last == "disabled":
+        realm.users["two-other"] = False
+    else:
+        del realm.users["two-other"]
     cron.sync_keycloak_access()
     assert not _is_active(user)
 

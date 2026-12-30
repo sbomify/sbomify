@@ -83,8 +83,9 @@ else
   fi
 fi
 
-# Deleting an sbomify account disables and later deletes the user here. The app
-# does that as the client's own service account, so it needs this one role.
+# The app reads who is disabled or deleted here, and removes users who delete
+# their account there. It does both as the client's own service account, which
+# needs this one role.
 /opt/keycloak/bin/kcadm.sh add-roles -r "$REALM" --uusername "service-account-$CLIENT_ID" \
   --cclientid realm-management --rolename manage-users
 

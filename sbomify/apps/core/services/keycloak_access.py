@@ -59,13 +59,14 @@ def reactivate(user: User) -> None:
     logger.info("Reactivated user %s: Keycloak lets them sign in again", user.pk)
 
 
-def _is_enabled(admin: Any, uid: str) -> bool:
+def _is_gone(admin: Any, uid: str) -> bool:
     try:
-        return bool(admin.get_user(uid).get("enabled"))
+        admin.get_user(uid)
     except KeycloakError as e:
         if e.response_code == HTTPStatus.NOT_FOUND:
-            return False
+            return True
         raise
+    return False
 
 
 def sync_keycloak_access() -> None:
@@ -112,5 +113,5 @@ def sync_keycloak_access() -> None:
         _deactivate(user)
     for user in missing:
         # The list is read page by page and can skip someone while it changes.
-        if not any(_is_enabled(admin, uid) for uid in identities[user.pk]):
+        if all(_is_gone(admin, uid) for uid in identities[user.pk] - enabled.keys()):
             _deactivate(user)
