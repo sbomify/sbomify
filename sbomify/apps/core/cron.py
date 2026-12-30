@@ -54,3 +54,25 @@ def purge_soft_deleted_users() -> Any:
             errors += 1
 
     logger.info("Purge complete: purged=%d, errors=%d", purged, errors)
+
+
+@cron("*/15 * * * *")  # type: ignore[untyped-decorator]
+@dramatiq.actor(queue_name="keycloak_access_cron", max_retries=0, time_limit=300000)
+def sync_keycloak_access() -> None:
+    """Deactivate accounts whose Keycloak user was disabled or deleted, and reactivate those that are back."""
+    from django.conf import settings
+
+    from keycloak import KeycloakError
+    from sbomify.apps.core.services import keycloak_access
+
+    if not settings.USE_KEYCLOAK:
+        return
+    try:
+        keycloak_access.sync_keycloak_access()
+    except KeycloakError as e:
+        # The next run is the retry.
+        logger.warning(
+            "Could not read Keycloak's users, so someone removed there keeps their access here: %s. Keycloak answers "
+            "401 or 403 until the client's service account may manage users, see docs/deployment.md.",
+            e,
+        )

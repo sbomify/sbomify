@@ -37,6 +37,7 @@ from sbomify.apps.core.context_processors import pending_invitations_context
 from sbomify.apps.core.keycloak_events import KeycloakEventPoller
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.account_deletion import soft_delete_user_account
+from sbomify.apps.core.services.keycloak_access import _deactivate
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
@@ -194,6 +195,44 @@ class TestLinkingAnIdentity:
 
 
 @pytest.mark.django_db
+class TestComingBack:
+    """Someone Keycloak shut out signs in again before the next run notices that it lets them in."""
+
+    @pytest.mark.parametrize("sub", ["linked", "added-again"])
+    def test_a_sign_in_brings_the_account_back(self, sub: str) -> None:
+        account = _linked_account()
+        _deactivate(account)
+
+        request = _sign_in(account.email, verified=True, sub=sub)
+
+        assert request.user == account
+        account.refresh_from_db()
+        assert account.is_active
+        assert not account.groups.exists()
+
+    def test_a_new_identity_needs_a_confirmed_address(self) -> None:
+        account = _linked_account()
+        _deactivate(account)
+
+        request = _sign_in(account.email, verified=False, sub="added-again")
+
+        assert not request.user.is_authenticated
+        account.refresh_from_db()
+        assert not account.is_active
+
+    @pytest.mark.parametrize("sub", ["linked", "added-again"])
+    def test_an_account_staff_deactivated_stays_out(self, sub: str) -> None:
+        account = _linked_account()
+        User.objects.filter(pk=account.pk).update(is_active=False)
+
+        request = _sign_in(account.email, verified=True, sub=sub)
+
+        assert not request.user.is_authenticated
+        account.refresh_from_db()
+        assert not account.is_active
+
+
+@pytest.mark.django_db
 class TestRecordingTheConfirmation:
     @pytest.mark.parametrize("verified", [True, False])
     def test_signing_up_records_what_the_provider_said(self, verified: bool) -> None:
@@ -270,7 +309,10 @@ class TestRecordingTheConfirmation:
         cases = {
             "confirmed@example.com": ({"userinfo": {"email": "confirmed@example.com", "email_verified": True}}, True),
             "id-token@example.com": ({"id_token": {"email": "id-token@example.com", "email_verified": True}}, True),
-            "unconfirmed@example.com": ({"userinfo": {"email": "unconfirmed@example.com", "email_verified": False}}, False),
+            "unconfirmed@example.com": (
+                {"userinfo": {"email": "unconfirmed@example.com", "email_verified": False}},
+                False,
+            ),
             "moved@example.com": ({"userinfo": {"email": "elsewhere@example.com", "email_verified": True}}, False),
         }
         for email, (extra_data, _) in cases.items():

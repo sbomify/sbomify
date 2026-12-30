@@ -14,8 +14,11 @@ from allauth.socialaccount.models import SocialLogin
 from allauth.socialaccount.providers.oauth2.client import OAuth2Client
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db.models import Q
 from django.http import HttpRequest
 from django.shortcuts import redirect, render
+
+from sbomify.apps.core.services.keycloak_access import deactivated_by_keycloak, reactivate
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -344,7 +347,10 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
             if User.objects.filter(email__iexact=existing_user.email, deleted_at__isnull=False).exists():
                 raise ImmediateHttpResponse(render(request, "account/account_deactivated.html.j2", status=403))
 
-            holders = User.objects.filter(email__iexact=existing_user.email, is_active=True, deleted_at__isnull=True)
+            # Someone deleted at Keycloak and added again comes with a new identity.
+            holders = User.objects.filter(email__iexact=existing_user.email, deleted_at__isnull=True).filter(
+                Q(is_active=True) | Q(pk__in=deactivated_by_keycloak().values("pk"))
+            )
             try:
                 existing_user = holders.get()
                 # Only an address the provider confirmed may claim an existing account, and only an
@@ -374,8 +380,12 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
         else:
             email_verified = None  # Unknown provider, don't sync
 
-        # Update existing user's email_verified status if changed
         user = sociallogin.user
+        if user.pk is not None and not user.is_active:
+            # This sign-in is Keycloak letting them in.
+            reactivate(user)
+
+        # Update existing user's email_verified status if changed
         if email_verified is not None and user.pk is not None and user.email_verified != email_verified:
             user.email_verified = email_verified
             user.save(update_fields=["email_verified"])

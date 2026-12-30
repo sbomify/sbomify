@@ -46,7 +46,8 @@ class ValidateWorkspaceMixin:
         current_team = request.session.get("current_workspace", {})
         workspace_key = current_team.get("key")
 
-        if workspace_key:
+        # The session of a deactivated account has a workspace and no user. The view sends it to sign in.
+        if workspace_key and request.user.is_authenticated:
             # Check if user is still a member of this workspace
             is_member = get_member_role_by_key(request.user, workspace_key) is not None
 
