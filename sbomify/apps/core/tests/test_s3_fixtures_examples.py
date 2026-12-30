@@ -135,7 +135,7 @@ class TestS3FixturesUsage:
 
         # This would be used in actual API tests
         assert mock_instance.upload_document.return_value == "mocked_filename.pdf"
-        assert mock_instance.get_document_data.return_value == b"test document content"
+        assert mock_instance.get_download.return_value == b"test document content"
 
     def test_documents_api_mock_error(self, mocker: MockerFixture) -> None:
         """Example: Using the documents API mock helper for error scenario."""

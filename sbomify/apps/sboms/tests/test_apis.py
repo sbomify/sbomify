@@ -3633,8 +3633,8 @@ def test_download_sbom_public_success(
     )
 
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.return_value = b'{"name": "public sbom content"}'
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.return_value = b'{"name": "public sbom content"}'
 
     response = client.get(reverse("api-1:download_sbom", kwargs={"sbom_id": public_sbom.id}))
 
@@ -3668,8 +3668,8 @@ def test_download_sbom_public_by_uuid(
         format_version="1.6",
     )
 
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.return_value = b'{"name": "public sbom content"}'
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.return_value = b'{"name": "public sbom content"}'
 
     response = client.get(reverse("api-1:download_sbom", kwargs={"sbom_id": str(public_sbom.uuid)}))
 
@@ -3688,8 +3688,8 @@ def test_download_sbom_private_success(
 ):
     """Test successful private SBOM download with authentication."""
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.return_value = b'{"name": "private sbom content"}'
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.return_value = b'{"name": "private sbom content"}'
 
     # Set up session with team access
     setup_test_session(client, sample_sbom.component.team, sample_sbom.component.team.members.first())
@@ -3776,8 +3776,8 @@ def test_download_sbom_s3_file_not_found(
 ):
     """Test download when S3 file doesn't exist."""
     # Mock S3 client to return None (file not found)
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.return_value = None
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.return_value = None
 
     # Set up session with team access
     setup_test_session(client, sample_sbom.component.team, sample_sbom.component.team.members.first())
@@ -3798,8 +3798,8 @@ def test_download_sbom_s3_error(
 ):
     """Test download handling when S3 raises an error."""
     # Mock S3 client to raise an exception
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.side_effect = Exception("S3 download failed")
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.side_effect = Exception("S3 download failed")
 
     # Set up session with team access
     setup_test_session(client, sample_sbom.component.team, sample_sbom.component.team.members.first())
@@ -3820,8 +3820,8 @@ def test_download_sbom_with_fallback_filename(
 ):
     """Test download with SBOM that has no name (fallback to sbom UUID)."""
     # Mock S3 client
-    mock_get_sbom_data = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data")
-    mock_get_sbom_data.return_value = b'{"name": "test sbom content"}'
+    mock_get_download = mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download")
+    mock_get_download.return_value = b'{"name": "test sbom content"}'
 
     # Create SBOM with empty name
     sbom = SBOM.objects.create(
@@ -3870,7 +3870,7 @@ def test_download_sbom_name_outside_latin_1_stays_an_attachment(
         format="cyclonedx",
         format_version="1.6",
     )
-    mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", return_value=b"{}")
+    mocker.patch("sbomify.apps.core.object_store.StorageClient.get_download", return_value=b"{}")
 
     if signed:
         token = make_download_token(sbom.id, "0")
