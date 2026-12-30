@@ -1,7 +1,11 @@
 """TEA API response caching utilities.
 
 Provides namespaced cache keys, a ``@tea_cached`` decorator for Django Ninja
-endpoints, and workspace-wide invalidation via django-redis's delete_pattern.
+endpoints, and workspace-wide invalidation.
+
+Every key carries its workspace's generation, a random value kept under a key of
+its own. Invalidating a workspace deletes that one key: the next request starts a
+new generation, and the entries of the old one are never read again and expire.
 """
 
 from __future__ import annotations
@@ -10,13 +14,17 @@ import hashlib
 from collections.abc import Callable
 from functools import wraps
 from importlib.metadata import version
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpRequest
 
 from sbomify.logging import getLogger
+
+if TYPE_CHECKING:
+    from sbomify.apps.teams.models import Workspace
 
 log = getLogger(__name__)
 
@@ -32,9 +40,28 @@ LIBTEA_VERSION = version("libtea")
 TEA_TEAM_ATTR = "tea_team"
 
 
-def tea_cache_key(workspace_key: str, *parts: str) -> str:
-    """Build a namespaced TEA cache key."""
-    return f"{TEA_CACHE_PREFIX}:{workspace_key}:{LIBTEA_VERSION}:{':'.join(parts)}"
+def _generation_key(workspace_key: str) -> str:
+    return f"{TEA_CACHE_PREFIX}:{workspace_key}:generation"
+
+
+def tea_cache_key(workspace_key: str, *parts: str) -> str | None:
+    """Build a TEA cache key in the workspace's current generation. None while nothing can be cached.
+
+    Build it before reading what the response is made of. A change that lands in
+    between then leaves the response under the old generation, where nothing looks.
+
+    A generation is random, not a count: Redis may evict it, and a count starting
+    over would bring back entries that were invalidated.
+    """
+    ttl = settings.TEA_CACHE_TTL
+    if not ttl:
+        return None
+    try:
+        generation = cache.get_or_set(_generation_key(workspace_key), lambda: uuid4().hex, ttl)
+    except Exception:
+        log.exception("Failed to read the TEA cache generation of workspace %s", workspace_key)
+        return None
+    return f"{TEA_CACHE_PREFIX}:{workspace_key}:{generation}:{LIBTEA_VERSION}:{':'.join(parts)}"
 
 
 def hash_key_part(value: str) -> str:
@@ -42,14 +69,26 @@ def hash_key_part(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
-def cache_origin(request: HttpRequest) -> str:
-    """Build a hashed origin key from request scheme and host."""
-    return hash_key_part(f"{request.scheme}://{request.get_host()}")
+def cache_origin(request: HttpRequest, team: Workspace) -> str | None:
+    """The key part for the address a response's links start with. None when the response must not be cached.
+
+    On a workspace's own domain the links repeat the Host header, and a caller can
+    spell one domain in any number of ways (case, port). Only the
+    workspace's spelling is cached: the others would each add a key, and folded into
+    one they would hand a caller's port to everyone. On any other host the links
+    come from settings, so the host does not matter.
+    """
+    if not getattr(request, "is_custom_domain", False):
+        return "app"
+    host = request.get_host()
+    if host not in (team.custom_domain, f"{team.slug}.{settings.TRUST_CENTER_DOMAIN}"):
+        return None
+    return hash_key_part(f"{request.scheme}://{host}")
 
 
-def get_tea_cache(key: str) -> Any | None:
-    """Get from cache. Returns None if TTL is 0 (disabled) or cache miss."""
-    if not settings.TEA_CACHE_TTL:
+def get_tea_cache(key: str | None) -> Any | None:
+    """Get from cache. Returns None on a cache miss, and for a response that is not cached (no key)."""
+    if key is None:
         return None
     try:
         return cache.get(key)
@@ -58,34 +97,24 @@ def get_tea_cache(key: str) -> Any | None:
         return None
 
 
-def set_tea_cache(key: str, value: Any) -> None:
-    """Set cache with configured TTL. No-op if TTL is 0."""
-    ttl = settings.TEA_CACHE_TTL
-    if ttl:
-        try:
-            cache.set(key, value, ttl)
-        except Exception:
-            log.exception("Failed to write TEA cache key %s", key)
+def set_tea_cache(key: str | None, value: Any) -> None:
+    """Set cache with configured TTL. No-op for a response that is not cached (no key)."""
+    if key is None:
+        return
+    try:
+        cache.set(key, value, settings.TEA_CACHE_TTL)
+    except Exception:
+        log.exception("Failed to write TEA cache key %s", key)
 
 
 def invalidate_tea_cache(workspace_key: str) -> None:
-    """Delete all TEA cache entries for a workspace."""
+    """Stop serving every TEA cache entry of a workspace, with one Redis command."""
     if not settings.TEA_CACHE_TTL:
         return
-    pattern = f"{TEA_CACHE_PREFIX}:{workspace_key}:*"
-    if hasattr(cache, "delete_pattern"):
-        try:
-            cache.delete_pattern(pattern)
-        except Exception:
-            log.exception("Failed to invalidate TEA cache for workspace %s", workspace_key)
-            return
-        log.debug("Invalidated TEA cache for workspace %s", workspace_key)
-    else:
-        log.debug(
-            "Skipped TEA cache invalidation for workspace %s (backend %s has no delete_pattern)",
-            workspace_key,
-            type(cache).__name__,
-        )
+    try:
+        cache.delete(_generation_key(workspace_key))
+    except Exception:
+        log.exception("Failed to invalidate TEA cache for workspace %s", workspace_key)
 
 
 # ---------------------------------------------------------------------------
@@ -93,15 +122,17 @@ def invalidate_tea_cache(workspace_key: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def tea_cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[..., Any]:
+def tea_cached(key_builder: Callable[..., tuple[str, ...] | None]) -> Callable[..., Any]:
     """Caching decorator for TEA API endpoints.
 
     Handles workspace resolution and response caching so that endpoints
     contain only business logic.
 
     ``key_builder`` receives the **same keyword arguments** as the endpoint
-    (excluding ``request``) and must return a tuple of strings that form the
-    cache key after the ``tea:{team_key}:`` prefix.
+    (excluding ``request``) and must return a tuple of strings that form the end
+    of the cache key, or None not to cache the response. These endpoints are
+    anonymous, so a key may hold only what this server published or a parameter
+    with few values, never free text a caller chose.
 
     The resolved ``Workspace`` instance is set on ``request.tea_team`` so the
     endpoint can access it without calling ``get_team_or_400`` itself.
@@ -139,7 +170,8 @@ def tea_cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[..., Any
                 log.exception("Failed to build cache key for %s with kwargs=%s", func.__name__, list(kwargs.keys()))
                 return func(request, **kwargs)
 
-            cache_key = tea_cache_key(team.key, cache_origin(request), *parts)
+            origin = cache_origin(request, team)
+            cache_key = tea_cache_key(team.key, origin, *parts) if parts and origin else None
             cached = get_tea_cache(cache_key)
             if cached is not None:
                 return cached

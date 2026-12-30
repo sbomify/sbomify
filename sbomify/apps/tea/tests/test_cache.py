@@ -1,17 +1,26 @@
 """Tests for TEA API response caching."""
 
+from collections.abc import Callable, Iterator
+from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+import redis
 from django.apps import apps
+from django.conf import settings
 from django.core.cache import cache
 from django.test import Client, override_settings
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
-from sbomify.apps.core.models import ReleaseArtifact
+from sbomify import settings as production_settings
+from sbomify.apps.core.models import Component, ReleaseArtifact
+from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.tea import apis
 from sbomify.apps.tea.cache import (
     LIBTEA_VERSION,
     get_tea_cache,
-    hash_key_part,
     invalidate_tea_cache,
     set_tea_cache,
     tea_cache_key,
@@ -20,8 +29,17 @@ from sbomify.apps.tea.mappers import TEA_API_VERSION
 from sbomify.apps.tea.signals import _INVALIDATION_SENDERS
 
 TEA_URL_PREFIX = f"/tea/v{TEA_API_VERSION}"
-# Django's test Client uses "testserver" over http by default.
-TEST_ORIGIN = hash_key_part("http://testserver")
+
+
+@pytest.fixture
+def tea_cache_on() -> Iterator[None]:
+    with override_settings(TEA_CACHE_TTL=300):
+        yield
+
+
+def tea_keys() -> set[str]:
+    """Every TEA key in the in-memory cache, except the ones holding a workspace's generation."""
+    return {key for key in cache._cache if ":tea:" in key and not key.endswith(":generation")}
 
 
 @pytest.fixture(autouse=True)
@@ -35,13 +53,11 @@ def _clear_cache():
 class TestCacheHelpers:
     """Unit tests for cache utility functions."""
 
-    def test_tea_cache_key_format(self):
+    @override_settings(TEA_CACHE_TTL=300)
+    def test_key_names_the_workspace_and_the_libtea_release(self):
         key = tea_cache_key("ws123", "product", "abc")
-        assert key == f"tea:ws123:{LIBTEA_VERSION}:product:abc"
-
-    def test_tea_cache_key_single_part(self):
-        key = tea_cache_key("ws123", "discovery")
-        assert key == f"tea:ws123:{LIBTEA_VERSION}:discovery"
+        assert key.startswith("tea:ws123:")
+        assert key.endswith(f":{LIBTEA_VERSION}:product:abc")
 
     @override_settings(TEA_CACHE_TTL=300)
     def test_get_set_cache(self):
@@ -55,31 +71,50 @@ class TestCacheHelpers:
         key = tea_cache_key("ws123", "test")
         set_tea_cache(key, {"data": "value"})
         assert get_tea_cache(key) is None
+        assert not cache._cache
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_invalidate_calls_delete_pattern(self):
-        """invalidate_tea_cache should call delete_pattern when available."""
-        with patch.object(cache, "delete_pattern", create=True) as mock_delete:
-            invalidate_tea_cache("ws123")
-            mock_delete.assert_called_once_with("tea:ws123:*")
+    def test_invalidation_moves_one_workspace_to_new_keys(self):
+        key, other = tea_cache_key("ws123", "test"), tea_cache_key("ws456", "test")
+        assert tea_cache_key("ws123", "test") == key
 
-    @override_settings(TEA_CACHE_TTL=300)
-    def test_invalidate_skips_when_no_delete_pattern(self):
-        """invalidate_tea_cache should not raise when backend lacks delete_pattern."""
-        # LocMemCache has no delete_pattern; just verify no exception
         invalidate_tea_cache("ws123")
+
+        assert tea_cache_key("ws123", "test") != key
+        assert tea_cache_key("ws456", "test") == other
+
+    @override_settings(TEA_CACHE_TTL=300)
+    def test_a_lost_generation_never_brings_an_old_key_back(self):
+        """Redis may evict the generation. Counting again from the start would serve what was invalidated."""
+        seen = set()
+        for _ in range(3):
+            seen.add(tea_cache_key("ws123", "test"))
+            invalidate_tea_cache("ws123")
+            seen.add(tea_cache_key("ws123", "test"))
+            cache.clear()
+        assert len(seen) == 6
 
     @override_settings(TEA_CACHE_TTL=300)
     def test_set_cache_handles_write_failure(self):
         """set_tea_cache should log but not raise on cache backend errors."""
+        key = tea_cache_key("ws123", "test")
         with patch.object(cache, "set", side_effect=ConnectionError("Redis down")):
-            set_tea_cache(tea_cache_key("ws123", "test"), {"data": "value"})
+            set_tea_cache(key, {"data": "value"})
 
     @override_settings(TEA_CACHE_TTL=300)
     def test_get_cache_handles_read_failure(self):
         """get_tea_cache should return None on cache backend errors."""
+        key = tea_cache_key("ws123", "test")
         with patch.object(cache, "get", side_effect=ConnectionError("Redis down")):
-            assert get_tea_cache(tea_cache_key("ws123", "test")) is None
+            assert get_tea_cache(key) is None
+
+    @override_settings(TEA_CACHE_TTL=300)
+    def test_nothing_is_cached_without_a_generation(self):
+        with patch.object(cache, "get", side_effect=ConnectionError("Redis down")):
+            key = tea_cache_key("ws123", "test")
+        set_tea_cache(key, {"data": "value"})
+        assert get_tea_cache(key) is None
+        assert not tea_keys()
 
 
 class TestSignalSendersResolve:
@@ -105,14 +140,9 @@ class TestEndpointCaching:
         resp1 = client.get(url)
         assert resp1.status_code == 200
 
-        # Verify cache key was set
-        cache_key = tea_cache_key(
-            tea_enabled_product.team.key, TEST_ORIGIN, TEA_API_VERSION, "product", str(tea_enabled_product.uuid)
-        )
-        assert get_tea_cache(cache_key) is not None
-
         # Second request — should return same data (from cache)
-        resp2 = client.get(url)
+        with patch.object(apis, "_build_product_response", side_effect=AssertionError("not served from the cache")):
+            resp2 = client.get(url)
         assert resp2.status_code == 200
         assert resp1.json() == resp2.json()
 
@@ -124,7 +154,8 @@ class TestEndpointCaching:
         resp1 = client.get(url)
         assert resp1.status_code == 200
 
-        resp2 = client.get(url)
+        with patch.object(apis, "_build_product_response", side_effect=AssertionError("not served from the cache")):
+            resp2 = client.get(url)
         assert resp2.status_code == 200
         assert resp1.json() == resp2.json()
 
@@ -136,11 +167,8 @@ class TestEndpointCaching:
         resp1 = client.get(url)
         assert resp1.status_code == 200
 
-        component_uuid = str(tea_enabled_component.uuid)
-        cache_key = tea_cache_key(
-            tea_enabled_component.team.key, TEST_ORIGIN, TEA_API_VERSION, "component", component_uuid
-        )
-        assert get_tea_cache(cache_key) is not None
+        with patch.object(apis, "_build_component_response", side_effect=AssertionError("not served from the cache")):
+            assert client.get(url).json() == resp1.json()
 
     @override_settings(TEA_CACHE_TTL=0)
     def test_cache_disabled_with_ttl_zero(self, tea_enabled_product):
@@ -148,12 +176,8 @@ class TestEndpointCaching:
         client = Client()
         url = f"{TEA_URL_PREFIX}/product/{tea_enabled_product.uuid}?workspace_key={tea_enabled_product.team.key}"
 
-        client.get(url)
-
-        cache_key = tea_cache_key(
-            tea_enabled_product.team.key, TEST_ORIGIN, TEA_API_VERSION, "product", str(tea_enabled_product.uuid)
-        )
-        assert get_tea_cache(cache_key) is None
+        assert client.get(url).status_code == 200
+        assert not tea_keys()
 
     @override_settings(TEA_CACHE_TTL=300)
     def test_error_responses_are_not_cached(self, tea_enabled_product):
@@ -165,10 +189,7 @@ class TestEndpointCaching:
         resp = client.get(url)
         assert resp.status_code == 404
 
-        cache_key = tea_cache_key(
-            tea_enabled_product.team.key, TEST_ORIGIN, TEA_API_VERSION, "product", fake_uuid
-        )
-        assert get_tea_cache(cache_key) is None
+        assert not tea_keys()
 
 
 @pytest.mark.django_db
@@ -176,62 +197,304 @@ class TestSignalInvalidation:
     """Tests that model saves trigger cache invalidation signals."""
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_sbom_save_calls_invalidation(self, tea_conformance_data):
+    def test_sbom_save_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Saving an SBOM should call invalidate_tea_cache."""
         team, product, release, component, sbom = tea_conformance_data
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            # The fixture's own instance holds the workspace as it was before TEA was turned on.
+            sbom = SBOM.objects.get(pk=sbom.pk)
             sbom.name = "updated-sbom"
             sbom.save()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_release_save_calls_invalidation(self, tea_conformance_data):
+    def test_release_save_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Saving a Release should call invalidate_tea_cache."""
         team, product, release, component, sbom = tea_conformance_data
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             release.name = "v2.0.0"
             release.save()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_release_artifact_delete_calls_invalidation(self, tea_conformance_data):
+    def test_release_artifact_delete_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Deleting a ReleaseArtifact should call invalidate_tea_cache."""
         team, product, release, component, sbom = tea_conformance_data
 
         artifact = ReleaseArtifact.objects.filter(release=release).first()
         assert artifact is not None
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             artifact.delete()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_product_save_calls_invalidation(self, tea_conformance_data):
+    def test_product_save_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Saving a Product should call invalidate_tea_cache."""
         team, product, release, component, sbom = tea_conformance_data
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             product.name = "Updated Product Name"
             product.save()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_component_save_calls_invalidation(self, tea_conformance_data):
+    def test_component_save_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Saving a Component should call invalidate_tea_cache."""
         team, product, release, component, sbom = tea_conformance_data
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            component = Component.objects.get(pk=component.pk)
             component.name = "Updated Component Name"
             component.save()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
 
     @override_settings(TEA_CACHE_TTL=300)
-    def test_team_save_calls_invalidation(self, tea_conformance_data):
+    def test_team_save_calls_invalidation(self, tea_conformance_data, django_capture_on_commit_callbacks):
         """Saving a Team should call invalidate_tea_cache (e.g., disabling TEA)."""
         team, product, release, component, sbom = tea_conformance_data
 
-        with patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate:
+        with (
+            patch("sbomify.apps.tea.signals.invalidate_tea_cache") as mock_invalidate,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             team.save()
-            mock_invalidate.assert_called_with(team.key)
+        mock_invalidate.assert_called_with(team.key)
+
+
+def _uuid_spelling(url: str, product: Any, n: int) -> str:
+    digits = product.uuid.hex
+    return f"{url}/product/{digits[: n + 1]}-{digits[n + 1 :]}"
+
+
+LOOKUPS: dict[str, Callable[[str, Any, int], str]] = {
+    "components by identifier": lambda url, product, n: f"{url}/components?idType=PURL&idValue=pkg:npm/a{n}",
+    "component releases by identifier": lambda url, product, n: f"{url}/componentReleases?idType=CPE&idValue=a{n}",
+    "products by identifier": lambda url, product, n: f"{url}/products?idType=PURL&idValue=pkg:npm/a{n}",
+    "product releases by identifier": lambda url, product, n: f"{url}/productReleases?idType=PURL&idValue=a{n}",
+    "identifier without a type": lambda url, product, n: f"{url}/products?idValue=a{n}",
+    "discovery by TEI domain": lambda url, product, n: (
+        f"{url}/discovery?tei=tei://d{n}.example.com/uuid/{product.uuid}"
+    ),
+    "uuid with dashes elsewhere": _uuid_spelling,
+    "page size": lambda url, product, n: f"{url}/products?pageSize={n + 1}",
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("tea_cache_on")
+class TestKeysAnAnonymousCallerCanCreate:
+    """A caller picks identifiers, page tokens, uuid spellings and the Host header, so none may add keys freely."""
+
+    @pytest.mark.parametrize("lookup", LOOKUPS.values(), ids=LOOKUPS.keys())
+    def test_distinct_lookups_add_no_keys(self, tea_conformance_data, client, lookup):
+        team, product, *_ = tea_conformance_data
+        url = f"/public/{team.key}{TEA_URL_PREFIX}"
+        for n in range(24):
+            assert client.get(lookup(url, product, n)).status_code == 200
+        assert not tea_keys()
+
+    def test_the_sizes_clients_ask_for_are_cached(self, tea_conformance_data, client):
+        team, *_ = tea_conformance_data
+        url = f"/public/{team.key}{TEA_URL_PREFIX}/products"
+        for size in (25, 100):
+            client.get(url, {"pageSize": size})
+        assert len(tea_keys()) == 2
+
+    def test_page_tokens_add_no_keys(self, tea_conformance_data, client):
+        """A page token is signed with its time, so the same page has a new one every second."""
+        team, product, *_ = tea_conformance_data
+        product.__class__.objects.create(team=team, name="second", is_public=True)
+        url = f"/public/{team.key}{TEA_URL_PREFIX}/products"
+        token = client.get(url, {"pageSize": 1}).json()["nextPageToken"]
+        assert client.get(url, {"pageToken": token}).status_code == 200
+        assert not tea_keys()
+
+    def test_host_spellings_add_no_keys_off_a_custom_domain(self, tea_conformance_data, client):
+        """No link in these responses comes from the Host header, so they all share one key."""
+        team, *_ = tea_conformance_data
+        url = f"/public/{team.key}{TEA_URL_PREFIX}/products"
+        for host in ("testserver", "TestServer", "testserver:1", "testserver:0001"):
+            assert client.get(url, headers={"host": host}).status_code == 200
+        assert len(tea_keys()) == 1
+
+    @pytest.mark.parametrize("path", [f"{TEA_URL_PREFIX}/products", "/.well-known/tea"])
+    def test_only_the_workspace_spelling_of_its_domain_is_cached(self, tea_conformance_data, client, path):
+        """Links repeat the Host header, so another spelling must not be stored for everyone either."""
+        team, *_ = tea_conformance_data
+        team.custom_domain, team.custom_domain_validated = "trust.example.com", True
+        team.save()
+        for host in ("Trust.example.com", "trust.example.com:1", "trust.example.com:0001"):
+            assert client.get(path, headers={"host": host}).status_code == 200
+        assert not tea_keys()
+
+        assert client.get(path, headers={"host": "trust.example.com"}).status_code == 200
+        assert len(tea_keys()) == 1
+
+    @override_settings(TRUST_CENTER_DOMAIN="trustcenters.test:8443")
+    def test_a_trust_center_subdomain_is_cached_with_its_port(self, tea_conformance_data):
+        team, *_ = tea_conformance_data
+        team.slug = "acme"
+        team.save()
+        # A new client, so the middleware reads the overridden domain.
+        response = Client().get("/.well-known/tea", headers={"host": "acme.trustcenters.test:8443"})
+        assert response.status_code == 200
+        assert len(tea_keys()) == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("tea_cache_on")
+class TestChangesAreVisible:
+    """What a client reads after a change, with the cache on."""
+
+    @pytest.fixture
+    def read(self, tea_conformance_data, client):
+        team, product, *_ = tea_conformance_data
+        return lambda: client.get(f"/public/{team.key}{TEA_URL_PREFIX}/product/{product.uuid}")
+
+    def test_a_rename(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
+        _, product, *_ = tea_conformance_data
+        assert read().json()["name"] == product.name
+
+        with django_capture_on_commit_callbacks(execute=True):
+            product.name = "Renamed"
+            product.save()
+
+        assert read().json()["name"] == "Renamed"
+
+    def test_a_product_made_private(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
+        _, product, *_ = tea_conformance_data
+        assert read().status_code == 200
+
+        with django_capture_on_commit_callbacks(execute=True):
+            product.is_public = False
+            product.save()
+
+        assert read().status_code == 404
+
+    def test_a_component_deleted(self, tea_conformance_data, client, django_capture_on_commit_callbacks):
+        team, _, _, component, _ = tea_conformance_data
+        url = f"/public/{team.key}{TEA_URL_PREFIX}/components"
+        assert [c["uuid"] for c in client.get(url).json()["results"]] == [str(component.uuid)]
+
+        with django_capture_on_commit_callbacks(execute=True):
+            Component.objects.get(pk=component.pk).delete()
+
+        assert client.get(url).json()["results"] == []
+
+    def test_a_change_made_while_tea_was_off(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
+        """Changes invalidate nothing while TEA is off, so turning it back on has to."""
+        team, product, *_ = tea_conformance_data
+        assert read().status_code == 200
+
+        def turn_tea(enabled: bool) -> None:
+            with django_capture_on_commit_callbacks(execute=True):
+                team.tea_enabled = enabled
+                team.save()
+
+        turn_tea(False)
+        assert read().status_code == 400
+        with django_capture_on_commit_callbacks(execute=True) as callbacks:
+            product.team = team
+            product.name = "Renamed"
+            product.save()
+        assert not callbacks
+
+        turn_tea(True)
+        assert read().json()["name"] == "Renamed"
+
+    def test_not_before_the_change_commits(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
+        """Invalidated at save, another client's read before the commit would store the old row for an hour."""
+        team, product, *_ = tea_conformance_data
+        read()
+        cached = tea_keys()
+        with django_capture_on_commit_callbacks() as callbacks:
+            product.save()
+            read()
+            assert tea_keys() == cached
+        assert len(callbacks) == 1
+
+    def test_a_response_built_before_the_change_is_not_kept(self, tea_conformance_data, read):
+        team, *_ = tea_conformance_data
+        build = apis._build_product_response
+
+        def build_while_it_changes(product):
+            response = build(product)
+            invalidate_tea_cache(team.key)
+            return response
+
+        with patch.object(apis, "_build_product_response", side_effect=build_while_it_changes) as builder:
+            read()
+            read()
+        assert builder.call_count == 2
+
+
+@pytest.mark.django_db
+class TestCommandsPerSave:
+    """What one save costs the cache server, counted against the test stack's own. Skipped where none answers."""
+
+    @pytest.fixture
+    def server(self) -> Iterator[redis.Redis]:
+        client = redis.Redis.from_url(settings.REDIS_CACHE_URL, socket_connect_timeout=1, retry=Retry(NoBackoff(), 0))
+        try:
+            client.ping()
+        except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
+            pytest.skip("no server answers at REDIS_URL")
+        yield client
+        client.close()
+
+    @pytest.fixture
+    def other_keys(self, server: redis.Redis) -> Iterator[int]:
+        prefix = f"test-{uuid4().hex}"
+        names = [f"{prefix}:1:other:{n}" for n in range(500)]
+        server.mset(dict.fromkeys(names, 1))
+        caches = production_settings.build_redis_caches(settings.REDIS_CACHE_URL)
+        with override_settings(
+            CACHES={alias: {**config, "KEY_PREFIX": prefix} for alias, config in caches.items()}, TEA_CACHE_TTL=300
+        ):
+            yield len(names)
+            server.delete(*names)
+
+    @pytest.mark.parametrize(("tea_enabled", "commands"), [(True, ["DEL"]), (False, [])])
+    def test_a_component_save(
+        self,
+        tea_enabled_component,
+        other_keys,
+        monkeypatch,
+        django_capture_on_commit_callbacks,
+        tea_enabled,
+        commands,
+    ):
+        team = tea_enabled_component.team
+        team.tea_enabled = tea_enabled
+        team.save()
+        component = Component.objects.select_related("team").get(pk=tea_enabled_component.pk)
+        sent: list[str] = []
+        execute = redis.Redis.execute_command
+
+        def counted(self: redis.Redis, *args: Any, **options: Any) -> Any:
+            sent.append(args[0])
+            return execute(self, *args, **options)
+
+        monkeypatch.setattr(redis.Redis, "execute_command", counted)
+        with django_capture_on_commit_callbacks(execute=True):
+            component.save()
+
+        assert sent == commands
