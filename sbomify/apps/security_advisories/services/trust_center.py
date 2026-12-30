@@ -202,18 +202,28 @@ def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
     The gated decision itself is delegated to ``_check_gated_access`` rather than
     re-derived, so an advisory and a component cannot disagree about who is
     inside the NDA.
+
+    A credential brings its person's reach only as far as it goes itself: it has
+    to act in this workspace, and an API token has to hold a scope that reads
+    advisories or products. A read-only token from before ``advisory:read`` existed
+    holds the second alone. Any other credential reads what an anonymous one does.
     """
-    from sbomify.apps.core.authz import can
+    from sbomify.apps.core.authz import can, scope_permits
     from sbomify.apps.core.models import Product
     from sbomify.apps.core.services.access_control import _check_gated_access
+    from sbomify.apps.core.utils import credential_reaches_workspace
     from sbomify.apps.sboms.models import Component
 
     user = getattr(request, "user", None)
     is_authenticated = user is not None and bool(user.is_authenticated)
+    token = getattr(request, "access_token_record", None)
+    credential_reads = credential_reaches_workspace(request, team.pk) and (
+        token is None or any(scope_permits(token.scopes, action) for action in ("advisory:read", "product:read"))
+    )
 
     has_gated_grant = False
     is_insider = False
-    if user is not None and is_authenticated:
+    if user is not None and is_authenticated and credential_reads:
         has_gated_grant, _needs_nda = _check_gated_access(user, team)
         is_insider = can(user, "product:read", team).allowed
 
