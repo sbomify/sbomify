@@ -44,6 +44,12 @@ fi
 # Deploy - Rolling update strategy for zero-downtime deployments
 echo "Deploying..."
 
+# 0. Start the new image once with this configuration, so that one it refuses
+#    (a published default secret, say) stops here and not after the running
+#    backends are replaced
+echo "  Checking configuration..."
+docker compose --env-file ./override.env run --rm --no-deps sbomify-backend python manage.py check
+
 # 1. Ensure infrastructure is running (don't recreate Redis/DB - they're stateful)
 #    --no-recreate: Never kill Redis/DB even if their config changed
 echo "  Ensuring infrastructure services..."

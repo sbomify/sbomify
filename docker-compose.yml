@@ -52,6 +52,11 @@ x-common-env: &common-env
   EMAIL_USE_TLS: ${EMAIL_USE_TLS:-False}
   REDIS_CA_CERTS: ${REDIS_CA_CERTS:-}
   REDIS_URL: ${REDIS_URL:-redis://sbomify-redis:6379}
+  # The fallbacks for SECRET_KEY, SIGNED_URL_SALT, DATABASE_PASSWORD and
+  # KEYCLOAK_CLIENT_SECRET are for development: they are public, and the app
+  # does not start on them in production (sbomify/apps/core/apps.py). They are
+  # not ${VAR:?} because Compose checks that before it merges the development
+  # override, and for every command, logs and exec included.
   SECRET_KEY: ${SECRET_KEY:-"django-insecure-your-development-secret-key-here-CHANGE-ME!"}
   SIGNED_URL_SALT: ${SIGNED_URL_SALT:-django-insecure-signed-url-salt-CHANGE-ME!}
   TRUST_CENTER_DOMAIN: ${TRUST_CENTER_DOMAIN:-}
