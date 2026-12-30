@@ -983,7 +983,7 @@ def remove_member_safely(request: HttpRequest, membership: Member, active_tab: s
 def delete_workspace_with_billing_cleanup(team: Workspace) -> None:
     """Delete a workspace and cancel whatever it was paying for.
 
-    Both delete paths route through here because the billing half is easy to
+    Every path in the app routes through here because the billing half is easy to
     leave out and expensive when it is: the settings page's Danger Zone deleted
     the row without it, so the subscription outlived the workspace and kept
     charging. Keeping it in one place is what stops the next caller repeating
@@ -996,8 +996,7 @@ def delete_workspace_with_billing_cleanup(team: Workspace) -> None:
 
     Queued ``on_commit`` rather than straight away, so a caller that wraps this
     in its own transaction cannot cancel a subscription whose workspace then
-    fails to delete. Outside a transaction the hook runs immediately, so the
-    two call sites here behave as before.
+    fails to delete. Outside a transaction the hook runs immediately.
     """
     from sbomify.apps.billing.tasks import cleanup_stripe_for_deleted_workspace
 
@@ -1008,8 +1007,18 @@ def delete_workspace_with_billing_cleanup(team: Workspace) -> None:
     # an alert after the row has gone.
     workspace_key = team.key or f"pk={team.pk}"
 
+    def queue_cleanup() -> None:
+        try:
+            cleanup_stripe_for_deleted_workspace.send(subscription_id, customer_id, workspace_key)
+        except Exception:
+            # The row that held these ids is gone whatever happens here, so raising
+            # could only stop the caller half way.
+            logger.critical(
+                "Could not queue the Stripe cleanup for deleted workspace %s; its subscription may still bill",
+                workspace_key,
+                exc_info=True,
+            )
+
     with transaction.atomic():
         team.delete()
-        transaction.on_commit(
-            lambda: cleanup_stripe_for_deleted_workspace.send(subscription_id, customer_id, workspace_key)
-        )
+        transaction.on_commit(queue_cleanup)

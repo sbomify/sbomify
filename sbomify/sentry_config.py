@@ -211,6 +211,8 @@ REPORT_ON_RETRY_EXHAUSTION_ONLY = frozenset(
         # (DT_SCOPE_RETRIES), so each attempt in between is not news.
         "sync_dt_release_tree",
         "retire_deleted_dt_collection",
+        # Clean-up at another service after a deletion here, retried for hours.
+        "cleanup_stripe_for_deleted_workspace",
     }
 )
 

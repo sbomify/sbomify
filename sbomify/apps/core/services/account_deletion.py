@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from allauth.socialaccount.models import SocialAccount
@@ -85,26 +86,25 @@ def _get_orphaned_workspaces(user: User) -> Any:
     return [m.team for m in owner_memberships if not _has_other_members(m.team, user)]
 
 
-def cleanup_stripe_for_workspace(
-    subscription_id: str | None,
-    customer_id: str | None,
-    raise_retryable: bool = False,
-) -> bool:
+def cleanup_stripe_for_workspace(subscription_id: str | None, customer_id: str | None) -> bool:
     """Cancel Stripe subscription and delete customer using pre-collected IDs.
 
-    Called outside transaction.atomic() to avoid holding DB locks during HTTP calls,
-    by both paths that remove a workspace: deleting an account and deleting a single
-    workspace. Returns True if cleanup succeeded or was not needed, False on error.
+    Run by ``cleanup_stripe_for_deleted_workspace``, off the request, for every
+    path that removes a workspace. Returns True if cleanup succeeded or was not
+    needed, False on an error that trying again cannot fix.
 
-    ``raise_retryable`` lets a caller that can try again say so. A rate limit, a
-    connection failure or a Stripe 5xx arrives here as ``BillingRetryableError``,
-    which is a ``StripeError`` and would otherwise be reported as permanent, so a
-    background worker would give up on an outage that clears in a minute. The
-    account-deletion path leaves it off and stays best-effort, because it runs
-    inline with nothing to retry it.
+    A rate limit, a connection failure or a Stripe 5xx is raised as
+    ``BillingRetryableError``, so the task comes back to it. Safe to run again:
+    Stripe answers "no such object" for what an earlier run already canceled or
+    deleted, and that counts as done.
     """
     from sbomify.apps.billing.config import is_billing_enabled
-    from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeClient, StripeError
+    from sbomify.apps.billing.stripe_client import (
+        BillingRetryableError,
+        StripeClient,
+        StripeError,
+        StripeResourceMissingError,
+    )
 
     if not is_billing_enabled():
         return True
@@ -116,19 +116,18 @@ def cleanup_stripe_for_workspace(
     try:
         client = StripeClient()
         if subscription_id:
-            client.cancel_subscription(subscription_id, prorate=True)
+            with suppress(StripeResourceMissingError):
+                client.cancel_subscription(subscription_id, prorate=True)
             cancelled = True
             logger.info("Canceled Stripe subscription")
         if customer_id:
-            client.delete_customer(customer_id)
+            with suppress(StripeResourceMissingError):
+                client.delete_customer(customer_id)
             logger.info("Deleted Stripe customer")
         return True
     except BillingRetryableError:
         # Transient. Caught before its parent, as the webhook view does it.
-        if raise_retryable:
-            raise
-        logger.warning("Stripe cleanup hit a transient failure and there is nothing to retry it")
-        return False
+        raise
     except StripeError as e:
         # Callers warn that the subscription may still bill, so say which half
         # failed: a customer that would not delete leaves a record to tidy, not
@@ -190,25 +189,21 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     Steps (within atomic transaction):
     1. Lock the workspaces the user owns, then the user row, to prevent concurrent requests
     2. Validate deletion is allowed
-    3. Collect orphaned workspace Stripe info
-    4. Delete orphaned workspaces
-    5. Clean up invitations
-    6. Revoke API tokens
-    7. Set is_active=False and deleted_at=now
+    3. Delete orphaned workspaces and queue the cancellation of their Stripe subscriptions
+    4. Clean up invitations
+    5. Revoke API tokens
+    6. Set is_active=False and deleted_at=now
 
     After commit:
-    8. Cancel Stripe subscriptions for orphaned workspaces
-    9. Disable in Keycloak (if linked)
-    10. Invalidate sessions
+    7. Disable in Keycloak (if linked)
+    8. Invalidate sessions
     """
     from django.contrib.auth import get_user_model
 
     from sbomify.apps.teams.models import Workspace
+    from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
 
     User = get_user_model()
-
-    # Collect Stripe info inside transaction, clean up outside to avoid holding DB locks during HTTP calls
-    orphaned_stripe_info = []
 
     # Atomic guard: lock the row to prevent concurrent deletion requests
     with transaction.atomic():
@@ -227,21 +222,9 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
         if not result.ok:
             return ServiceResult.failure(result.error, status_code=result.status_code)  # type: ignore[arg-type]
 
-        orphaned_workspaces = _get_orphaned_workspaces(locked_user)
-
-        for team in orphaned_workspaces:
-            limits = team.billing_plan_limits or {}
-            orphaned_stripe_info.append(
-                {
-                    "team_key": team.key,
-                    "subscription_id": limits.get("stripe_subscription_id"),
-                    "customer_id": limits.get("stripe_customer_id"),
-                }
-            )
-
-        for team in orphaned_workspaces:
+        for team in _get_orphaned_workspaces(locked_user):
             logger.info("Deleting orphaned workspace %s (team_key=%s)", team.name, team.key)
-            team.delete()
+            delete_workspace_with_billing_cleanup(team)
 
         from sbomify.apps.teams.models import Invitation
         from sbomify.apps.teams.queries import invitation_email
@@ -262,16 +245,6 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
         locked_user.save(update_fields=["is_active", "deleted_at"])
 
     # External service calls after local commit succeeds — no DB locks held.
-    # If Stripe cleanup fails, we log CRITICAL and continue. The user's local data is already
-    # deleted, so we must not roll back. Orphaned subscriptions surface via CRITICAL log alerts
-    # and can be resolved manually in the Stripe dashboard using the team_key.
-    for info in orphaned_stripe_info:
-        if not cleanup_stripe_for_workspace(info["subscription_id"], info["customer_id"]):
-            logger.critical(
-                "Stripe cleanup failed for team %s during account deletion — subscription may be orphaned",
-                info["team_key"],
-            )
-
     if not _disable_keycloak_user(locked_user):
         logger.warning("Keycloak disable failed after soft-delete committed — will retry on hard-delete")
 

@@ -74,3 +74,18 @@ def report_installation_usage() -> Any:
         groups={"installation": installation_id},
     )
     logger.info("Installation usage reported: %s", properties)
+
+
+@dramatiq.actor(queue_name="default", max_retries=3)
+def report_abandoned_cleanup(message: dict[str, Any], retry_info: dict[str, Any]) -> None:
+    """Say that a clean-up at another service ran out of retries, since nothing here will try it again.
+
+    For ``on_retry_exhausted``. The actor's last argument has to name what was
+    left undone, in words fit for a log.
+    """
+    logger.critical(
+        "%s gave up on %s after %s retries. Finish it by hand.",
+        message["actor_name"],
+        message["args"][-1],
+        retry_info["max_retries"],
+    )
