@@ -749,8 +749,9 @@ class OSVPlugin(AssessmentPlugin):
         # Within one version the highest score wins, as it does in osv-scanner.
         # A record can carry one from NVD and one from the vendor, in any order.
         scores: list[float | None] = []
+        entries = self._severity_entries(vuln, package or {})
         for wanted in ("CVSS_V3", "CVSS_V4", "CVSS_V2"):
-            for severity_item in vuln.get("severity") or []:
+            for severity_item in entries:
                 if severity_item.get("type") != wanted:
                     continue
                 vector = severity_item.get("score")
@@ -795,6 +796,23 @@ class OSVPlugin(AssessmentPlugin):
 
         # Default
         return "medium", None
+
+    @staticmethod
+    def _severity_entries(vuln: dict[str, Any], package: dict[str, Any]) -> list[dict[str, Any]]:
+        """The severity entries that apply to the scanned package.
+
+        A record rates either the vulnerability or each affected package.
+        Bitnami does the second.
+        """
+        if vuln.get("severity"):
+            return list(vuln["severity"])
+        scanned = package.get("package") or {}
+        return [
+            item
+            for affected in vuln.get("affected") or []
+            if all((affected.get("package") or {}).get(key) == scanned.get(key) for key in ("name", "ecosystem"))
+            for item in affected.get("severity") or []
+        ]
 
     @staticmethod
     def _extract_cvss_score(vector: Any) -> float | None:

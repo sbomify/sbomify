@@ -482,6 +482,30 @@ class TestOSVSeverityMapping:
 
         assert OSVPlugin()._map_severity(vuln) == ("critical", 9.8)
 
+    @pytest.mark.parametrize(
+        ("scanned", "expected"),
+        [
+            ({"name": "python", "ecosystem": "Bitnami"}, ("critical", 9.8)),
+            # The rating of another package is not this one's.
+            ({"name": "python-min", "ecosystem": "Bitnami"}, ("low", None)),
+            ({"name": "python", "ecosystem": "PyPI"}, ("low", None)),
+        ],
+    )
+    def test_a_rating_on_the_affected_package_is_read(self, scanned: dict, expected: tuple) -> None:
+        """Bitnami rates each affected package and leaves the record's own list out."""
+        vuln = {
+            "id": "BIT-python-2007-4559",
+            "database_specific": {"severity": "Low"},
+            "affected": [
+                {
+                    "package": {"name": "python", "ecosystem": "Bitnami", "purl": "pkg:bitnami/python"},
+                    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+                }
+            ],
+        }
+
+        assert OSVPlugin()._map_severity(vuln, {"package": scanned}) == expected
+
     def test_a_cvss2_vector_with_no_impact_is_not_negative_zero(self) -> None:
         """The two compare equal, so the text form is what tells them apart."""
         assert str(OSVPlugin()._extract_cvss_score("AV:L/AC:H/Au:N/C:N/I:N/A:N")) == "0.0"
