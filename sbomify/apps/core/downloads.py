@@ -6,6 +6,7 @@ from collections.abc import Generator
 
 from asgiref.sync import sync_to_async
 from django.core.handlers.asgi import ASGIRequest
+from django.db import connections
 from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 
 from sbomify.apps.core.object_store import LargeObject
@@ -30,6 +31,9 @@ class _OffTheEventLoop:
         raise StopAsyncIteration
 
     def _take(self) -> bytes:
+        # The view is done with the database, and Django would give its connection
+        # back only once the client has read the last byte.
+        connections.close_all()
         return next(self._pieces, b"")
 
     def close(self) -> None:

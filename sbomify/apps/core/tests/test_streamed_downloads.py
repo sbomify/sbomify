@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 from botocore.exceptions import ClientError
 from django.conf import settings as django_settings
+from django.db import connection
 from django.test import Client
 from django.urls import reverse
 
@@ -297,6 +298,26 @@ def test_nothing_more_is_read_for_a_client_that_hung_up(storage, url_of):
     while storage.connections and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not storage.connections
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("name", ["sbom page", "document api"])
+def test_a_client_that_is_still_reading_holds_no_database_connection(storage, url_of, name):
+    held = []
+
+    with connection.cursor() as cursor:
+
+        def others():
+            cursor.execute("SELECT count(*) - 1 FROM pg_stat_activity WHERE datname = current_database()")
+            return cursor.fetchone()[0]
+
+        async def on_chunk(_download):
+            held.append(others())
+
+        before = others()
+        asyncio.run(_Download(url_of(name), on_chunk=on_chunk).run())
+
+    assert max(held) <= before
 
 
 @pytest.mark.django_db(transaction=True)
