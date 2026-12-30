@@ -3861,9 +3861,11 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
                 }
 
             # The limit create and PUT have. The release editor sends every
-            # field, trimmed, so a longer description stored earlier passes.
-            description = (update_data.get("description") or "").strip()
-            if len(description) > 1000 and description != release.description.strip():
+            # field, trimmed, so a longer description stored earlier passes at
+            # the length it has or less.
+            description, stored = update_data.get("description") or "", release.description
+            unchanged = description.strip() == stored.strip() and len(description) <= len(stored)
+            if len(description) > 1000 and not unchanged:
                 return 400, {
                     "detail": "Release description must be 1,000 characters or fewer",
                     "error_code": ErrorCode.VALIDATION_ERROR,

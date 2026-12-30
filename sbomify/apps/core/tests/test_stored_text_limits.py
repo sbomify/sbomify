@@ -70,9 +70,10 @@ def test_a_release_description_has_the_limit_create_has(send, sample_product):
     release = Release.objects.create(product=sample_product, name="v1", description="short")
     url = reverse("api-1:patch_release", args=[release.id])
 
-    refused = send("patch", url, {"description": "x" * 1001})
-    assert refused.status_code == 400
-    assert refused.json()["detail"] == "Release description must be 1,000 characters or fewer"
+    for too_long in ("x" * 1001, "short" + " " * 1000, " " * 1001):
+        refused = send("patch", url, {"description": too_long})
+        assert refused.status_code == 400
+        assert refused.json()["detail"] == "Release description must be 1,000 characters or fewer"
     assert send("patch", url, {"description": "x" * 1000}).status_code == 200
 
 
@@ -84,4 +85,5 @@ def test_a_longer_description_stored_earlier_can_be_saved_back(send, sample_prod
     url = reverse("api-1:patch_release", args=[release.id])
 
     assert send("patch", url, {"version": "1.0", "description": stored}).status_code == 200
-    assert send("patch", url, {"description": stored + "y"}).status_code == 400
+    for changed in (stored + "y", stored + "  "):
+        assert send("patch", url, {"description": changed}).status_code == 400
