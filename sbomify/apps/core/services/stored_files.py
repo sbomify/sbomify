@@ -31,9 +31,11 @@ FILE_COLUMNS: dict[str, tuple[BucketType, tuple[str, ...]]] = {
     "documents.Document": ("DOCUMENTS", ("document_filename",)),
     "compliance.CRAGeneratedDocument": ("DOCUMENTS", ("storage_key",)),
     "compliance.CRAExportPackage": ("DOCUMENTS", ("storage_key",)),
+    # Its branding images are named in ``branding_info``, by keys no other workspace has.
+    "teams.Workspace": ("MEDIA", ()),
 }
 
-_LOCK_NAMES: dict[BucketType, str] = {"SBOMS": "sbom-file", "DOCUMENTS": "document-file"}
+_LOCK_NAMES: dict[BucketType, str] = {"SBOMS": "sbom-file", "DOCUMENTS": "document-file", "MEDIA": "media-file"}
 
 #: Files per task. None of the columns above is indexed, so each task reads the
 #: whole table once per column, and it holds one lock per file while it runs.
@@ -64,7 +66,11 @@ def note_files_of_deleted(instance: Any, origin: Any) -> None:
     """
     bucket_type, columns = FILE_COLUMNS[instance._meta.label]
     keys = {key for column in columns if (key := getattr(instance, column))}
-    if instance._meta.label == "compliance.CRAExportPackage":
+    if instance._meta.label == "teams.Workspace":
+        from sbomify.apps.teams.apis import own_branding_files
+
+        keys |= own_branding_files(instance)
+    elif instance._meta.label == "compliance.CRAExportPackage":
         from sbomify.apps.compliance.services.export_service import signature_storage_key
 
         if instance.is_retained:

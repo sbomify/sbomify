@@ -416,6 +416,16 @@ def _is_own_branding_key(team: Workspace, field: str, filename: str) -> bool:
     return bool(suffix) and filename == f"{team.key}_{field}{suffix}"
 
 
+def own_branding_files(team: Workspace) -> set[str]:
+    """The images in the workspace's branding that it uploaded itself."""
+    branding = team.branding_info or {}
+    return {
+        key
+        for field in ("icon", "logo")
+        if isinstance(key := branding.get(field), str) and key and _is_own_branding_key(team, field, key)
+    }
+
+
 def delete_from_s3(team: Workspace, field: str, filename: str) -> None:
     """Delete a replaced or cleared branding file, only if this workspace uploaded it."""
     if not _is_own_branding_key(team, field, filename):
