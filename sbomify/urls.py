@@ -99,6 +99,7 @@ urlpatterns = [
     path("plugins/", include("sbomify.apps.plugins.urls")),
     path("compliance/", include("sbomify.apps.compliance.urls")),
     path("", include("sbomify.apps.vulnerability_scanning.urls")),
+    path("", include("sbomify.apps.security_reports.urls")),
     path("", include("sbomify.apps.oidc.urls")),
     path("api/v1/", api.urls, name="api-1"),
     path("api/v2/", api_v2.urls, name="api-2"),

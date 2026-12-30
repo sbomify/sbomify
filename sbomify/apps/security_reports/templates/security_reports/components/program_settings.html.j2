@@ -1,0 +1,36 @@
+<form method="post" action="{% url 'workspaces:team_settings' team.key %}">
+    {% csrf_token %}
+    <input type="hidden" name="bug_bounty_action" value="update">
+    <input type="hidden" name="active_tab" value="trust-center">
+    <input type="hidden" name="bug_bounty_enabled" value="false">
+    <c-cards.card flush>
+    <c-cards.header compact title="Bug bounty program" hint="Take vulnerability reports through a form on your Trust Center. Researchers need no account." />
+    {% if bug_bounty.refusal and not bug_bounty.enabled %}
+        <div class="px-5 py-3.5 border-b border-solid border-border">
+            <c-feedback.alert variant="warning" standing>
+            {{ bug_bounty.refusal }}
+            </c-feedback.alert>
+        </div>
+    {% endif %}
+    <c-forms.field horizontal label="Take reports" for="bug-bounty-toggle" hint="Puts the form on your Trust Center and makes it the first contact in security.txt.">
+    {% if bug_bounty.refusal and not bug_bounty.enabled %}
+        <c-forms.toggle id="bug-bounty-toggle" name="bug_bounty_enabled" value="true" aria-label="Take reports" disabled="1" />
+    {% else %}
+        <c-forms.toggle id="bug-bounty-toggle" name="bug_bounty_enabled" value="true" aria-label="Take reports" checked="{{ bug_bounty.enabled|yesno:'1,' }}" disabled="{{ can_administer|yesno:',1' }}" />
+    {% endif %}
+    </c-forms.field>
+    <c-forms.field horizontal label="Reports per day" for="bug-bounty-daily-cap" hint="Confirmed reports the form takes in any 24 hours. Past it, the form asks researchers to come back tomorrow.">
+    <c-forms.input size="sm" type="number" id="bug-bounty-daily-cap" name="bug_bounty_daily_cap" value="{{ bug_bounty.daily_cap }}" min="1" max="{{ bug_bounty.max_daily_cap }}" required disabled="{{ can_administer|yesno:',1' }}" />
+    </c-forms.field>
+    {% if bug_bounty.live %}
+        <c-forms.field horizontal wide label="Form address" hint="Researchers find it in your Trust Center menu and in security.txt.">
+        <c-forms.static>{{ bug_bounty.form_url }}</c-forms.static>
+        </c-forms.field>
+    {% endif %}
+    <c-slot name="footer">
+    <div class="flex justify-end">
+        <c-buttons.primary type="submit" size="sm" disabled="{{ can_administer|yesno:',1' }}">Save bug bounty program</c-buttons.primary>
+    </div>
+    </c-slot>
+    </c-cards.card>
+</form>

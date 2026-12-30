@@ -77,6 +77,14 @@ EMAILS: dict[str, tuple[dict[str, object], str | None]] = {
         },
         None,
     ),
+    "security_reports/emails/confirm": (
+        {"workspace_name": "Example Workspace", "link": f"{BASE_URL}/public/workspace/w/report/confirm/t/"},
+        "Confirm the report",
+    ),
+    "security_reports/emails/link": (
+        {"workspace_name": "Example Workspace", "link": f"{BASE_URL}/public/workspace/w/report/r/t/"},
+        "Follow your report",
+    ),
     "documents/emails/access_approved": (
         {"user": MEMBER, "team": TEAM, "login_link": f"{BASE_URL}/login"},
         "View Trust Center",

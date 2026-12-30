@@ -233,6 +233,37 @@ def workspace_advisories_url(context: Any) -> Any:
 
 
 @register.simple_tag(takes_context=True)
+def bug_bounty_form_url(context: Any) -> str:
+    """The bug bounty form's URL while the workspace's program is live, else "".
+
+    Resolves the workspace like :func:`workspace_advisories_url`, so the nav's
+    links all point at one workspace.
+    """
+    from sbomify.apps.core.utils import token_to_number
+    from sbomify.apps.security_reports.intake import program_live
+    from sbomify.apps.teams.models import Workspace
+
+    request = context.get("request")
+    if not request:
+        return ""
+    if getattr(request, "is_custom_domain", False):
+        team = getattr(request, "custom_domain_team", None)
+        return "/report/" if team is not None and program_live(team) else ""
+    for source in (context.get("brand"), context.get("workspace")):
+        key = source.get("workspace_key") or source.get("key") if isinstance(source, dict) else None
+        if not key:
+            continue
+        try:
+            team = Workspace.objects.get(pk=token_to_number(key))
+        except (ValueError, Workspace.DoesNotExist):
+            return ""
+        if team.key != key or not program_live(team):
+            return ""
+        return reverse("security_reports:report_form", kwargs={"workspace_key": key})
+    return ""
+
+
+@register.simple_tag(takes_context=True)
 def trust_center_absolute_url(context: Any, team: Any = None) -> Any:
     """
     Generate the full absolute URL for a workspace's Trust Center.

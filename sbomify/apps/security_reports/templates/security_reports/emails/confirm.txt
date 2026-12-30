@@ -1,0 +1,6 @@
+Someone sent a security report to {{ workspace_name }} with this email address.
+
+If it was you, confirm it within 24 hours to send it to their team:
+{{ link }}
+
+If it was not you, ignore this email. Nothing reaches {{ workspace_name }} until the report is confirmed.

@@ -1,0 +1,55 @@
+{% extends "core/public_base.htmx.j2" %}
+{% load django_vite %}
+{% block title %}Confirm your report · {{ workspace.name }}{% endblock %}
+{% block meta_robots %}noindex, nofollow{% endblock %}
+{% block page_header %}
+    <c-branded.masthead>
+    <c-branded.page-header title="
+    {% if waiting %}
+        Confirm your report
+    {% else %}
+        This link no longer works
+    {% endif %}
+    " lede="
+    {% if waiting %}
+        Send your security report to {{ workspace.name }}'s team.
+    {% else %}
+        It was used already, or it is more than 24 hours old.
+    {% endif %}
+    " />
+    </c-branded.masthead>
+{% endblock %}
+{% block content %}
+    <div class="mx-auto flex w-full max-w-[720px] flex-col gap-6">
+        {% if error %}
+            <c-feedback.alert variant="danger" standing>
+            {{ error }}
+            </c-feedback.alert>
+        {% endif %}
+        <c-branded.surface>
+        {% if waiting %}
+            <form method="post" class="flex flex-col gap-4">
+                {% csrf_token %}
+                <p class="text-sm text-text-secondary my-0">
+                    After you confirm, you get a private page to follow the report and talk to the team. We email you its link too.
+                </p>
+                <div>
+                    <c-buttons.secondary type="submit">Confirm report</c-buttons.secondary>
+                </div>
+            </form>
+        {% else %}
+            <div class="flex flex-col gap-4">
+                <p class="text-sm text-text-secondary my-0">
+                    If you already confirmed it, use the link in the second email we sent you.
+                </p>
+                <div>
+                    <c-buttons.secondary href="{{ form_path }}">Send a new report</c-buttons.secondary>
+                </div>
+            </div>
+        {% endif %}
+        </c-branded.surface>
+    </div>
+{% endblock %}
+{% block scripts %}
+    {% vite_asset 'sbomify/apps/core/js/main.ts' %}
+{% endblock %}

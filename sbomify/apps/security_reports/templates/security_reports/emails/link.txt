@@ -1,0 +1,6 @@
+Your security report to {{ workspace_name }} is confirmed. Its status is New.
+
+Follow it, see its status and reply to the team here:
+{{ link }}
+
+Keep this link private. Anyone with it can read the report and reply as you.

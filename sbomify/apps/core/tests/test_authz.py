@@ -204,6 +204,11 @@ _MATRIX = {
         "team",
         {"owner": True, "operator": False, "member": True, "admin": True, "guest": False, "bot": False},
     ),
+    # Switching the program on publishes a form and rewrites security.txt.
+    "security_report:configure": (
+        "team",
+        {"owner": True, "operator": False, "member": False, "admin": True, "guest": False, "bot": False},
+    ),
     # Defined for the bounty phase and held by nobody until it ships.
     "security_report:award": (
         "team",

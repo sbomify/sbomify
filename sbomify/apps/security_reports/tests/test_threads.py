@@ -46,6 +46,8 @@ class TestSeparation:
             "status",
             "submitted_at",
             "replies",
+            "open",
+            "withdrawable",
         }
         assert {field.name for field in dataclasses.fields(services.ResearcherMessage)} == {
             "from_researcher",

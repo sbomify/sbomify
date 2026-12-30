@@ -21,6 +21,7 @@ from sbomify.apps.core.domain.exceptions import PermissionDeniedError
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.url_utils import build_custom_domain_url
+from sbomify.apps.security_reports.intake import program_settings, set_program
 from sbomify.apps.teams.apis import get_team, list_contact_profiles
 from sbomify.apps.teams.forms import ChangeMemberRoleForm, DeleteInvitationForm, DeleteMemberForm
 from sbomify.apps.teams.models import ContactProfileContact, Invitation, Member, Workspace
@@ -253,6 +254,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             "trust_center_domain": getattr(settings, "TRUST_CENTER_DOMAIN", ""),
             "trust_center_url": (build_custom_domain_url(team_obj, "/", secure=True).rstrip("/") if team_obj else ""),
             "security_txt_config": team_obj.security_txt_config if team_obj else {},
+            "bug_bounty": (program_settings(team_obj) if team_obj and active_tab.key == "trust-center" else None),
             "security_txt_contacts": (
                 ContactProfileContact.objects.filter(
                     entity__profile__team=team_obj,
@@ -314,6 +316,9 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
 
         if request.POST.get("security_txt_action") == "update":
             return self._update_security_txt(request, workspace_key)
+
+        if request.POST.get("bug_bounty_action") == "update":
+            return self._update_bug_bounty(request, workspace_key)
 
         if request.POST.get("slug_action") == "update":
             return self._update_slug(request, workspace_key)
@@ -749,6 +754,26 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             if team.publish_vulnerability_posture
             else "Vulnerability posture is no longer published on your Trust Center.",
         )
+        return self._redirect_with_tab(request, workspace_key)
+
+    def _update_bug_bounty(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
+        team = Workspace.objects.filter(key=workspace_key).first()
+        if team is None:
+            messages.error(request, "Workspace not found")
+            return self._redirect_with_tab(request, workspace_key)
+        try:
+            daily_cap = int(request.POST.get("bug_bounty_daily_cap", ""))
+        except ValueError:
+            messages.error(request, "Set the daily cap as a whole number.")
+            return self._redirect_with_tab(request, workspace_key)
+        enabled = self._parse_checkbox_value(request.POST.getlist("bug_bounty_enabled"), default=False)
+        result = set_program(request, team, enabled=enabled, daily_cap=daily_cap)
+        if not result.ok:
+            messages.error(request, result.error or "The bug bounty program could not be changed.")
+        elif enabled:
+            messages.success(request, "The bug bounty program is on. security.txt now points researchers to its form.")
+        else:
+            messages.success(request, "The bug bounty program is off. Researchers can still follow reports they sent.")
         return self._redirect_with_tab(request, workspace_key)
 
     def _update_security_txt(self, request: HttpRequest, workspace_key: str) -> HttpResponse:
