@@ -9,10 +9,14 @@ read from the stored original instead.
 from __future__ import annotations
 
 import json
+import random
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+from jsonschema import Draft7Validator
 
 from sbomify.apps.sboms.conversion import (
     CYCLONEDX_1_6,
@@ -350,3 +354,113 @@ class TestDowngradingCycloneDX:
             downgrade_cyclonedx(json.dumps({"spdxVersion": "SPDX-2.3"}).encode(), "1.6")
         with pytest.raises(ConversionFailed):
             downgrade_cyclonedx(b"<bom xmlns='http://cyclonedx.org/schema/bom/1.7'/>", "1.6")
+
+
+class TestUniqueItems:
+    """The validator finds duplicates by hashing, and must answer as ``jsonschema`` does by comparing pairs."""
+
+    UNIQUE = {"uniqueItems": True}
+
+    def _messages(self, items: Any, schema: dict[str, Any] = UNIQUE) -> list[str]:
+        """What the CycloneDX validator says of ``items``, checked against the stock validator."""
+        messages = [error.message for error in _cyclonedx_validator("1.6").evolve(schema=schema).iter_errors(items)]
+        assert messages == [error.message for error in Draft7Validator(schema).iter_errors(items)], items
+        return messages
+
+    @pytest.mark.parametrize(
+        "one, other, same",
+        [
+            (1, 1.0, True),
+            (0, -0.0, True),
+            (2**53 + 1, float(2**53), False),
+            (True, 1, False),
+            (False, 0, False),
+            (True, True, True),
+            (None, False, False),
+            ("1", 1, False),
+            ([], {}, False),
+            ([1, 2], [2, 1], False),
+            ([1, [2.0]], [1.0, [2]], True),
+            ([[True]], [[1]], False),
+            ({"a": 1, "b": 2}, {"b": 2, "a": 1}, True),
+            ({"a": {"b": 1, "c": [0]}}, {"a": {"c": [0.0], "b": 1.0}}, True),
+            ({"a": {"b": True}}, {"a": {"b": 1}}, False),
+            ({"a": None}, {}, False),
+        ],
+    )
+    def test_equality_is_json_schemas(self, one: Any, other: Any, same: bool) -> None:
+        assert bool(self._messages([{"v": one}, {"w": 0}, {"v": other}])) is same
+        assert bool(self._messages([one, {"w": 0}, other])) is same
+        assert bool(self._messages([one, other])) is same
+
+    def test_random_values_get_the_stock_answer(self) -> None:
+        rng = random.Random(7)
+        leaves = [0, 1, 2, 0.0, 1.0, 1.5, -0.0, True, False, None, "", "0", "1", "true"]
+
+        def value(depth: int) -> Any:
+            kind = rng.random() if depth else 0
+            if kind < 0.4:
+                return rng.choice(leaves)
+            if kind < 0.6:
+                return [value(depth - 1) for _ in range(rng.randrange(3))]
+            return {key: value(depth - 1) for key in rng.sample("abc", rng.randrange(3))}
+
+        answers = [bool(self._messages([value(3) for _ in range(rng.randrange(9))])) for _ in range(5000)]
+
+        assert 1000 < sum(answers) < 4000, "one answer dominates, so the comparison says little"
+
+    def test_a_list_that_sorts_is_left_to_jsonschema(self) -> None:
+        """It compares neighbours once sorted, and [1] and [true] tie, so it misses this duplicate."""
+        assert self._messages([[1], [True], [1]]) == []
+
+    @pytest.mark.parametrize("items", [{"a": 1}, "aa", 11, None])
+    def test_only_a_list_is_checked(self, items: Any) -> None:
+        assert self._messages(items) == []
+
+    def test_a_schema_can_leave_duplicates_alone(self) -> None:
+        assert self._messages([{"a": 1}, {"a": 1}], {"uniqueItems": False}) == []
+
+    def test_a_duplicate_component_is_refused_in_the_same_words(self) -> None:
+        listed = [{"type": "library", "name": name} for name in ("a", "b", "a")]
+        bom = {"bomFormat": "CycloneDX", "specVersion": "1.7", "components": listed}
+
+        with pytest.raises(ConversionFailed) as refused:
+            downgrade_cyclonedx(json.dumps(bom).encode(), "1.6")
+
+        assert str(refused.value) == f"not valid CycloneDX 1.6: {listed!r} has non-unique elements"
+
+    def test_a_value_too_deep_to_hash_is_still_dropped(self) -> None:
+        """1.6 does not know the member, so nothing but the duplicate check would ever descend into it."""
+        deep: list[Any] = []
+        for _ in range(sys.getrecursionlimit()):
+            deep = [deep]
+        listed = [{"type": "library", "name": "a", "unknown": deep}, {"type": "library", "name": "b"}]
+        bom = {"bomFormat": "CycloneDX", "specVersion": "1.7", "components": listed}
+
+        copy = json.loads(downgrade_cyclonedx(json.dumps(bom).encode(), "1.6"))
+
+        assert copy["components"] == [{"type": "library", "name": "a"}, {"type": "library", "name": "b"}]
+
+    def test_the_work_grows_with_the_document_and_not_with_its_square(self) -> None:
+        """Counted in function calls, which a busy machine does not change."""
+
+        def calls(size: int) -> int:
+            listed = [{"type": "library", "name": f"c{i}", "purl": f"pkg:npm/c{i}@1"} for i in range(size)]
+            data = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.7", "components": listed}).encode()
+            count = 0
+
+            def profile(frame: Any, event: str, arg: Any) -> None:
+                nonlocal count
+                count += event == "call"
+
+            previous = sys.getprofile()
+            sys.setprofile(profile)
+            try:
+                downgrade_cyclonedx(data, "1.6")
+            finally:
+                sys.setprofile(previous)
+            return count
+
+        calls(1)  # Reads the schema, once per process.
+
+        assert calls(800) < 2.5 * calls(400)

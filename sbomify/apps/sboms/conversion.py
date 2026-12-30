@@ -26,11 +26,13 @@ from __future__ import annotations
 import functools
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft7Validator, FormatChecker, ValidationError
 from jsonschema.exceptions import best_match
+from jsonschema.validators import extend
 from referencing import Registry
 from referencing.jsonschema import DRAFT7
 
@@ -95,6 +97,44 @@ def _is_iri_reference(value: object) -> bool:
     return bool(_SCHEME.match(value)) or ":" not in re.split(r"[/?#]", value, maxsplit=1)[0]
 
 
+def _comparable(value: Any) -> Any:
+    """A hashable stand-in, equal to another exactly where JSON Schema calls the two values equal.
+
+    1 and 1.0 are the same number, true is not 1, and key order does not count.
+    """
+    if isinstance(value, dict):
+        return dict, frozenset([(key, _comparable(member)) for key, member in value.items()])
+    if isinstance(value, list):
+        return list, tuple([_comparable(member) for member in value])
+    if isinstance(value, bool):
+        return bool, value
+    return value
+
+
+def _unique_items(validator: Any, unique: Any, instance: Any, schema: Any) -> Iterator[ValidationError]:
+    """``uniqueItems`` with the verdict and message of ``jsonschema``'s own, in linear time.
+
+    ``jsonschema`` sorts a list to find duplicates, and compares every pair when
+    it cannot, which is whenever the list holds an object. Only those lists are
+    hashed here. The rest stay with it, as does one nested too deep to hash.
+    """
+    if unique and isinstance(instance, list) and any(isinstance(item, dict) for item in instance):
+        try:
+            distinct = len({_comparable(item) for item in instance})
+        except RecursionError:
+            pass
+        else:
+            if distinct < len(instance):
+                yield ValidationError(f"{instance!r} has non-unique elements")
+            return
+    yield from Draft7Validator.VALIDATORS["uniqueItems"](validator, unique, instance, schema)
+
+
+_Draft7Validator: type[Draft7Validator] = extend(  # type: ignore[no-untyped-call]
+    Draft7Validator, {"uniqueItems": _unique_items}
+)
+
+
 @functools.cache
 def _cyclonedx_validator(version: str) -> Draft7Validator:
     """A validator for the vendored CycloneDX ``version`` JSON schema.
@@ -114,7 +154,7 @@ def _cyclonedx_validator(version: str) -> Draft7Validator:
             ),
         ]
     )
-    return Draft7Validator(schema, registry=registry, format_checker=_FORMATS)
+    return _Draft7Validator(schema, registry=registry, format_checker=_FORMATS)
 
 
 def downgrade_cyclonedx(data: bytes, version: str) -> bytes:
