@@ -135,6 +135,28 @@ def test_nothing_goes_before_the_delete_commits(
 
 
 @pytest.mark.django_db
+def test_a_signature_attached_while_the_sbom_is_being_deleted_goes_too(
+    sample_sbom: SBOM,
+    sample_access_token: AccessToken,
+    object_store: MemoryObjectStore,
+    django_capture_on_commit_callbacks: Any,
+    mocker: MockerFixture,
+) -> None:
+    def attach_then_allow(*args: Any) -> bool:
+        object_store.objects["late.sig"] = b"stored"
+        SBOM.objects.filter(pk=sample_sbom.pk).update(signature_blob_key="late.sig")
+        return True
+
+    mocker.patch("sbomify.apps.sboms.services.sboms.can", side_effect=attach_then_allow)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        _delete_by_api("delete_sbom")(sample_sbom, sample_access_token)
+    run_file_deletes()
+
+    assert object_store.objects == {}
+
+
+@pytest.mark.django_db
 def test_a_rolled_back_delete_keeps_the_files(
     sample_sbom: SBOM, stored: MemoryObjectStore, django_capture_on_commit_callbacks: Any
 ) -> None:

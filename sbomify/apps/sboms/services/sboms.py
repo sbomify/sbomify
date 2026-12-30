@@ -69,7 +69,11 @@ def delete_sbom_record(request: HttpRequest, sbom_id: str) -> ServiceResult[None
     bom_type = sbom.bom_type
     source = sbom.source or ""
 
-    sbom.delete()
+    with transaction.atomic():
+        # Read again under its lock, so that what it was given a moment ago goes with it: a signature,
+        # or the place in a latest release that another delete just made free.
+        if locked := SBOM.objects.select_for_update().filter(pk=sbom_id).first():
+            locked.delete()
 
     from sbomify.apps.core.analytics import events
     from sbomify.apps.core.posthog_service import capture_for_request

@@ -423,6 +423,57 @@ def auto_create_component_release_on_sbom_save(sender: Any, instance: Any, creat
         logger.error("Error auto-creating ComponentRelease for SBOM %s", instance.id, exc_info=True)
 
 
+def _fill_latest_release_slot(field: str, slot: Any) -> None:
+    """Have the newest artifact left in ``slot`` take its place in the latest releases that do not hold it.
+
+    ``slot`` is the component's artifacts of the one kind a latest release holds
+    one of, and ``field`` the ``ReleaseArtifact`` column they are pinned in.
+    """
+    from sbomify.apps.core.models import Release, ReleaseArtifact
+
+    try:
+        with transaction.atomic():
+            while newest := slot.order_by("-created_at", "-id").first():
+                releases = list(
+                    Release.objects.filter(is_latest=True, product__components=newest.component_id)
+                    .exclude(pk__in=ReleaseArtifact.objects.filter(**{field: newest}).values("release_id"))
+                    .select_related("product__team")
+                )
+                if not releases:
+                    return
+                # Another request may be deleting it. Then it is gone once the lock is ours, and the next one is up.
+                if slot.select_for_update(no_key=True).filter(pk=newest.pk).first() is None:
+                    continue
+                for release in releases:
+                    release.add_artifact_to_latest_release(newest)
+                    _schedule_latest_release_updated(release, release.product)
+                return
+    except Exception:
+        logger.error("Error filling the latest release slot of a deleted artifact", exc_info=True)
+
+
+@receiver(post_delete, sender="sboms.SBOM")
+def previous_sbom_takes_the_latest_release_slot(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """A VEX is pinned by the version it was written for, and ``schedule_vex_reapply`` re-pins those."""
+    from sbomify.apps.sboms.models import SBOM
+
+    if instance.bom_type != SBOM.BomType.VEX.value:
+        _fill_latest_release_slot(
+            "sbom",
+            SBOM.objects.filter(component_id=instance.component_id, format=instance.format, bom_type=instance.bom_type),
+        )
+
+
+@receiver(post_delete, sender="documents.Document")
+def previous_document_takes_the_latest_release_slot(sender: Any, instance: Any, **kwargs: Any) -> None:
+    from sbomify.apps.documents.models import Document
+
+    _fill_latest_release_slot(
+        "document",
+        Document.objects.filter(component_id=instance.component_id, document_type=instance.document_type),
+    )
+
+
 @receiver(post_delete, sender="sboms.SBOM")
 def cleanup_component_release_on_sbom_delete(sender: Any, instance: Any, **kwargs: Any) -> Any:
     """Clean up ComponentRelease when an SBOM is deleted.

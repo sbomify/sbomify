@@ -7,7 +7,7 @@ from typing import Any
 
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q, QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -563,6 +563,7 @@ class Release(models.Model):
         for doc_type, document in latest_documents.items():
             ReleaseArtifact.objects.create(release=self, document=document, auto_pinned=True)
 
+    @transaction.atomic
     def add_artifact_to_latest_release(self, artifact: Any) -> None:
         """Add or update an artifact in the latest release.
 
@@ -577,6 +578,9 @@ class Release(models.Model):
 
         from sbomify.apps.core.services.vex_pins import sync_vex_pins
         from sbomify.apps.sboms.models import SBOM
+
+        # One at a time, so that a slot changed twice at the same moment ends up with one artifact.
+        Release.objects.select_for_update(no_key=True).get(pk=self.pk)
 
         # Suppress collection signals during delete+create to avoid a double bump
         # (ARTIFACT_REMOVED + ARTIFACT_ADDED). Bump once at the end if an artifact was replaced.

@@ -165,7 +165,10 @@ def delete_document_record(request: HttpRequest, document_id: str) -> ServiceRes
     document_name = document.name
 
     try:
-        document.delete()
+        with transaction.atomic():
+            # Read again under its lock: another delete may just have given it a place in a latest release.
+            if locked := Document.objects.select_for_update().filter(pk=document_id).first():
+                locked.delete()
 
         # Broadcast to workspace for real-time UI updates (after transaction commits)
         transaction.on_commit(
