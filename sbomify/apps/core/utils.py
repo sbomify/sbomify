@@ -79,13 +79,17 @@ def user_group_name(user_id: Any) -> str:
     return f"user_{user_id}"
 
 
-def broadcast_to_user(user_id: Any, message_type: str, data: dict[str, Any] | None = None) -> bool:
+def broadcast_to_user(
+    user_id: Any, message_type: str, data: dict[str, Any] | None = None, *, workspace_key: str | None = None
+) -> bool:
     """Send a message to one user's own sockets rather than to a workspace.
 
     For news meant for a person who is not a member of the workspace it is
     about, such as a trust-center visitor whose access request was decided.
     The workspace feed would tell them everything else too, so they never get
-    it. Safe to call from synchronous code. Returns whether it was sent.
+    it. ``workspace_key`` names the workspace the news is about: a socket opened
+    from a Trust Center hears its own workspace's only, so without it that page
+    is not told. Safe to call from synchronous code. Returns whether it was sent.
     """
     try:
         channel_layer = get_channel_layer()
@@ -93,7 +97,11 @@ def broadcast_to_user(user_id: Any, message_type: str, data: dict[str, Any] | No
             return False
         async_to_sync(channel_layer.group_send)(
             user_group_name(user_id),
-            {"type": "workspace_message", "data": {"type": message_type, **(data or {})}},
+            {
+                "type": "workspace_message",
+                "workspace_key": workspace_key,
+                "data": {"type": message_type, **(data or {})},
+            },
         )
         return True
     except Exception as e:

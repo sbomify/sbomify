@@ -14,7 +14,7 @@ from typing import Any
 
 from sbomify.apps.core.consumers import WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_SERVICE_RESTART, WorkspaceConsumer
 from sbomify.apps.core.utils import user_group_name
-from sbomify.apps.core.ws_auth import AUTH_UNAVAILABLE_SCOPE_KEY
+from sbomify.apps.core.ws_auth import AUTH_UNAVAILABLE_SCOPE_KEY, TRUST_CENTER_WORKSPACE_SCOPE_KEY
 from sbomify.backend_outage import report_backend_outage
 from sbomify.logging import getLogger
 
@@ -53,3 +53,10 @@ class UserConsumer(WorkspaceConsumer):
             if report_backend_outage(exc, "websocket group join") is None:
                 logger.warning(f"User WebSocket group join failed: {exc!r}")
             await self._reject(WS_CLOSE_SERVICE_RESTART)
+
+    async def workspace_message(self, event: Any) -> None:
+        # A socket opened from a Trust Center hears that workspace's news and no
+        # other's. An event that names no workspace is not known to be its own.
+        only = self.scope.get(TRUST_CENTER_WORKSPACE_SCOPE_KEY)
+        if only is None or event.get("workspace_key") == only:
+            await super().workspace_message(event)

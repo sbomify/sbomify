@@ -14,9 +14,9 @@ The session it creates there is *scoped*:
 
 * it is honoured only on the host it was issued for, so a cookie replayed
   anywhere else, the app domain included, is anonymous;
-* it only reaches the routes a Trust Center serves (``TRUST_CENTER_ROUTES``),
-  so it can read and download, request access and sign the NDA, but never
-  reach the app itself;
+* it only reaches the routes a Trust Center serves (``TRUST_CENTER_ROUTES`` and
+  ``TRUST_CENTER_SOCKETS``), so it can read and download, request access and
+  sign the NDA, but never reach the app itself;
 * it only reaches the workspace that owns the host, so a workspace cannot use
   a reader's session on its own domain to read what another workspace granted
   them.
@@ -33,7 +33,7 @@ from typing import Any
 
 from django.core import signing
 from django.core.cache import cache
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.urls import Resolver404, resolve
 
 from sbomify.apps.teams.models import Workspace
@@ -85,6 +85,10 @@ TRUST_CENTER_ROUTES = frozenset(
     }
 )
 
+#: The WebSockets a Trust Center session reaches: the reader's own channel, which
+#: tells an open public page that their access request was decided.
+TRUST_CENTER_SOCKETS = frozenset({"/ws/user/"})
+
 
 def issue_handoff_token(user: Any, team: Workspace, host: str) -> str:
     """A token that signs ``user`` in on ``host``, once, for the next minute."""
@@ -116,6 +120,26 @@ def redeem_handoff_token(token: str, request: HttpRequest) -> int | None:
     return user_id if isinstance(user_id, int) else None
 
 
+def _scoped_workspace(request: HttpRequest, scoped_host: str) -> Workspace | None:
+    """The workspace that owns this request's host, if the session was issued for that host."""
+    team: Workspace | None = getattr(request, "custom_domain_team", None)
+    return team if team is not None and normalize_host(request.get_host()) == scoped_host else None
+
+
+def scoped_socket_workspace(request: HttpRequest, scoped_host: str) -> Workspace | None:
+    """The workspace a Trust Center session acts for on a WebSocket, None where it may not act.
+
+    ``request`` is the handshake. The host rule is the one a page follows, and the
+    host is looked up the way a page's is.
+    """
+    from sbomify.apps.core.middleware import CustomDomainContextMiddleware
+
+    if request.path_info not in TRUST_CENTER_SOCKETS:
+        return None
+    CustomDomainContextMiddleware(lambda _: HttpResponse())(request)
+    return _scoped_workspace(request, scoped_host)
+
+
 def scoped_session_allows(request: HttpRequest) -> bool:
     """May a Trust Center session act on this request at all?
 
@@ -127,8 +151,8 @@ def scoped_session_allows(request: HttpRequest) -> bool:
     if not scoped_host:
         return True
 
-    team = getattr(request, "custom_domain_team", None)
-    if team is None or normalize_host(request.get_host()) != scoped_host:
+    team = _scoped_workspace(request, scoped_host)
+    if team is None:
         return False
 
     try:

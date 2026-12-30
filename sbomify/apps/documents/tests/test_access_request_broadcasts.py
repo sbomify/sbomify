@@ -69,7 +69,10 @@ def test_a_queue_decision_broadcasts_once_committed(
         workspace_key=team_with_business_plan.key, message_type="access_request_updated", data=data
     )
     # The requester is outside the workspace, so the verdict also goes to them directly.
-    to_requester.assert_called_once_with(str(guest_user.id), "access_request_updated", data)
+    # It names the workspace, which decides whether a Trust Center page of theirs may hear it.
+    to_requester.assert_called_once_with(
+        str(guest_user.id), "access_request_updated", data, workspace_key=team_with_business_plan.key
+    )
 
 
 @pytest.mark.django_db
@@ -156,4 +159,6 @@ def test_an_api_decision_also_reaches_the_requester(
     to_workspace.assert_called_once_with(
         workspace_key=team_with_business_plan.key, message_type="access_request_updated", data=data
     )
-    to_requester.assert_called_once_with(guest_user.id, "access_request_updated", data)
+    to_requester.assert_called_once_with(
+        guest_user.id, "access_request_updated", data, workspace_key=team_with_business_plan.key
+    )

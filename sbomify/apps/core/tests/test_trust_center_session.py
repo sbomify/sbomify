@@ -9,20 +9,27 @@ and pin down how little the session it creates is allowed to do.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from asgiref.sync import async_to_sync, sync_to_async
+from asgiref.testing import ApplicationCommunicator
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
 
+from sbomify.apps.core.consumers import WS_CLOSE_POLICY_VIOLATION
 from sbomify.apps.core.models import Product
+from sbomify.apps.core.utils import broadcast_to_user
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM, Component
 from sbomify.apps.teams.models import Member, Workspace
+from sbomify.asgi import application
 
 TRUST_HOST = "trust.example.com"
 APP_HOST = "localhost"
@@ -321,6 +328,103 @@ class TestScopedSession:
         document = _gated_document(team)
         _approve(team, reader)
         assert _download(client, document).status_code == 403
+
+
+async def _open_socket(client: Client, path: str, host: str) -> ApplicationCommunicator:
+    """A WebSocket to the real application, with the client's session cookie."""
+    cookie = f"{settings.SESSION_COOKIE_NAME}={client.cookies[settings.SESSION_COOKIE_NAME].value}"
+    headers = [(b"host", host.encode()), (b"cookie", cookie.encode()), (b"origin", f"https://{host}".encode())]
+    scope = {"type": "websocket", "path": path, "headers": headers, "query_string": b"", "subprotocols": []}
+    socket = ApplicationCommunicator(application, scope)
+    await socket.send_input({"type": "websocket.connect"})
+    assert (await socket.receive_output())["type"] == "websocket.accept"
+    return socket
+
+
+def _refused(client: Client, path: str, host: str) -> bool:
+    """Whether the server closes the socket with its verdict instead of keeping it open."""
+
+    async def drive() -> bool:
+        socket = await _open_socket(client, path, host)
+        if await socket.receive_nothing():
+            await socket.send_input({"type": "websocket.disconnect", "code": 1000})
+            return False
+        closed = await socket.receive_output()
+        assert (closed["type"], closed["code"]) == ("websocket.close", WS_CLOSE_POLICY_VIOLATION)
+        return True
+
+    return async_to_sync(drive)()
+
+
+def _heard(client: Client, host: str, user, *workspaces: Workspace) -> list[str]:
+    """What the user's own channel delivers of one message about each workspace."""
+
+    async def drive() -> list[str]:
+        socket = await _open_socket(client, "/ws/user/", host)
+        assert await socket.receive_nothing()
+        for workspace in workspaces:
+            await sync_to_async(broadcast_to_user)(
+                user.id, "access_request_updated", {"about": workspace.name}, workspace_key=workspace.key
+            )
+        heard = []
+        while not await socket.receive_nothing():
+            heard.append(json.loads((await socket.receive_output())["text"])["about"])
+        await socket.send_input({"type": "websocket.disconnect", "code": 1000})
+        return heard
+
+    return async_to_sync(drive)()
+
+
+@pytest.mark.django_db
+class TestScopedSessionOnWebSockets:
+    """A handshake skips the HTTP middleware, so these drive the real ASGI application."""
+
+    @pytest.fixture(autouse=True)
+    def _in_process(self, settings):
+        """No broker, and the test's own transaction left open: Channels drops stale connections around each query."""
+        settings.CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+        with patch("channels.db.close_old_connections"):
+            yield
+
+    def test_the_session_opens_no_workspace_feed(self, team, reader):
+        other = _workspace("Other Co", "trust.other.example.com")
+        for workspace in (team, other):
+            Member.objects.create(team=workspace, user=reader, role="owner")
+        client = _signed_in_trust_center(team, reader)
+
+        for workspace in (team, other):
+            for host in (TRUST_HOST, APP_HOST):
+                assert _refused(client, f"/ws/workspace/{workspace.key}/", host), (workspace.name, host)
+
+    def test_the_session_reads_its_user_channel_on_its_own_host_only(self, team, reader):
+        _workspace("Other Co", "trust.other.example.com")
+        client = _signed_in_trust_center(team, reader)
+
+        assert not _refused(client, "/ws/user/", TRUST_HOST)
+        for host in (APP_HOST, "trust.other.example.com", "unknown.example.com"):
+            assert _refused(client, "/ws/user/", host), host
+
+    def test_the_session_hears_about_its_own_workspace_only(self, team, reader):
+        other = _workspace("Other Co", "trust.other.example.com")
+        client = _signed_in_trust_center(team, reader)
+
+        assert _heard(client, TRUST_HOST, reader, other, team) == ["Gating Co"]
+
+    def test_the_session_ends_with_the_workspace_claim_to_the_host(self, team, reader):
+        client = _signed_in_trust_center(team, reader)
+        Workspace.objects.filter(pk=team.pk).update(custom_domain=None)
+        cache.clear()
+
+        assert _refused(client, "/ws/user/", TRUST_HOST)
+
+    def test_an_app_session_keeps_every_socket(self, team, reader):
+        other = _workspace("Other Co", "trust.other.example.com")
+        Member.objects.create(team=team, user=reader, role="operator")
+        client = Client(HTTP_HOST=APP_HOST)
+        client.force_login(reader)
+
+        assert not _refused(client, f"/ws/workspace/{team.key}/", APP_HOST)
+        assert _heard(client, APP_HOST, reader, other, team) == ["Other Co", "Gating Co"]
 
 
 @pytest.mark.django_db

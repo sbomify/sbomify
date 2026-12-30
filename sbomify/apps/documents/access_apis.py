@@ -57,7 +57,7 @@ def _announce_decision(access_request: AccessRequest, status: str) -> None:
     }
     if access_request.team.key:
         broadcast_to_workspace(workspace_key=access_request.team.key, message_type="access_request_updated", data=data)
-    broadcast_to_user(access_request.user_id, "access_request_updated", data)
+    broadcast_to_user(access_request.user_id, "access_request_updated", data, workspace_key=access_request.team.key)
 
 
 def _invalidate_access_requests_cache(team: Workspace) -> None:
