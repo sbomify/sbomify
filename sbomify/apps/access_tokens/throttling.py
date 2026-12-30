@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
-from ipaddress import IPv6Network, ip_address
+from ipaddress import IPv4Address, IPv6Network, ip_address
 from math import ceil
 from threading import RLock
 
@@ -228,7 +228,7 @@ def _counted_as(address: str) -> str:
         ip = ip_address(address)
     except ValueError:
         return address
-    if ip.version == 4:
+    if isinstance(ip, IPv4Address):
         return address
     if ip.ipv4_mapped:
         return str(ip.ipv4_mapped)
