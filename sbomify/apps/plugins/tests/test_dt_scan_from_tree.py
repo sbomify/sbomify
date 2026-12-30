@@ -13,7 +13,7 @@ import json
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
@@ -142,13 +142,13 @@ class TestScanFromTheTree:
         scan.holder.delete()
 
         with (
-            patch(f"{TASKS}.sync_dt_release_tree.send") as send,
+            patch(f"{TASKS}.queue_dt_release_tree") as send,
             django_capture_on_commit_callbacks(execute=True),
         ):
             outcome = _assess(scan, _client())
 
         assert isinstance(outcome, RetryLaterError)
-        send.assert_called_with(str(scan.team.id), generation=ANY)
+        send.assert_called_with(str(scan.team.id))
 
     def test_an_untracked_sbom_outside_the_tree_is_not_monitored(self, scan):
         result = _assess(scan, _client(), sbom=scan.old)
@@ -172,7 +172,7 @@ class TestScanFromTheTree:
         twin = _sbom(scan.component, "4.1.0", fmt="spdx")
 
         with (
-            patch(f"{TASKS}.sync_dt_release_tree.send") as send,
+            patch(f"{TASKS}.queue_dt_release_tree") as send,
             django_capture_on_commit_callbacks(execute=True),
         ):
             result = _assess(scan, _client(), sbom=twin)
