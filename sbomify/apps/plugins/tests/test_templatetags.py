@@ -1,5 +1,9 @@
 """Tests for plugins template tags and filters."""
 
+import time
+
+import pytest
+
 from sbomify.apps.plugins.sdk.enums import RunReason
 from sbomify.apps.plugins.templatetags.plugins_extras import (
     RUN_REASONS,
@@ -414,6 +418,23 @@ class TestAdvisoryProse:
         body = "#" * 200_001
 
         assert advisory_prose(body) == body
+
+    @pytest.mark.parametrize("unit", ["\n", "[", "![", "`", " *a", " _a", " __A"])
+    def test_markup_that_never_closes_is_read_once(self, unit: str) -> None:
+        """Each of these took seconds at this length, because every start read
+        on to the end of the text. The bound is over a hundred times what one
+        pass needs."""
+        body = unit * (30_000 // len(unit))
+
+        started = time.process_time()
+        prose = advisory_prose(body)
+
+        assert time.process_time() - started < 1
+        assert prose == " ".join(body.split())
+
+    def test_an_opening_marker_without_a_close_does_not_hide_the_next(self) -> None:
+        assert advisory_prose("*open and _closed_") == "*open and closed"
+        assert advisory_prose("[not a link] and [a link](x)") == "[not a link] and a link"
 
     def test_plain_prose_is_unchanged(self) -> None:
         assert advisory_prose("A plain sentence about a package.") == "A plain sentence about a package."
