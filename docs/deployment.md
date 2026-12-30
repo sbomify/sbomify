@@ -485,9 +485,10 @@ Keycloak user ID at `CRITICAL` so you can delete the user by hand.
   the realm's users alone, and no longer notices when one is removed.
 - To deactivate someone in sbomify only, turn off `is_active` in the admin. sbomify reactivates
   only the accounts it deactivated itself, which are in the group "Deactivated by Keycloak".
-- If more than 10 users and more than a fifth of all accounts are missing from the realm at once,
-  sbomify takes it for the wrong realm or an old backup, logs an error and deactivates none of
-  them.
+- If too many users are missing from the realm at once, sbomify takes it for the wrong realm or an
+  old backup, logs an error and deactivates none of them. Too many is more than 10 and more than a
+  fifth of all accounts, or more than 2 and more than half. If they did leave, turn off
+  `is_active` for them in the admin.
 - If `OIDC_DISCOVERY_URL` points at a Keycloak realm, set `USE_KEYCLOAK=true` and
   `KEYCLOAK_SERVER_URL`. sbomify otherwise takes it for another provider.
 - To give someone their account back within the 14 days, turn on `is_active` and clear

@@ -157,6 +157,24 @@ def test_many_missing_at_once_are_kept_but_a_disabled_one_is_not(realm: Realm) -
     assert not _is_active(disabled)
 
 
+@pytest.mark.parametrize(
+    ("gone", "linked", "kept"),
+    [(8, 9, True), (3, 5, True), (3, 6, False), (2, 3, False), (10, 20, False), (11, 20, True)],
+)
+def test_most_of_a_small_installation_missing_is_another_realm_too(
+    realm: Realm, gone: int, linked: int, kept: bool
+) -> None:
+    missing = [_member(realm, f"missing-{n}") for n in range(gone)]
+    for n in range(linked - gone - 1):
+        _member(realm, f"present-{n}")
+    for user in missing:
+        del realm.users[user.username]
+
+    cron.sync_keycloak_access()
+
+    assert {_is_active(user) for user in missing} == {kept}
+
+
 def test_someone_the_listing_skipped_is_looked_up(realm: Realm) -> None:
     user = _member(realm, "skipped")
     realm.hidden = {"skipped"}

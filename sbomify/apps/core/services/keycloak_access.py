@@ -29,9 +29,14 @@ logger = getLogger(__name__)
 DEACTIVATED_GROUP = "Deactivated by Keycloak"
 
 # More users than this gone at once is a realm that was replaced or restored from
-# an old backup, not people leaving.
+# an old backup, not people leaving. In a small installation ten can be everyone,
+# so most of the accounts are too many there, once it is more than two.
 MAX_MISSING = 10
 MAX_MISSING_SHARE = 0.2
+
+
+def _too_many_missing(missing: int, linked: int) -> bool:
+    return missing > max(MAX_MISSING, MAX_MISSING_SHARE * linked) or missing > max(2, linked / 2)
 
 
 def deactivated_by_keycloak() -> QuerySet[User]:
@@ -99,7 +104,7 @@ def sync_keycloak_access() -> None:
     shut_out = User.objects.filter(pk__in=identities.keys() - let_in, is_active=True)
     disabled = [user for user in shut_out if identities[user.pk] <= enabled.keys()]
     missing = [user for user in shut_out if not identities[user.pk] <= enabled.keys()]
-    if len(missing) > max(MAX_MISSING, MAX_MISSING_SHARE * len(identities)):
+    if _too_many_missing(len(missing), len(identities)):
         logger.error(
             "Keycloak's realm is missing the users of %d of %d accounts. That looks like another realm or an old "
             "backup, so these accounts stay active.",
