@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # Fixtures for team related test cases
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Generator
 
 import pytest
@@ -173,3 +174,31 @@ def sample_team_with_member_role(
         membership.delete()
     except Member.DoesNotExist:
         pass
+
+
+@pytest.fixture
+def domain_records(mocker: Any) -> dict[str, list[str]]:
+    """The TXT records a test's custom domains have, by record name. No lookup leaves the test."""
+    import dns.resolver
+
+    records: dict[str, list[str]] = {}
+
+    def resolve(name: str, rdtype: str, **kwargs: Any) -> list[SimpleNamespace]:
+        if rdtype != "TXT" or name not in records:
+            raise dns.resolver.NXDOMAIN
+        return [SimpleNamespace(strings=(value.encode(),)) for value in records[name]]
+
+    mocker.patch("dns.resolver.resolve", side_effect=resolve)
+    return records
+
+
+@pytest.fixture
+def every_claim_proven(mocker: Any) -> None:
+    """Every custom domain has the TXT record of every workspace, for tests about something else."""
+    from .utils import domain_proof_value
+
+    def resolve(name: str, rdtype: str, **kwargs: Any) -> list[SimpleNamespace]:
+        keys = Workspace.objects.values_list("pk", flat=True)
+        return [SimpleNamespace(strings=(domain_proof_value(pk).encode(),)) for pk in keys]
+
+    mocker.patch("dns.resolver.resolve", side_effect=resolve)

@@ -30,6 +30,8 @@ dependencies = [
     "django-health-check>=3.20.0,<5",
     "django-htmx>=1.25.0,<2",
     "email-validator>=2.3.0,<3",
+    # Reads the TXT record that proves who owns a custom domain.
+    "dnspython>=2.7.0,<3",
     "stripe>=14.0.0,<16",
     "python-keycloak>=7.1.1,<8",
     "django-allauth>=65.11.2,<66",

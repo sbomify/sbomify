@@ -36,6 +36,14 @@
                 <c-tables.cell compact><c-code-inline x-text="localDomain || 'trust'" /></c-tables.cell>
                 <c-tables.cell compact><c-code-inline>{{ app_hostname }}</c-code-inline></c-tables.cell>
                 </c-tables.row>
+                {% if domain_proof_value %}
+                    <c-tables.row>
+                    <c-tables.cell compact>Ownership</c-tables.cell>
+                    <c-tables.cell compact>TXT</c-tables.cell>
+                    <c-tables.cell compact><c-code-inline>{{ domain_proof_label }}.<span x-text="localDomain || 'trust'"></span></c-code-inline></c-tables.cell>
+                    <c-tables.cell compact><c-code-inline>{{ domain_proof_value }}</c-code-inline></c-tables.cell>
+                    </c-tables.row>
+                {% endif %}
                 {% if dcv_hostname %}
                     <c-tables.row>
                     <c-tables.cell compact>Certificate (DCV delegation)</c-tables.cell>
@@ -48,7 +56,7 @@
             </c-tables.table>
             </c-tables.shell>
             {% if dcv_hostname %}
-                <c-forms.hint>The second record enables automatic SSL certificate issuance and renewal.</c-forms.hint>
+                <c-forms.hint>The certificate record enables automatic SSL certificate issuance and renewal.</c-forms.hint>
             {% endif %}
             <c-feedback.alert variant="info">Enter names relative to your DNS zone. For trust.example.com in the example.com zone, enter trust. DNS changes can take up to 48 hours. Verification runs automatically.</c-feedback.alert>
             <div class="flex flex-wrap justify-end items-center gap-2">
