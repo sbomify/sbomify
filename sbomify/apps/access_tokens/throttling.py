@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from math import ceil
 
 from django.conf import settings
@@ -27,6 +28,11 @@ _THROTTLE_BACKEND_ERRORS = (ConnectionInterrupted, RedisConnectionError, RedisTi
 #: a blip usually is: the same figure the redis clients use as their retry
 #: backoff ceiling.
 _BACKEND_OUTAGE_RETRY_SECONDS = 5
+
+#: Seconds until the request a throttle just refused may be tried again. Ninja
+#: asks the throttle for it right after the refusal, without the request, and one
+#: throttle serves every thread, so it is kept per request here and not on it.
+_refused_for: ContextVar[float | None] = ContextVar("throttle_refused_for", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +76,7 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         return caches["throttle"]
 
     def wait(self) -> float | None:
-        # The flag is shared, so it is read best effort: a racing request at
-        # worst reports the outage Retry-After instead of its own window, and
-        # Retry-After is advisory.
-        if time.monotonic() < type(self)._backend_refusal_until:
-            return float(_BACKEND_OUTAGE_RETRY_SECONDS)
-        return super().wait()
+        return _refused_for.get()
 
     def get_cache_key(self, request: HttpRequest) -> str | None:
         record = getattr(request, "access_token_record", None)
@@ -84,13 +85,30 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         return f"{self.cache_key_prefix}_{record.pk}"
 
     def allow_request(self, request: HttpRequest) -> bool:
+        """Ninja's sliding window, with its working state in locals.
+
+        Ninja's own version keeps the key, the window and the time on the throttle,
+        which every request shares. A request on another thread would replace them
+        halfway through, and this one's window would be saved under its key: under
+        load a caller got several times its limit.
+        """
+        _refused_for.set(None)
+        key = self.get_cache_key(request)
+        if key is None:
+            return True  # Not this throttle's caller.
+        limit, duration = self.num_requests or 0, self.duration or 0
+        now = time.time()
         try:
-            allowed = super().allow_request(request)
-            # Backend reachable again: from here on, any refusal is a genuine
-            # rate limit, so wait() must report the real window, not the
-            # outage hint left over from before recovery. Cleared on the class
-            # for the same reason it is set there — one recovered request means
-            # the backend is back for every instance, not just this one.
+            # Newest first.
+            history = [ts for ts in self.cache.get(key, []) if ts > now - duration]
+            allowed = len(history) < limit
+            if allowed:
+                history.insert(0, now)
+                self.cache.set(key, history, duration)
+            # Backend reachable again, so the next failure is a new outage and
+            # is logged. Cleared on the class for the same reason it is set
+            # there: one recovered request means the backend is back for every
+            # instance, not just this one.
             type(self)._backend_refusal_until = 0.0
         except _THROTTLE_BACKEND_ERRORS as exc:
             # The throttle alias raises on a Redis failure by design: a
@@ -113,9 +131,8 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
             #
             # The window lives on the class, not the instance: ninja reuses one
             # throttle per route, but the MCP server builds a fresh one per
-            # request (its instances are not thread-safe to share), and an
-            # instance attribute would start every one of those at zero and put
-            # the storm back.
+            # request, and an instance attribute would start every one of those
+            # at zero and put the storm back.
             #
             # An unreachable Redis is reported through the shared outage line,
             # like every other caller, so it reaches Sentry only if it lasts.
@@ -131,29 +148,14 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
                     _BACKEND_OUTAGE_RETRY_SECONDS,
                 )
             cls._backend_refusal_until = time.monotonic() + _BACKEND_OUTAGE_RETRY_SECONDS
+            _refused_for.set(float(_BACKEND_OUTAGE_RETRY_SECONDS))
             return False
-        # Ninja reuses one throttle instance across requests, so its per-request scratch
-        # (self.key/history/now) is unsafe to read here. Compute the budget from local
-        # state and this request's own token instead: get_cache_key() is a pure function
-        # of the request, so a fresh cache read for that key can't be corrupted by a
-        # concurrent request on the shared instance.
-        key = self.get_cache_key(request)
-        if key is None:
-            return allowed  # session/anonymous -> no token budget to report
-        now = time.time()
-        duration = self.duration or 0
-        limit = self.num_requests or 0
-        try:
-            window = self.cache.get(key, [])
-        except _THROTTLE_BACKEND_ERRORS:
-            # The decision above already succeeded; this read only feeds the
-            # X-RateLimit headers. Losing the headers for one response beats
-            # failing a request the throttle just allowed.
-            return allowed
-        history = [ts for ts in window if ts > now - duration]
         remaining = max(0, limit - len(history))
+        frees_at = (history[-1] if history else now) + duration
+        if not allowed:
+            _refused_for.set(frees_at - now)
         # ceil so the reset is never reported earlier than a slot actually frees.
-        reset = ceil((history[-1] if history else now) + duration)
+        reset = ceil(frees_at)
         budget = (limit, remaining, reset)
         # When several throttles apply (global + heavy), report the one the client hits
         # first: fewest remaining, then soonest reset.
