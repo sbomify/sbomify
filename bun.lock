@@ -35,7 +35,7 @@
         "lightningcss": "^1.33.0",
         "marked": "^18.4.4",
         "postcss": "^8.5.35",
-        "signature_pad": "^5.1.10",
+        "signature_pad": "^5.1.11",
         "tailwindcss": "^4.3.5",
         "typescript": "^6.0.2",
         "vite": "^8.4.6",
@@ -1138,7 +1138,7 @@
 
     "signal-exit": ["signal-exit@4.1.0", "", {}, "sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw=="],
 
-    "signature_pad": ["signature_pad@5.1.10", "", {}, "sha512-zsK7+YtFGZynVvBJ+CKhG8wp9Pb0k/p4EISD0dKk0Y2OT+04ydX100G5ZkhrzlJohAZEw9KiwXFz0b9Sx/5lUg=="],
+    "signature_pad": ["signature_pad@5.1.11", "", {}, "sha512-3iQedv1H7aJHQ/DHBTUzKBUcOJ27u7eelDFGpNUEisitF+SzIWXlHkgmZkm+TMTOsfO0mVDnVVZZIGOB/yL5rw=="],
 
     "smob": ["smob@1.6.2", "", {}, "sha512-RQsvleCbF8cVHEv+xuDGaA4pOizFqJ0GgjtMSRo6oP8pnN7WsigHgVGey6aILRBKv4W2YOMHLqbKdnB6hpB9fw=="],
 
