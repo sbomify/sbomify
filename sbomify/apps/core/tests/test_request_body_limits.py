@@ -16,6 +16,7 @@ import pathlib
 import re
 from unittest.mock import MagicMock
 
+import jwt
 import pytest
 from django.conf import settings
 from django.core.handlers.asgi import ASGIHandler, ASGIRequest
@@ -463,6 +464,41 @@ async def test_a_large_body_that_finds_no_free_slot_is_told_to_retry(anyio_backe
     assert json.loads(second.body) == {"detail": "The server is busy with other large uploads. Retry in a moment."}
     assert (b"retry-after", b"5") in second.headers
     assert not router.body_slots.locked()
+
+
+@pytest.mark.anyio
+async def test_strangers_hold_half_the_slots_and_a_signed_token_has_the_rest(anyio_backend, one_slot, settings) -> None:
+    """Sitting on a slot costs a megabit a second, which a stranger can pay. A token this site signed
+    marks a caller who has held an account: read off its signature alone, since nobody is known yet."""
+    settings.REQUEST_BODY_LARGE_SLOTS = 2
+    first_is_in = asyncio.Event()
+    finish_first = asyncio.Event()
+
+    async def django(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        if scope["path"] == "/first":
+            first_is_in.set()
+            await finish_first.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    router = MCPRouter(django, None)
+    token = jwt.encode({"sub": "1"}, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    signed = [(b"authorization", f"Bearer {token}".encode())]
+    forged = [(b"authorization", b"Bearer " + jwt.encode({"sub": "1"}, "another key", algorithm="HS256").encode())]
+    first, stranger, forger, known = _Answer(), _Answer(), _Answer(), _Answer()
+    running = asyncio.ensure_future(router(_scope(target="/first"), _chunks(b"x" * 10, b"x" * 10), first))
+    await first_is_in.wait()
+
+    await router(_scope(target="/stranger"), _chunks(b"x" * 10, b"x" * 10), stranger)
+    await router(_scope(forged, "/forger"), _chunks(b"x" * 10, b"x" * 10), forger)
+    await router(_scope(signed, "/known"), _chunks(b"x" * 10, b"x" * 10), known)
+    finish_first.set()
+    await running
+
+    assert (first.status, stranger.status, forger.status, known.status) == (200, 503, 503, 200)
+    assert not router.body_slots.locked() and not router.stranger_body_slots.locked()
 
 
 @pytest.mark.anyio

@@ -109,6 +109,28 @@ def _states_large_body(scope: Scope) -> bool:
         return True
 
 
+def _carries_signed_token(scope: Scope) -> bool:
+    """Whether the request's bearer token is one this site signed.
+
+    The signature and required claims only. No database row is read, so a
+    revoked token still passes: this tells a caller who has held an account
+    from a stranger, and nothing more.
+    """
+    from jwt.exceptions import DecodeError
+
+    from sbomify.apps.access_tokens.utils import decode_personal_access_token
+
+    header = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
+    scheme, _, token = header.partition(" ")
+    if scheme.casefold() != "bearer" or not token.strip():
+        return False
+    try:
+        decode_personal_access_token(token.strip())
+    except DecodeError:
+        return False
+    return True
+
+
 def _may_carry_large_body(scope: Scope) -> bool:
     """Whether the body may exceed ``MCP_MAX_REQUEST_BYTES``.
 
@@ -356,6 +378,8 @@ class MCPRouter:
         self.mcp_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_REQUESTS)
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
         self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
+        # How many of those bodies with no token of ours may hold at once. See _to_django.
+        self.stranger_body_slots = asyncio.Semaphore(max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
@@ -443,6 +467,13 @@ class MCPRouter:
         on the body has ``BODY_SLOT_GRACE_SECONDS`` of slack and must keep up
         with the minimum rate.
 
+        Keeping up costs a megabit a second for each slot, which a stranger
+        can pay. So bodies that carry no token this site signed may hold half
+        of the slots between them and no more, and an upload with a token
+        always has the other half to wait for. What that leaves: uploads from
+        a browser session count as a stranger's, and anyone who has held an
+        account has a signed token.
+
         The slot is kept until Django returns, because that is when it lets
         go of the temporary files the slot stands for. So the answer may not
         take long to hand over either: while a slot is held, the app may spend
@@ -455,16 +486,19 @@ class MCPRouter:
         if stated is not None and not _states_at_most(stated, cap):
             await _refuse(receive, send, 413, f"Request body over {cap} bytes.", linger_bytes=2 * cap)
             return
-        held = False
+        held: list[asyncio.Semaphore] = []
 
         async def admit() -> bool:
-            nonlocal held
+            wanted = [self.body_slots] if _carries_signed_token(scope) else [self.stranger_body_slots, self.body_slots]
             try:
                 async with asyncio.timeout(BODY_SLOT_WAIT_SECONDS):
-                    await self.body_slots.acquire()
+                    for slot in wanted:
+                        await slot.acquire()
+                        held.append(slot)
             except TimeoutError:
+                while held:
+                    held.pop().release()
                 return False
-            held = True
             return True
 
         waited = 0.0
@@ -517,8 +551,8 @@ class MCPRouter:
             elif body.unadmitted:
                 refusal = (503, "The server is busy with other large uploads. Retry in a moment.", 5)
         finally:
-            if held:
-                self.body_slots.release()
+            while held:
+                held.pop().release()
         if refusal is not None:
             status, detail, retry_after = refusal
             await _refuse(receive, send, status, detail, linger_bytes=2 * cap, retry_after=retry_after)
