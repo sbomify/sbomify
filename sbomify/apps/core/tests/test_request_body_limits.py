@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 from django.conf import settings
 from django.core.handlers.asgi import ASGIHandler, ASGIRequest
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.test import Client, override_settings
 from django.urls import path
@@ -28,7 +29,9 @@ from sbomify.apps.core.request_body import read_body
 from sbomify.asgi import MCPRouter
 
 
+@transaction.non_atomic_requests
 def _length_of_body(request: HttpRequest) -> HttpResponse:
+    """Outside a transaction, so the test needs no database whichever one the settings name."""
     return HttpResponse(str(len(request.body)))
 
 
