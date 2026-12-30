@@ -303,21 +303,25 @@ def test_nothing_more_is_read_for_a_client_that_hung_up(storage, url_of):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("name", ["sbom page", "document api"])
 def test_a_client_that_is_still_reading_holds_no_database_connection(storage, url_of, name):
-    held = []
-
     with connection.cursor() as cursor:
 
         def others():
-            cursor.execute("SELECT count(*) - 1 FROM pg_stat_activity WHERE datname = current_database()")
+            cursor.execute(
+                "SELECT count(*) - 1 FROM pg_stat_activity"
+                " WHERE datname = current_database() AND backend_type = 'client backend'"
+            )
             return cursor.fetchone()[0]
 
         async def on_chunk(_download):
-            held.append(others())
+            # Postgres lists a connection for a moment after the app has closed it.
+            async with asyncio.timeout(5):
+                while others() > before:
+                    await asyncio.sleep(0.01)
 
         before = others()
-        asyncio.run(_Download(url_of(name), on_chunk=on_chunk).run())
+        download = asyncio.run(_Download(url_of(name), on_chunk=on_chunk).run())
 
-    assert max(held) <= before
+    assert download.complete
 
 
 @pytest.mark.django_db(transaction=True)
