@@ -7,10 +7,11 @@ generated documents as stale so they can be regenerated.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from django.db.models import QuerySet
-from django.db.models.signals import post_save
+from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 
 from sbomify.apps.compliance.models import CRAAssessment
@@ -37,11 +38,30 @@ def _mark_stale_for_assessments(assessments: QuerySet[CRAAssessment], change_sou
         logger.debug("Marked %d docs stale (source: %s)", count, change_source)
 
 
+def _note_changes(instance: Any, fields: Iterable[str], update_fields: Iterable[str] | None) -> None:
+    """Keep on ``instance`` which of ``fields`` this save changes, read while the table still holds the old values.
+
+    A stale declaration leaves the trust center, so a save must not make it
+    stale unless it changes something the documents print.
+    """
+    saved = [field for field in fields if update_fields is None or field in update_fields]
+    stored = None
+    if saved and not instance._state.adding:
+        stored = type(instance)._base_manager.filter(pk=instance.pk).values(*saved).first()
+    instance._cra_changes = {field for field in saved if stored and stored[field] != getattr(instance, field)}
+
+
+@receiver(pre_save, sender="core.Product")
+@receiver(pre_save, sender="sboms.Product")
+def note_product_changes(sender: type, instance: Any, update_fields: Any = None, **kwargs: Any) -> None:
+    _note_changes(instance, ("name", "description"), update_fields)
+
+
 @receiver(post_save, sender="core.Product")
 @receiver(post_save, sender="sboms.Product")
 def on_product_save(sender: type, instance: Any, created: bool, **kwargs: Any) -> None:
-    """When a product's details change, mark related CRA documents stale."""
-    if created:
+    """When a product detail that the documents print changes, mark related CRA documents stale."""
+    if created or not instance.__dict__.pop("_cra_changes", None):
         return
     try:
         assessments = CRAAssessment.objects.filter(product_id=instance.pk)
@@ -98,12 +118,21 @@ _FIELD_SOURCE_MAP: dict[str, str] = {
     "product_category": "product",
     "is_open_source_steward": "product",
     "conformity_assessment_procedure": "product",
+    "is_eu_established": "product",
+    "authorized_rep_name": "product",
+    "authorized_rep_address": "product",
+    "authorized_rep_email": "product",
+    "authorized_rep_mandate_date": "product",
+    "authorized_rep_mandate_reference": "product",
+    "is_radio_equipment": "product",
+    "processes_personal_data": "product",
+    "handles_financial_value": "product",
     # Step 3 fields
     "vdp_url": "vuln_handling",
     "acknowledgment_timeline_days": "vuln_handling",
     "security_contact_url": "vuln_handling",
+    "csirt_contact_email": "vuln_handling",
     "csirt_country": "article_14",
-    "csirt_contact_email": "article_14",
     "enisa_srp_registered": "article_14",
     # Step 4 fields
     "update_frequency": "user_info",
@@ -117,27 +146,23 @@ _FIELD_SOURCE_MAP: dict[str, str] = {
 }
 
 
+@receiver(pre_save, sender="compliance.CRAAssessment")
+def note_assessment_changes(sender: type, instance: CRAAssessment, update_fields: Any = None, **kwargs: Any) -> None:
+    _note_changes(instance, _FIELD_SOURCE_MAP, update_fields)
+
+
 @receiver(post_save, sender="compliance.CRAAssessment")
 def on_assessment_save(sender: type, instance: CRAAssessment, created: bool, **kwargs: Any) -> None:
     """When CRA assessment fields change, mark affected documents stale.
 
-    We use update_fields to determine what changed. Only fields present in
-    _FIELD_SOURCE_MAP trigger staleness; wizard-state-only saves (status,
-    current_step, completed_steps, updated_at) are ignored.
-    If update_fields is None (full save), we conservatively mark all sources.
+    Only fields present in _FIELD_SOURCE_MAP trigger staleness. A wizard step
+    saves all of its fields, so what counts is which of them changed.
     """
     if created:
         return
 
     try:
-        update_fields = kwargs.get("update_fields")
-
-        if update_fields is not None:
-            sources = {_FIELD_SOURCE_MAP[f] for f in update_fields if f in _FIELD_SOURCE_MAP}
-        else:
-            # Full save (no update_fields) — conservatively mark all sources stale.
-            sources = set(_FIELD_SOURCE_MAP.values())
-
+        sources = {_FIELD_SOURCE_MAP[field] for field in instance.__dict__.pop("_cra_changes", ())}
         if not sources:
             return
 
