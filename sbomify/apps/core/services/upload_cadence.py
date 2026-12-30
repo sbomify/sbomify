@@ -23,10 +23,13 @@ from sbomify.apps.sboms.models import SBOM
 # The calibration knobs. Only the most recent upload days set the cadence, so a
 # pipeline is judged by how it runs now. Three gaps are the least that make a
 # cadence. Quiet counts as stopped past four usual gaps: a daily pipeline is
-# flagged after five quiet days, a weekly one after four weeks.
+# flagged after five quiet days, a weekly one after four weeks. A project that
+# releases in bursts has a short usual gap and long pauses between bursts, so
+# quiet must also run well past the longest pause it came back from.
 RECENT_UPLOAD_DAYS = 12
 MIN_UPLOAD_DAYS = 4
 STOPPED_AFTER_GAPS = 4
+STOPPED_AFTER_LONGEST_GAP = 1.5
 
 
 def stalled_uploads(component_id: str, now: datetime | None = None) -> dict[str, int] | None:
@@ -46,9 +49,10 @@ def stalled_uploads(component_id: str, now: datetime | None = None) -> dict[str,
     )
     if len(days) < MIN_UPLOAD_DAYS:
         return None
-    usual = median((newer - older).days for newer, older in zip(days, days[1:]))
+    gaps = [(newer - older).days for newer, older in zip(days, days[1:])]
+    usual = median(gaps)
     quiet = (timezone.localdate(now) - days[0]).days
-    if quiet <= STOPPED_AFTER_GAPS * usual:
+    if quiet <= max(STOPPED_AFTER_GAPS * usual, STOPPED_AFTER_LONGEST_GAP * max(gaps)):
         return None
     if not tracked_releases(Release.objects.filter(artifacts__sbom__component_id=component_id)).exists():
         return None
