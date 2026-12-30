@@ -1391,3 +1391,20 @@ class TestDeclarationAuthorisedRepresentative:
 
         assert result.ok
         assert "[click](http://evil.example)" not in result.value
+
+    @pytest.mark.parametrize(
+        ("address", "printed"),
+        [
+            ("first-last+cra_team@acme.test", "**Email:** first-last+cra_team@acme.test"),
+            ('"![a](http://evil.example/a.png)"@acme.test', r'**Email:** "\!\[a\]\(http://evil.example/a.png\)"@acme.test'),
+        ],
+    )
+    def test_the_support_email_never_becomes_markup(self, assessment, address, printed):
+        """An ordinary address is printed as typed; one that could build an image is escaped."""
+        assessment.support_email = address
+        assessment.save()
+
+        result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.USER_INSTRUCTIONS)
+
+        assert result.ok
+        assert printed in result.value

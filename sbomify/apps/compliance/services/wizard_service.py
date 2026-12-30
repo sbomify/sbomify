@@ -1328,6 +1328,12 @@ def _save_step_4(
             val = data[field]
             if not isinstance(val, str):
                 continue
+            # A stored address is not checked again, so an old one does not block the rest of the step.
+            if field == "support_email" and val.strip() and val != assessment.support_email:
+                try:
+                    validate_email(val.strip())
+                except DjangoValidationError:
+                    return ServiceResult.failure(f"{field} must be a valid email address", status_code=400)
             setattr(assessment, field, val)
 
     _mark_step_complete(assessment, 4)
