@@ -237,9 +237,18 @@ def _states_at_most(stated: bytes, cap: int) -> bool:
 
 
 async def _send_detail(send: Send, status: int, detail: str, *, retry_after: int | None = None) -> None:
-    """The ``{"detail": ...}`` a REST route answers with, for a body Django never got to read."""
+    """The ``{"detail": ...}`` a REST route answers with, for a body Django never got to read.
+
+    It closes the connection. The rest of a refused body may still be on its
+    way, and left open the server would go on reading it off the socket, with
+    no keep-alive timer running while it does.
+    """
     body = json.dumps({"detail": detail}).encode()
-    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode()),
+        (b"connection", b"close"),
+    ]
     if retry_after is not None:
         headers.append((b"retry-after", str(retry_after).encode()))
     await send({"type": "http.response.start", "status": status, "headers": headers})

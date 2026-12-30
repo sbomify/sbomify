@@ -157,6 +157,8 @@ async def test_a_stated_length_over_the_cap_is_refused_before_a_byte_is_read(any
 
     assert answer.status == 413
     assert json.loads(answer.body) == {"detail": "Request body over 10 bytes."}
+    # The body it refused may still be arriving, so the connection is not kept.
+    assert (b"connection", b"close") in answer.headers
 
 
 @pytest.mark.anyio
