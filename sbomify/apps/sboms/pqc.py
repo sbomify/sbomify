@@ -146,7 +146,8 @@ _OID_WORDS: dict[str, str] = {
 # An AES key size stated beside the cipher (AES-256-GCM, 256-bit AES, JOSE A256GCM) or
 # after its mode (AES-GCM-256). Any other number in a name belongs to a digest, a tag or a KDF.
 _AES_MODE = (
-    r"(?:gcm(?:[^a-z0-9]?siv)?|ccm|cbc|ctr|cfb(?:128|8|1)?|ofb|ecb|ocb|eax|cmac|gmac|kwp?|wrap|(?:no|pkcs[57])padding)"
+    r"(?:gcm(?:[^a-z0-9]?siv)?|ccm|cbc|ctr|cfb(?:128|8|1)?|ofb|ecb|ocb|eax|cmac|gmac"
+    r"|kwp?|(?:key[^a-z0-9]?)?wrap|nopadding|pkcs[57](?:padding)?)"
 )
 _AES_KEY_SIZE_RE = re.compile(
     rf"aes(?:[^a-z0-9]*{_AES_MODE})*[^a-z0-9]*(128|192|256)(?![0-9])"
@@ -154,9 +155,14 @@ _AES_KEY_SIZE_RE = re.compile(
     r"|(?<![a-z0-9])a(128|192|256)(?:gcm|cbc|kw)"
 )
 _BARE_SIZE_RE = re.compile(r"\s*(128|192|256)(?:[^a-z0-9]?bits?)?\s*")
-# Where a bare 256 may not be the AES key: it can be the digest's size, and XTS and
-# SIV split one key into two AES keys of half the length (IEEE 1619, RFC 5297).
-_BARE_SIZE_UNCLEAR_RE = re.compile(r"sha|xts|(?<!gcm)(?<!gcm[^a-z0-9])siv")
+_NAMED_KEY_SIZE_RE = re.compile(
+    r"(?<![0-9])(128|192|256)[^a-z0-9]?bits?[^a-z0-9]?key"
+    r"|key[^a-z0-9]?(?:size|length)?[^a-z0-9]*(128|192|256)(?![0-9])"
+)
+# Where a bare 256, or the size of "the key", may not be the AES key: it can be the digest's
+# size, and XTS, SIV and CBC with HMAC split one key into two of half the length
+# (IEEE 1619, RFC 5297, RFC 7518).
+_BARE_SIZE_UNCLEAR_RE = re.compile(r"sha(?![a-z])|shake|hmac|hs[0-9]|xts|(?<!gcm)(?<!gcm[^a-z0-9])siv")
 _SIG_ALGS_ARC = "2.16.840.1.101.3.4.3."
 _AES_ARC = "2.16.840.1.101.3.4.1."
 
@@ -224,9 +230,10 @@ def _aes_key_bits(asset: CryptoAsset) -> int | None:
     """The smallest AES key size the asset states, or None when it states none."""
     fields = [f.lower() for f in (asset.name, asset.algorithm_family, asset.parameter_set, _oid_words(asset.oid)) if f]
     sizes = [int(size) for f in fields for match in _AES_KEY_SIZE_RE.findall(f) for size in match if size]
-    bare = _BARE_SIZE_RE.fullmatch((asset.parameter_set or "").lower())
-    if bare and not _BARE_SIZE_UNCLEAR_RE.search((asset.name or "").lower()):
-        sizes.append(int(bare[1]))
+    if not any(_BARE_SIZE_UNCLEAR_RE.search(f) for f in fields):
+        sizes += [int(size) for f in fields for match in _NAMED_KEY_SIZE_RE.findall(f) for size in match if size]
+        if bare := _BARE_SIZE_RE.fullmatch((asset.parameter_set or "").lower()):
+            sizes.append(int(bare[1]))
     return min(sizes, default=None)
 
 
