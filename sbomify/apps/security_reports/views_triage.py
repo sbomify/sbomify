@@ -72,6 +72,8 @@ _DONE = {
     "assign": "Assignee changed.",
     "note": "Note added.",
     "reply": "Sent to the researcher.",
+    "send_question": "Question sent to the researcher.",
+    "discard_question": "Question discarded.",
 }
 _USER_ID = re.compile(r"[1-9][0-9]{0,9}")
 # What a form listens for to empty itself once what it sent was saved, and only then.
@@ -169,6 +171,7 @@ class QueueView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
                 "url": _report_url(team, report.pk),
                 "status": _status(report),
                 "proposed": report.get_proposed_status_display() if report.proposed_status else "",
+                "question": bool(report.proposed_question),
                 "severity": _severity(report),
                 "assignee": person(report.assignee) if report.assignee_id else "",
                 "duplicates": getattr(report, "duplicate_count", 0),
@@ -282,6 +285,8 @@ def _report_context(request: HttpRequest, team: Workspace, report: SecurityRepor
         "status": _status(report),
         "severity": _severity(report),
         "proposed": report.get_proposed_status_display() if report.proposed_status else "",
+        # The agent's drafted question, waiting for a person to send or discard.
+        "question": report.proposed_question,
         # The report a duplicate repeats, or the one a proposed duplicate names.
         "original": (
             {"title": report.duplicate_of.title, "url": _report_url(team, report.duplicate_of.pk)}
@@ -370,6 +375,10 @@ def _act(request: HttpRequest, report_id: str, action: str) -> ServiceResult[Any
             return services.confirm_proposal(request, report_id, seen=seen)
         case "reject_proposal":
             return services.reject_proposal(request, report_id)
+        case "send_question":
+            return services.send_question(request, report_id, seen=data.get("question", ""))
+        case "discard_question":
+            return services.discard_question(request, report_id)
         case "severity":
             return services.set_severity(request, report_id, data.get("severity", ""))
         case "assign":

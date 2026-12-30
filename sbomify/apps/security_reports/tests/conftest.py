@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 from django.core.cache import cache
 from django.http import HttpRequest
+from django.test import Client
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
@@ -25,6 +27,32 @@ def request_for(user: Any, scopes: list[str] | None = None, *, token: bool = Fal
             user=user, encoded_token=create_personal_access_token(user), description="t", scopes=scopes
         )
     return request
+
+
+def api_token(user: Any, workspace: Any, scopes: list[str] | None = SCOPE_PRESETS["agent"]) -> AccessToken:
+    """A token bound to ``workspace``, with the AI agent preset unless told otherwise."""
+    return AccessToken.objects.create(
+        user=user, encoded_token=create_personal_access_token(user), description="t", scopes=scopes, team=workspace
+    )
+
+
+def api(
+    method: str,
+    path: str,
+    credential: AccessToken | None = None,
+    *,
+    body: dict[str, Any] | None = None,
+    client: Client | None = None,
+    version: str = "v2",
+    **params: Any,
+) -> Any:
+    """Call ``/security-reports{path}`` with a token, or with ``client``'s session."""
+    headers = {"HTTP_AUTHORIZATION": f"Bearer {credential.encoded_token}"} if credential else {}
+    url = f"/api/{version}/security-reports{path}"
+    client = client or Client()
+    if method == "get":
+        return client.get(url, params, **headers)
+    return getattr(client, method)(url, json.dumps(body or {}), content_type="application/json", **headers)
 
 
 def submit(workspace: Any, **fields: str) -> SecurityReport:
