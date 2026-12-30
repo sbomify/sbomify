@@ -12,7 +12,7 @@ from django.utils import timezone
 from sbomify.logging import getLogger
 
 from .models import BillingPlan
-from .stripe_client import StripeError, get_stripe_client
+from .stripe_client import BillingRetryableError, StripeError, get_stripe_client
 
 logger = getLogger(__name__)
 
@@ -200,8 +200,9 @@ class StripePricingService:
             )
 
             pricing = self._process_stripe_data(db_plan, stripe_data)
-            # No column holds these, and pages no longer ask Stripe for them.
-            offer = {field: pricing[field] for field in self.OFFER_FIELDS if field in pricing}
+            # No column holds these, and pages no longer ask Stripe for them. A product
+            # that is not listed offers nothing, whatever it offered before.
+            offer = {field: pricing[field] for field in self.OFFER_FIELDS if field in pricing} if stripe_data else {}
             cache.set(self._offer_key(db_plan), offer, timeout=None)
 
             # Store updates for this plan
@@ -443,4 +444,16 @@ class StripePricingService:
             # Ensure card details are always collected during trial checkout
             session_data["payment_method_collection"] = "always"
 
+        try:
+            return self.stripe_client.create_checkout_session_raw(session_data)
+        except BillingRetryableError:
+            raise
+        except StripeError:
+            if not coupon_id:
+                raise
+
+        # A coupon can expire, run out or be deleted at any time. That must not stop a sale.
+        logger.warning("Stripe refused a checkout for plan %s with its coupon; trying without the coupon", plan.key)
+        del session_data["discounts"]
+        session_data["allow_promotion_codes"] = True
         return self.stripe_client.create_checkout_session_raw(session_data)

@@ -120,7 +120,7 @@ Limits are stored in `Workspace.billing_plan_limits` JSONField:
 | `hourly_pricing_refresh`        | Hourly at :15     | Updates the stored plan prices from Stripe      |
 | `send_enterprise_inquiry_email` | On-demand         | Async email sending for enterprise inquiries    |
 
-Pages show the stored plan prices and never fetch them from Stripe. `hourly_pricing_refresh` updates the amount of each price a plan has. It moves a plan to another price only when the stored one was archived in Stripe and the product has one other active price with the same interval. When several are left, set the price ID on the plan yourself. The coupon IDs and the promotional message in the metadata of the Stripe product are cached by the same job.
+Pages show the stored plan prices and never fetch them from Stripe. `hourly_pricing_refresh` updates the amount of each price a plan has. It moves a plan to another price only when the stored one was archived in Stripe and the product has one other active price with the same interval. When several are left, set the price ID on the plan yourself. The coupon IDs and the promotional message in the metadata of the Stripe product are cached by the same job. A coupon Stripe refuses, for example an expired one, does not stop a checkout: it is offered at the full price, with a field for a promotion code.
 
 ## In-App Notifications
 

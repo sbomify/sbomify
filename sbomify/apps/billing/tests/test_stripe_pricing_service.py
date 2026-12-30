@@ -6,10 +6,12 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import stripe
 from django.core.cache import cache
 from django.utils import timezone
 
 from sbomify.apps.billing.models import BillingPlan
+from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeError
 from sbomify.apps.billing.stripe_pricing_service import StripePricingService
 
 
@@ -205,7 +207,10 @@ class TestStripePricingService:
         assert pricing["total_annual_savings"] == Decimal("670.80")
         assert not mock_stripe_client.mock_calls
 
-    def test_the_offer_of_the_product_reaches_a_page_after_the_refresh(self, service, mock_stripe_client, pinned):
+    @pytest.mark.parametrize("after", [{}, {"product": "prod_other"}], ids=["offer_removed", "product_archived"])
+    def test_the_offer_of_the_product_reaches_a_page_until_a_refresh_finds_none(
+        self, service, mock_stripe_client, pinned, after
+    ):
         offer = {"promo_message": "Spring sale", "monthly_coupon_id": "SPRING", "annual_coupon_id": "SPRING_YEAR"}
         self._stripe_lists(mock_stripe_client, self._price("price_month", 19900), **offer)
         service.get_all_plans_pricing(force_refresh=True)
@@ -213,7 +218,7 @@ class TestStripePricingService:
         pricing = service.get_all_plans_pricing()["business"]
         assert {field: pricing[field] for field in offer} == offer
 
-        self._stripe_lists(mock_stripe_client, self._price("price_month", 19900))
+        self._stripe_lists(mock_stripe_client, self._price("price_month", 19900), **after)
         service.get_all_plans_pricing(force_refresh=True)
         assert not offer.keys() & service.get_all_plans_pricing()["business"].keys()
 
@@ -530,3 +535,50 @@ class TestCreateCheckoutSession:
                 coupon_id="coupon_123",
                 trial_period_days=14,
             )
+
+    @staticmethod
+    def _check_out(service: StripePricingService, team: MagicMock, plan: MagicMock, **options: str) -> object:
+        team.billing_plan_limits = {"stripe_customer_id": "cus_test"}
+        return service.create_checkout_session(
+            team=team,
+            user_email="test@example.com",
+            plan=plan,
+            billing_period="monthly",
+            success_url="https://example.com/success",
+            cancel_url="https://example.com/cancel",
+            **options,
+        )
+
+    @pytest.mark.parametrize("code", ["coupon_expired", "resource_missing"])
+    def test_a_coupon_stripe_refuses_does_not_stop_the_sale(self, mock_team, mock_plan, code):
+        """Goes through the real client, so the error is the one a checkout gets."""
+
+        def create(**session: object) -> SimpleNamespace:
+            if "discounts" in session:
+                raise stripe.InvalidRequestError("Refused", "discounts[0][coupon]", code=code)
+            return SimpleNamespace(url="https://checkout.example.com/session", sent=session)
+
+        with patch("stripe.checkout.Session.create", side_effect=create) as created:
+            session = self._check_out(StripePricingService(), mock_team, mock_plan, coupon_id="SPRING")
+
+        assert created.call_args_list[0].kwargs["discounts"] == [{"coupon": "SPRING"}]
+        assert session.sent["allow_promotion_codes"] is True
+        assert session.sent["line_items"] == [{"price": "price_mo_123", "quantity": 1}]
+
+    @pytest.mark.parametrize(
+        "coupon, error, attempts",
+        [
+            pytest.param({}, StripeError("Refused"), 1, id="no_coupon"),
+            pytest.param({"coupon_id": "SPRING"}, StripeError("Refused"), 2, id="not_because_of_the_coupon"),
+            pytest.param({"coupon_id": "SPRING"}, BillingRetryableError("Unavailable"), 1, id="outage"),
+        ],
+    )
+    def test_any_other_checkout_failure_is_raised(
+        self, service, mock_stripe_client, mock_team, mock_plan, coupon, error, attempts
+    ):
+        mock_stripe_client.create_checkout_session_raw.side_effect = error
+
+        with pytest.raises(type(error), match=str(error)):
+            self._check_out(service, mock_team, mock_plan, **coupon)
+
+        assert mock_stripe_client.create_checkout_session_raw.call_count == attempts
