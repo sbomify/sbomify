@@ -629,6 +629,59 @@ class TestBSIPropertyValidation:
         assert finding.status == "pass"
 
 
+class TestSPDX3FileProperties:
+    """Section 8.2 maps the three file properties to the software_additionalPurpose of the distribution file."""
+
+    PROPERTIES = ("executable-property", "archive-property", "structured-property")
+
+    def _statuses(self, **file_fields) -> dict[str, str]:
+        sbom = create_base_spdx3_sbom()
+        file_element = next(e for e in sbom["@graph"] if e["type"] == "software_File")
+        del file_element["software_additionalPurpose"]
+        file_element.update(file_fields)
+        result = assess_sbom(sbom)
+        return {name: get_finding(result, f"bsi-tr03183:{name}").status for name in self.PROPERTIES}
+
+    @pytest.mark.parametrize(
+        "file_fields",
+        [
+            {"software_additionalPurpose": ["archive", "container"]},  # a package
+            {"software_additionalPurpose": ["executable", "firmware"]},  # a binary
+            {"software_additionalPurpose": ["firmware"]},  # neither executable nor an archive
+            {"software_additionalPurpose": "container"},  # a set of one in compact form
+            {"software_primaryPurpose": "executable", "software_additionalPurpose": ["firmware"]},
+            {"software_primaryPurpose": "container", "software_additionalPurpose": ["archive"]},
+            {"software_primaryPurpose": "firmware", "software_additionalPurpose": ["archive", "container"]},
+        ],
+    )
+    def test_a_file_that_answers_all_three_passes(self, file_fields):
+        assert set(self._statuses(**file_fields).values()) == {"pass"}
+
+    @pytest.mark.parametrize(
+        "file_fields",
+        [
+            {},
+            {"software_additionalPurpose": ["archive"]},
+            {"software_primaryPurpose": "library"},
+            {"software_additionalPurpose": ["container", "firmware"]},
+            {"software_additionalPurpose": [{"container": True}, None]},
+        ],
+    )
+    def test_a_file_has_to_say_which_it_is_structured_or_not(self, file_fields):
+        assert self._statuses(**file_fields) == {
+            "executable-property": "pass",
+            "archive-property": "pass",
+            "structured-property": "fail",
+        }
+
+    def test_a_package_without_a_distribution_file_answers_none(self):
+        sbom = create_base_spdx3_sbom()
+        sbom["@graph"] = [e for e in sbom["@graph"] if e.get("relationshipType") != "hasDistributionArtifact"]
+        result = assess_sbom(sbom)
+        for name in self.PROPERTIES:
+            assert get_finding(result, f"bsi-tr03183:{name}").status == "fail"
+
+
 class TestLicenceValidation:
     """Tests for distribution licence validation."""
 

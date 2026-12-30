@@ -1125,7 +1125,10 @@ class BSICompliancePlugin(AssessmentPlugin):
                 "executable_property",
                 status="fail" if executable_failures else "pass",
                 details=self._format_failure_details(executable_failures) if executable_failures else None,
-                remediation='Add "executable" to software_additionalPurpose array if component is executable.',
+                remediation=(
+                    "Link each package to its software_File with hasDistributionArtifact, and add "
+                    '"executable" to the software_additionalPurpose of the file if it is executable.'
+                ),
             )
         )
 
@@ -1134,7 +1137,10 @@ class BSICompliancePlugin(AssessmentPlugin):
                 "archive_property",
                 status="fail" if archive_failures else "pass",
                 details=self._format_failure_details(archive_failures) if archive_failures else None,
-                remediation='Add "archive" to software_additionalPurpose array if component is an archive.',
+                remediation=(
+                    "Link each package to its software_File with hasDistributionArtifact, and add "
+                    '"archive" to the software_additionalPurpose of the file if it is an archive.'
+                ),
             )
         )
 
@@ -1143,7 +1149,10 @@ class BSICompliancePlugin(AssessmentPlugin):
                 "structured_property",
                 status="fail" if structured_failures else "pass",
                 details=self._format_failure_details(structured_failures) if structured_failures else None,
-                remediation='Add "container" or "firmware" to software_additionalPurpose to indicate structure.',
+                remediation=(
+                    'Add "container" to the software_additionalPurpose of each distribution file that is '
+                    'structured, or "firmware" to one that is not. A file is one or the other, never both.'
+                ),
             )
         )
 
@@ -1771,13 +1780,14 @@ class BSICompliancePlugin(AssessmentPlugin):
         if hash_status != "sha512":
             gaps.add("no_hash" if hash_status == "none" else "other_hash")
 
-        # Check additionalPurpose for BSI properties
+        # Section 8.2 maps the three properties to software_additionalPurpose. A file
+        # that does not list "executable" or "archive" states that it is neither, so
+        # those two are always answered. Structure has a word for each answer.
         purposes = spdx3_refs(file_elem.get("software_additionalPurpose"))
-        if not any(p in purposes for p in ("executable", "source", "documentation", "data")):
-            gaps.add("executable")
-        if "archive" not in purposes and "container" not in purposes:
-            gaps.add("archive")
-        if "container" not in purposes and "firmware" not in purposes:
+        structure = [p for p in ("container", "firmware") if p in purposes]
+        if not structure:
+            structure = [p for p in ("container", "firmware") if p == file_elem.get("software_primaryPurpose")]
+        if len(structure) != 1:
             gaps.add("structured")
         return gaps
 
