@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from typing import Any, Generator
 
 import pytest
+from django.db import connection
 from django.test import Client
 from pytest_mock.plugin import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.core.tests.s3_fixtures import MemoryObjectStore
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 
 from ..models import SBOM, Component
@@ -622,3 +625,90 @@ def test_download_denied_for_publish_only_token(
     response = client.get(url, **get_api_headers(token))
 
     assert response.status_code == 403
+
+
+# ============================================================================
+# A refused upload changes nothing in storage
+# ============================================================================
+
+
+def _upload(sbom: SBOM, kind: str, tag: str, headers: dict[str, str]) -> tuple[int, bytes, str]:
+    """Send one signature or provenance told apart by ``tag``. Returns the status, the bytes and their type."""
+    if kind == "signature":
+        body, sig_type = f"signature {tag}".encode(), {"first": "pgp-detached", "second": "cosign-bundle"}[tag]
+        headers = {**headers, "HTTP_X_SIGNATURE_TYPE": sig_type}
+    else:
+        assert sbom.sha256_hash is not None
+        statement = _make_provenance_statement(sbom.sha256_hash) | {"predicate": {"builder": tag}}
+        body, sig_type = json.dumps(statement).encode(), ""
+    response = Client().post(
+        f"/api/v1/sboms/sbom/{sbom.id}/{kind}", data=body, content_type="application/octet-stream", **headers
+    )
+    return response.status_code, body, sig_type
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["signature", "provenance"])
+def test_a_refused_second_upload_leaves_the_stored_file_alone(
+    sbom_with_hash: SBOM,
+    sample_access_token: AccessToken,
+    object_store: MemoryObjectStore,
+    mocker: MockerFixture,
+    kind: str,
+) -> None:
+    mocker.patch("sbomify.apps.plugins.tasks.enqueue_assessment")
+    headers = get_api_headers(sample_access_token)
+
+    status, first, first_type = _upload(sbom_with_hash, kind, "first", headers)
+    assert status == 201
+    status, _, _ = _upload(sbom_with_hash, kind, "second", headers)
+    assert status == 409
+
+    sbom_with_hash.refresh_from_db()
+    assert object_store.objects == {getattr(sbom_with_hash, f"{kind}_blob_key"): first}
+    assert (sbom_with_hash.signature_type or "") == first_type
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("kind", ["signature", "provenance"])
+def test_two_uploads_at_once_leave_the_file_of_the_accepted_one(
+    sbom_with_hash: SBOM,
+    sample_access_token: AccessToken,
+    object_store: MemoryObjectStore,
+    mocker: MockerFixture,
+    kind: str,
+) -> None:
+    mocker.patch("sbomify.apps.plugins.tasks.enqueue_assessment")
+    headers = get_api_headers(sample_access_token)
+    results: list[tuple[int, bytes, str]] = []
+    # Holds the first write open until the other request has written too, or has had the time to.
+    both_writing = threading.Barrier(2)
+    put_object = object_store.put_object
+
+    def slow_put(*args: Any) -> None:
+        try:
+            both_writing.wait(2)
+        except threading.BrokenBarrierError:
+            pass
+        put_object(*args)
+
+    mocker.patch.object(object_store, "put_object", slow_put)
+
+    def run(tag: str) -> None:
+        try:
+            results.append(_upload(sbom_with_hash, kind, tag, headers))
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=run, args=(tag,)) for tag in ("first", "second")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+
+    assert sorted(status for status, _, _ in results) == [201, 409]
+    accepted = next(result for result in results if result[0] == 201)
+    sbom_with_hash.refresh_from_db()
+    assert object_store.objects == {getattr(sbom_with_hash, f"{kind}_blob_key"): accepted[1]}
+    assert (sbom_with_hash.signature_type or "") == accepted[2]
+    assert len(object_store.puts) == 1

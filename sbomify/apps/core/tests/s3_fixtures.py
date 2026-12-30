@@ -210,6 +210,44 @@ def s3_error_mock(mocker: MockerFixture) -> Generator[MockStorageClient, None, N
     yield mock_client
 
 
+class MemoryObjectStore:
+    """The store under ``StorageClient``, in memory, so a test sees the real keys and what each one holds."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.puts: list[str] = []
+        self.down = False
+
+    def _check(self) -> None:
+        if self.down:
+            raise ConnectionError("object storage is down")
+
+    def put_object(self, bucket_name: str, key: str, data: bytes, content_type: str | None = None) -> None:
+        self._check()
+        self.puts.append(key)
+        self.objects[key] = data
+
+    def get_object(self, bucket_name: str, key: str) -> bytes | None:
+        self._check()
+        return self.objects.get(key)
+
+    def delete_object(self, bucket_name: str, key: str) -> None:
+        self.delete_objects(bucket_name, [key])
+
+    def delete_objects(self, bucket_name: str, keys: list[str]) -> None:
+        self._check()
+        for key in keys:
+            self.objects.pop(key, None)
+
+
+@pytest.fixture
+def object_store(mocker: MockerFixture) -> MemoryObjectStore:
+    """Every ``StorageClient`` the code under test makes writes to this one store."""
+    store = MemoryObjectStore()
+    mocker.patch("sbomify.apps.core.object_store._create_store", return_value=store)
+    return store
+
+
 def create_s3_method_mock(
     mocker: MockerFixture, method_name: str, return_value: Any = None, side_effect: Exception | None = None
 ) -> Mock:
