@@ -36,7 +36,7 @@ class Realm:
 
     def _get(self, uid: str) -> dict[str, Any]:
         if uid not in self.users:
-            raise KeycloakError("User not found", response_code=404)
+            raise KeycloakError(response_code=404, response_body=b'{"error":"User not found"}')
         return {"id": uid, "enabled": self.users[uid]}
 
 
@@ -167,7 +167,7 @@ def test_someone_the_listing_skipped_is_looked_up(realm: Realm) -> None:
 
 
 @pytest.mark.parametrize("call", ["get_users", "get_user"])
-@pytest.mark.parametrize("code", [None, 401, 403, 500])
+@pytest.mark.parametrize("code", [None, 401, 403, 404, 500])
 def test_an_answer_that_is_not_an_answer_deactivates_nobody(realm: Realm, call: str, code: int | None) -> None:
     user = _member(realm, "member")
     realm.hidden = {"member"}

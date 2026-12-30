@@ -19,12 +19,22 @@ logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
+def is_missing_user(error: KeycloakError) -> bool:
+    """Whether Keycloak says that the user does not exist.
+
+    The status alone does not say it. A realm that does not exist answers 404 too,
+    even to the token request made inside the same call, and so does a proxy that
+    does not serve the Admin API.
+    """
+    return error.response_code == HTTPStatus.NOT_FOUND and b"User not found" in (error.response_body or b"")
+
+
 @contextmanager
 def _missing_user_is_done() -> Iterator[None]:
     try:
         yield
     except KeycloakError as e:
-        if e.response_code != HTTPStatus.NOT_FOUND:
+        if not is_missing_user(e):
             raise
 
 

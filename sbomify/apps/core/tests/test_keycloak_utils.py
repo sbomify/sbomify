@@ -22,9 +22,21 @@ class TestEndingAccess:
         getattr(manager.admin_client, call).assert_called_once_with(*expected)
 
     def test_a_user_who_is_already_gone_counts_as_done(self, manager, change, call):
-        getattr(manager.admin_client, call).side_effect = KeycloakError("User not found", response_code=404)
+        getattr(manager.admin_client, call).side_effect = KeycloakError(
+            response_code=404, response_body=b'{"error":"User not found"}'
+        )
 
         getattr(manager, change)("user-123")
+
+    @pytest.mark.parametrize(
+        "body", [b'{"error":"Realm does not exist"}', b'{"error":"Realm not found."}', b"<html>404</html>", None]
+    )
+    def test_a_404_that_is_not_about_the_user_reaches_the_caller(self, manager, change, call, body):
+        """From the token request, for a realm that is not there, or from a proxy in front of the Admin API."""
+        getattr(manager.admin_client, call).side_effect = KeycloakError(response_code=404, response_body=body)
+
+        with pytest.raises(KeycloakError):
+            getattr(manager, change)("user-123")
 
     @pytest.mark.parametrize("code", [None, 401, 403, 500])
     def test_any_other_failure_reaches_the_caller(self, manager, change, call, code):

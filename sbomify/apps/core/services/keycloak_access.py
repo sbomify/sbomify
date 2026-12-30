@@ -9,7 +9,6 @@ lets the person in again, everything works as before.
 from __future__ import annotations
 
 from collections import defaultdict
-from http import HTTPStatus
 from typing import Any
 
 from allauth.socialaccount.models import SocialAccount
@@ -18,7 +17,7 @@ from django.db import transaction
 from django.db.models import QuerySet
 
 from keycloak import KeycloakError
-from sbomify.apps.core.keycloak_utils import KeycloakManager
+from sbomify.apps.core.keycloak_utils import KeycloakManager, is_missing_user
 from sbomify.apps.core.models import User
 from sbomify.logging import getLogger
 
@@ -63,7 +62,7 @@ def _is_gone(admin: Any, uid: str) -> bool:
     try:
         admin.get_user(uid)
     except KeycloakError as e:
-        if e.response_code == HTTPStatus.NOT_FOUND:
+        if is_missing_user(e):
             return True
         raise
     return False
