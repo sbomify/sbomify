@@ -20,7 +20,12 @@ from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.sdk.enums import RunReason
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
-from sbomify.apps.plugins.tasks import enqueue_assessment, hourly_dt_scan_task, run_assessment_task
+from sbomify.apps.plugins.tasks import (
+    enqueue_assessment,
+    hourly_dt_scan_task,
+    run_assessment_task,
+    run_scheduled_assessment_task,
+)
 from sbomify.apps.sboms.models import SBOM
 
 NTIA, CISA, PQC, DT = (
@@ -44,8 +49,10 @@ def workspace(transactional_db, team_with_business_plan, mocker) -> Any:
 @pytest.fixture
 def send(mocker) -> MagicMock:
     """The upload and the scheduled scans send with options, the sweep without."""
-    send = mocker.patch.object(run_assessment_task, "send_with_options")
-    mocker.patch.object(run_assessment_task, "send", side_effect=lambda **kwargs: send(kwargs=kwargs))
+    send = MagicMock()
+    for actor in (run_assessment_task, run_scheduled_assessment_task):
+        mocker.patch.object(actor, "send_with_options", send)
+        mocker.patch.object(actor, "send", side_effect=lambda **kwargs: send(kwargs=kwargs))
     return send
 
 

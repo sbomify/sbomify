@@ -516,7 +516,7 @@ def run_assessment_task(
                 # row says when: a worker that dies in between leaves two messages,
                 # and the later one finds nothing to do. The other way round it
                 # would leave none.
-                run_assessment_task.send_with_options(
+                assessment_actor(run_reason).send_with_options(
                     args=(),
                     kwargs=retry_kwargs,
                     delay=delay_ms,
@@ -677,6 +677,24 @@ def run_assessment_task(
     except Exception as e:
         logger.exception(f"[TASK_run_assessment] Unexpected error: {e}")
         raise  # Re-raise for Dramatiq retry
+
+
+#: The same work for a scheduled scan, on a queue of its own. A sweep queues one for every
+#: tracked SBOM at once, and in the shared queue an upload or a re-run waited behind all of
+#: them. A worker consumes every queue and takes the lowest number first, so these run
+#: whenever nothing else is waiting.
+run_scheduled_assessment_task = dramatiq.actor(
+    run_assessment_task.fn,
+    actor_name="run_scheduled_assessment_task",
+    queue_name="plugins_scheduled",
+    priority=10,
+    **run_assessment_task.options,
+)
+
+
+def assessment_actor(run_reason: str) -> Any:
+    """The actor whose queue a run asked for with this reason waits in."""
+    return run_scheduled_assessment_task if run_reason == RunReason.SCHEDULED_REFRESH else run_assessment_task
 
 
 def _announce_settled_again(run_id: str | None) -> None:
@@ -986,7 +1004,7 @@ def enqueue_assessment(
 
     def _send_task() -> None:
         """Send the assessment task to the queue."""
-        run_assessment_task.send_with_options(
+        assessment_actor(task_run_reason).send_with_options(
             args=(),
             kwargs={
                 "sbom_id": task_sbom_id,

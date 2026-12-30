@@ -79,7 +79,7 @@ def _send_again(run: AssessmentRun) -> bool:
     """Queue a waiting run once more. Returns False when the workspace may no longer run the plugin."""
     from sbomify.apps.plugins.models import RegisteredPlugin, TeamPluginSettings
     from sbomify.apps.plugins.services.access import team_has_plugin_access
-    from sbomify.apps.plugins.tasks import run_assessment_task
+    from sbomify.apps.plugins.tasks import assessment_actor
 
     team = run.sbom.component.team
     settings = TeamPluginSettings.objects.filter(team=team).first()
@@ -91,7 +91,7 @@ def _send_again(run: AssessmentRun) -> bool:
     ):
         return False
 
-    run_assessment_task.send(
+    assessment_actor(run.run_reason).send(
         sbom_id=run.sbom_id,
         plugin_name=run.plugin_name,
         run_reason=run.run_reason,

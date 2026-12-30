@@ -16,7 +16,7 @@ from django.utils import timezone
 from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
-from sbomify.apps.plugins.tasks import run_assessment_task
+from sbomify.apps.plugins.tasks import run_assessment_task, run_scheduled_assessment_task
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Workspace
 
@@ -42,7 +42,9 @@ def sbom(team_with_business_plan, mocker) -> SBOM:
 
 @pytest.fixture
 def send(mocker) -> MagicMock:
-    return mocker.patch.object(run_assessment_task, "send")
+    send = mocker.patch.object(run_assessment_task, "send")
+    mocker.patch.object(run_scheduled_assessment_task, "send", send)
+    return send
 
 
 def lost(sbom: SBOM, *, age: timedelta = timedelta(hours=2), **fields: Any) -> AssessmentRun:
