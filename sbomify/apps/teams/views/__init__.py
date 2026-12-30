@@ -39,6 +39,7 @@ from sbomify.apps.teams.queries import count_team_members, invitation_email
 from sbomify.apps.teams.services.invitations import invite_member, revoke_invitation
 from sbomify.apps.teams.utils import (
     find_invitation_by_token,
+    locked_invitation,
     redirect_to_team_settings,
     switch_active_workspace,
     update_user_teams_session,
@@ -343,10 +344,21 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
 
     log.info("Accepting invitation %s", invitation.pk)
 
-    # Check if we already have a membership
-    try:
-        existing_membership: Member = Member.objects.get(team_id=invitation.team_id, user_id=request.user.id)
-        if existing_membership:
+    # Applying the invitation to an existing membership happens under the
+    # workspace lock that role changes and removals take, with the invitation
+    # read again inside it. The role it grants depends on its issuer's role
+    # now, and demoting or removing the issuer deletes it: a copy read before
+    # the lock could carry an admin grant the issuer has since lost.
+    with transaction.atomic():
+        Workspace.objects.select_for_update().get(pk=invitation.team_id)
+        existing_membership = (
+            Member.objects.select_for_update().filter(team_id=invitation.team_id, user_id=request.user.id).first()
+        )
+        if existing_membership is not None:
+            current_invitation = locked_invitation(invitation)
+            if current_invitation is None:
+                return error_response(request, HttpResponseNotFound("Unknown invitation"))
+            invitation = current_invitation
             # Update role if invitation role is different
             old_role = existing_membership.role
             new_role = invitation.granted_role
@@ -402,9 +414,6 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
             invitation.delete()
             return redirect("core:dashboard")
 
-    except Member.DoesNotExist:
-        pass
-
     # Check for company-wide NDA requirement
     company_nda = invitation.team.get_company_nda_document()
     if company_nda:
@@ -457,6 +466,12 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     with user_seat(invitation.team, is_joining_via_invite=True) as (can_add, error_message):
         if not can_add:
             return _render_workspace_availability_page(request, invitation.team, invitation, error_message)
+
+        # Read again under the lock, as for an existing membership above.
+        current_invitation = locked_invitation(invitation)
+        if current_invitation is None:
+            return error_response(request, HttpResponseNotFound("Unknown invitation"))
+        invitation = current_invitation
 
         # Set default workspace if user does not have one yet (common for invite-only signups)
         has_default_team = Member.objects.filter(user=request.user, is_default_team=True).exists()

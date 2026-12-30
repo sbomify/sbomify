@@ -60,6 +60,12 @@ MAX_COUNTER = 2**31 - 1
 # The most a check records, so one server can't fill the database.
 MAX_RELEASES = 5000
 MAX_ARTIFACTS = 1000
+# The caps above hold per answer; these hold across checks, so a server cannot grow
+# a subscription's rows without bound by changing its answer every time.
+MAX_STORED_RELEASES = 2 * MAX_RELEASES
+MAX_STORED_ARTIFACTS = 50_000
+# The component page shows the latest 50 events; older ones are dropped past this.
+MAX_EVENTS = 1000
 
 _T = TypeVar("_T")
 
@@ -312,9 +318,71 @@ def apply(subscription_id: str, lease: datetime, fetched: Fetched, now: datetime
         subscription.save()
         TeaSubscriptionEvent.objects.bulk_create(recorder.events)
         # A latest release moves only when its pins differ from the head's current artifacts.
+        # Before pruning, so a rewritten revision the latest release auto-pinned is unpinned
+        # first and the prune can free its row instead of counting it against the cap.
         repoint_latest_pins(subscription)
+        _prune_and_cap(subscription)
         if recorder.events:
             _repaint_pinning_releases(subscription)
+
+
+def _prune_and_cap(subscription: TeaSubscription) -> None:
+    """Drop what no one needs any more, then refuse the check if the subscription is still too large.
+
+    A revision the server rewrote in place is superseded by the row for its new
+    content; unpinned, nothing reads it. Events past the newest ``MAX_EVENTS``
+    are dropped. Raising here rolls the whole check back.
+
+    Pins are made outside the subscription lock, so a revision can be pinned
+    while this runs. The candidates are row-locked first: a pin's foreign-key
+    check needs a share lock on the revision, so a pin committing now waits for
+    this check, and one that committed before is seen by the delete, which
+    re-tests for pins. Without that re-test the cascade from
+    ``ReleaseArtifact.remote_artifact`` would delete a pin made in between.
+    """
+    _prune_unpinned_revisions(subscription)
+    stale_events = list(
+        TeaSubscriptionEvent.objects.filter(subscription=subscription)
+        .order_by("-created_at", "-id")
+        .values_list("id", flat=True)[MAX_EVENTS:]
+    )
+    if stale_events:
+        TeaSubscriptionEvent.objects.filter(id__in=stale_events).delete()
+    if subscription.releases.count() > MAX_STORED_RELEASES:
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"This server has listed more than {MAX_STORED_RELEASES:,} releases over time. "
+            "sbomify keeps at most that many.",
+        )
+    if TeaRemoteArtifact.objects.filter(release__subscription=subscription).count() > MAX_STORED_ARTIFACTS:
+        raise CheckFailed(
+            TeaSubscription.Status.ERROR,
+            f"This server has listed more than {MAX_STORED_ARTIFACTS:,} artifacts over time. "
+            "sbomify keeps at most that many.",
+        )
+
+
+def _prune_unpinned_revisions(subscription: TeaSubscription) -> None:
+    """Delete the subscription's superseded revisions that no release pins."""
+    candidates = _lock_unpinned_revisions(subscription)
+    if candidates:
+        # Re-tested under the lock: a pin that committed since the select keeps its revision.
+        TeaRemoteArtifact.objects.filter(id__in=candidates).filter(_unpinned()).delete()
+
+
+def _unpinned() -> Q:
+    """Revisions no release pins."""
+    return ~Q(Exists(ReleaseArtifact.objects.filter(remote_artifact_id=OuterRef("pk"))))
+
+
+def _lock_unpinned_revisions(subscription: TeaSubscription) -> list[str]:
+    """Lock and list the subscription's superseded revisions that no release pins."""
+    return list(
+        TeaRemoteArtifact.objects.select_for_update(of=("self",))
+        .filter(release__subscription=subscription, state=State.CHANGED)
+        .filter(_unpinned())
+        .values_list("id", flat=True)
+    )
 
 
 def _repaint_pinning_releases(subscription: TeaSubscription) -> None:

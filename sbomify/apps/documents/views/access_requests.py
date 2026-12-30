@@ -41,6 +41,7 @@ from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
 from sbomify.apps.teams.queries import invitation_email
 from sbomify.apps.teams.utils import (
     find_invitation_by_token,
+    locked_invitation,
     switch_active_workspace,
     update_user_teams_session,
     user_seat,
@@ -90,6 +91,36 @@ ACTION_STATUS = {
     "revoke": "revoked",
     "clear_rejection_done": "cleared",
 }
+
+
+def _request_is_decided_against(access_request: AccessRequest) -> bool:
+    """Lock the request row and say whether an administrator has rejected or revoked it.
+
+    Call inside the transaction that grants membership. The lock makes a concurrent reject
+    or revoke, which locks the same row and requires PENDING or APPROVED, wait for that
+    transaction and then see the outcome, so the two decisions cannot interleave.
+    """
+    status = AccessRequest.objects.select_for_update().values_list("status", flat=True).get(pk=access_request.pk)
+    return status in (AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED)
+
+
+def _approve_if_still_pending(access_request: AccessRequest, inviter_id: int | str | None) -> bool:
+    """Approve the request only if it is PENDING in the database right now.
+
+    The check and the write are one conditional UPDATE. A caller's instance may have been
+    read before an administrator rejected or revoked the request, and that committed decision
+    must win over a stale in-memory PENDING. decided_by is the inviter if that user still
+    exists, otherwise None. Returns whether this call approved it.
+    """
+    inviter = get_user_model().objects.filter(id=inviter_id).first() if inviter_id else None
+    updated = AccessRequest.objects.filter(pk=access_request.pk, status=AccessRequest.Status.PENDING).update(
+        status=AccessRequest.Status.APPROVED,
+        decided_at=timezone.now(),
+        decided_by=inviter,
+    )
+    if updated:
+        access_request.refresh_from_db(fields=["status", "decided_at", "decided_by"])
+    return bool(updated)
 
 
 def _broadcast_access_request_updated(team: Workspace, request_id: str, user_id: str, status: str) -> None:
@@ -532,6 +563,14 @@ class NDASigningView(View):
 
             # Wrap NDA signing and related operations in a transaction
             with transaction.atomic():
+                # A signature on a rejected or revoked request would still let an existing
+                # guest through gated access, so refuse it before it is written. Workspace
+                # first, then the request, the order every moderation path locks them in.
+                Workspace.objects.select_for_update().filter(pk=team.pk).exists()
+                if _request_is_decided_against(access_request):
+                    messages.error(request, "Your access request was declined. Ask the workspace admin to review it.")
+                    return redirect("core:workspace_public", workspace_key=workspace_key)
+
                 # A signature for an earlier NDA version stays untouched: each
                 # row is the record of one acceptance, and signing the current
                 # version adds to that history rather than rewriting it.
@@ -570,7 +609,21 @@ class NDASigningView(View):
                         # Counted and taken under one lock, so an NDA signed at the same
                         # moment as another acceptance cannot take the same last seat twice.
                         with user_seat(team, is_joining_via_invite=True) as (can_add, error_message):
-                            if can_add:
+                            # A REJECTED or REVOKED request is an admin's decision, and an invitation left
+                            # over from before it must not grant the membership that decision refused.
+                            if _request_is_decided_against(access_request):
+                                messages.error(
+                                    request, "Your access request was declined. Ask the workspace admin to review it."
+                                )
+                                return redirect("core:workspace_public", workspace_key=workspace_key)
+                            # Read under the lock: the role it grants follows its issuer's current
+                            # role, and demoting or removing the issuer deletes it.
+                            current_invitation = locked_invitation(invitation) if can_add else None
+                            if can_add and current_invitation is None:
+                                messages.error(request, "This invitation is no longer valid.")
+                                return redirect("core:workspace_public", workspace_key=workspace_key)
+                            if current_invitation is not None:
+                                invitation = current_invitation
                                 has_default_team = Member.objects.filter(
                                     user=current_user, is_default_team=True
                                 ).exists()
@@ -597,19 +650,10 @@ class NDASigningView(View):
 
                                 invitation.delete()
 
-                                # Auto-approve the access request since user has been invited and is now a member
-                                was_pending = access_request.status == AccessRequest.Status.PENDING
-                                access_request.status = AccessRequest.Status.APPROVED
-                                access_request.decided_at = timezone.now()
-                                # Set decided_by to the inviter if available, otherwise leave as None
-                                if inviter_id:
-                                    try:
-                                        inviter = get_user_model().objects.get(id=inviter_id)
-                                        access_request.decided_by = inviter
-                                    except get_user_model().DoesNotExist:
-                                        # Inviter user not found, continue without setting decided_by
-                                        pass
-                                access_request.save()
+                                # Auto-approve the access request since user has been invited and is now a member.
+                                # Only a pending one, as accept_invite does: a REVOKED or REJECTED request is an
+                                # admin's decision, and an invitation left over from before it must not undo it.
+                                was_pending = _approve_if_still_pending(access_request, inviter_id)
 
                                 # Only emit document:access_approved when this is genuinely a
                                 # trust-center invitation (signalled by the `invitation_inviter:`
@@ -651,19 +695,7 @@ class NDASigningView(View):
                             cache.delete(cache_key)  # Clean up after use
 
                         # Auto-approve the access request if it's still pending
-                        if access_request.status == AccessRequest.Status.PENDING:
-                            access_request.status = AccessRequest.Status.APPROVED
-                            access_request.decided_at = timezone.now()
-                            # Set decided_by to the inviter if available, otherwise leave as None
-                            if inviter_id:
-                                try:
-                                    inviter = get_user_model().objects.get(id=inviter_id)
-                                    access_request.decided_by = inviter
-                                except get_user_model().DoesNotExist:
-                                    # Inviter user not found, continue without setting decided_by
-                                    pass
-                            access_request.save()
-
+                        if _approve_if_still_pending(access_request, inviter_id):
                             # Invalidate cache after transaction commits
                             transaction.on_commit(lambda: _invalidate_access_requests_cache(team))
 
@@ -1116,6 +1148,10 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return redirect("documents:access_request_queue", workspace_key=workspace_key)
 
         with transaction.atomic():
+            # Workspace first, then the request: the order NDA acceptance takes them in
+            # (user_seat, then _request_is_decided_against). The join below locks the
+            # workspace row too, so taking them in the other order could deadlock.
+            Workspace.objects.select_for_update().filter(pk=team.pk).exists()
             # Lock the access request row to prevent race conditions
             try:
                 access_request = (

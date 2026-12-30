@@ -29,7 +29,7 @@ from .schemas import (
     AssessmentStatusSummary,
     SBOMAssessmentsResponse,
 )
-from .sdk.enums import RunReason, RunStatus
+from .sdk.enums import AssessmentCategory, RunReason, RunStatus
 from .services.access import plugin_plan_requirement, plugins_outside_plan, team_has_plugin_access
 from .tasks import announce_assessment_started, run_assessment_task
 
@@ -58,6 +58,17 @@ def _readable_sbom(request: HttpRequest, sbom_id: str) -> SBOM | None:
     if sbom is None or not can(request, "component:access", sbom.component):
         return None
     return sbom
+
+
+def _may_see_security_runs(request: HttpRequest, sbom: SBOM) -> bool:
+    """Whether the caller may see this SBOM's security scans (OSV, Dependency Track).
+
+    ``component:access`` admits anyone to a public component, but publishing a
+    component does not publish its vulnerability picture: the public pages drop
+    security runs (``public_assessment_utils._public_runs``) and the private
+    view gates them on ``component:read_internal``. The API follows the same rule.
+    """
+    return bool(can(request, "component:read_internal", sbom.component))
 
 
 def _is_run_skipped(run: AssessmentRun) -> bool:
@@ -444,7 +455,8 @@ def get_sbom_assessments(
     # Only expose results for an SBOM whose component the caller may read (public, or an
     # authorized member/token). Otherwise return the empty "no assessments" shape so neither
     # the findings nor the SBOM's existence leak.
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         return SBOMAssessmentsResponse(
             sbom_id=sbom_id,
             status_summary=AssessmentStatusSummary(overall_status="no_assessments"),
@@ -458,7 +470,10 @@ def get_sbom_assessments(
     # found. The window is one bounded query over ids, with the same ``-id``
     # tie-break for runs written in one transaction, which share a timestamp.
     history_limit = min(max(history_limit, 0), DEFAULT_HISTORY_LIMIT)
+    show_security = _may_see_security_runs(request, sbom)
     runs = AssessmentRun.objects.filter(sbom_id=sbom_id)
+    if not show_security:
+        runs = runs.exclude(category=AssessmentCategory.SECURITY.value)
     latest_ids: list[UUID] = latest_run_ids(AssessmentRun.objects.all(), [sbom_id])
     history_ids: list[UUID] = (
         list(runs.order_by("-created_at", "-id").values_list("id", flat=True)[:history_limit])
@@ -466,9 +481,7 @@ def get_sbom_assessments(
         else []
     )
 
-    latest_runs = list(
-        AssessmentRun.objects.filter(id__in=latest_ids).prefetch_related("releases").order_by("-created_at", "-id")
-    )
+    latest_runs = list(runs.filter(id__in=latest_ids).prefetch_related("releases").order_by("-created_at", "-id"))
     history_runs = _history_runs(history_ids)
 
     # Compute status summary from latest runs only
@@ -503,7 +516,8 @@ def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentB
 
     Returns only what's needed for the assessment badge component.
     """
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         empty = _compute_status_summary([])
         return AssessmentBadgeData(
             sbom_id=sbom_id,
@@ -518,6 +532,8 @@ def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentB
     # The latest run per plugin_name, without its findings: the status helpers
     # read only its summary and metadata.
     latest_runs = status_runs(latest_run_ids(AssessmentRun.objects.all(), [sbom_id]), "-created_at")
+    if not _may_see_security_runs(request, sbom):
+        latest_runs = [run for run in latest_runs if run.category != AssessmentCategory.SECURITY.value]
     status_summary = _compute_status_summary(latest_runs)
 
     # Prefetch display names once — avoids N+1 in the per-plugin loop below.
@@ -825,6 +841,22 @@ def update_team_plugin_settings(
 
     # Get or create team plugin settings
     settings, _ = TeamPluginSettings.objects.get_or_create(team=team)
+
+    # A workspace may set only the keys a plugin declares as workspace-settable.
+    # The rest of a plugin's config (OSV scanner path and timeout, the signer
+    # identity the verification plugin trusts) belongs to the operator.
+    if payload.plugin_configs is not None:
+        from .services.plugin_config import tenant_settable_keys
+
+        schemas = dict(RegisteredPlugin.objects.values_list("name", "config_schema"))
+        for plugin_name, plugin_config in payload.plugin_configs.items():
+            if not isinstance(plugin_config, dict):
+                return 400, {"detail": f"Config for plugin '{plugin_name}' must be an object"}
+            refused = set(plugin_config) - tenant_settable_keys(plugin_name, schemas.get(plugin_name))
+            if refused:
+                return 400, {
+                    "detail": f"Plugin '{plugin_name}' does not accept workspace settings: {', '.join(sorted(refused))}"
+                }
 
     # Enforce tier restrictions on plugin configs
     if payload.plugin_configs is not None:

@@ -169,12 +169,19 @@ def _raster_only_url_fetcher() -> Any:
     with Pillow here, and labelling it with the raster type Pillow
     found, means WeasyPrint never reaches its XML path. Anything else
     is refused, and WeasyPrint logs it and leaves the image out.
+
+    Only ``data:`` URLs are fetched. The generated CRA documents embed
+    their one image (the signature) inline, and a network fetch would let
+    any author of document text make the worker request an arbitrary
+    address, internal ones included. A remote image is left out.
     """
     from PIL import Image
     from weasyprint.urls import URLFetcher, URLFetcherResponse  # type: ignore[import-untyped]
 
     class RasterOnlyURLFetcher(URLFetcher):  # type: ignore[misc]
         def fetch(self, url: str, headers: dict[str, str] | None = None) -> URLFetcherResponse:
+            if not url.lower().startswith("data:"):
+                raise ValueError(f"Refusing to fetch non-data URL for PDF rendering: {url[:100]!r}")
             response = super().fetch(url, headers)
             try:
                 body = response.read()
@@ -184,7 +191,7 @@ def _raster_only_url_fetcher() -> Any:
                 mime_type = _PDF_IMAGE_TYPES[image.format or ""]
             return URLFetcherResponse(response.url, body, {"Content-Type": mime_type}, response.status)
 
-    return RasterOnlyURLFetcher(allowed_protocols={"http", "https", "data"})
+    return RasterOnlyURLFetcher(allowed_protocols={"data"})
 
 
 def markdown_to_pdf(md_text: str, *, title: str = "") -> bytes | None:

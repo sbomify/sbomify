@@ -962,8 +962,15 @@ class PluginOrchestrator:
         if not registered.is_enabled:
             raise PluginOrchestratorError(f"Plugin '{plugin_name}' is disabled")
 
-        # Merge default config with provided config
-        merged_config = {**registered.default_config, **(config or {})}
+        # ``config`` comes from a workspace's plugin_configs, so only the keys the
+        # plugin declares as workspace-settable may override the operator's
+        # default_config (scanner path, timeouts, signer identity stay operator-owned).
+        from .services.plugin_config import tenant_config_only
+
+        merged_config = {
+            **registered.default_config,
+            **tenant_config_only(plugin_name, config, registered.config_schema),
+        }
 
         # Import and instantiate the plugin class
         try:

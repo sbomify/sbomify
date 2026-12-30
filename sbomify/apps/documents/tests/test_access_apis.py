@@ -13,8 +13,10 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connection
 from django.middleware.csrf import get_token
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
@@ -326,6 +328,37 @@ class TestRevokeAccessRequestAPI:
 
         assert response.status_code == 400
         assert response.json()["detail"] == "Access request is not pending"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "status"),
+        [
+            ("api-1:approve_access_request", AccessRequest.Status.PENDING),
+            ("api-1:reject_access_request", AccessRequest.Status.PENDING),
+            ("api-1:revoke_access_request", AccessRequest.Status.APPROVED),
+        ],
+    )
+    def test_moderation_locks_the_workspace_before_the_request(
+        self, authenticated_api_client, team_with_business_plan, guest_user, sample_user, endpoint, status
+    ):
+        """NDA acceptance and the queue lock the workspace, then the request. The API must not
+        take them the other way round, or in one joined statement, or the two can deadlock."""
+        Member.objects.get_or_create(user=sample_user, team=team_with_business_plan, defaults={"role": "owner"})
+        access_request = AccessRequest.objects.create(team=team_with_business_plan, user=guest_user, status=status)
+
+        client, access_token = authenticated_api_client
+        client.force_login(sample_user)
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {access_token.encoded_token}"}
+        url = reverse(endpoint, kwargs={"request_id": access_request.id})
+
+        with CaptureQueriesContext(connection) as queries:
+            response = client.post(url, {}, content_type="application/json", **headers)
+
+        assert response.status_code == 200
+        locks = [q["sql"] for q in queries.captured_queries if "FOR UPDATE" in q["sql"]]
+        workspace_lock = next(i for i, sql in enumerate(locks) if 'FROM "workspaces_workspaces"' in sql)
+        request_lock = next(i for i, sql in enumerate(locks) if 'FROM "documents_access_requests"' in sql)
+        assert workspace_lock < request_lock
+        assert locks[request_lock].rstrip().endswith('FOR UPDATE OF "documents_access_requests"')
 
 
 @pytest.mark.django_db

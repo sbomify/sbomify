@@ -19,6 +19,12 @@ from sbomify.apps.sboms.signals import trigger_plugin_assessments
 from sbomify.apps.teams.models import Workspace
 
 
+@pytest.fixture(autouse=True)
+def _caller_may_see_security_runs(monkeypatch):
+    """These tests stub the caller; the security-run visibility gate is tested in test_security_fix_plugins."""
+    monkeypatch.setattr("sbomify.apps.plugins.apis._may_see_security_runs", lambda request, sbom: True)
+
+
 @pytest.mark.django_db
 class TestNTIAPluginIntegration:
     """Integration tests for NTIA plugin workflow."""

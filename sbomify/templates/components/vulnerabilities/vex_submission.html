@@ -86,6 +86,9 @@ first, so the parent list needs no styling of its own.
                             {% else %}
                                 <span class="font-mono text-xs text-text">{{ ruling.vuln_id }}</span>
                             {% endif %}
+                            {% if ruling.aliases %}
+                                <span class="text-xs text-text-muted">Also covers <span class="font-mono text-text [overflow-wrap:anywhere]">{{ ruling.aliases|join:", " }}</span></span>
+                            {% endif %}
                             <span class="text-text">
                                 {{ ruling.state }}
                                 {% if ruling.reason %}<span class="text-text-muted">· {{ ruling.reason }}</span>{% endif %}

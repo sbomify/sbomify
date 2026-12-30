@@ -64,7 +64,8 @@ def create_document(
             if not actual_component_id:
                 return 400, {"detail": "component_id is required"}
 
-            content = document_file.read()
+            # Read only after the size check and authorization below.
+            content = b""
             file_name = document_file.name
             content_type = (
                 document_file.content_type or mimetypes.guess_type(file_name or "")[0] or "application/octet-stream"
@@ -131,6 +132,18 @@ def create_document(
             return 403, {"detail": "Forbidden"}
         if not is_authorised_for_component(request, component):
             return 403, {"detail": "Forbidden"}
+
+        if document_file:
+            # The declared size can be wrong, so count bytes while reading.
+            max_size = settings.ARTIFACT_MAX_UPLOAD_SIZE
+            parts: list[bytes] = []
+            read_total = 0
+            for chunk in document_file.chunks():
+                read_total += len(chunk)
+                if read_total > max_size:
+                    return 400, {"detail": f"File size must be {max_size // (1024 * 1024)}MB or smaller"}
+                parts.append(chunk)
+            content = b"".join(parts)
 
         # A document is identified by name + version within its component, so a
         # re-upload of the same pair is a duplicate rather than a new artifact.

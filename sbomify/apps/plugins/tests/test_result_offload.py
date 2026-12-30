@@ -48,6 +48,12 @@ from sbomify.apps.plugins.result_store import (
 from sbomify.apps.sboms.models import SBOM, ProductComponent
 
 
+@pytest.fixture(autouse=True)
+def _caller_may_see_security_runs(monkeypatch):
+    """These tests stub the caller; the security-run visibility gate is tested in test_security_fix_plugins."""
+    monkeypatch.setattr("sbomify.apps.plugins.apis._may_see_security_runs", lambda request, sbom: True)
+
+
 class FakeBucket:
     """An in-memory stand-in for the SBOMS bucket, with the methods used here."""
 

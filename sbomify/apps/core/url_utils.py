@@ -26,6 +26,25 @@ if TYPE_CHECKING:
     from sbomify.apps.teams.models import Workspace
 
 
+def is_http_url(value: object) -> bool:
+    """Whether ``value`` is an http(s) URL with a host and no credentials.
+
+    For any user- or document-supplied URL that is rendered as a link:
+    ``javascript:``, ``data:`` and the like must never reach an ``href``.
+    Whitespace and control characters are refused outright, because browsers
+    drop some of them while reading a scheme. Mirrors ``isHttpUrl`` in
+    ``core/js/utils.ts``.
+    """
+    if not isinstance(value, str) or not value or any(ch.isspace() or ord(ch) < 0x20 or ch == "\x7f" for ch in value):
+        return False
+    try:
+        parsed = urlparse(value)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(hostname) and parsed.username is None and parsed.password is None
+
+
 def normalize_base_url(url: str) -> str:
     """Ensure a base URL has a scheme, defaulting to https:// if missing."""
     url = url.strip().rstrip("/")

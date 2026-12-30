@@ -22,7 +22,7 @@ from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.teams.broadcasts import broadcast_invitation_updated, broadcast_member_updated
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.queries import invitation_email
-from sbomify.apps.teams.utils import get_user_teams, update_user_teams_session, user_seat
+from sbomify.apps.teams.utils import get_user_teams, locked_invitation, update_user_teams_session, user_seat
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,13 @@ def _accept_pending_invitations(user: User, request: HttpRequest | None = None) 
                     "Skipping invitation %s for user %s due to limit: %s", invitation.id, user.username, error_msg
                 )
                 continue
+
+            # Read under the lock: the role it grants follows its issuer's
+            # current role, and demoting or removing the issuer deletes it.
+            current_invitation = locked_invitation(invitation)
+            if current_invitation is None:
+                continue
+            invitation = current_invitation
 
             membership = Member.objects.create(
                 user=user,

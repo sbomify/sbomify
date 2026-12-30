@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from django.http import HttpRequest
+from pydantic import ValidationError as PydanticValidationError
 
 from sbomify.apps.core.apis import (
     create_product_link,
@@ -15,7 +16,7 @@ from sbomify.apps.core.apis import (
     update_product_link,
 )
 from sbomify.apps.core.schemas import ProductLinkCreateSchema, ProductLinkUpdateSchema
-from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.results import ServiceResult, extract_pydantic_error_message
 from sbomify.apps.sboms.models import ProductLink
 
 # Link types mapping
@@ -70,12 +71,15 @@ def handle_links_action(request: HttpRequest, product_id: str) -> ServiceResult[
         if not link_type or not title or not url:
             return ServiceResult.failure("Link type, title, and URL are required")
 
-        payload = ProductLinkCreateSchema(
-            link_type=link_type,  # type: ignore[arg-type]
-            title=title,
-            url=url,
-            description=description,
-        )
+        try:
+            payload = ProductLinkCreateSchema(
+                link_type=link_type,  # type: ignore[arg-type]
+                title=title,
+                url=url,
+                description=description,
+            )
+        except PydanticValidationError as e:
+            return ServiceResult.failure(extract_pydantic_error_message(e))
         status_code, result = create_product_link(request, product_id, payload)
         if status_code != 201:
             return ServiceResult.failure(result.get("detail", "Failed to create link"), status_code=status_code)
@@ -90,12 +94,15 @@ def handle_links_action(request: HttpRequest, product_id: str) -> ServiceResult[
         if not link_id or not link_type or not title or not url:
             return ServiceResult.failure("All required fields must be provided")
 
-        payload = ProductLinkUpdateSchema(  # type: ignore[assignment]
-            link_type=link_type,  # type: ignore[arg-type]
-            title=title,
-            url=url,
-            description=description,
-        )
+        try:
+            payload = ProductLinkUpdateSchema(  # type: ignore[assignment]
+                link_type=link_type,  # type: ignore[arg-type]
+                title=title,
+                url=url,
+                description=description,
+            )
+        except PydanticValidationError as e:
+            return ServiceResult.failure(extract_pydantic_error_message(e))
         status_code, result = update_product_link(request, product_id, link_id, payload)  # type: ignore[arg-type]
         if status_code != 200:
             return ServiceResult.failure(result.get("detail", "Failed to update link"), status_code=status_code)

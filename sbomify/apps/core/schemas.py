@@ -4,9 +4,10 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
+from sbomify.apps.core.url_utils import is_http_url
 from sbomify.apps.teams.schemas import ContactProfileSchema
 
 
@@ -201,6 +202,14 @@ class ProductLinkSchema(BaseModel):
     created_at: datetime
 
 
+def _http_link_url(value: str) -> str:
+    """A product link URL, refused unless it is http(s): it is rendered as an ``href``."""
+    value = value.strip()
+    if not is_http_url(value):
+        raise ValueError("URL must be an http:// or https:// URL")
+    return value
+
+
 class ProductLinkCreateSchema(BaseModel):
     """Schema for creating a new product link."""
 
@@ -208,6 +217,11 @@ class ProductLinkCreateSchema(BaseModel):
     title: str = Field(..., max_length=255, min_length=1)
     url: str = Field(..., max_length=500, min_length=1)
     description: str = Field(default="", max_length=1000)
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, v: str) -> str:
+        return _http_link_url(v)
 
 
 class ProductLinkUpdateSchema(BaseModel):
@@ -217,6 +231,11 @@ class ProductLinkUpdateSchema(BaseModel):
     title: str = Field(..., max_length=255, min_length=1)
     url: str = Field(..., max_length=500, min_length=1)
     description: str = Field(default="", max_length=1000)
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, v: str) -> str:
+        return _http_link_url(v)
 
 
 class ProductLinkBulkUpdateSchema(BaseModel):
