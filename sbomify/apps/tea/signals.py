@@ -2,8 +2,9 @@
 
 Listens for post_save/post_delete on models that back TEA responses
 and, once the change commits, invalidates all TEA cache entries for the
-affected workspace. A workspace with TEA off is skipped: nothing of it is
-served, and turning TEA on saves the workspace, which invalidates it.
+affected workspace. Whether TEA is on is not checked: the instance may hold
+its workspace as it was before TEA was turned on, and asking the database
+costs more than the one command an invalidation takes.
 
 Uses string sender references ("app_label.ModelName") to avoid circular imports.
 """
@@ -113,7 +114,7 @@ def _invalidate_handler(sender: Any, instance: Any, **kwargs: Any) -> None:
     them as the new generation.
     """
     workspace = _get_workspace(instance)
-    if workspace is not None and workspace.key and workspace.tea_enabled:
+    if workspace is not None and workspace.key:
         transaction.on_commit(partial(invalidate_tea_cache, workspace.key))
 
 

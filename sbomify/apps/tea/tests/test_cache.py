@@ -11,13 +11,16 @@ import redis
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import cache
+from django.db import OperationalError
 from django.test import Client, override_settings
+from django.utils import timezone
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from sbomify import settings as production_settings
 from sbomify.apps.core.models import Component, Product, ReleaseArtifact
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.security_advisories.models import AdvisoryProduct, SecurityAdvisory
 from sbomify.apps.tea import apis
 from sbomify.apps.tea.cache import (
     LIBTEA_VERSION,
@@ -28,6 +31,7 @@ from sbomify.apps.tea.cache import (
 )
 from sbomify.apps.tea.mappers import TEA_API_VERSION
 from sbomify.apps.tea.signals import _INVALIDATION_SENDERS
+from sbomify.apps.vulnerability_scanning.models import ProductTriageVex
 
 TEA_URL_PREFIX = f"/tea/v{TEA_API_VERSION}"
 
@@ -532,7 +536,7 @@ class TestChangesAreVisible:
         assert client.get(url).json()["results"] == []
 
     def test_a_change_made_while_tea_was_off(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
-        """Changes invalidate nothing while TEA is off, so turning it back on has to."""
+        """Turning TEA off and on again must not bring back what it served before."""
         team, product, *_ = tea_conformance_data
         assert read().status_code == 200
 
@@ -543,14 +547,63 @@ class TestChangesAreVisible:
 
         turn_tea(False)
         assert read().status_code == 400
-        with django_capture_on_commit_callbacks(execute=True) as callbacks:
-            product.team = team
+        with django_capture_on_commit_callbacks(execute=True):
             product.name = "Renamed"
             product.save()
-        assert not callbacks
 
         turn_tea(True)
         assert read().json()["name"] == "Renamed"
+
+    def test_a_change_saved_by_a_task_that_started_while_tea_was_off(
+        self, tea_conformance_data, read, django_capture_on_commit_callbacks
+    ):
+        """The task still holds the workspace as it was, with TEA off."""
+        team, product, *_ = tea_conformance_data
+        team.tea_enabled = False
+        team.save()
+        held = Product.objects.select_related("team").get(pk=product.pk)
+        with django_capture_on_commit_callbacks(execute=True):
+            team.tea_enabled = True
+            team.save()
+        assert read().status_code == 200
+
+        with django_capture_on_commit_callbacks(execute=True):
+            held.is_public = False
+            held.save()
+
+        assert read().status_code == 404
+
+    @pytest.mark.parametrize(
+        "work",
+        [
+            "sbomify.apps.security_advisories.signals._bump",
+            "sbomify.apps.sboms.services.sboms.schedule_vex_reapply",
+        ],
+    )
+    def test_when_the_commit_hook_of_another_app_fails_first(
+        self, tea_conformance_data, read, django_capture_on_commit_callbacks, work
+    ):
+        """Django runs the hooks in order, and one that raises takes the ones after it along unless it is robust."""
+        team, product, *_ = tea_conformance_data
+        advisory = SecurityAdvisory.objects.create(
+            team=team,
+            title="Advisory",
+            status=SecurityAdvisory.Status.PUBLISHED,
+            visibility=SecurityAdvisory.Visibility.PUBLIC,
+            tracking_id="ACME-1",
+            published_at=timezone.now(),
+            made_public_at=timezone.now(),
+        )
+        AdvisoryProduct.objects.create(advisory=advisory, product=product)
+        ProductTriageVex.objects.create(product=product, version=1, document={})
+        assert read().status_code == 200
+
+        with patch(work, side_effect=OperationalError("the connection is gone")) as failing:
+            with django_capture_on_commit_callbacks(execute=True):
+                Product.objects.get(pk=product.pk).delete()
+
+        assert failing.called
+        assert read().status_code == 404
 
     def test_not_before_the_change_commits(self, tea_conformance_data, read, django_capture_on_commit_callbacks):
         """Invalidated at save, another client's read before the commit would store the old row for an hour."""
@@ -604,7 +657,7 @@ class TestCommandsPerSave:
             yield len(names)
             server.delete(*names)
 
-    @pytest.mark.parametrize(("tea_enabled", "commands"), [(True, ["DEL"]), (False, [])])
+    @pytest.mark.parametrize("tea_enabled", [True, False])
     def test_a_component_save(
         self,
         tea_enabled_component,
@@ -612,7 +665,6 @@ class TestCommandsPerSave:
         monkeypatch,
         django_capture_on_commit_callbacks,
         tea_enabled,
-        commands,
     ):
         team = tea_enabled_component.team
         team.tea_enabled = tea_enabled
@@ -629,4 +681,4 @@ class TestCommandsPerSave:
         with django_capture_on_commit_callbacks(execute=True):
             component.save()
 
-        assert sent == commands
+        assert sent == ["DEL"]
