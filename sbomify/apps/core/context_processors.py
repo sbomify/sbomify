@@ -301,6 +301,7 @@ def team_context(request: Any) -> Any:
 
         from sbomify.apps.billing.config import is_billing_enabled
         from sbomify.apps.core.authz import ADMINISTER, DELETE, MANAGE, READ_INTERNAL, ROLE_OWNER, TRIAGE
+        from sbomify.apps.security_reports.services import bug_bounty_available
 
         return {
             "team": team,
@@ -317,6 +318,7 @@ def team_context(request: Any) -> Any:
             "can_triage_vulnerabilities": role in TRIAGE,
             "grace_period_days": getattr(settings, "PAYMENT_GRACE_PERIOD_DAYS", 3),
             "billing_enabled": is_billing_enabled(),
+            "bug_bounty_available": bug_bounty_available(team),
         }
     except asyncio.CancelledError:
         # Client disconnected under ASGI — re-raise to properly abort the request.

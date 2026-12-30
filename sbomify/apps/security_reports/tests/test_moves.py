@@ -261,6 +261,74 @@ class TestProposals:
         assert services.propose_closure(member_of("operator"), submit(workspace).pk, S.INFORMATIVE).status_code == 403
 
 
+class TestConfirmingAndRejecting:
+    """A person answers a proposal in one step: confirm makes the proposed move, reject drops it."""
+
+    def test_confirming_makes_the_proposed_closure(self, workspace, agent, person):
+        report, original = at(submit(workspace), S.PENDING_REVIEW), submit(workspace)
+        services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=original.pk)
+
+        assert services.confirm_proposal(person, report.pk).ok
+
+        report.refresh_from_db()
+        assert (report.status, report.duplicate_of_id, report.proposed_status) == (S.DUPLICATE, original.pk, "")
+
+    def test_the_agent_cannot_confirm(self, workspace, agent):
+        report = submit(workspace)
+        services.propose_closure(agent, report.pk, S.NOT_APPLICABLE)
+
+        assert services.confirm_proposal(agent, report.pk).status_code == 403
+        report.refresh_from_db()
+        assert (report.status, report.proposed_status) == (S.NEW, S.NOT_APPLICABLE)
+
+    def test_there_is_nothing_to_confirm_without_a_proposal(self, workspace, person):
+        report = submit(workspace)
+
+        assert services.confirm_proposal(person, report.pk).status_code == 409
+        report.refresh_from_db()
+        assert report.status == S.NEW
+
+    def test_rejecting_drops_the_proposal_and_its_link_and_says_so(self, workspace, agent, person, sample_user):
+        report, original = at(submit(workspace), S.PENDING_REVIEW), submit(workspace)
+        services.propose_closure(agent, report.pk, S.DUPLICATE, duplicate_of=original.pk)
+
+        assert services.reject_proposal(person, report.pk).ok
+
+        report.refresh_from_db()
+        assert (report.status, report.proposed_status, report.duplicate_of_id) == (S.PENDING_REVIEW, "", None)
+        rejected = report.events.get(kind=SecurityReportEvent.Kind.CLOSURE_REJECTED)
+        assert (rejected.actor_kind, rejected.actor, rejected.payload) == (
+            Actor.PERSON,
+            sample_user,
+            {"to": "duplicate"},
+        )
+
+    def test_the_agent_cannot_reject(self, workspace, agent):
+        report = submit(workspace)
+        services.propose_closure(agent, report.pk, S.INFORMATIVE)
+
+        assert services.reject_proposal(agent, report.pk).status_code == 403
+        report.refresh_from_db()
+        assert report.proposed_status == S.INFORMATIVE
+
+    def test_an_operator_does_neither(self, workspace, agent, member_of):
+        report = submit(workspace)
+        services.propose_closure(agent, report.pk, S.INFORMATIVE)
+        operator = member_of("operator")
+
+        assert services.confirm_proposal(operator, report.pk).status_code == 403
+        assert services.reject_proposal(operator, report.pk).status_code == 403
+
+    def test_there_is_nothing_to_reject_without_a_proposal(self, workspace, person):
+        assert services.reject_proposal(person, submit(workspace).pk).status_code == 409
+
+    def test_another_workspaces_report_is_not_found(self, team_with_enterprise_plan, member_of):
+        elsewhere = submit(team_with_enterprise_plan)
+
+        assert services.confirm_proposal(member_of("member"), elsewhere.pk).status_code == 404
+        assert services.reject_proposal(member_of("admin"), elsewhere.pk).status_code == 404
+
+
 class TestSeverity:
     def test_the_agent_suggests_a_severity_with_its_confidence(self, workspace, agent):
         report = submit(workspace)

@@ -1,0 +1,13 @@
+{% comment %}
+Text someone typed, shown exactly as they typed it: escaped, with its line
+breaks kept, and long words broken so a URL or a pasted payload cannot widen
+the column. For text that is not Markdown, above all text from outside the
+workspace, such as a researcher's report.
+
+The text is a prop, not a slot: whitespace is part of the value here, and a
+slot would hand it the template's indentation. Pass it with cotton's dynamic
+prefix (:text="note.body"), so it reaches this file as the raw value and is
+escaped once, here.
+{% endcomment %}
+<c-vars text class />
+<p class="m-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-[1.6] text-text{% if class %} {{ class }}{% endif %}" {{ attrs }}>{{ text }}</p>

@@ -96,6 +96,28 @@ def _fix_prompt_demo() -> dict[str, object]:
     return fix
 
 
+def _report_entry_demos() -> list[dict[str, object]]:
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    return [
+        {"by": "Researcher", "at": timezone.now() - timedelta(days=2), "agent": False, "title": "Submitted"},
+        {
+            "by": "Jamie Doe",
+            "at": timezone.now() - timedelta(hours=5),
+            "agent": True,
+            "title": "Suggested High severity, 80% sure",
+        },
+        {
+            "by": "Jamie Doe",
+            "at": timezone.now() - timedelta(minutes=12),
+            "agent": False,
+            "body": "Reproduced on staging.\nThe payload <script>alert(1)</script> renders as text.",
+        },
+    ]
+
+
 def _advisory_proposal_demos() -> list[dict[str, object]]:
     """Changes an AI agent proposed to a published advisory, as its review list renders them."""
     from datetime import timedelta
@@ -381,6 +403,11 @@ class DesignSystemView(LoginRequiredMixin, View):
             "fix_prompt_demo": _fix_prompt_demo(),
             "vex_submission_demos": _vex_submission_demos(),
             "advisory_proposal_demos": _advisory_proposal_demos(),
+            "report_entry_demos": _report_entry_demos(),
+            "demo_plain_text": (
+                "Steps to reproduce:\n1. Search for <script>alert(1)</script>\n2. Open the first result\n"
+                "https://example.com/a/very/long/link/that/must/wrap/instead/of/widening/the/column/at/all"
+            ),
             "plan_card_demos": [
                 {
                     "key": "community",

@@ -1,0 +1,219 @@
+{% load humanize %}
+{% comment %}
+The queue: the filter bar, one row per report, and the pager. The filters live
+in the URL, so a filtered queue can be linked. Every change to a report is
+announced as security_report_updated, so the panel re-reads itself from the
+URL it is on; liveRegion holds that back while someone is typing in the
+filter bar.
+
+A report's title is the researcher's text, shown as plain text like
+everything else they wrote.
+
+Someone who may decide gets a box on each row and the bulk bar. Each bulk
+form posts the selected ids and answers with a toast and a refresh, and every
+report in it goes through its own service, so a bulk action can do nothing a
+single one could not. Saved filters are links to the queue with their query.
+{% endcomment %}
+<div id="report-queue"
+     class="flex flex-col gap-4"
+     x-data="liveRegion({ refresh: [], refreshAny: ['security_report_updated'], key: 'report_id', id: '' })"
+     hx-get="{{ request.get_full_path }}"
+     hx-select="#report-queue"
+     hx-trigger="live-refresh, report-queue-refresh from:body"
+     hx-swap="morph">
+    <c-tables.shell x-data="tableSelection">
+    <c-tables.toolbar>
+    <form method="get"
+          action="{{ queue_url }}"
+          class="flex flex-wrap items-center gap-3"
+          @change="$el.requestSubmit()">
+        {% if filters.closed %}<input type="hidden" name="view" value="closed">{% endif %}
+        <c-forms.search-input size="sm" id="report-search" name="q" label="Search report titles" placeholder="Search titles" value="{{ filters.q }}" />
+        <c-forms.select size="md" id="report-status" name="status" label="Filter by status">
+        <option value="">
+            {% if filters.closed %}
+                All closed
+            {% else %}
+                All open
+            {% endif %}
+        </option>
+        {% for option in status_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value in filters.statuses %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        <c-forms.select size="md" id="report-severity" name="severity" label="Filter by severity">
+        <option value="">Any severity</option>
+        {% for option in severity_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value == filters.severity %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        <c-forms.select size="md" id="report-assignee" name="assignee" label="Filter by assignee">
+        <option value="">Anyone</option>
+        <option value="me" {% if filters.assignee == "me" %}selected{% endif %}>Assigned to me</option>
+        <option value="none" {% if filters.assignee == "none" %}selected{% endif %}>Unassigned</option>
+        {% for option in assignee_options %}
+            <option value="{{ option.value }}"
+                    {% if option.value == filters.assignee %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+        </c-forms.select>
+        {% if not filters.closed %}
+            <c-forms.checkbox name="proposed" value="1" :checked="filters.proposed">Proposed closures</c-forms.checkbox>
+        {% endif %}
+        <c-buttons.secondary type="submit" size="sm">Apply</c-buttons.secondary>
+    </form>
+    </c-tables.toolbar>
+    <c-tables.toolbar>
+    {% if saved_filters %}
+        <ul class="m-0 flex list-none flex-wrap items-center gap-2 p-0"
+            aria-label="Saved filters">
+            {% for saved in saved_filters %}
+                <li class="flex items-center gap-0.5">
+                    <c-tags.tag href="?{{ saved.query }}">{{ saved.name }}</c-tags.tag>
+                    <form method="post"
+                          action="{% url 'security_reports_triage:delete_filter' team.key saved.pk %}">
+                        {% csrf_token %}
+                        <c-buttons.icon-quiet type="submit" label="Delete the saved filter {{ saved.name }}">
+                        <i class="fas fa-xmark" aria-hidden="true"></i>
+                        </c-buttons.icon-quiet>
+                    </form>
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <c-typography.description size="sm">Save the filters above to come back to them in one click.</c-typography.description>
+    {% endif %}
+    <c-slot name="right">
+    <form method="post"
+          action="{% url 'security_reports_triage:save_filter' team.key %}"
+          class="flex items-center gap-2">
+        {% csrf_token %}
+        {% if filters.closed %}<input type="hidden" name="view" value="closed">{% endif %}
+        {% for status in filters.statuses %}<input type="hidden" name="status" value="{{ status }}">{% endfor %}
+        {% if filters.severity %}<input type="hidden" name="severity" value="{{ filters.severity }}">{% endif %}
+        {% if filters.assignee %}<input type="hidden" name="assignee" value="{{ filters.assignee }}">{% endif %}
+        {% if filters.proposed %}<input type="hidden" name="proposed" value="1">{% endif %}
+        {% if filters.q %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
+        <div class="w-56 max-w-full">
+            <c-forms.input size="sm" name="name" placeholder="Name these filters" maxlength="60" required aria-label="Name for the saved filter" />
+        </div>
+        <c-buttons.secondary type="submit" size="sm">Save filter</c-buttons.secondary>
+    </form>
+    </c-slot>
+    </c-tables.toolbar>
+    {% if can_act and rows %}
+        <c-tables.bulk-bar noun="report" plural="reports">
+        <form method="post"
+              action="{{ bulk_url }}"
+              hx-post="{{ bulk_url }}"
+              hx-swap="none"
+              class="flex items-center gap-2">
+            {% csrf_token %}
+            <template x-for="rowId in selected" :key="rowId">
+                <input type="hidden" name="report_ids" :value="rowId">
+            </template>
+            <input type="hidden" name="query" value="{{ page_query }}">
+            <input type="hidden" name="action" value="move">
+            <c-forms.select size="sm" name="to" label="New status for the selected reports" :options="bulk_statuses" required />
+            <c-buttons.secondary type="submit" size="sm">Change status</c-buttons.secondary>
+        </form>
+        <form method="post"
+              action="{{ bulk_url }}"
+              hx-post="{{ bulk_url }}"
+              hx-swap="none"
+              class="flex items-center gap-2">
+            {% csrf_token %}
+            <template x-for="rowId in selected" :key="rowId">
+                <input type="hidden" name="report_ids" :value="rowId">
+            </template>
+            <input type="hidden" name="query" value="{{ page_query }}">
+            <input type="hidden" name="action" value="assign">
+            <c-forms.select size="sm" name="assignee" label="Assignee for the selected reports">
+            <option value="">Nobody</option>
+            {% for option in assignee_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+            </c-forms.select>
+            <c-buttons.secondary type="submit" size="sm">Assign</c-buttons.secondary>
+        </form>
+        {% if not filters.closed %}
+            <form method="post"
+                  action="{{ bulk_url }}"
+                  hx-post="{{ bulk_url }}"
+                  hx-swap="none">
+                {% csrf_token %}
+                <template x-for="rowId in selected" :key="rowId">
+                    <input type="hidden" name="report_ids" :value="rowId">
+                </template>
+                <input type="hidden" name="query" value="{{ page_query }}">
+                <input type="hidden" name="action" value="confirm">
+                <c-buttons.secondary type="submit" size="sm">Confirm proposed closures</c-buttons.secondary>
+            </form>
+        {% endif %}
+        </c-tables.bulk-bar>
+    {% endif %}
+    {% if rows %}
+        <c-tables.table aria-label="Reports">
+        <c-tables.head>
+        {% if can_act %}<c-tables.select-cell as="th" label_all="Select every report on this page" />{% endif %}
+        <c-tables.header-cell>Report</c-tables.header-cell>
+        <c-tables.header-cell>Status</c-tables.header-cell>
+        <c-tables.header-cell>Severity</c-tables.header-cell>
+        <c-tables.header-cell>Assignee</c-tables.header-cell>
+        <c-tables.header-cell>Duplicates</c-tables.header-cell>
+        <c-tables.header-cell date>Received</c-tables.header-cell>
+        </c-tables.head>
+        <tbody>
+            {% for row in rows %}
+                <c-tables.row>
+                {% if can_act %}<c-tables.select-cell value="{{ row.id }}" :label="row.title" />{% endif %}
+                <c-tables.cell>
+                <a href="{{ row.url }}"
+                   class="font-medium text-text hover:text-primary [overflow-wrap:anywhere]">{{ row.title }}</a>
+                </c-tables.cell>
+                <c-tables.cell>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <c-badges.dynamic variant="{{ row.status.variant }}" size="sm">{{ row.status.label }}</c-badges.dynamic>
+                    {% if row.proposed %}<c-badges.violet size="sm">Proposed: {{ row.proposed }}</c-badges.violet>{% endif %}
+                </div>
+                </c-tables.cell>
+                <c-tables.cell>
+                {% if row.severity %}
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <c-badges.severity level="{{ row.severity.level }}">{{ row.severity.label }}</c-badges.severity>
+                        {% if row.severity.confidence is not None %}
+                            <span class="whitespace-nowrap text-xs text-text-muted">Suggested, {{ row.severity.confidence }}%</span>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <span class="text-text-muted">Not set</span>
+                {% endif %}
+                </c-tables.cell>
+                <c-tables.cell muted>
+                {{ row.assignee|default:"Nobody" }}
+                </c-tables.cell>
+                <c-tables.cell muted>
+                {{ row.duplicates|intcomma }}
+                </c-tables.cell>
+                <c-tables.cell date muted>
+                <time datetime="{{ row.received|date:'c' }}"
+                      title="{{ row.received|date:'j M Y, H:i' }}">{{ row.received|naturaltime }}</time>
+                </c-tables.cell>
+                </c-tables.row>
+            {% endfor %}
+        </tbody>
+        </c-tables.table>
+        <c-tables.footer>
+        <c-tables.info>
+        <strong>{{ page_obj.paginator.count|intcomma }}</strong> report{{ page_obj.paginator.count|pluralize }}
+        </c-tables.info>
+        {% if page_obj.paginator.num_pages > 1 %}
+            <c-navigation.pagination :current="page_obj.number" :total="page_obj.paginator.num_pages" :page_range="page_range" :query="page_query" label="Report pages" />
+        {% endif %}
+        </c-tables.footer>
+    {% elif filters.closed %}
+        <c-feedback.empty-state icon="fas fa-box-archive" title="No closed reports" message="Resolved, duplicate, informative, not applicable and spam reports appear here." />
+    {% else %}
+        <c-feedback.empty-state icon="fas fa-inbox" title="No open reports" message="Reports researchers send through your Trust Center wait here for the team." />
+    {% endif %}
+    </c-tables.shell>
+</div>
