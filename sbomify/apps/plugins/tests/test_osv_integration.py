@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from sbomify.apps.billing.models import BillingPlan
+from sbomify.apps.plugins.builtins.osv import OSVPlugin
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.apps.plugins.tasks import run_assessment_task
@@ -235,7 +236,7 @@ class TestOSVPluginIntegration:
             )
 
         run = AssessmentRun.objects.get(sbom=sbom, plugin_name="osv")
-        assert run.plugin_version == "1.0.0"
+        assert run.plugin_version == OSVPlugin.VERSION
         assert run.category == "security"
         assert run.run_reason == RunReason.ON_UPLOAD.value
         assert run.result_schema_version == "1.0"
