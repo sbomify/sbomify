@@ -424,7 +424,7 @@ class TestAdvisoryProse:
         """Each of these took seconds at this length, because every start read
         on to the end of the text. The bound is over a hundred times what one
         pass needs."""
-        body = unit * (30_000 // len(unit))
+        body = "a " + unit * (30_000 // len(unit))
 
         started = time.process_time()
         prose = advisory_prose(body)
