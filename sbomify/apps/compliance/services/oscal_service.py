@@ -42,6 +42,18 @@ _CATALOG_PATH = Path(__file__).resolve().parent.parent / "oscal_data" / "cra-ann
 _CRA_CATALOG_NAME = "EU CRA Annex I"
 _CRA_CATALOG_VERSION = "1.1.0"
 
+# The most a free-text answer may hold where its column sets no limit. These
+# answers are rendered into the generated documents, and into a PDF while the
+# request waits, and a finding's are written to the audit log in full.
+MAX_FREE_TEXT_CHARS = 4_000
+
+
+def text_too_long(field: str, text: str, stored: str = "", cap: int = MAX_FREE_TEXT_CHARS) -> str | None:
+    """Why ``text`` cannot be saved, or None. A longer one already stored may be saved back as it is."""
+    if len(text) <= cap or text == stored:
+        return None
+    return f"{field} exceeds the {cap}-character cap"
+
 
 @functools.cache
 def load_cra_catalog() -> Catalog:
@@ -190,6 +202,7 @@ def update_finding(
     Raises ``ValueError`` if *status* is not a valid ``FindingStatus`` choice.
     Raises ``ValueError`` if a Part II control is set to not-applicable (CRA Art 13(4)).
     Raises ``ValueError`` if a Part I control is set to not-applicable without justification.
+    Raises ``ValueError`` if new notes or a new justification exceed ``MAX_FREE_TEXT_CHARS``.
 
     ``actor`` is the ``User`` performing the change — recorded in the
     audit log for CRA non-repudiation. The parameter is keyword-only so
@@ -231,6 +244,12 @@ def update_finding(
     # captures the implicit clear so the transition is still traceable.
     if status != "not-applicable":
         justification = ""
+
+    problem = text_too_long("notes", notes, finding.notes) or text_too_long(
+        "justification", justification, finding.justification
+    )
+    if problem:
+        raise ValueError(problem)
 
     before = {"status": finding.status, "notes": finding.notes, "justification": finding.justification}
     finding.status = status
