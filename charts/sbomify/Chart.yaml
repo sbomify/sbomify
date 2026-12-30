@@ -4,11 +4,11 @@ name: sbomify
 description: sbomify, Your Security Artifact Hub. Generate, manage and share SBOMs and compliance documents.
 type: application
 # CalVer like the app (YY.MM.MICRO, org ADR 0002). Moves with appVersion.
-version: 26.12.0
+version: 26.12.1
 # The application version this chart packages. Released images are tagged with
 # a "v" prefix (ghcr.io/sbomify/sbomify:v<appVersion>), which is why the default image
 # tag prepends it.
-appVersion: "26.12.0"
+appVersion: "26.12.1"
 # Floor set by the newest APIs used here:
 #   - Job .spec.podReplacementPolicy   (beta, on by default, 1.29)
 #   - lifecycle.preStop.sleep          (beta, on by default, 1.30)
