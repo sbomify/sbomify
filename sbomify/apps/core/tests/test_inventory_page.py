@@ -6,7 +6,9 @@ import re
 from typing import Any
 
 import pytest
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from pytest_mock import MockerFixture
 
@@ -314,6 +316,15 @@ def test_inventory_assesses_only_the_visible_page(
             )
         )
         assert set(component_picture.call_args.args[0]) == expected
+
+
+@pytest.mark.parametrize("params", [{}, {"sort": "vulnerabilities", "direction": "desc"}, {"risk": "attention"}])
+def test_release_list_reads_no_stored_scan_result(populated_inventory: Member, params: dict[str, str]) -> None:
+    """Ordering by vulnerabilities assesses every release, and one stored result can be many megabytes."""
+    with CaptureQueriesContext(connection) as queries:
+        rows = inventory(populated_inventory, view="releases", **params)["rows"]
+    assert any(row["vulnerabilities"] for row in rows)
+    assert not [query["sql"] for query in queries if '"result"' in query["sql"]]
 
 
 @pytest.mark.parametrize("kind", ["products", "components", "releases"])
