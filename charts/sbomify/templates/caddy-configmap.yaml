@@ -183,10 +183,12 @@ data:
         # information. It would also break: an active probe carries the
         # upstream's own name as Host, which the app's host validation rejects
         # with a 400, so every backend would be marked permanently down.
+        #
+        # No passive checking either (fail_duration, max_fails). The Service is
+        # the only upstream, so counting failures can only mark every pod down
+        # at once, and an upload a client abandons halfway counts as one.
         lb_try_duration 60s
         lb_try_interval 100ms
-        fail_duration 30s
-        max_fails 5
       }
 
       encode gzip zstd

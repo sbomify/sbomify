@@ -155,11 +155,12 @@
 		health_timeout 3s
 		health_status 200
 
-		# Aggressive retry logic for resilience
+		# Aggressive retry logic for resilience. No fail_duration or max_fails:
+		# with one upstream, counting failures can only mark the whole site
+		# down, and an upload a client abandons halfway counts as one. Six of
+		# those from anyone made the next page wait 28 seconds.
 		lb_try_duration 60s
 		lb_try_interval 100ms
-		fail_duration 30s
-		max_fails 5
 	}
 
 	# Compression
@@ -267,8 +268,6 @@ https:// {
 			health_status 200
 			lb_try_duration 60s
 			lb_try_interval 100ms
-			fail_duration 30s
-			max_fails 5
 		}
 
 		encode gzip zstd
