@@ -301,6 +301,13 @@ class TestDowngradingCycloneDX:
 
         assert not list(_cyclonedx_validator("1.6").iter_errors(copy))
 
+    def test_a_1_7_cbom_is_checked_at_its_own_version(self) -> None:
+        # Only 1.7 names algorithm families and curves, in a side file of its own.
+        original = json.loads((TEST_DATA / "cbom_sample_1.7.cdx.json").read_bytes())
+        copy = json.loads(downgrade_cyclonedx(json.dumps(original).encode(), "1.7"))
+
+        assert copy["components"] == original["components"]
+
     def test_a_copy_that_would_still_be_invalid_is_refused(self) -> None:
         broken = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.7", "components": "not a list"})
 

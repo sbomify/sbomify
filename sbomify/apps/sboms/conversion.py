@@ -139,10 +139,11 @@ _Draft7Validator: type[Draft7Validator] = extend(  # type: ignore[no-untyped-cal
 def _cyclonedx_validator(version: str) -> Draft7Validator:
     """A validator for the vendored CycloneDX ``version`` JSON schema.
 
-    The bom schema points at two side files that are not vendored: the SPDX
-    licence id list and the JSF signature. Both are shared by every spec
-    version, so moving a document between versions cannot change whether it
-    meets them, and they are stood in for by their bare types.
+    The bom schema points at side files that are not vendored: the SPDX licence
+    id list, the JSF signature and, in 1.7, the names of algorithm families and
+    curves. Each is one file for all the spec versions that refer to it, so
+    moving a document between versions cannot change whether it meets them, and
+    they are stood in for by their bare types.
     """
     schema = json.loads((_CYCLONEDX_SCHEMA_DIR / f"cdx_bom-{version}.schema.json").read_text())
     registry: Registry[Any] = Registry().with_resources(
@@ -151,6 +152,17 @@ def _cyclonedx_validator(version: str) -> Draft7Validator:
             (
                 "http://cyclonedx.org/schema/jsf-0.82.schema.json",
                 DRAFT7.create_resource({"definitions": {"signature": {"type": "object"}}}),
+            ),
+            (
+                "http://cyclonedx.org/schema/cryptography-defs.schema.json",
+                DRAFT7.create_resource(
+                    {
+                        "definitions": {
+                            "algorithmFamiliesEnum": {"type": "string"},
+                            "ellipticCurvesEnum": {"type": "string"},
+                        }
+                    }
+                ),
             ),
         ]
     )
