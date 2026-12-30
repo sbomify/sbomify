@@ -342,6 +342,22 @@ def test_only_the_first_attempt_of_a_manual_run_asks_a_plugin_to_start_over(
     assert assess.call_args.kwargs["context"].rerun_requested is requested
 
 
+@pytest.mark.django_db
+def test_a_manual_run_queued_with_its_row_still_starts_over(test_sbom, mock_sbom_data, mocker) -> None:
+    """The row exists before the first attempt, so having one does not make the attempt a retry."""
+    mocker.patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(test_sbom, mock_sbom_data))
+    assess = mocker.spy(MockPlugin, "assess")
+    queued = AssessmentRun.objects.create(
+        sbom=test_sbom, plugin_name="mock-plugin", plugin_version="1.0.0", run_reason="manual", status="pending"
+    )
+
+    PluginOrchestrator().run_assessment(
+        sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=RunReason.MANUAL, existing_run_id=str(queued.id)
+    )
+
+    assert assess.call_args.kwargs["context"].rerun_requested is True
+
+
 class TestDependencyChecking:
     """Tests for plugin dependency checking methods."""
 

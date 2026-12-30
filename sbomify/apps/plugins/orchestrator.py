@@ -247,7 +247,8 @@ class PluginOrchestrator:
             # Update status to RUNNING
             assessment_run.status = RunStatus.RUNNING.value
             # Only set started_at on first attempt (not on retries)
-            if not assessment_run.started_at:
+            first_attempt = assessment_run.started_at is None
+            if first_attempt:
                 assessment_run.started_at = timezone.now()
                 assessment_run.save(update_fields=["status", "started_at"])
             else:
@@ -276,7 +277,7 @@ class PluginOrchestrator:
                 signature_blob_key=sbom_instance.signature_blob_key,
                 signature_type=sbom_instance.signature_type,
                 provenance_blob_key=sbom_instance.provenance_blob_key,
-                rerun_requested=run_reason is RunReason.MANUAL and existing_run_id is None,
+                rerun_requested=run_reason is RunReason.MANUAL and first_attempt,
             )
 
             # Write to temporary file and execute plugin

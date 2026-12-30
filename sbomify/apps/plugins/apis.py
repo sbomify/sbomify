@@ -6,6 +6,7 @@ from itertools import chain
 from typing import Any
 from uuid import UUID
 
+from django.db import connection, transaction
 from django.db.models import Func, JSONField
 from django.http import HttpRequest
 from ninja import Router
@@ -36,7 +37,8 @@ from .schemas import (
 )
 from .sdk.enums import RunReason, RunStatus
 from .services.access import plugin_plan_requirement, plugins_outside_plan, team_has_plugin_access
-from .tasks import announce_assessment_started, run_assessment_task
+from .stranded import is_run_in_progress
+from .tasks import _create_pending_assessment_run, _drop_pending_run, run_assessment_task
 
 logger = getLogger(__name__)
 
@@ -890,6 +892,7 @@ class AssessmentRerunResponse(BaseModel):
         400: ErrorResponse,
         403: ErrorResponse,
         404: ErrorResponse,
+        409: ErrorResponse,
     },
     auth=(PersonalAccessTokenAuth(), django_auth),
     # A re-run enqueues a scan, so it carries the heavy limit as well as the
@@ -945,19 +948,37 @@ def rerun_assessment(request: HttpRequest, sbom_id: str, plugin_name: str) -> tu
         }
 
     user = getattr(request, "user", None)
-    run_assessment_task.send(
-        sbom_id=sbom.id,
-        plugin_name=plugin_name,
-        run_reason=RunReason.MANUAL.value,
-        # The workspace's settings for the plugin, as the upload and the
-        # scheduled scans pass them. Without them a Dependency Track re-run
-        # ignores the server the workspace pinned and picks one from the pool.
-        config=settings.get_plugin_config(plugin_name) or None,
-        triggered_by_user_id=user.id if user is not None and user.is_authenticated else None,
-    )
-    announce_assessment_started(
-        sbom.id, plugin_name, component_id=str(sbom.component_id), workspace_key=sbom.component.team.key or ""
-    )
+    if user is not None and not user.is_authenticated:
+        user = None
+    with transaction.atomic():
+        # Two requests at once must not both find nothing in progress.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"assessment-rerun:{sbom.id}:{plugin_name}"]
+            )
+        if is_run_in_progress(sbom.id, plugin_name):
+            return 409, {
+                "detail": "This assessment is already queued or running. Wait for it to finish, then run it again.",
+                "error_code": ErrorCode.CONFLICT,
+            }
+        # The row is what the next request finds, and it shows the run as pending on the page.
+        run_id = _create_pending_assessment_run(sbom.id, plugin_name, RunReason.MANUAL, user, None)
+    try:
+        run_assessment_task.send(
+            sbom_id=sbom.id,
+            plugin_name=plugin_name,
+            run_reason=RunReason.MANUAL.value,
+            # The workspace's settings for the plugin, as the upload and the
+            # scheduled scans pass them. Without them a Dependency Track re-run
+            # ignores the server the workspace pinned and picks one from the pool.
+            config=settings.get_plugin_config(plugin_name) or None,
+            triggered_by_user_id=user.id if user is not None else None,
+            _existing_run_id=run_id,
+        )
+    except Exception:
+        # Nothing will work on the row, and it would refuse every re-run until it is swept.
+        _drop_pending_run(run_id, sbom.id, plugin_name)
+        raise
 
     logger.info(f"[RERUN] Queued {plugin_name} for SBOM {sbom.id}")
     return 202, {"sbom_id": sbom.id, "plugin_name": plugin_name, "status": "queued"}

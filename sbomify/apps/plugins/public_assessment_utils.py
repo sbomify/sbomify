@@ -94,6 +94,11 @@ def _get_plugin_display_names() -> dict[str, tuple[str, str]]:
     return {p.name: (p.display_name, p.category) for p in plugins}
 
 
+def _settled_runs() -> "QuerySet[AssessmentRun]":
+    """The runs that have an outcome. A re-run in progress says nothing yet, so the last outcome still stands."""
+    return AssessmentRun.objects.filter(status__in=(RunStatus.COMPLETED.value, RunStatus.FAILED.value))
+
+
 def _public_runs(runs: list[AssessmentRun]) -> list[AssessmentRun]:
     """Drop the security scans, which public pages never reflect in any way.
 
@@ -116,7 +121,7 @@ def _get_latest_assessment_runs_for_sbom(sbom_id: str) -> list[AssessmentRun]:
     plugin. Prefetches ``releases`` so the card template can render the
     release badges without N+1 lookups.
     """
-    latest_ids = latest_run_ids(AssessmentRun.objects.all(), [sbom_id])
+    latest_ids = latest_run_ids(_settled_runs(), [sbom_id])
     if not latest_ids:
         return []
     return sorted(
@@ -283,7 +288,7 @@ def _get_passing_assessments_by_sbom(
     SBOM versions would otherwise pull every one of them into memory.
     """
 
-    runs = _public_runs(status_runs(latest_run_ids(AssessmentRun.objects.all(), sbom_ids), "plugin_name"))
+    runs = _public_runs(status_runs(latest_run_ids(_settled_runs(), sbom_ids), "plugin_name"))
     passing_by_sbom: dict[str, list[PassingAssessment]] = {sbom_id: [] for sbom_id in sbom_ids}
     for run in runs:
         if _is_run_passing(run):
@@ -594,7 +599,7 @@ def get_products_latest_sbom_assessments_batch(
         return {str(p.id): [] for p in products}
 
     # Step 3: Get all assessment runs for these SBOMs (batch query)
-    latest_ids = latest_run_ids(AssessmentRun.objects.all(), sbom_ids)
+    latest_ids = latest_run_ids(_settled_runs(), sbom_ids)
 
     all_runs = _public_runs(status_runs(latest_ids, "-created_at"))
 
@@ -696,7 +701,7 @@ def get_components_latest_sbom_assessments_batch(
     sbom_ids = list(sbom_to_component.keys())
 
     # Step 2: Get all assessment runs for these SBOMs (batch query)
-    latest_ids = latest_run_ids(AssessmentRun.objects.all(), sbom_ids)
+    latest_ids = latest_run_ids(_settled_runs(), sbom_ids)
 
     all_runs = _public_runs(status_runs(latest_ids, "-created_at"))
 

@@ -39,9 +39,26 @@ logger = getLogger(__name__)
 #: since rate limits can legitimately ask the worker to wait longer than an hour.
 STRANDED_AFTER = timedelta(hours=1)
 
+_UNSETTLED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
+
+#: When a run was last known to be on its way. A scheduled attempt has priority over the first
+#: start: its wait may be longer than the normal retry ladder. Lost retry messages still expire
+#: an hour after they were due.
+_SINCE = Coalesce("retry_at", "started_at", "created_at")
+
 _STRANDED_MESSAGE = (
     "This assessment never finished, so its result is unknown rather than failed. Re-run the plugin to try again."
 )
+
+
+def is_run_in_progress(sbom_id: str, plugin_name: str) -> bool:
+    """Whether a run of the plugin on the SBOM is queued or running. A stranded one is neither."""
+    return (
+        AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=plugin_name, status__in=_UNSETTLED)
+        .annotate(since=_SINCE)
+        .filter(since__gte=timezone.now() - STRANDED_AFTER)
+        .exists()
+    )
 
 
 def sweep_stranded_runs() -> int:
@@ -56,11 +73,8 @@ def sweep_stranded_runs() -> int:
 
     cutoff = timezone.now() - STRANDED_AFTER
     stale = (
-        AssessmentRun.objects.filter(status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value))
-        # A scheduled attempt has priority over the first start: its wait may
-        # be longer than the normal retry ladder. Lost retry messages still
-        # expire an hour after they were due.
-        .annotate(since=Coalesce("retry_at", "started_at", "created_at"))
+        AssessmentRun.objects.filter(status__in=_UNSETTLED)
+        .annotate(since=_SINCE)
         .filter(since__lt=cutoff)
         # The sweep takes rows in any order; the model's default would sort them.
         .order_by()
