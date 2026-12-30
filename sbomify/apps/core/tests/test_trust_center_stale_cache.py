@@ -196,6 +196,41 @@ def test_stored_copy_is_refreshed_at_most_once_per_window(client, trust_center, 
     assert [call.args[0] for call in set_spy.call_args_list].count(stored_key(HOST, "/")) == 1
 
 
+def stored_copies() -> dict[str, dict]:
+    keys = [key.split(":", 2)[2] for key in cache._cache]
+    return cache.get_many(key for key in keys if key.startswith(stale_cache._KEY_PREFIX))
+
+
+@pytest.mark.parametrize("host", ["Trust.example.com", "trust.example.com:1", "trust.example.com:443"])
+def test_only_the_workspace_spelling_of_its_host_is_stored(client, trust_center, host):
+    """The caller writes the Host header, so a copy per spelling would be a copy per request."""
+    assert client.get("/", HTTP_HOST=host).status_code == 200
+
+    assert not stored_copies()
+
+
+def test_a_subdomain_is_stored_with_the_port_it_is_served_on(trust_center, settings):
+    settings.TRUST_CENTER_DOMAIN = "trustcenters.test:8443"
+    trust_center.slug, trust_center.custom_domain = "acme", None
+    trust_center.save()
+
+    # A new client, so the middleware reads the overridden domain.
+    assert Client().get("/", HTTP_HOST="acme.trustcenters.test:8443").status_code == 200
+
+    assert len(stored_copies()) == 1
+
+
+@pytest.mark.parametrize("path", ["openapi.json", "docs", "products"])
+def test_tea_responses_are_not_stored(client, trust_center, path):
+    trust_center.tea_enabled = True
+    trust_center.save()
+
+    for prefix in ("", "/public/anything"):
+        assert client.get(f"{prefix}/tea/v1.0.0/{path}", HTTP_HOST=HOST).status_code == 200
+
+    assert not stored_copies()
+
+
 def test_liveness_answers_without_the_database(client, django_assert_num_queries):
     with django_assert_num_queries(0):
         response = client.get("/UuPha8mu/live/", HTTP_HOST="sbomify-backend:8000")

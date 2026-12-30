@@ -41,6 +41,15 @@ def get_base_url() -> str:
     return normalize_base_url(getattr(settings, "APP_BASE_URL", ""))
 
 
+def is_workspace_host(host: str, workspace: Workspace) -> bool:
+    """Whether ``host`` is one of the workspace's own domains, spelled as the workspace spells it.
+
+    A caller can write one domain in any number of ways (case, port), and all of
+    them reach the workspace. Check this before storing a response under its host.
+    """
+    return host in (workspace.custom_domain, f"{workspace.slug}.{settings.TRUST_CENTER_DOMAIN}")
+
+
 def get_public_url_base(request: HttpRequest, team: Workspace | None = None) -> str:
     """
     Get the base URL for public pages.

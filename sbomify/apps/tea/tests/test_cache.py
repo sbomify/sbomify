@@ -359,6 +359,33 @@ class TestKeysAnAnonymousCallerCanCreate:
         assert response.status_code == 200
         assert len(tea_keys()) == 1
 
+    @pytest.mark.parametrize(
+        "spell",
+        [
+            lambda product, n: (f"/public/x{n}{TEA_URL_PREFIX}/openapi.json", "trust.example.com"),
+            lambda product, n: (f"/public/x{n}{TEA_URL_PREFIX}/products", "trust.example.com"),
+            lambda product, n: (_uuid_spelling(TEA_URL_PREFIX, product, n), "trust.example.com"),
+            lambda product, n: (f"{TEA_URL_PREFIX}/products", f"trust.example.com:{n + 1}"),
+            lambda product, n: ("/.well-known/tea", f"trust.example.com:{n + 1}"),
+        ],
+        ids=["schema", "workspace key", "uuid", "port", "well-known port"],
+    )
+    def test_a_custom_domain_gains_no_key_of_any_kind(self, tea_conformance_data, client, spell):
+        """The host lookups, the throttle and the copies kept for an outage share the cache with TEA's own keys."""
+        team, product, *_ = tea_conformance_data
+        team.custom_domain, team.custom_domain_validated = "trust.example.com", True
+        team.save()
+
+        def ask(n: int) -> set[str]:
+            path, host = spell(product, n)
+            assert client.get(path, headers={"host": host}).status_code == 200
+            return set(cache._cache)
+
+        first = ask(0)
+        for n in range(1, 24):
+            assert ask(n) == first
+
+
 @pytest.mark.django_db
 @pytest.mark.usefixtures("tea_cache_on")
 class TestPageTokens:

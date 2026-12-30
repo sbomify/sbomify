@@ -21,6 +21,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpRequest
 
+from sbomify.apps.core.url_utils import is_workspace_host
 from sbomify.logging import getLogger
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ def cache_origin(request: HttpRequest, team: Workspace) -> str | None:
     if not getattr(request, "is_custom_domain", False):
         return "app"
     host = request.get_host()
-    if host not in (team.custom_domain, f"{team.slug}.{settings.TRUST_CENTER_DOMAIN}"):
+    if not is_workspace_host(host, team):
         return None
     return hash_key_part(f"{request.scheme}://{host}")
 

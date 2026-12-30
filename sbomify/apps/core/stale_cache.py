@@ -12,7 +12,8 @@ default cache (Redis in production, a separate service from Postgres) and, when
 a request fails because the database is unavailable, answers with that copy
 instead. Only content any anonymous visitor would see is stored:
 
-* the host is a Trust Center (custom domain or Trust Center subdomain),
+* the host is a Trust Center (custom domain or Trust Center subdomain), spelled
+  as the workspace spells it,
 * a plain ``GET`` with no query string, no session or auth credentials and no
   HTMX headers,
 * a complete ``200`` response that sets no cookie, is not marked private or
@@ -20,6 +21,9 @@ instead. Only content any anonymous visitor would see is stored:
 
 Anything else — gated documents behind a Trust Center session, signed-in users,
 forms, downloads — is never cached, so it can never be replayed to someone else.
+
+The TEA API is left out too: one answer there has any number of paths, and it has
+its own cache.
 
 It sits at the top of the stack because the database errors it is there for are
 raised in middleware as well as views. Django turns each of those into a 500
@@ -40,6 +44,8 @@ from django.core.cache import cache
 from django.core.signals import got_request_exception
 from django.db import InterfaceError, OperationalError
 from django.http import HttpRequest, HttpResponse
+
+from sbomify.apps.core.url_utils import is_workspace_host
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +119,11 @@ def _is_storable_response(response: HttpResponse) -> bool:
     return len(response.content) <= max_bytes
 
 
+def _is_tea_request(request: HttpRequest) -> bool:
+    match = request.resolver_match
+    return match is not None and "tea" in match.namespaces
+
+
 class TrustCenterStaleCacheMiddleware:
     """Replay a stored public Trust Center page when the database is unavailable."""
 
@@ -128,10 +139,13 @@ class TrustCenterStaleCacheMiddleware:
         if getattr(request, _DB_UNAVAILABLE_ATTR, False) and response.status_code >= 500:
             return self._serve_stale(request) or response
 
+        workspace = getattr(request, "custom_domain_team", None)
         if (
             request.method == "GET"
             and getattr(request, "is_custom_domain", False)
-            and getattr(request, "custom_domain_team", None) is not None
+            and workspace is not None
+            and is_workspace_host(request.get_host(), workspace)
+            and not _is_tea_request(request)
             and _is_anonymous_shareable_request(request)
             and _is_storable_response(response)
         ):
