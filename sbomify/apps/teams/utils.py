@@ -906,8 +906,9 @@ def remove_member_safely(request: HttpRequest, membership: Member, active_tab: s
     cache_key = f"user_teams_invalidate:{removed_user.id}"
     cache.set(cache_key, True, timeout=600)  # 10 minutes should be enough
 
-    # If this was the user's last workspace, try to create a personal workspace
-    if is_last_workspace:
+    # If this was the user's last workspace, try to create a personal workspace.
+    # Someone whose account is deleted will not come back to one.
+    if is_last_workspace and removed_user.deleted_at is None:
         new_team = create_user_team_and_subscription(removed_user)
 
         # If new team creation succeeded

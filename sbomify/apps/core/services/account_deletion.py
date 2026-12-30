@@ -15,10 +15,22 @@ from sbomify.apps.core.services.results import ServiceResult
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import User
+    from sbomify.apps.teams.models import Workspace
 
 logger = logging.getLogger(__name__)
 
 SOFT_DELETE_GRACE_DAYS = 14
+
+
+def _has_other_members(team: Workspace, user: User) -> bool:
+    """Whether anyone besides ``user`` belongs to the workspace.
+
+    A deleted account keeps its membership until it is purged and does not
+    count. A deactivated one does: it can be switched back on.
+    """
+    from sbomify.apps.teams.models import Member
+
+    return Member.objects.filter(team=team, user__deleted_at__isnull=True).exclude(user=user).exists()
 
 
 def validate_account_deletion(user: User) -> ServiceResult[None]:
@@ -29,15 +41,14 @@ def validate_account_deletion(user: User) -> ServiceResult[None]:
     Users must transfer ownership or remove members before deleting their account.
     """
     from sbomify.apps.teams.models import Member
+    from sbomify.apps.teams.queries import has_another_owner
 
     owner_memberships = Member.objects.filter(user=user, role="owner").select_related("team")
 
     for membership in owner_memberships:
         team = membership.team
-        other_owners = Member.objects.filter(team=team, role="owner").exclude(user=user).count()
-        other_members = Member.objects.filter(team=team).exclude(user=user).count()
 
-        if other_owners == 0 and other_members > 0:
+        if not has_another_owner(team.pk, user.pk) and _has_other_members(team, user):
             return ServiceResult.failure(
                 f"You are the sole owner of workspace '{team.display_name}' which has other members. "
                 "Please transfer ownership or remove all members before deleting your account.",
@@ -67,17 +78,11 @@ def invalidate_user_sessions(user: User) -> int:
 
 def _get_orphaned_workspaces(user: User) -> Any:
     """Find workspaces where user is sole owner AND sole member."""
-    from django.db.models import Count
-
     from sbomify.apps.teams.models import Member
 
-    owner_memberships = (
-        Member.objects.filter(user=user, role="owner")
-        .select_related("team")
-        .annotate(member_count=Count("team__member"))
-    )
+    owner_memberships = Member.objects.filter(user=user, role="owner").select_related("team")
 
-    return [m.team for m in owner_memberships if m.member_count == 1]
+    return [m.team for m in owner_memberships if not _has_other_members(m.team, user)]
 
 
 def cleanup_stripe_for_workspace(
@@ -183,7 +188,7 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     Soft-delete a user account.
 
     Steps (within atomic transaction):
-    1. Lock user row to prevent concurrent requests
+    1. Lock the workspaces the user owns, then the user row, to prevent concurrent requests
     2. Validate deletion is allowed
     3. Collect orphaned workspace Stripe info
     4. Delete orphaned workspaces
@@ -198,6 +203,8 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     """
     from django.contrib.auth import get_user_model
 
+    from sbomify.apps.teams.models import Workspace
+
     User = get_user_model()
 
     # Collect Stripe info inside transaction, clean up outside to avoid holding DB locks during HTTP calls
@@ -205,6 +212,11 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
 
     # Atomic guard: lock the row to prevent concurrent deletion requests
     with transaction.atomic():
+        # Two owners leaving at once must not each count the other as the one who
+        # stays. Workspace rows first, the lock order member changes use.
+        owned = Workspace.objects.filter(member__user=user, member__role="owner")
+        list(owned.select_for_update(of=("self",)).order_by("pk"))
+
         locked_user = (
             User.objects.select_for_update().filter(pk=user.pk, is_active=True, deleted_at__isnull=True).first()
         )
@@ -276,7 +288,11 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
 
 
 def hard_delete_user(user: User) -> bool:
-    """Permanently delete a soft-deleted user. Called by periodic purge task."""
+    """Permanently delete a soft-deleted user. Called by periodic purge task.
+
+    A workspace with no other person in it goes with them, and its subscription
+    is canceled: nobody would be left who could open it or stop the payments.
+    """
     if user.is_active or user.deleted_at is None:
         logger.warning("Attempted hard delete on active user — skipping")
         return False
@@ -286,7 +302,16 @@ def hard_delete_user(user: User) -> bool:
 
     logger.info("Hard-deleting user account")
 
+    from sbomify.apps.teams.models import Member, Workspace
+    from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
+
     with transaction.atomic():
+        # Bots are CI identities, not people. Other deleted accounts still count
+        # here: they can be restored until they are purged themselves.
+        other_people = Member.objects.exclude(user=user).exclude(role="bot")
+        for team in Workspace.objects.filter(member__user=user).exclude(member__in=other_people):
+            logger.info("Deleting workspace %s, which has no members left", team.key)
+            delete_workspace_with_billing_cleanup(team)
         user.delete()
 
     return True

@@ -19,8 +19,17 @@ def count_team_members(team_id: int | str) -> int:
     return Member.objects.filter(team_id=int(team_id)).exclude(role="bot").count()
 
 
-def count_team_owners(team_id: int | str) -> int:
-    return Member.objects.filter(team_id=int(team_id), role="owner").count()
+def has_another_owner(team_id: int | str, user_id: int) -> bool:
+    """Whether someone besides ``user_id`` can act as the workspace's owner.
+
+    A deleted account keeps its membership until it is purged, and a deactivated
+    one keeps it for good. Neither can sign in, so neither counts.
+    """
+    return (
+        Member.objects.filter(team_id=int(team_id), role="owner", user__is_active=True, user__deleted_at__isnull=True)
+        .exclude(user_id=user_id)
+        .exists()
+    )
 
 
 def count_team_pending_invites(team_id: int | str) -> int:
