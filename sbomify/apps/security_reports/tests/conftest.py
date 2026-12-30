@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from django.http import HttpRequest
+
+from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.utils import create_personal_access_token
+from sbomify.apps.core.authz import SCOPE_PRESETS
+from sbomify.apps.security_reports import services
+from sbomify.apps.security_reports.models import SecurityReport
+from sbomify.apps.teams.models import Member
+
+
+def request_for(user: Any, scopes: list[str] | None = None, *, token: bool = False) -> HttpRequest:
+    """A request from ``user``: signed in, or through a token with ``scopes``."""
+    request = HttpRequest()
+    request.user = user
+    request.session = {}  # type: ignore[assignment]
+    if token:
+        request.access_token_record = AccessToken.objects.create(  # type: ignore[attr-defined]
+            user=user, encoded_token=create_personal_access_token(user), description="t", scopes=scopes
+        )
+    return request
+
+
+def submit(workspace: Any, **fields: str) -> SecurityReport:
+    result = services.submit_report(
+        workspace,
+        email=fields.get("email", "finder@example.com"),
+        title=fields.get("title", "Stored XSS in the search box"),
+        details=fields.get("details", "Search for <script>alert(1)</script> and open the result."),
+    )
+    assert result.ok, result.error
+    assert result.value is not None
+    return result.value[0]
+
+
+@pytest.fixture
+def workspace(team_with_business_plan):
+    return team_with_business_plan
+
+
+@pytest.fixture
+def person(sample_user):
+    """The workspace owner, signed in."""
+    return request_for(sample_user)
+
+
+@pytest.fixture
+def agent(sample_user):
+    """The owner's AI agent token: the role passes, but it is not a person."""
+    return request_for(sample_user, SCOPE_PRESETS["agent"], token=True)
+
+
+@pytest.fixture
+def member_of(django_user_model, workspace):
+    def make(role: str) -> HttpRequest:
+        user = django_user_model.objects.create_user(username=f"{role}-reports", email=f"{role}@example.com")
+        Member.objects.create(team=workspace, user=user, role=role)
+        return request_for(user)
+
+    return make
+
+
+@pytest.fixture
+def report_and_token(workspace):
+    result = services.submit_report(
+        workspace, email="finder@example.com", title="Stored XSS in the search box", details="Steps"
+    )
+    assert result.value is not None
+    return result.value
+
+
+@pytest.fixture
+def report(report_and_token):
+    return report_and_token[0]

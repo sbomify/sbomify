@@ -20,10 +20,12 @@ The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:
 the workspace itself, members, invitations, parties, API tokens, products,
 components, the links between them, artifacts, documents, a product's VEX
 rules, releases, the supersession links between releases, trusted publishers,
-advisories and integrations. An update is recorded only when a watched field changes, so
+advisories, integrations, and bug bounty reports with their researchers and
+both threads. An update is recorded only when a watched field changes, so
 housekeeping writes such as a token's last-used time are not. Fields whose value
 is a secret or long free text (an integration's credentials, a product's
-description, the reason given for a supersession) are recorded by name only.
+description, the reason given for a supersession, everything written on a bug
+bounty report, a researcher's email address) are recorded by name only.
 
 ### Release lifecycle
 

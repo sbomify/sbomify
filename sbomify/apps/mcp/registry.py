@@ -88,6 +88,10 @@ _FORBIDDEN_NAMED = frozenset(
         "access_request:decide",
         # Approving a VEX submission applies an agent's ruling; a person decides it in the app.
         "vex_submission:decide",
+        # Accepting or resolving a bug bounty report, and recording its bounty,
+        # are a person's call in the app, for the same reason.
+        "security_report:decide",
+        "security_report:award",
         # A CRA Article 14 report goes to ENISA and the national CSIRTs; authz
         # carves it up to ADMINISTER as the same outward act as publishing an advisory.
         "cra_report:manage",

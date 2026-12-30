@@ -47,6 +47,7 @@ from django.db.models import Q
 from django.db.models.functions import Length, Lower
 from django.utils import timezone
 
+from sbomify.apps.core.append_only import AppendOnlyQuerySet
 from sbomify.apps.core.utils import generate_id
 from sbomify.apps.security_advisories.expressions import csaf_filename_expression
 
@@ -1077,22 +1078,6 @@ class AdvisoryVersionRange(models.Model):
         super().save(*args, **kwargs)
 
 
-class AppendOnlyQuerySet(models.QuerySet["AdvisoryEvent"]):
-    """Rejects the bulk paths that would otherwise walk around ``save``/``delete``.
-
-    ``QuerySet.update()`` and ``QuerySet.delete()`` never call model methods, so
-    guarding only the instance methods would leave the timeline editable through
-    the ORM. Cascades from the advisory still work: Django's collector deletes
-    through its own query, not through this manager.
-    """
-
-    def update(self, **kwargs: Any) -> int:
-        raise ValidationError("Advisory events are append-only.")
-
-    def delete(self, *args: Any, **kwargs: Any) -> Any:
-        raise ValidationError("Advisory events are append-only.")
-
-
 class AdvisoryEvent(models.Model):
     """Append-only timeline: messages and field changes in one ordering.
 
@@ -1101,7 +1086,7 @@ class AdvisoryEvent(models.Model):
     event kinds need no migration.
     """
 
-    objects = AppendOnlyQuerySet.as_manager()
+    objects = AppendOnlyQuerySet["AdvisoryEvent"].as_manager()
 
     class EventType(models.TextChoices):
         # Internal team discussion. Never leaves the workspace.

@@ -1,0 +1,392 @@
+"""Bug bounty reports: filing one, moving it, and the two threads around it.
+
+People and the workspace's AI agent act through a request, checked with
+``can``, and with ``person_can`` for what only a person does. The researcher
+has no account and acts through the private link's token.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import transaction
+
+from sbomify.apps.billing.config import is_billing_enabled
+from sbomify.apps.billing.models import BillingPlan
+from sbomify.apps.core.authz import can, credential_channel, person_can
+from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.review_queue import locked
+from sbomify.apps.security_advisories.models import Severity
+
+from .models import (
+    MOVES,
+    OPEN,
+    PROPOSABLE,
+    PROPOSE_FROM,
+    Actor,
+    InternalNote,
+    Researcher,
+    ResearcherReply,
+    SecurityReport,
+    SecurityReportEvent,
+    Status,
+)
+
+_Kind = SecurityReportEvent.Kind
+_FINGERPRINT = re.compile(r"[0-9A-F]{40}|[0-9A-F]{64}")
+_TITLE_MAX = SecurityReport._meta.get_field("title").max_length or 200
+# PostgreSQL text holds no null character, and UTF-8 encodes no lone surrogate, which JSON can carry.
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+# The longest report or message anyone may send, in characters.
+MAX_TEXT = 20_000
+# The most messages a researcher may write on one report, so one link cannot fill the database or the assignee's inbox.
+MAX_RESEARCHER_REPLIES = 200
+_ID = re.compile(r"[A-Za-z0-9]{1,20}")
+
+
+@dataclass(frozen=True)
+class ResearcherMessage:
+    from_researcher: bool
+    body: str
+    sent_at: datetime
+
+
+@dataclass(frozen=True)
+class ResearcherView:
+    """What the researcher's private page may show.
+
+    Plain values, not the report row, so a template given this has no path to
+    the internal notes.
+    """
+
+    title: str
+    details: str
+    status: str
+    submitted_at: datetime
+    replies: tuple[ResearcherMessage, ...]
+
+
+def bug_bounty_available(workspace: Any) -> bool:
+    """Business and above, or any workspace when billing is off, as on self-hosted installs."""
+    if not is_billing_enabled():
+        return True
+    return (workspace.billing_plan or "").strip().lower() in BillingPlan.BUG_BOUNTY_PLAN_KEYS
+
+
+def researcher_for(workspace: Any, email: str, *, pgp_fingerprint: str = "") -> Researcher:
+    """The workspace's researcher behind ``email``, or behind a PGP key.
+
+    Pass a fingerprint only from a verified signature. Anyone can type someone
+    else's, and taking over their identity would take over their history.
+    """
+    email = email.strip().lower()
+    fingerprint = "".join(pgp_fingerprint.split()).upper()
+    if not fingerprint:
+        return Researcher.objects.get_or_create(team=workspace, email=email, pgp_fingerprint="")[0]
+    if not _FINGERPRINT.fullmatch(fingerprint):
+        raise ValidationError("A PGP fingerprint is 40 or 64 hexadecimal characters.")
+    return Researcher.objects.get_or_create(team=workspace, pgp_fingerprint=fingerprint, defaults={"email": email})[0]
+
+
+def submit_report(workspace: Any, *, email: str, title: str, details: str) -> ServiceResult[tuple[SecurityReport, str]]:
+    """File a report. Returns it with its link token, the one time the token exists in clear."""
+    if not bug_bounty_available(workspace):
+        return ServiceResult.failure("This workspace's plan does not include a bug bounty program.", 403)
+    title = title.strip()
+    if not (title and details.strip() and email.strip()):
+        return ServiceResult.failure("A report needs a title, details and an email address.", 400)
+    if _unstorable(title, details, email):
+        return ServiceResult.failure("Remove the null or invalid characters from the report.", 400)
+    if len(title) > _TITLE_MAX:
+        return ServiceResult.failure(f"Keep the title under {_TITLE_MAX} characters.", 400)
+    try:
+        validate_email(email.strip())
+    except ValidationError:
+        return ServiceResult.failure("Enter a valid email address.", 400)
+
+    token = secrets.token_urlsafe(32)
+    with transaction.atomic():
+        report = SecurityReport.objects.create(
+            team=workspace,
+            researcher=researcher_for(workspace, email),
+            title=title,
+            details=details,
+            token_hash=_hash(token),
+        )
+        _event(report, _Kind.SUBMITTED, Actor.RESEARCHER)
+    return ServiceResult.success((report, token))
+
+
+def change_status(
+    request: Any, report_id: str, to: str, *, duplicate_of: str | None = None
+) -> ServiceResult[SecurityReport]:
+    """Move a report as a person or as the workspace's agent.
+
+    A move the agent may make alone needs ``security_report:triage``; any other
+    needs a person with ``security_report:decide``. Confirming the agent's
+    duplicate proposal reuses the report it named.
+    """
+    if to not in Status.values:
+        return ServiceResult.failure("Choose a known state.", 400)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        allowed = MOVES.get((report.status, to), frozenset())
+        # Report text can steer the agent, so it never overrules a person who reopened the report.
+        if to == Status.SPAM and _reopened(report):
+            allowed -= {Actor.AGENT}
+        if Actor.AGENT in allowed:
+            permitted = bool(can(request, "security_report:triage", report))
+        elif Actor.PERSON in allowed:
+            permitted = person_can(request, "security_report:decide", report)
+        else:
+            return _cannot_move(report.status, to)
+        if not permitted:
+            return ServiceResult.failure("You cannot make this change to the report.", 403)
+
+        original = None
+        if to == Status.DUPLICATE:
+            original = _original(report, duplicate_of or report.duplicate_of_id)
+            if original is None:
+                return _needs_original()
+        _move(report, to, _actor_kind(request), request.user, duplicate_of=original)
+    return ServiceResult.success(report)
+
+
+def propose_closure(
+    request: Any, report_id: str, to: str, *, duplicate_of: str | None = None
+) -> ServiceResult[SecurityReport]:
+    """Propose closing as duplicate, informative or not applicable, for a person to confirm."""
+    if to not in PROPOSABLE:
+        return ServiceResult.failure("Only a duplicate, informative or not applicable closure can be proposed.", 400)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not can(request, "security_report:triage", report):
+            return ServiceResult.failure("You cannot triage this report.", 403)
+        if report.status not in PROPOSE_FROM or Actor.PERSON not in MOVES.get((report.status, to), frozenset()):
+            return _cannot_move(report.status, to)
+        original = None
+        if to == Status.DUPLICATE:
+            original = _original(report, duplicate_of)
+            if original is None:
+                return _needs_original()
+
+        report.proposed_status = to
+        report.duplicate_of = original
+        report.save(update_fields=["proposed_status", "duplicate_of", "updated_at"])
+        payload: dict[str, Any] = {"to": to}
+        if original is not None:
+            payload["duplicate_of"] = original.pk
+        _event(report, _Kind.CLOSURE_PROPOSED, _actor_kind(request), request.user, payload)
+    return ServiceResult.success(report)
+
+
+def suggest_severity(request: Any, report_id: str, severity: str, *, confidence: int) -> ServiceResult[SecurityReport]:
+    """Suggest a severity, with how sure of it the suggester is, from 0 to 100."""
+    if severity not in Severity.values or not 0 <= confidence <= 100:
+        return ServiceResult.failure("Choose a known severity and a confidence from 0 to 100.", 400)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not can(request, "security_report:triage", report):
+            return ServiceResult.failure("You cannot triage this report.", 403)
+        report.suggested_severity = severity
+        report.suggested_severity_confidence = confidence
+        report.save(update_fields=["suggested_severity", "suggested_severity_confidence", "updated_at"])
+        _event(
+            report,
+            _Kind.SEVERITY_SUGGESTED,
+            _actor_kind(request),
+            request.user,
+            {"severity": severity, "confidence": confidence},
+        )
+    return ServiceResult.success(report)
+
+
+def set_severity(request: Any, report_id: str, severity: str) -> ServiceResult[SecurityReport]:
+    """Set the final severity. Only a person does this."""
+    if severity not in Severity.values:
+        return ServiceResult.failure("Choose a known severity.", 400)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not person_can(request, "security_report:decide", report):
+            return ServiceResult.failure("Only a person can set the final severity.", 403)
+        report.severity = severity
+        report.save(update_fields=["severity", "updated_at"])
+        _event(report, _Kind.SEVERITY_SET, Actor.PERSON, request.user, {"severity": severity})
+    return ServiceResult.success(report)
+
+
+def add_note(request: Any, report_id: str, body: str) -> ServiceResult[InternalNote]:
+    """Write in the team's internal thread."""
+    return _post(request, report_id, body, InternalNote, "security_report:note")
+
+
+def add_reply(request: Any, report_id: str, body: str) -> ServiceResult[ResearcherReply]:
+    """Write to the researcher."""
+    return _post(request, report_id, body, ResearcherReply, "security_report:reply")
+
+
+def withdraw(token: str) -> ServiceResult[SecurityReport]:
+    """The researcher takes their report back. Possible until it is triaged."""
+    with transaction.atomic():
+        report = _locked_by_token(token)
+        if report is None:
+            return _no_such_link()
+        if Actor.RESEARCHER not in MOVES.get((report.status, Status.NOT_APPLICABLE), frozenset()):
+            return ServiceResult.failure("This report can no longer be withdrawn.", 409)
+        _move(report, Status.NOT_APPLICABLE, Actor.RESEARCHER, None)
+    return ServiceResult.success(report)
+
+
+def researcher_reply(token: str, body: str) -> ServiceResult[ResearcherReply]:
+    """The researcher writes back. An answer to a question sends the report back for review."""
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
+    with transaction.atomic():
+        report = _locked_by_token(token)
+        if report is None:
+            return _no_such_link()
+        if report.status not in OPEN:
+            return ServiceResult.failure("This report is closed.", 409)
+        if report.researcher_replies.filter(actor_kind=Actor.RESEARCHER).count() >= MAX_RESEARCHER_REPLIES:
+            return ServiceResult.failure("This report cannot take more messages.", 429)
+        reply = ResearcherReply.objects.create(report=report, actor_kind=Actor.RESEARCHER, body=body)
+        if Actor.RESEARCHER in MOVES.get((report.status, Status.PENDING_REVIEW), frozenset()):
+            _move(report, Status.PENDING_REVIEW, Actor.RESEARCHER, None)
+    return ServiceResult.success(reply)
+
+
+def researcher_view(token: str) -> ServiceResult[ResearcherView]:
+    """The report as its researcher sees it, through their private link."""
+    report = SecurityReport.objects.filter(token_hash=_hash(token)).first()
+    if report is None:
+        return _no_such_link()
+    replies = tuple(
+        ResearcherMessage(message.actor_kind == Actor.RESEARCHER, message.body, message.created_at)
+        for message in report.researcher_replies.order_by("created_at")
+    )
+    return ServiceResult.success(
+        ResearcherView(report.title, report.details, report.get_status_display(), report.created_at, replies)
+    )
+
+
+def _unstorable(*texts: str) -> bool:
+    return any(_UNSTORABLE.search(text) for text in texts)
+
+
+def _unfit(body: str) -> str | None:
+    """Why a message cannot be kept, or None."""
+    if not body.strip():
+        return "A message needs some text."
+    if len(body) > MAX_TEXT:
+        return f"Keep a message under {MAX_TEXT:,} characters."
+    if _unstorable(body):
+        return "Remove the null or invalid characters from the message."
+    return None
+
+
+def _reopened(report: SecurityReport) -> bool:
+    """Has a person reopened this report from a closure?"""
+    return report.events.filter(
+        kind=_Kind.STATUS_CHANGED,
+        actor_kind=Actor.PERSON,
+        payload__to=Status.PENDING_REVIEW,
+        payload__from__in=[status for status in Status.values if status not in OPEN],
+    ).exists()
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _actor_kind(request: Any) -> str:
+    return Actor.AGENT if credential_channel(request) == "agent" else Actor.PERSON
+
+
+def _locked(request: Any, report_id: str) -> SecurityReport | None:
+    """The report, locked, if ``request`` may read it. Otherwise None, so its existence never shows."""
+    report = locked(SecurityReport.objects.all(), report_id)
+    if report is None or not can(request, "security_report:read", report):
+        return None
+    return report
+
+
+def _locked_by_token(token: str) -> SecurityReport | None:
+    return SecurityReport.objects.select_for_update().filter(token_hash=_hash(token)).first()
+
+
+def _original(report: SecurityReport, original_id: str | None) -> SecurityReport | None:
+    """The report a duplicate repeats: same workspace, and not a duplicate itself, so links never loop."""
+    if not original_id or original_id == report.pk or not _ID.fullmatch(original_id):
+        return None
+    return (
+        SecurityReport.objects.filter(pk=original_id, team_id=report.team_id).exclude(status=Status.DUPLICATE).first()
+    )
+
+
+def _move(report: SecurityReport, to: str, actor_kind: str, actor: Any, *, duplicate_of: Any = None) -> None:
+    previous = report.status
+    report.status = to
+    report.proposed_status = ""
+    report.duplicate_of = duplicate_of
+    report.save(update_fields=["status", "proposed_status", "duplicate_of", "updated_at"])
+    payload: dict[str, Any] = {"from": previous, "to": to}
+    if duplicate_of is not None:
+        payload["duplicate_of"] = duplicate_of.pk
+    _event(report, _Kind.STATUS_CHANGED, actor_kind, actor, payload)
+
+
+def _event(
+    report: SecurityReport, kind: str, actor_kind: str, actor: Any = None, payload: dict[str, Any] | None = None
+) -> None:
+    SecurityReportEvent.objects.create(
+        report=report, kind=kind, actor_kind=actor_kind, actor=actor, payload=payload or {}
+    )
+
+
+def _post(request: Any, report_id: str, body: str, model: Any, action: str) -> ServiceResult[Any]:
+    if problem := _unfit(body):
+        return ServiceResult.failure(problem, 400)
+    actor_kind = _actor_kind(request)
+    with transaction.atomic():
+        report = _locked(request, report_id)
+        if report is None:
+            return _not_found()
+        if not can(request, action, report):
+            return ServiceResult.failure("You cannot write in this thread.", 403)
+        # Report text can steer an agent, and the researcher is outside the
+        # workspace, so the agent writes to them only to ask its question.
+        if model is ResearcherReply and actor_kind == Actor.AGENT and report.status != Status.NEEDS_MORE_INFO:
+            return ServiceResult.failure("An agent writes to the researcher only to ask for more information.", 409)
+        message = model.objects.create(report=report, actor_kind=actor_kind, author=request.user, body=body)
+    return ServiceResult.success(message)
+
+
+def _not_found() -> ServiceResult[Any]:
+    return ServiceResult.failure("Report not found.", 404)
+
+
+def _no_such_link() -> ServiceResult[Any]:
+    return ServiceResult.failure("This link does not open a report.", 404)
+
+
+def _cannot_move(start: str, to: str) -> ServiceResult[Any]:
+    return ServiceResult.failure(f"A report cannot move from {Status(start).label} to {Status(to).label}.", 409)
+
+
+def _needs_original() -> ServiceResult[Any]:
+    return ServiceResult.failure("Name the earlier report in this workspace that this one repeats.", 400)
