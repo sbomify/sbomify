@@ -17,11 +17,12 @@ from pydantic import BaseModel, Field
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
-from sbomify.apps.core.apis import _get_user_team_id, _is_guest_member, schedule_broadcast
+from sbomify.apps.core.apis import _can_read_release, _get_user_team_id, _is_guest_member, schedule_broadcast
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.domain.exceptions import DomainError
 from sbomify.apps.core.models import Release
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
+from sbomify.apps.oidc.permissions import request_is_oidc_authed
 from sbomify.apps.tea import pins
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaSubscription
 from sbomify.apps.tea.services import remote
@@ -150,7 +151,7 @@ def _subscription(request: HttpRequest, component_id: str, action: str) -> TeaSu
 
 def _release(request: HttpRequest, release_id: str, action: str) -> Release | tuple[int, Any]:
     release = Release.objects.select_related("product__team").filter(pk=release_id).first()
-    if release is None or not can(request, "release:read", release.product):
+    if release is None or not _can_read_release(request, release.product):
         return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
     if not can(request, action, release.product):
         return 403, {"detail": "You can't change this release", "error_code": ErrorCode.FORBIDDEN}
@@ -374,11 +375,13 @@ def add_pin(request: HttpRequest, release_id: str, payload: PinIn) -> Any:
     release = _release(request, release_id, "release:tag")
     if isinstance(release, tuple):
         return release
-    artifact = (
-        TeaRemoteArtifact.objects.select_related("release__subscription__component")
-        .filter(pk=payload.remote_artifact_id, release__subscription__component__team=release.product.team)
-        .first()
+    artifacts = TeaRemoteArtifact.objects.select_related("release__subscription__component").filter(
+        release__subscription__component__team=release.product.team
     )
+    if request_is_oidc_authed(request):
+        # A CI bot works inside its own product, so it pins from that product's subscriptions only.
+        artifacts = artifacts.filter(release__subscription__component__products=release.product)
+    artifact = artifacts.filter(pk=payload.remote_artifact_id).first()
     if artifact is None:
         return 404, {"detail": "Remote artifact not found", "error_code": ErrorCode.NOT_FOUND}
     try:
