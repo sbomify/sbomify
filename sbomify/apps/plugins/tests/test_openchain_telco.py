@@ -33,7 +33,7 @@ def _conformant() -> dict:
         "creationInfo": {
             "created": "2026-07-29T00:00:00Z",
             "creators": ["Organization: Acme Corp", "Tool: syft-1.18.1"],
-            "creatorComment": "SBOM Type: Build",
+            "comment": "SBOM Type: Build",
         },
         "packages": [
             {
@@ -216,22 +216,33 @@ class TestBuildInformation:
 
         assert _by_slug(_run(plugin, document, tmp_path))["creator-tool"] == "fail"
 
-    def test_a_missing_creator_comment_fails(self, plugin, tmp_path):
+    @pytest.mark.parametrize("stated", [{}, {"comment": " "}, {"creatorComment": "SBOM Type: Build"}])
+    def test_a_missing_creator_comment_fails(self, plugin, tmp_path, stated):
+        """creatorComment is not an SPDX JSON key, so no reader finds a comment there."""
         document = _conformant()
-        document["creationInfo"]["creatorComment"] = ""
+        del document["creationInfo"]["comment"]
+        document["creationInfo"] |= stated
 
         assert _by_slug(_run(plugin, document, tmp_path))["creator-comment"] == "fail"
 
     @pytest.mark.parametrize("sbom_type", ["Design", "Source", "Build", "Analyzed", "Deployed", "Runtime"])
     def test_each_cisa_sbom_type_is_recognised(self, plugin, tmp_path, sbom_type):
         document = _conformant()
-        document["creationInfo"]["creatorComment"] = f"SBOM Type: {sbom_type}"
+        document["creationInfo"]["comment"] = f"SBOM Type: {sbom_type}"
 
         assert _by_slug(_run(plugin, document, tmp_path))["sbom-type"] == "pass"
 
-    def test_a_comment_without_an_sbom_type_fails(self, plugin, tmp_path):
+    @pytest.mark.parametrize("comment", ["Analyzed", "Created in the build-phase.", "CISA SBOM type: Runtime\nBy CI."])
+    def test_a_type_counts_wherever_it_stands(self, plugin, tmp_path, comment):
         document = _conformant()
-        document["creationInfo"]["creatorComment"] = "Generated nightly."
+        document["creationInfo"]["comment"] = comment
+
+        assert _by_slug(_run(plugin, document, tmp_path))["sbom-type"] == "pass"
+
+    @pytest.mark.parametrize("comment", ["Generated nightly.", "Rebuilt from the resource list by the designer."])
+    def test_a_comment_without_an_sbom_type_fails(self, plugin, tmp_path, comment):
+        document = _conformant()
+        document["creationInfo"]["comment"] = comment
 
         assert _by_slug(_run(plugin, document, tmp_path))["sbom-type"] == "fail"
 
