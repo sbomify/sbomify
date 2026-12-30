@@ -17,7 +17,7 @@ from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 from django.urls import reverse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pytest_mock import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
@@ -26,7 +26,8 @@ from sbomify.apps.core.models import Component
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
 from sbomify.apps.sboms import apis
 from sbomify.apps.sboms.models import SBOM
-from sbomify.apps.sboms.schemas import validation_summary
+from sbomify.apps.sboms.sbom_format_schemas import spdx
+from sbomify.apps.sboms.schemas import get_supported_cyclonedx_versions, validate_cyclonedx_sbom, validation_summary
 from sbomify.apps.sboms.tests.fixtures import sample_access_token, sample_component  # noqa: F401
 from sbomify.apps.sboms.tests.test_apis import get_api_headers
 from sbomify.apps.vulnerability_scanning import vex_formats
@@ -397,3 +398,39 @@ def test_past_a_thousand_errors_only_the_count_is_reported():
 
 def test_a_message_that_quotes_the_document_is_clamped():
     assert len(validation_summary(ValueError("Unsupported version: " + "9" * 100_000))) == 2000
+
+
+class TestAWrongLicenseIdIsCheapToRefuse:
+    """pydantic names every member of an enum in its error, and the SPDX license list has over 700."""
+
+    @pytest.mark.parametrize("spec_version", get_supported_cyclonedx_versions())
+    def test_the_error_does_not_carry_the_license_list(self, spec_version: str) -> None:
+        component = {"type": "library", "name": "a", "version": "1", "licenses": [{"license": {"id": 1}}] * 50}
+        document = {"bomFormat": "CycloneDX", "specVersion": spec_version, "version": 1, "components": [component]}
+
+        try:
+            validate_cyclonedx_sbom(document)
+        except ValidationError as error:
+            assert max(len(str(entry)) for entry in error.errors(include_url=False)) < 500
+
+    def test_one_wrong_id_is_named_in_a_line(self) -> None:
+        with pytest.raises(ValidationError) as refused:
+            TypeAdapter(spdx.Schema).validate_python("not-a-license")
+
+        (entry,) = refused.value.errors(include_url=False)
+        assert entry == {
+            "type": "spdx_license_id",
+            "loc": (),
+            "msg": "Input should be a known SPDX license id",
+            "input": "not-a-license",
+        }
+
+    def test_a_known_id_and_the_published_schema_are_untouched(self) -> None:
+        adapter = TypeAdapter(spdx.Schema)
+
+        assert adapter.validate_python("MIT") is spdx.Schema.MIT
+        assert adapter.json_schema() == {
+            "enum": [member.value for member in spdx.Schema],
+            "title": "Schema",
+            "type": "string",
+        }
