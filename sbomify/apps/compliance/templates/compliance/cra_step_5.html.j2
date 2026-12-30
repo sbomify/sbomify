@@ -207,6 +207,9 @@
                                     <span x-text="$number(lastExport.files?.length || 0)"></span> files · format_version
                                     <code class="text-xs" x-text="lastExport.format_version || '—'"></code>
                                 </p>
+                                <p class="text-sm text-text-muted mt-1" data-testid="bundle-made-on">
+                                    Made on <span x-text="madeOn(lastExport.created_at)"></span>
+                                </p>
                             </div>
                             <template x-if="lastExport.manufacturer_is_placeholder">
                                 <c-badges.danger data-testid="bundle-placeholder-badge" title="Manufacturer field is still a placeholder in this bundle. Re-export after configuring a real manufacturer.">
@@ -216,6 +219,9 @@
                             </template>
                         </div>
                         </c-slot>
+                        <c-buttons.secondary size="sm" @click="downloadBundle(lastExport.id)" data-testid="download-bundle-btn">
+                        <i class="fas fa-download mr-2" aria-hidden="true"></i> Download bundle
+                        </c-buttons.secondary>
                         {# Integrity block — lastExport.content_hash is SHA-256 of the ZIP bytes; manifest self-hash lives in metadata/manifest.sha256 and is verified by the sha256sum command below. #}
                         <template x-if="lastExport.integrity">
                             <div class="text-xs text-text-muted space-y-1">
