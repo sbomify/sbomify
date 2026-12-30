@@ -29,6 +29,8 @@ BucketType = Literal["MEDIA", "SBOMS", "DOCUMENTS"]
 FILE_COLUMNS: dict[str, tuple[BucketType, tuple[str, ...]]] = {
     "sboms.SBOM": ("SBOMS", ("sbom_filename", "signature_blob_key", "provenance_blob_key")),
     "documents.Document": ("DOCUMENTS", ("document_filename",)),
+    "compliance.CRAGeneratedDocument": ("DOCUMENTS", ("storage_key",)),
+    "compliance.CRAExportPackage": ("DOCUMENTS", ("storage_key",)),
 }
 
 _LOCK_NAMES: dict[BucketType, str] = {"SBOMS": "sbom-file", "DOCUMENTS": "document-file"}
@@ -62,6 +64,19 @@ def note_files_of_deleted(instance: Any, origin: Any) -> None:
     """
     bucket_type, columns = FILE_COLUMNS[instance._meta.label]
     keys = {key for column in columns if (key := getattr(instance, column))}
+    if instance._meta.label == "compliance.CRAExportPackage":
+        from sbomify.apps.compliance.services.export_service import signature_storage_key
+
+        if instance.is_retained:
+            # Only a workspace or an account takes one along before its date. What
+            # the bundle promises its readers is that sbomify keeps the file till then.
+            logger.warning(
+                "Kept export package %s of a deleted workspace: retained until %s",
+                instance.storage_key,
+                instance.retain_until or "further notice",
+            )
+            return
+        keys.add(signature_storage_key(instance))
     if not keys:
         return
     pending: dict[BucketType, set[str]] = vars(instance if origin is None else origin).setdefault(

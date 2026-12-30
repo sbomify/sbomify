@@ -20,8 +20,10 @@ from sbomify.apps.compliance.models import (
     OSCALAssessmentResult,
     OSCALCatalog,
 )
+from sbomify.apps.compliance.services.export_service import signature_storage_key
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.services.account_deletion import soft_delete_user_account
+from sbomify.apps.core.tests.s3_fixtures import MemoryObjectStore, run_file_deletes
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
 
@@ -128,21 +130,57 @@ def test_the_admin_refuses_it_too(client: Client, assessment: CRAAssessment, bul
     assert not Product.objects.filter(pk=assessment.product_id).exists()
 
 
+@pytest.fixture
+def stored(assessment: CRAAssessment, object_store: MemoryObjectStore) -> MemoryObjectStore:
+    """The store holding a signed package past its date and a generated document of ``assessment``."""
+    package = _package(assessment, YESTERDAY)
+    document = CRAGeneratedDocument.objects.create(
+        assessment=assessment, document_kind="vdp", storage_key=f"compliance/{assessment.pk}/vdp.md"
+    )
+    for key in (package.storage_key, signature_storage_key(package), document.storage_key):
+        object_store.objects[key] = b"stored"
+    return object_store
+
+
 @pytest.mark.django_db
+def test_the_files_go_with_the_product(
+    owner: Client, assessment: CRAAssessment, stored: MemoryObjectStore, django_capture_on_commit_callbacks: Any
+) -> None:
+    with django_capture_on_commit_callbacks(execute=True):
+        assert _delete(owner, assessment).status_code == 204
+    run_file_deletes()
+
+    assert stored.objects == {}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("retain_until", [date(2099, 3, 1), None])
 @pytest.mark.parametrize("account", [False, True], ids=["workspace", "account"])
-def test_a_workspace_or_an_account_can_still_be_deleted(
-    assessment: CRAAssessment, sample_team_with_owner_member: Member, account: bool
+def test_a_workspace_or_an_account_can_be_deleted_and_the_retained_bundle_stays_stored(
+    assessment: CRAAssessment,
+    sample_team_with_owner_member: Member,
+    stored: MemoryObjectStore,
+    django_capture_on_commit_callbacks: Any,
+    mocker: MockerFixture,
+    account: bool,
+    retain_until: date | None,
 ) -> None:
     """Refusing here would leave an account that made one export impossible to delete."""
-    _package(assessment, date(2099, 3, 1))
-    team = Workspace.objects.get(pk=assessment.team_id)
+    kept = _package(assessment, retain_until)
+    kept_keys = {kept.storage_key, signature_storage_key(kept)}
+    stored.objects |= dict.fromkeys(kept_keys, b"stored")
+    warning = mocker.patch("sbomify.apps.core.services.stored_files.logger.warning")
 
-    if account:
-        assert soft_delete_user_account(sample_team_with_owner_member.user).ok
-    else:
-        delete_workspace_with_billing_cleanup(team)
+    with django_capture_on_commit_callbacks(execute=True):
+        if account:
+            assert soft_delete_user_account(sample_team_with_owner_member.user).ok
+        else:
+            delete_workspace_with_billing_cleanup(Workspace.objects.get(pk=assessment.team_id))
+    run_file_deletes()
 
     assert not Workspace.objects.filter(pk=assessment.team_id).exists()
+    assert set(stored.objects) == kept_keys
+    assert kept.storage_key in warning.call_args.args
 
 
 @pytest.mark.django_db(transaction=True)
