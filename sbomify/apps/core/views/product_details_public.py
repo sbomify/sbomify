@@ -93,11 +93,11 @@ def _get_public_releases(
     """Get releases for a public product (releases inherit visibility from their product)."""
     from sbomify.apps.core.models import Component
 
-    # Count what the release page will actually list for this caller: for
-    # anyone who cannot manage the release, get_release hides artifacts from
+    # Count what the release page will actually list for this caller: for anyone
+    # who cannot read the workspace's releases, get_release hides artifacts from
     # private components, so counting them here would advertise rows the
-    # click-through does not show. A manager sees every artifact there, so
-    # their counts stay unfiltered for the same reason.
+    # click-through does not show. An internal reader sees every artifact there,
+    # so their counts stay unfiltered for the same reason.
     count_filter: Q | None = None
     sbom_visibility_filter = Q()
     if not sees_all_components:
@@ -237,9 +237,9 @@ class ProductDetailsPublicView(View):
             is_custom_domain,
             product.get("slug") or resolved_id,
             limit=3,
-            # Same caller test as get_release: a manager's release page lists
-            # every artifact, so their counts here must match it.
-            sees_all_components=can(request, "release:manage", product_obj).allowed,
+            # Same caller test as get_release: an internal reader's release page
+            # lists every artifact, so their counts here must match it.
+            sees_all_components=can(request, "release:read", product_obj).allowed,
         )
         product_identifiers = _get_product_identifiers(resolved_id)
         product_links = _get_product_links(resolved_id)

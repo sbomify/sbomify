@@ -136,6 +136,18 @@ def test_bot_reads_the_whole_release_of_a_product_holding_its_component(bot_toke
 
 
 @pytest.mark.parametrize(("publishes_to_it", "fixture"), [(True, "bound_component"), (False, "other_component")])
+def test_bot_sees_private_components_of_the_products_it_publishes_to(publishes_to_it, fixture, bot_token, request):
+    """The listing and the detail name what the download carries. Components are private by default."""
+    release = _release(request.getfixturevalue(fixture), is_public=True)
+
+    contents = _get(f"/api/v1/releases/{release.id}/artifacts?mode=existing", bot_token).json()
+    detail = _get(f"/api/v1/releases/{release.id}", bot_token).json()
+
+    assert len(contents["items"]) == publishes_to_it
+    assert detail["artifacts_count"] == len(detail["artifacts"]) == publishes_to_it
+
+
+@pytest.mark.parametrize(("publishes_to_it", "fixture"), [(True, "bound_component"), (False, "other_component")])
 def test_bot_product_cbom_audience_follows_its_binding(publishes_to_it, fixture, bot_token, builders, request):
     """The product CBOM serves the latest release's CBOM, so the release rule picks its audience too.
 

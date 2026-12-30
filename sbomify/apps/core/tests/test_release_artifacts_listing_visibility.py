@@ -1,8 +1,8 @@
 """The release artifact listing follows the release detail's visibility rule.
 
 The release detail hides PRIVATE components' artifacts from anyone who cannot
-manage the release. The artifact listing now does the same in ``existing`` mode,
-and ``available`` mode, the release editor's picker, needs ``release:manage``.
+read the workspace's releases. The artifact listing does the same in ``existing``
+mode, and ``available`` mode, the release editor's picker, needs ``release:manage``.
 """
 
 from __future__ import annotations
@@ -112,18 +112,33 @@ def _publish_token(team, owner) -> Client:
     return _token_client(owner, team, SCOPE_PRESETS["publish"])
 
 
-NON_MANAGERS = {
+OUTSIDERS = {
     "anonymous": lambda team, owner: Client(),
     "guest_session": _guest_session,
     "outsider_session": _outsider_session,
-    "read_only_token": _read_only_token,
-    "publish_token": _publish_token,
 }
+# Both hold release:read, which already downloads the release with its private components.
+READERS = {"read_only_token": _read_only_token, "publish_token": _publish_token}
+NON_MANAGERS = OUTSIDERS | READERS
 
 
-@pytest.mark.parametrize("caller", NON_MANAGERS)
-def test_non_manager_lists_public_and_gated_sboms_and_documents(public_release, sample_user, caller):
-    client = NON_MANAGERS[caller](public_release.product.team, sample_user)
+@pytest.mark.parametrize("caller", READERS)
+def test_reader_who_cannot_manage_lists_every_component(public_release, sample_user, caller):
+    client = READERS[caller](public_release.product.team, sample_user)
+
+    response = client.get(_url(public_release, "existing"))
+
+    assert response.status_code == 200
+    assert _listed_component_names(response) == {
+        Component.Visibility.PUBLIC,
+        Component.Visibility.GATED,
+        Component.Visibility.PRIVATE,
+    }
+
+
+@pytest.mark.parametrize("caller", OUTSIDERS)
+def test_outsider_lists_public_and_gated_sboms_and_documents(public_release, sample_user, caller):
+    client = OUTSIDERS[caller](public_release.product.team, sample_user)
 
     response = client.get(_url(public_release, "existing"))
 
