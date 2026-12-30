@@ -11,6 +11,7 @@ CSAF-aware consumer.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -41,13 +42,33 @@ VECTOR = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 
 
 def validate_csaf(document: dict) -> None:
-    """Raise if the document does not satisfy the CSAF 2.0 schema. Never touches the network."""
+    """Raise if the document does not satisfy the CSAF 2.0 schema and history rules. Never touches the network."""
     schema = json.loads((SCHEMAS / "csaf_json_schema.json").read_text())
     registry = Registry()
     for url, filename in CVSS_URLS.items():
         contents = json.loads((SCHEMAS / filename).read_text())
         registry = registry.with_resource(url, Resource.from_contents(contents, default_specification=DRAFT7))
     validator_for(schema)(schema, registry=registry).validate(document)
+    check_revision_history(document["document"]["tracking"])
+
+
+def check_revision_history(tracking: dict) -> None:
+    """The mandatory tests of CSAF 2.0 section 6.1 on the revision history, which no schema can state."""
+    history = tracking["revision_history"]
+    # 6.1.30: one versioning scheme throughout. This renderer uses whole numbers.
+    assert all(revision["number"].isdigit() for revision in history) and tracking["version"].isdigit()
+    numbers = [int(revision["number"]) for revision in history]
+    dates = [datetime.fromisoformat(revision["date"]) for revision in history]
+    assert len(set(numbers)) == len(numbers), "6.1.22: a number is used twice"
+    by_date = [number for _, number in sorted(zip(dates, numbers, strict=True))]
+    assert by_date == sorted(numbers), "6.1.14: the numbers do not ascend with the dates"
+    assert by_date[0] in (0, 1), "6.1.21: the first number is neither 0 nor 1"
+    assert by_date == list(range(by_date[0], by_date[-1] + 1)), "6.1.21: a number is left out"
+    assert int(tracking["version"]) == by_date[-1], "6.1.16: the version is not the latest number"
+    if tracking["status"] in ("final", "interim"):
+        assert 0 not in (*numbers, int(tracking["version"])), "6.1.17 and 6.1.18: 0 is for drafts"
+    # 6.2.6 is optional: the current release is no older than the newest entry.
+    assert datetime.fromisoformat(tracking["current_release_date"]) == max(dates)
 
 
 def _csaf(workspace_key: str, advisory_id: str) -> str:

@@ -38,9 +38,12 @@ may see, or it leaks the timing of an embargo through a public endpoint.
 distribution moved; it does not say which document did, and a CSAF consumer
 deduplicates by ``(tracking id, version)``. So every write that bumps the marker
 also advances ``csaf_revision``/``csaf_revision_at`` on the advisories it
-rendered into, and ``csaf._document`` turns those into the document's last
-revision entry. A row is counted on both sides of a foreign-key change: moving a
-vulnerability to another advisory takes content out of the first document.
+rendered into, and ``csaf._document`` numbers those changes beside the public
+timeline. A new public event is on that timeline and so is a revision already:
+it moves the marker and not the counter, and neither does what was written with
+it inside ``one_csaf_revision``. A row is counted on both sides of a foreign-key
+change: moving a vulnerability to another advisory takes content out of the
+first document.
 
 Bulk writes bypass model signals. The community-downgrade visibility update
 explicitly uses ``track_component_changes``; M2M manager operations use
@@ -129,16 +132,19 @@ def _bump(team_ids: Iterable[Any], advisory_ids: Iterable[Any] = ()) -> None:
 _collecting = threading.local()
 
 
-def _schedule(team_ids: Iterable[Any], advisory_ids: Iterable[Any] = ()) -> None:
-    teams = list(team_ids)
-    advisories = list(advisory_ids)
+def _schedule(team_ids: Iterable[Any], advisory_ids: Iterable[Any] = (), posted_ids: Iterable[Any] = ()) -> None:
+    """``posted_ids`` are the advisories whose public timeline gained the entry for this change."""
+    teams = set(team_ids)
+    advisories = set(advisory_ids)
+    posted = set(posted_ids)
     if not teams and not advisories:
         return
     collector = getattr(_collecting, "pending", None)
     if collector is not None:
-        collector[0].update(teams)
-        collector[1].update(advisories)
+        for collected, ids in zip(collector, (teams, advisories, posted), strict=True):
+            collected.update(ids)
         return
+    advisories -= posted
     # After commit, so the workspace row is never taken while an advisory row is
     # held: that ordering is what would deadlock against publish_advisory.
     transaction.on_commit(lambda: _bump(teams, advisories))
@@ -222,7 +228,14 @@ def _on_advisory_write(sender: Any, instance: Any, **kwargs: Any) -> None:
     if advisory is not None and _renders_in_public_document(advisory, persisted):
         touched.add((advisory.team_id, advisory.pk))
     touched.discard(None)
-    _schedule({team_id for team_id, _ in touched}, {advisory_id for _, advisory_id in touched})
+    advisory_ids = {advisory_id for _, advisory_id in touched}
+    # An edited message is shown in the message it edits, never as an entry of its own.
+    posted = (
+        isinstance(persisted, AdvisoryEvent)
+        and kwargs.get("created")
+        and persisted.event_type != AdvisoryEvent.EventType.MESSAGE_EDITED
+    )
+    _schedule({team_id for team_id, _ in touched}, advisory_ids, advisory_ids if posted else ())
 
 
 def _product_signature(link_ids: list[Any]) -> dict[Any, tuple[Any, Any, Any, str]]:
@@ -311,21 +324,22 @@ def one_csaf_revision() -> Iterator[None]:
     """Count every row written inside the block as one change to each document.
 
     One edit to a product status can save the status and its fix range, and a
-    bump per save would advance the document's revision once per row. The
-    collected bump is scheduled when the block exits cleanly; an exception
-    discards it along with the transaction it belonged to.
+    bump per save would advance the document's revision once per row. Publishing
+    saves the advisory and posts the event that says so, and the event is the
+    revision. The collected bump is scheduled when the block exits cleanly; an
+    exception discards it along with the transaction it belonged to.
     """
     outer = getattr(_collecting, "pending", None)
     if outer is not None:
         yield
         return
-    _collecting.pending = (set(), set())
+    _collecting.pending = (set(), set(), set())
     try:
         yield
-        teams, advisories = _collecting.pending
+        teams, advisories, posted = _collecting.pending
     finally:
         _collecting.pending = None
-    _schedule(teams, advisories)
+    _schedule(teams, advisories, posted)
 
 
 @contextmanager

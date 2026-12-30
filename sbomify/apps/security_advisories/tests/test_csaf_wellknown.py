@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import pytest
 from django.db import transaction
 from django.test import RequestFactory, override_settings
+from django.utils import timezone
 from jsonschema.validators import validator_for
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
@@ -29,7 +30,14 @@ from sbomify.apps.security_advisories.models import (
     AdvisoryProductStatus,
     SecurityAdvisory,
 )
-from sbomify.apps.security_advisories.services.advisories import cvss_entry, display_id
+from sbomify.apps.security_advisories.services.advisories import (
+    cvss_entry,
+    display_id,
+    edit_message,
+    post_update,
+    update_advisory,
+    withdraw_advisory,
+)
 from sbomify.apps.security_advisories.tests.test_csaf import (  # noqa: F401  (fixtures)
     SCHEMAS,
     VECTOR,
@@ -975,6 +983,72 @@ class TestDocumentRevision:
         numbers = [int(revision["number"]) for revision in document["document"]["tracking"]["revision_history"]]
         assert numbers == sorted(set(numbers))
         assert document["document"]["tracking"]["version"] == str(numbers[-1])
+
+    def _valid_tracking(self, team, advisory):
+        team.refresh_from_db()
+        document = _json(_document(team, advisory))
+        validate_csaf(document)
+        return document["document"]["tracking"]
+
+    def test_publishing_is_the_first_revision(self, team, rich_advisory) -> None:  # noqa: F811
+        """It saves the advisory and posts an event, and a reader sees one release."""
+        tracking = self._valid_tracking(_public(team), rich_advisory)
+
+        assert tracking["version"] == "1"
+        assert tracking["revision_history"][0]["summary"].startswith("Published as")
+
+    def test_each_change_is_one_revision_and_no_number_is_left_out(self, team, sample_user, rich_advisory) -> None:  # noqa: F811
+        team = _public(team)
+        pk = rich_advisory.pk
+        steps = [
+            (lambda: post_update(team, sample_user, pk, kind="fix_in_progress", note="Working on it."), "Working on it."),
+            (lambda: update_advisory(team, sample_user, pk, title="Log4Shell", cvss_score="7.5", cvss_vector=VECTOR), "Updated."),
+            (lambda: post_update(team, sample_user, pk, kind="update", note="A fix is out."), "A fix is out."),
+            (
+                lambda: edit_message(
+                    team, sample_user, pk, rich_advisory.events.get(body="A fix is out.").pk, note="Fixed in 2.17.1."
+                ),
+                "Updated.",
+            ),
+            (lambda: withdraw_advisory(team, sample_user, pk, reason="Not ours."), "Not ours."),
+        ]
+
+        for version, (step, summary) in enumerate(steps, start=2):
+            result = step()
+            assert result.ok, result.error
+            tracking = self._valid_tracking(team, rich_advisory)
+            assert (tracking["version"], tracking["revision_history"][-1]["summary"]) == (str(version), summary)
+
+    def test_an_advisory_already_published_keeps_its_version_and_gets_the_missing_numbers(
+        self,
+        team,
+        sample_user,
+        rich_advisory,  # noqa: F811
+    ) -> None:
+        """Its counter holds changes nothing else recorded, and a consumer may hold its latest version."""
+        team = _public(team)
+        for note in ("First.", "Second."):
+            assert post_update(team, sample_user, rich_advisory.pk, kind="update", note=note).ok
+        SecurityAdvisory.objects.filter(pk=rich_advisory.pk).update(csaf_revision=5, csaf_revision_at=timezone.now())
+
+        tracking = self._valid_tracking(team, rich_advisory)
+        assert tracking["version"] == "8"
+        assert [revision["summary"] for revision in tracking["revision_history"][-5:]] == [
+            *["Updated on or before this date."] * 4,
+            "Updated.",
+        ]
+
+        assert post_update(team, sample_user, rich_advisory.pk, kind="update", note="Third.").ok
+        tracking = self._valid_tracking(team, rich_advisory)
+        assert (tracking["version"], tracking["revision_history"][-1]["summary"]) == ("9", "Third.")
+
+    def test_a_posted_update_still_moves_the_feed(self, team, sample_user, rich_advisory) -> None:  # noqa: F811
+        team = _public(team)
+        marker = self._marker_of(team)
+
+        assert post_update(team, sample_user, rich_advisory.pk, kind="update", note="A fix is out.").ok
+
+        assert self._marker_of(team) > marker
 
     @pytest.mark.parametrize("relation", ["vulnerabilities", "references"])
     def test_moving_a_child_away_updates_the_document_it_left(self, team, rich_advisory, relation) -> None:  # noqa: F811
