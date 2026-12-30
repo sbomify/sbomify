@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import tracemalloc
 import zipfile
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from freezegun import freeze_time
 
 from sbomify.apps.compliance.models import CRAExportPackage
 from sbomify.apps.compliance.services._manufacturer_policy import (
@@ -17,14 +20,15 @@ from sbomify.apps.compliance.services._manufacturer_policy import (
 from sbomify.apps.compliance.services.document_generation_service import regenerate_all
 from sbomify.apps.compliance.services.export_service import (
     _article_14_reporting_readme,
+    _download_sbom,
     _get_generated_doc_content,
-    _get_sbom_content,
     _integrity_readme,
     build_export_package,
     get_download_url,
 )
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact
 
 
@@ -90,14 +94,14 @@ def capturing_s3():
     captured: dict[str, bytes] = {}
 
     class _Capture:
-        def upload_data_as_file(self, bucket, key, data):
-            captured["bytes"] = data
+        def upload_file(self, bucket, path, key):
+            captured["bytes"] = Path(path).read_bytes()
 
         def get_file_data(self, bucket, key):
             return b""
 
-        def get_sbom_data(self, filename):
-            return b""
+        def download_file(self, bucket, key, path):
+            Path(path).write_bytes(b"")
 
     with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
         mock_s3_cls.return_value = _Capture()
@@ -462,7 +466,7 @@ class TestBuildExportPackage:
         # Give the component an SBOM that the export will find. The
         # export service only wires the SBOM *path* into the ZIP; it
         # does not re-read the actual bytes from storage during this
-        # test, so capturing_s3's stub get_sbom_data returning b""
+        # test, so capturing_s3's stub download_file writing b""
         # is enough for the manifest + path assertions below.
         SBOM.objects.create(
             name="export-test-sbom",
@@ -475,10 +479,12 @@ class TestBuildExportPackage:
 
         captured, _ = capturing_s3
         # Return non-empty bytes so the write-to-zip branch fires.
-        # capturing_s3's get_sbom_data returns b"" by default which
+        # capturing_s3's download_file writes b"" by default which
         # short-circuits the branch; patch it on the stub for this test.
         captured_s3_instance = capturing_s3[1].return_value
-        captured_s3_instance.get_sbom_data = lambda filename: b'{"bomFormat":"CycloneDX"}'
+        captured_s3_instance.download_file = lambda bucket, key, path: Path(path).write_bytes(
+            b'{"bomFormat":"CycloneDX"}'
+        )
         mock_get_content.return_value = b"mock content"
 
         result = build_export_package(assessment_with_docs, sample_user)
@@ -520,7 +526,7 @@ class TestBuildExportPackage:
                 sbom_filename=f"{bom_type}.cdx.json",
             )
         captured, s3 = capturing_s3
-        s3.return_value.get_sbom_data = lambda filename: filename.encode()
+        s3.return_value.download_file = lambda bucket, key, path: Path(path).write_bytes(key.encode())
         mock_get_content.return_value = b"mock content"
 
         assert build_export_package(assessment_with_docs, sample_user).ok
@@ -552,7 +558,7 @@ class TestBuildExportPackage:
             name="fw", component=parts["Firmware"], format="spdx", sbom_filename="fw.spdx.json", version="1"
         )
         captured, s3 = capturing_s3
-        s3.return_value.get_sbom_data = lambda filename: b"{}"
+        s3.return_value.download_file = lambda bucket, key, path: Path(path).write_bytes(b"{}")
 
         result = build_export_package(assessment_with_docs, sample_user)
 
@@ -648,7 +654,7 @@ class TestBuildExportPackageFailurePaths:
         assessment_with_docs.product.components.add(component)
         SBOM.objects.create(name="lost", component=component, format="cyclonedx", sbom_filename=sbom_filename)
         captured, s3 = capturing_s3
-        s3.return_value.get_sbom_data = MagicMock(side_effect=Exception("NoSuchKey"))
+        s3.return_value.download_file = MagicMock(side_effect=Exception("NoSuchKey"))
 
         result = build_export_package(assessment_with_docs, sample_user)
 
@@ -656,6 +662,60 @@ class TestBuildExportPackageFailurePaths:
         assert result.error.endswith("could not be read: SBOM of Gateway firmware.")
         assert captured == {}
         assert not CRAExportPackage.objects.exists()
+
+    @patch("sbomify.apps.compliance.services.export_service.markdown_to_pdf", return_value=None)
+    @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"text")
+    def test_a_large_sbom_does_not_go_through_memory(
+        self, mock_get_content, mock_pdf, assessment_with_docs, sample_user, capturing_s3
+    ):
+        size = 16 * 1024 * 1024
+        for name in ("One", "Two"):
+            component = Component.objects.create(name=name, team=assessment_with_docs.team)
+            assessment_with_docs.product.components.add(component)
+            SBOM.objects.create(name=name, component=component, format="cyclonedx", sbom_filename=name)
+
+        def download_file(bucket, key, path):
+            with open(path, "wb") as f:
+                f.truncate(size)
+
+        captured, s3 = capturing_s3
+        s3.return_value.download_file = download_file
+        s3.return_value.upload_file = lambda bucket, path, key: captured.update(key=key)
+
+        tracemalloc.start()
+        try:
+            result = build_export_package(assessment_with_docs, sample_user)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        assert result.ok, result.error
+        assert captured["key"] == result.value.storage_key
+        assert peak < size
+
+    @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"text")
+    def test_a_storage_that_answers_slowly_does_not_hold_the_export_for_ever(
+        self, mock_get_content, assessment_with_docs, sample_user, capturing_s3
+    ):
+        for name in ("One", "Two", "Three"):
+            component = Component.objects.create(name=name, team=assessment_with_docs.team)
+            assessment_with_docs.product.components.add(component)
+            SBOM.objects.create(name=name, component=component, format="cyclonedx", sbom_filename=name)
+        captured, s3 = capturing_s3
+
+        with freeze_time("2026-05-01 10:00") as clock:
+
+            def download_file(bucket, key, path):
+                clock.tick(timedelta(minutes=6))
+                Path(path).write_bytes(b"{}")
+
+            s3.return_value.download_file = MagicMock(side_effect=download_file)
+            result = build_export_package(assessment_with_docs, sample_user)
+
+        assert result.status_code == 502
+        assert "took too long" in result.error
+        assert s3.return_value.download_file.call_count == 2
+        assert captured == {}
 
     @patch(
         "sbomify.apps.compliance.services.export_service._get_generated_doc_content", new=lambda *a, **k: b"doc text"
@@ -666,14 +726,14 @@ class TestBuildExportPackageFailurePaths:
         ``ServiceResult.failure(502)`` — no stack leak."""
 
         class _FailingS3:
-            def upload_data_as_file(self, bucket, key, data):
+            def upload_file(self, bucket, path, key):
                 raise RuntimeError("S3 unavailable")
 
             def get_file_data(self, bucket, key):
                 return b""
 
-            def get_sbom_data(self, filename):
-                return b""
+            def download_file(self, bucket, key, path):
+                Path(path).write_bytes(b"")
 
         with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
             mock_s3_cls.return_value = _FailingS3()
@@ -709,14 +769,14 @@ class TestBuildExportPackageFailurePaths:
         captured: dict[str, bytes] = {}
 
         class _Capture:
-            def upload_data_as_file(self, bucket, key, data):
-                captured["bytes"] = data
+            def upload_file(self, bucket, path, key):
+                captured["bytes"] = Path(path).read_bytes()
 
             def get_file_data(self, bucket, key):
                 return b""
 
-            def get_sbom_data(self, filename):
-                return b""
+            def download_file(self, bucket, key, path):
+                Path(path).write_bytes(b"")
 
         with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
             mock_s3_cls.return_value = _Capture()
@@ -981,44 +1041,34 @@ class TestGetGeneratedDocContent:
         mock_s3_cls.assert_called_once_with("DOCUMENTS")
 
 
-class TestGetSbomContent:
-    """SBOM fetch helper — covers the missing-filename shortcut and
-    the S3-failure fallback."""
+class TestDownloadSbom:
+    """False unless the SBOM is on disk, so the export names it instead of leaving it out."""
 
-    def test_returns_none_when_sbom_filename_missing(self):
-        sbom = MagicMock()
-        sbom.sbom_filename = None
-        assert _get_sbom_content(sbom) is None
+    def _download(self, tmp_path, sbom_filename, side_effect):
+        storage = MagicMock()
+        storage.download_file.side_effect = side_effect
+        path = tmp_path / "sbom"
+        return _download_sbom(MagicMock(sbom_filename=sbom_filename), path, storage), path
 
-    def test_returns_none_on_s3_failure(self):
-        sbom = MagicMock()
-        sbom.sbom_filename = "lithium.cdx.json"
-        s3 = MagicMock()
-        s3.get_sbom_data.side_effect = Exception("boom")
+    def test_saves_the_file(self, tmp_path):
+        saved, path = self._download(tmp_path, "a.cdx.json", lambda bucket, key, path: Path(path).write_bytes(b"{}"))
 
-        assert _get_sbom_content(sbom, storage_client=s3) is None
+        assert saved
+        assert path.read_bytes() == b"{}"
 
-    def test_returns_bytes_on_success(self):
-        sbom = MagicMock()
-        sbom.sbom_filename = "lithium.cdx.json"
-        s3 = MagicMock()
-        s3.get_sbom_data.return_value = b"{...}"
+    @pytest.mark.parametrize(
+        ("sbom_filename", "side_effect"),
+        [
+            pytest.param(None, None, id="no file recorded"),
+            pytest.param("a.cdx.json", Exception("boom"), id="storage fails"),
+            pytest.param("a.cdx.json", lambda bucket, key, path: Path(path).write_bytes(b""), id="empty file"),
+            pytest.param("a.cdx.json", lambda bucket, key, path: None, id="nothing written"),
+        ],
+    )
+    def test_is_false_without_content(self, tmp_path, sbom_filename, side_effect):
+        saved, _ = self._download(tmp_path, sbom_filename, side_effect)
 
-        assert _get_sbom_content(sbom, storage_client=s3) == b"{...}"
-
-    def test_creates_default_s3_client_when_none_provided(self):
-        sbom = MagicMock()
-        sbom.sbom_filename = "lithium.cdx.json"
-
-        with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
-            inst = MagicMock()
-            inst.get_sbom_data.return_value = b"{...}"
-            mock_s3_cls.return_value = inst
-
-            result = _get_sbom_content(sbom)
-
-        assert result == b"{...}"
-        mock_s3_cls.assert_called_once_with("SBOMS")
+        assert not saved
 
 
 class TestIntegrityReadmeRetention:

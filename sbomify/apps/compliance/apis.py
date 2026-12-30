@@ -718,19 +718,25 @@ def create_export(request: HttpRequest, assessment_id: str) -> _Response:
     if unanswered > 0:
         return 400, ErrorResponse(error=f"{unanswered} control(s) still unanswered", error_code="controls_unanswered")
 
-    # Auto-regenerate missing/stale documents before building the export
     from .services.document_generation_service import regenerate_all
+    from .services.export_service import build_export_package, export_lock
 
     user: User = request.user  # type: ignore[assignment]
-    regen = regenerate_all(result, user)
-    if not regen.ok:
-        return regen.status_code or 502, ErrorResponse(error=regen.error or "Document generation failed")
+    with export_lock(result) as acquired:
+        if not acquired:
+            return 409, ErrorResponse(
+                error="A package is already being made for this product. Try again in a few minutes.",
+                error_code="export_running",
+            )
 
-    from .services.export_service import build_export_package
+        # Auto-regenerate missing/stale documents before building the export
+        regen = regenerate_all(result, user)
+        if not regen.ok:
+            return regen.status_code or 502, ErrorResponse(error=regen.error or "Document generation failed")
 
-    export = build_export_package(result, user)
-    if not export.ok:
-        return export.status_code or 400, ErrorResponse(error=export.error or "Unknown error")
+        export = build_export_package(result, user)
+        if not export.ok:
+            return export.status_code or 400, ErrorResponse(error=export.error or "Unknown error")
 
     assert export.value is not None
     pkg = export.value

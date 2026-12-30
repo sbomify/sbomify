@@ -5,11 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import tempfile
+import time
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings as django_settings
+from django.core.cache import cache
 from django.utils.text import slugify
 
 from sbomify.apps.compliance import audit
@@ -38,6 +44,11 @@ if TYPE_CHECKING:
     from sbomify.apps.core.models import User
 
 logger = logging.getLogger(__name__)
+
+# An export gives up on reading files after the first. The second is how long it
+# keeps others out if its worker dies, with room for the rest of the work.
+_READ_SECONDS = 10 * 60
+_LOCK_SECONDS = 15 * 60
 
 # Map document kinds to their paths inside the ZIP
 _DOC_PATH_MAP: dict[str, str] = {
@@ -257,17 +268,31 @@ def _get_generated_doc_content(doc: CRAGeneratedDocument, storage_client: Storag
     return content
 
 
-def _get_sbom_content(sbom: SBOM, storage_client: StorageClient | None = None) -> bytes | None:
-    """Fetch SBOM content from object storage."""
+def _download_sbom(sbom: SBOM, path: Path, storage_client: StorageClient) -> bool:
+    """Save an SBOM to ``path``. False when it cannot be read."""
     if not sbom.sbom_filename:
-        return None
+        return False
     try:
-        if storage_client is None:
-            storage_client = StorageClient("SBOMS")
-        return storage_client.get_sbom_data(sbom.sbom_filename)
+        storage_client.download_file(django_settings.AWS_SBOMS_STORAGE_BUCKET_NAME, sbom.sbom_filename, str(path))
+        return path.stat().st_size > 0
     except Exception:
         logger.exception("Failed to fetch SBOM %s from storage", sbom.sbom_filename)
-        return None
+        return False
+
+
+@contextmanager
+def export_lock(assessment: CRAAssessment) -> Iterator[bool]:
+    """Hold the one export an assessment can have running. False while another holds it.
+
+    A cache that cannot be reached answers None, and must not stop the export.
+    """
+    key = f"cra_export:{assessment.pk}"
+    acquired = cache.add(key, 1, _LOCK_SECONDS) is not False
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            cache.delete(key)
 
 
 def build_export_package(
@@ -300,7 +325,15 @@ def build_export_package(
 
     Fails, and stores nothing, when a document or an SBOM that belongs in the
     package cannot be read. The reason names each of them.
+
+    The SBOMs and the ZIP are kept on disk: a product can have many components,
+    and an SBOM can be as large as an upload may be.
     """
+    with tempfile.TemporaryDirectory() as folder:
+        return _build_export_package(assessment, user, Path(folder))
+
+
+def _build_export_package(assessment: CRAAssessment, user: User, folder: Path) -> ServiceResult[CRAExportPackage]:
     product = assessment.product
     # Mirror the presigned-URL filename convention: fall back to the
     # product id when slugify(name) returns empty (e.g. a name made
@@ -309,22 +342,21 @@ def build_export_package(
     # references ``cra-package-<slug>/`` would leave the slug segment
     # blank and confuse auditors.
     prefix = f"cra-package-{slugify(product.name) or product.id}"
-    import tempfile
-
     manifest_files: list[dict[str, str]] = []
     unreadable: list[str] = []
     # Resolved once, before the bundle is written, so the date embedded in
     # INTEGRITY.md and the one stored on the row are the same date — computing
     # it twice would let a build that straddles midnight disagree with itself.
     retain_until = CRAExportPackage.retention_floor(assessment)
-    # Spool to disk if ZIP exceeds 10MB to avoid OOM on large products
-    buf = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
+    package_path = folder / "package.zip"
+    sbom_path = folder / "sbom"
+    give_up_at = time.monotonic() + _READ_SECONDS
 
     # Create storage clients once for reuse across all fetches
     docs_storage = StorageClient("DOCUMENTS")
     sboms_storage = StorageClient("SBOMS")
 
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED) as zf:
         # 1. OSCAL catalog
         catalog_json = json.dumps(assessment.oscal_assessment_result.catalog.catalog_json, indent=2)
         catalog_bytes = catalog_json.encode("utf-8")
@@ -368,15 +400,20 @@ def build_export_package(
                 if component.component_type == Component.ComponentType.BOM:
                     sbom_lines.append(f"- {component_label}: **no SBOM**")
                 continue
+            if time.monotonic() > give_up_at:
+                logger.error("Reading the files of the CRA package for %s took too long", assessment.pk)
+                return ServiceResult.failure(
+                    "The package was not made. Reading its files took too long. Try again later.", status_code=502
+                )
             latest_sbom = sboms_by_id.get(component.latest_sbom_id)
-            sbom_content = _get_sbom_content(latest_sbom, storage_client=sboms_storage) if latest_sbom else None
-            if not latest_sbom or not sbom_content:
+            if not latest_sbom or not _download_sbom(latest_sbom, sbom_path, sboms_storage):
                 unreadable.append(f"SBOM of {component.name}")
                 continue
             ext = _FORMAT_EXT_MAP.get(latest_sbom.format, "json")
             sbom_file = f"{slugify(component.name)}-{component.id}.{ext}"
             sbom_lines.append(f"- {component_label}: `{sbom_file}`")
-            _write_to_zip(zf, f"{prefix}/sboms/{sbom_file}", sbom_content, manifest_files, "Annex VII, §2")
+            _write_to_zip(zf, f"{prefix}/sboms/{sbom_file}", sbom_path, manifest_files, "Annex VII, §2")
+            sbom_path.unlink()
 
         if unreadable:
             return ServiceResult.failure(
@@ -484,19 +521,12 @@ def build_export_package(
             _integrity_readme(manifest_sha256, retain_until).encode("utf-8"),
         )
 
-    # Read entire ZIP into memory for hashing and upload. This is acceptable because
-    # CRA export packages are typically <1MB (documents + SBOMs). The SpooledTemporaryFile
-    # already spills to disk above 10MB, and we need the full bytes for SHA-256 hashing
-    # and the subsequent storage upload anyway — streaming would require two passes.
-    buf.seek(0)
-    zip_bytes = buf.read()
-    buf.close()
-    content_hash = hashlib.sha256(zip_bytes).hexdigest()
+    content_hash = _file_sha256(package_path)
     storage_key = f"compliance/exports/{assessment.id}/{content_hash}.zip"
 
     # Upload to object storage (reuse the docs_storage client)
     try:
-        docs_storage.upload_data_as_file(django_settings.AWS_DOCUMENTS_STORAGE_BUCKET_NAME, storage_key, zip_bytes)
+        docs_storage.upload_file(django_settings.AWS_DOCUMENTS_STORAGE_BUCKET_NAME, str(package_path), storage_key)
     except Exception:
         logger.exception("Failed to upload export package to storage")
         return ServiceResult.failure("Failed to upload export package to storage", status_code=502)
@@ -521,19 +551,29 @@ def build_export_package(
     return ServiceResult.success(package)
 
 
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 def _write_to_zip(
     zf: zipfile.ZipFile,
     path: str,
-    data: bytes,
+    data: bytes | Path,
     manifest_files: list[dict[str, str]],
     cra_reference: str,
 ) -> None:
-    """Write data to ZIP and record in manifest."""
-    zf.writestr(path, data)
+    """Write data, or the file at a path, to ZIP and record in manifest."""
+    if isinstance(data, Path):
+        zf.write(data, path)
+        sha256 = _file_sha256(data)
+    else:
+        zf.writestr(path, data)
+        sha256 = hashlib.sha256(data).hexdigest()
     manifest_files.append(
         {
             "path": path,
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "sha256": sha256,
             "cra_reference": cra_reference,
         }
     )

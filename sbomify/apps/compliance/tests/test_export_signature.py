@@ -59,10 +59,10 @@ class _Store:
             raise RuntimeError("storage unavailable")
         self.uploads[key] = data
 
-    def get_file_data(self, bucket, key):
-        return b""
+    def upload_file(self, bucket, path, key):
+        self.upload_data_as_file(bucket, key, Path(path).read_bytes())
 
-    def get_sbom_data(self, filename):
+    def get_file_data(self, bucket, key):
         return b""
 
 
