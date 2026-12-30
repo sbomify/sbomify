@@ -274,6 +274,9 @@ class TestExportAuditEvent:
     def test_every_export_is_audited_with_its_hash(self, assessment_with_docs, sample_user):
         with (
             patch("sbomify.apps.compliance.services.export_service.StorageClient", return_value=_Store()),
+            patch(
+                "sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"doc text"
+            ),
             _records("sbomify.compliance.audit") as records,
         ):
             result = build_export_package(assessment_with_docs, sample_user)

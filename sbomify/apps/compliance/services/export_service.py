@@ -231,14 +231,18 @@ def _article_14_reporting_readme() -> str:
 
 
 def _get_generated_doc_content(doc: CRAGeneratedDocument, storage_client: StorageClient | None = None) -> bytes | None:
-    """Fetch document content from object storage."""
+    """Fetch document content from object storage. None unless it is the version the record describes."""
     try:
         if storage_client is None:
             storage_client = StorageClient("DOCUMENTS")
-        return storage_client.get_file_data(django_settings.AWS_DOCUMENTS_STORAGE_BUCKET_NAME, doc.storage_key)
+        content = storage_client.get_file_data(django_settings.AWS_DOCUMENTS_STORAGE_BUCKET_NAME, doc.storage_key)
     except Exception:
         logger.exception("Failed to fetch document %s from storage", doc.storage_key)
         return None
+    if content is None or hashlib.sha256(content).hexdigest() != doc.content_hash:
+        logger.error("Stored document %s is not version %s of it", doc.storage_key, doc.version)
+        return None
+    return content
 
 
 def _get_sbom_content(sbom: SBOM, storage_client: StorageClient | None = None) -> bytes | None:
@@ -280,6 +284,9 @@ def build_export_package(
         │   └── final-report-template.md
         └── metadata/
             └── manifest.json
+
+    Fails, and stores nothing, when a document or an SBOM that belongs in the
+    package cannot be read. The reason names each of them.
     """
     product = assessment.product
     # Mirror the presigned-URL filename convention: fall back to the
@@ -292,6 +299,7 @@ def build_export_package(
     import tempfile
 
     manifest_files: list[dict[str, str]] = []
+    unreadable: list[str] = []
     # Resolved once, before the bundle is written, so the date embedded in
     # INTEGRITY.md and the one stored on the row are the same date — computing
     # it twice would let a build that straddles midnight disagree with itself.
@@ -317,27 +325,22 @@ def build_export_package(
         # 3. Generated documents — every ``.md`` gets a sibling ``.pdf``
         # rendered via ``_write_md_with_pdf``; ``security.txt`` is plain
         # text per RFC 9116 so we stay on ``_write_to_zip`` for it.
-        docs = CRAGeneratedDocument.objects.filter(assessment=assessment)
-        for doc in docs:
-            zip_path = _DOC_PATH_MAP.get(doc.document_kind)
-            if not zip_path:
+        docs = {doc.document_kind: doc for doc in CRAGeneratedDocument.objects.filter(assessment=assessment)}
+        for kind, zip_path in _DOC_PATH_MAP.items():
+            # ``_DOC_PDF_TITLE`` is keyed by the enum, not by its raw value.
+            enum_kind = CRAGeneratedDocument.DocumentKind(kind)
+            doc = docs.get(kind)
+            content = _get_generated_doc_content(doc, storage_client=docs_storage) if doc else None
+            if not content:
+                unreadable.append(str(enum_kind.label))
                 continue
-            content = _get_generated_doc_content(doc, storage_client=docs_storage)
-            if content:
-                cra_ref = _DOC_CRA_REF.get(doc.document_kind, "")
-                full_path = f"{prefix}/{zip_path}"
-                if zip_path.endswith(".md"):
-                    # ``document_kind`` is a ``CharField(choices=...)`` so the
-                    # raw value is a plain ``str``; convert to the enum so
-                    # ``_DOC_PDF_TITLE`` (keyed by enum) resolves cleanly.
-                    # ``DocumentKind(doc.document_kind)`` is safe here
-                    # because ``_DOC_PATH_MAP`` already filtered out any
-                    # unrecognised kind via the earlier ``continue``.
-                    enum_kind = CRAGeneratedDocument.DocumentKind(doc.document_kind)
-                    pdf_title = _DOC_PDF_TITLE.get(enum_kind, doc.document_kind)
-                    _write_md_with_pdf(zf, full_path, content, manifest_files, cra_ref, pdf_title=pdf_title)
-                else:
-                    _write_to_zip(zf, full_path, content, manifest_files, cra_ref)
+            cra_ref = _DOC_CRA_REF.get(kind, "")
+            full_path = f"{prefix}/{zip_path}"
+            if zip_path.endswith(".md"):
+                pdf_title = _DOC_PDF_TITLE.get(enum_kind, kind)
+                _write_md_with_pdf(zf, full_path, content, manifest_files, cra_ref, pdf_title=pdf_title)
+            else:
+                _write_to_zip(zf, full_path, content, manifest_files, cra_ref)
 
         # 4. SBOMs from product components — fetch only the latest SBOM per component
         components = list(components_with_latest_sbom(product))
@@ -345,14 +348,22 @@ def build_export_package(
         sboms_by_id = {s.pk: s for s in SBOM.objects.filter(pk__in=sbom_ids)} if sbom_ids else {}
 
         for component in components:
-            latest_sbom = sboms_by_id.get(component.latest_sbom_id) if component.latest_sbom_id else None
-            if not latest_sbom:
+            if not component.latest_sbom_id:
                 continue
-            sbom_content = _get_sbom_content(latest_sbom, storage_client=sboms_storage)
-            if sbom_content:
-                ext = _FORMAT_EXT_MAP.get(latest_sbom.format, "json")
-                sbom_path = f"{prefix}/sboms/{slugify(component.name)}-{component.id}.{ext}"
-                _write_to_zip(zf, sbom_path, sbom_content, manifest_files, "Annex VII, §2")
+            latest_sbom = sboms_by_id.get(component.latest_sbom_id)
+            sbom_content = _get_sbom_content(latest_sbom, storage_client=sboms_storage) if latest_sbom else None
+            if not latest_sbom or not sbom_content:
+                unreadable.append(f"SBOM of {component.name}")
+                continue
+            ext = _FORMAT_EXT_MAP.get(latest_sbom.format, "json")
+            sbom_path = f"{prefix}/sboms/{slugify(component.name)}-{component.id}.{ext}"
+            _write_to_zip(zf, sbom_path, sbom_content, manifest_files, "Annex VII, §2")
+
+        if unreadable:
+            return ServiceResult.failure(
+                f"The package was not made. These files could not be read: {', '.join(unreadable)}.",
+                status_code=502,
+            )
 
         # 5. Harmonised-standards reference copy — so the bundle is
         # self-contained and auditors / notified bodies don't have to
