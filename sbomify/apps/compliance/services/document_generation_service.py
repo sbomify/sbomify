@@ -6,7 +6,7 @@ import hashlib
 import logging
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django.template import Context, Engine
 
@@ -189,6 +189,8 @@ _TEMPLATE_MAP: dict[str, str] = {
     CRAGeneratedDocument.DocumentKind.DECOMMISSIONING_GUIDE: "decommissioning_guide.md.dtl",
     CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY: "declaration_of_conformity.md.dtl",
 }
+
+_DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
 
 # Map EU country codes to language codes for security.txt Preferred-Languages
 _COUNTRY_LANGUAGE_MAP: dict[str, str] = {
@@ -502,7 +504,14 @@ def _build_declaration_context(assessment: CRAAssessment, base: dict[str, Any]) 
     base["signature_name"] = _sanitize(assessment.signature_name, escape_markdown=True)
     base["signature_function"] = _sanitize(assessment.signature_function, escape_markdown=True)
     base["signature_image"] = assessment.signature_image
-    base["is_signed"] = assessment.is_signed
+    base["signature_date"] = assessment.signed_at.date().isoformat() if assessment.signed_at else ""
+    # A signature belongs to the text it was given for. When the declaration
+    # reads differently now, the block stays empty until someone signs again.
+    base["is_signed"] = False
+    base["unsigned_hash"] = _sha256(_render_template(_DECLARATION, base))
+    base["is_signed"] = bool(
+        assessment.is_signed and assessment.signed_at and assessment.signed_content_hash == base["unsigned_hash"]
+    )
     return base
 
 
@@ -586,6 +595,54 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
     return template.render(Context(context, autoescape=False))
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class _CurrentDocument(NamedTuple):
+    text: str
+    is_signed: bool
+    # The version on file, when that already says this.
+    filed: CRAGeneratedDocument | None
+
+
+def _current_document(assessment: CRAAssessment, kind: str) -> _CurrentDocument:
+    """What a document says now.
+
+    Most documents print the day they were generated. One whose content has not
+    changed since then is given as it was filed, under the date it was filed.
+    """
+    context = _build_document_context(assessment, kind)
+    filed = CRAGeneratedDocument.objects.filter(assessment=assessment, document_kind=kind).first()
+    if filed:
+        filed_on = filed.generated_at.date().isoformat()
+        as_filed = {**context, "date": filed_on}
+        if kind == _DECLARATION and assessment.is_signed and not assessment.signed_content_hash:
+            # Signed before a signature recorded its text. It stands on the
+            # declaration on file for as long as that would read the same.
+            as_filed |= {"signature_date": filed_on, "is_signed": True}
+        text = _render_template(kind, as_filed)
+        if _sha256(text) == filed.content_hash:
+            return _CurrentDocument(text, as_filed.get("is_signed", False), filed)
+    return _CurrentDocument(_render_template(kind, context), context.get("is_signed", False), None)
+
+
+def unsigned_declaration_hash(assessment: CRAAssessment) -> str:
+    """The hash of the declaration as it reads now, for a signature given now to be tied to."""
+    return str(_build_document_context(assessment, _DECLARATION)["unsigned_hash"])
+
+
+def declaration_is_signed(assessment: CRAAssessment) -> bool:
+    """Whether the signature on record covers the declaration as it reads now."""
+    if not assessment.is_signed:
+        return False
+    try:
+        return _current_document(assessment, _DECLARATION).is_signed
+    except ReferenceDataError:
+        logger.exception("CRA reference data missing or corrupt; the declaration cannot be read")
+        return False
+
+
 def generate_document(
     assessment: CRAAssessment,
     kind: str,
@@ -593,14 +650,15 @@ def generate_document(
 ) -> ServiceResult[CRAGeneratedDocument]:
     """Render a Django template, upload to S3, create/update CRAGeneratedDocument.
 
-    ``user`` is who the audit log names for the new version.
+    A document that would read as the version on file does keeps that version
+    and its date. ``user`` is who the audit log names for a new version.
     """
     valid_kinds = {c[0] for c in CRAGeneratedDocument.DocumentKind.choices}
     if kind not in valid_kinds:
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
 
     try:
-        context = _build_document_context(assessment, kind)
+        current = _current_document(assessment, kind)
     except ReferenceDataError:
         # Regulated-evidence policy: the shipped harmonised-standards
         # JSON is missing or corrupt. Surface as an operator-actionable
@@ -611,8 +669,7 @@ def generate_document(
             "CRA reference data is missing or corrupt — contact your workspace admin.",
             status_code=503,
         )
-    rendered = _render_template(kind, context)
-    content_bytes = rendered.encode("utf-8")
+    content_bytes = current.text.encode("utf-8")
     content_hash = hashlib.sha256(content_bytes).hexdigest()
 
     # Storage key
@@ -633,6 +690,11 @@ def generate_document(
     except Exception:
         logger.exception("Failed to upload document %s to S3", kind)
         return ServiceResult.failure("Failed to upload document to storage", status_code=502)
+
+    if current.filed:
+        CRAGeneratedDocument.objects.filter(pk=current.filed.pk).update(is_stale=False)
+        current.filed.is_stale = False
+        return ServiceResult.success(current.filed)
 
     # Create or update record
     doc, created = CRAGeneratedDocument.objects.get_or_create(
@@ -704,12 +766,11 @@ def get_document_preview(
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
 
     try:
-        context = _build_document_context(assessment, kind)
+        current = _current_document(assessment, kind)
     except ReferenceDataError:
         logger.exception("CRA reference data missing or corrupt; blocking document preview")
         return ServiceResult.failure(
             "CRA reference data is missing or corrupt — contact your workspace admin.",
             status_code=503,
         )
-    rendered = _render_template(kind, context)
-    return ServiceResult.success(rendered)
+    return ServiceResult.success(current.text)

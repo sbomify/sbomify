@@ -532,17 +532,23 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
     response={200: SignatureResponseSchema, 403: ErrorResponse, 404: ErrorResponse},
 )
 def get_doc_signature(request: HttpRequest, assessment_id: str) -> _Response:
-    """Read the manufacturer signature block stored on the assessment."""
+    """Read the manufacturer signature block stored on the assessment.
+
+    ``is_signed`` is false when the declaration changed after it was signed.
+    """
     result = _get_assessment_or_error(request, assessment_id)
     if not isinstance(result, CRAAssessment):
         return result
+
+    from .services.document_generation_service import declaration_is_signed
+
     return 200, SignatureResponseSchema(
         place=result.signature_place,
         name=result.signature_name,
         function=result.signature_function,
         image=result.signature_image,
         signed_at=result.signed_at.isoformat() if result.signed_at else None,
-        is_signed=result.is_signed,
+        is_signed=declaration_is_signed(result),
     )
 
 
@@ -640,8 +646,11 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             error_code="signature_image_too_large",
         )
 
+    from .services.document_generation_service import unsigned_declaration_hash
+
     user = request.user if request.user.is_authenticated else None
     with transaction.atomic():
+        result.signed_content_hash = unsigned_declaration_hash(result)
         result.signature_place = place
         result.signature_name = name
         result.signature_function = function
@@ -656,6 +665,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
                 "signature_image",
                 "signed_at",
                 "signed_by",
+                "signed_content_hash",
                 "updated_at",
             ]
         )

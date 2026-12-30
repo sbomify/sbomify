@@ -15,11 +15,15 @@ Covers:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 from django.test import Client
 from django.urls import reverse
+from freezegun import freeze_time
 
 from sbomify.apps.compliance.models import (
     CRAAssessment,
@@ -27,6 +31,12 @@ from sbomify.apps.compliance.models import (
     CRAScopeScreening,
     OSCALAssessmentResult,
     OSCALCatalog,
+)
+from sbomify.apps.compliance.services.document_generation_service import (
+    _build_document_context,
+    _render_template,
+    declaration_is_signed,
+    generate_document,
 )
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
@@ -89,6 +99,20 @@ def _put(client: Client, assessment_id: str, payload: dict) -> tuple[int, dict]:
     return resp.status_code, body
 
 
+def _sign(client: Client, assessment: CRAAssessment) -> None:
+    status, body = _put(
+        client,
+        assessment.id,
+        {
+            "place": "Berlin, Germany",
+            "name": "Ada Signer",
+            "function": "Managing Director",
+            "image": _TINY_PNG_DATA_URL,
+        },
+    )
+    assert status == 200, body
+
+
 class TestSignatureProperty:
     def test_is_signed_false_until_all_fields_present(self, assessment):
         assert not assessment.is_signed
@@ -130,6 +154,17 @@ class TestSignatureGet:
         assert body["place"] == ""
         assert body["is_signed"] is False
         assert body["signed_at"] is None
+
+    def test_a_signature_does_not_cover_a_changed_declaration(self, assessment, web_client):
+        _sign(web_client, assessment)
+        url = f"/api/v1/compliance/cra/{assessment.id}/signature"
+        assert web_client.get(url).json()["is_signed"] is True
+
+        Product.objects.filter(pk=assessment.product_id).update(name="Other product")
+
+        body = web_client.get(url).json()
+        assert body["is_signed"] is False
+        assert body["signed_at"] is not None
 
 
 class TestSignaturePut:
@@ -283,32 +318,137 @@ class TestDoCTemplateSignatureBlock:
 
         assert result.ok
         text = result.value or ""
-        # Underscores remain — none of the four fields were captured.
+        # Underscores remain: none of the fields were captured.
         assert "**Place:** _______________" in text
+        assert "**Date:** _______________" in text
         assert "**Name:** _______________" in text
         assert "**Function:** _______________" in text
         assert "**Signature:** _______________" in text
 
-    def test_renders_filled_block_when_signed(self, assessment):
+    def test_renders_filled_block_when_signed(self, assessment, web_client):
         from sbomify.apps.compliance.services.document_generation_service import get_document_preview
 
-        assessment.signature_place = "Berlin, Germany"
-        assessment.signature_name = "Rana Aurangzaib"
-        assessment.signature_function = "Lead Maintainer"
-        assessment.signature_image = _TINY_PNG_DATA_URL
-        assessment.save()
+        _sign(web_client, assessment)
+        assessment.refresh_from_db()
 
         result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY)
 
         assert result.ok
         text = result.value or ""
         assert "**Place:** Berlin, Germany" in text
-        assert "**Name:** Rana Aurangzaib" in text
-        assert "**Function:** Lead Maintainer" in text
+        assert "**Name:** Ada Signer" in text
+        assert "**Function:** Managing Director" in text
         # The signature line emits a Markdown image (rendered into <img>
         # by the public reader) rather than an underscore placeholder.
         assert f"![Signature]({_TINY_PNG_DATA_URL})" in text
         assert "**Signature:** _______________" not in text
+
+
+@pytest.fixture
+def documents():
+    """An object store that keeps what is written, by key."""
+    stored: dict[str, bytes] = {}
+    with patch("sbomify.apps.core.object_store.StorageClient") as client:
+        client.return_value.upload_data_as_file.side_effect = lambda bucket, key, data: stored.update({key: data})
+        yield stored
+
+
+class TestSignatureBelongsToWhatWasSigned:
+    """The block names a person, so it stands only on the text they signed, under the day they signed it."""
+
+    DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
+
+    def _generate(self, assessment, documents) -> tuple[CRAGeneratedDocument, str]:
+        """Generate the declaration in a new request, and return it with its stored text."""
+        result = generate_document(CRAAssessment.objects.get(pk=assessment.pk), self.DECLARATION)
+        assert result.ok, result.error
+        return result.value, documents[result.value.storage_key].decode()
+
+    def test_a_later_generation_keeps_the_day_it_was_signed(self, assessment, web_client, documents):
+        with freeze_time("2026-03-02 10:00"):
+            _sign(web_client, assessment)
+        with freeze_time("2026-03-09 10:00"):
+            first, text = self._generate(assessment, documents)
+        with freeze_time("2026-08-01 10:00"):
+            CRAGeneratedDocument.objects.update(is_stale=True)
+            second, later_text = self._generate(assessment, documents)
+
+        assert "**Date:** 2026-03-02" in text
+        assert later_text == text
+        assert (second.version, second.generated_at, second.is_stale) == (1, first.generated_at, False)
+
+    @pytest.mark.parametrize(
+        ("model", "change"),
+        [
+            (Product, {"name": "Other product"}),
+            (CRAAssessment, {"product_category": "class_ii", "conformity_assessment_procedure": "module_h"}),
+            (CRAAssessment, {"support_period_end": "2040-01-01"}),
+        ],
+    )
+    def test_a_changed_declaration_is_unsigned(self, assessment, web_client, documents, model, change):
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+        assert "![Signature]" in signed
+
+        model.objects.update(**change)
+        document, text = self._generate(assessment, documents)
+
+        assert document.version == 2
+        for field in ("Place", "Date", "Name", "Function", "Signature"):
+            assert f"**{field}:** _______________" in text
+        assert "Ada Signer" not in text
+
+    def test_undoing_the_change_restores_the_signed_text(self, assessment, web_client, documents):
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+        Product.objects.update(name="Other product")
+        self._generate(assessment, documents)
+
+        Product.objects.update(name="Sig Test Product")
+
+        assert self._generate(assessment, documents)[1] == signed
+
+    def test_signing_again_covers_the_changed_declaration(self, assessment, web_client, documents):
+        _sign(web_client, assessment)
+        Product.objects.update(name="Other product")
+        assert "![Signature]" not in self._generate(assessment, documents)[1]
+
+        _sign(web_client, assessment)
+
+        text = self._generate(assessment, documents)[1]
+        assert "Other product" in text
+        assert "![Signature]" in text
+
+    def test_a_signature_from_before_the_text_was_recorded(self, assessment, documents):
+        """It stays on the declaration on file, and does not move to one that says something else."""
+        CRAAssessment.objects.update(
+            signature_place="Berlin",
+            signature_name="Ada Signer",
+            signature_function="Managing Director",
+            signature_image=_TINY_PNG_DATA_URL,
+            signed_at=datetime(2026, 3, 1, tzinfo=UTC),
+        )
+        assessment.refresh_from_db()
+        # As the previous release wrote it: signed whatever it says, and dated the day it was generated.
+        context = _build_document_context(assessment, self.DECLARATION)
+        on_file = _render_template(self.DECLARATION, {**context, "is_signed": True, "signature_date": "2026-03-09"})
+        with freeze_time("2026-03-09 10:00"):
+            CRAGeneratedDocument.objects.create(
+                assessment=assessment,
+                document_kind=self.DECLARATION,
+                storage_key=f"compliance/{assessment.pk}/declaration_of_conformity.md",
+                content_hash=hashlib.sha256(on_file.encode()).hexdigest(),
+            )
+
+        document, text = self._generate(assessment, documents)
+        assert (document.version, text) == (1, on_file)
+        assert declaration_is_signed(assessment)
+
+        Product.objects.update(name="Other product")
+        document, text = self._generate(assessment, documents)
+        assert document.version == 2
+        assert "![Signature]" not in text
+        assert not declaration_is_signed(CRAAssessment.objects.get(pk=assessment.pk))
 
 
 class TestImageRendering:

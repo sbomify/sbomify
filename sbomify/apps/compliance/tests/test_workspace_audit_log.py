@@ -14,7 +14,7 @@ from django.urls import reverse
 from sbomify.apps.audit.context import AuditContext, audit_context
 from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.audit.presentation import action_label, describe
-from sbomify.apps.compliance.models import CRAGeneratedDocument, OSCALFinding
+from sbomify.apps.compliance.models import CRAAssessment, CRAGeneratedDocument, OSCALFinding
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment, save_step_data
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.core.models import Product
@@ -97,6 +97,7 @@ def test_every_way_to_generate_a_document_is_recorded(owner, workspace, assessme
     base = f"/api/v1/compliance/cra/{assessment.pk}"
     owner("post", f"{base}/generate/declaration_of_conformity")
     CRAGeneratedDocument.objects.filter(assessment=assessment).update(is_stale=True)
+    CRAAssessment.objects.filter(pk=assessment.pk).update(is_eu_established=True)
 
     assert owner("post", f"{base}/refresh") == {"refreshed_count": 1}
 
