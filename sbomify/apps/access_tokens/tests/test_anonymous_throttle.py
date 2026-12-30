@@ -7,9 +7,12 @@ access-request POST, the OIDC exchange) had no limit of any kind.
 
 from __future__ import annotations
 
+import time
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
+from asgiref.sync import async_to_sync, sync_to_async
 from django.core.cache import cache
 from django.test import RequestFactory, override_settings
 
@@ -102,6 +105,24 @@ class TestSpoofing:
         assert forwarded != direct
 
 
+class TestIPv6:
+    """One connection is given a /64, so its owner picks from more addresses than any limit could count."""
+
+    @staticmethod
+    def _keys(*addresses: str) -> set[str | None]:
+        return {AnonymousIPRateThrottle().get_cache_key(_request(address)) for address in addresses}
+
+    def test_one_network_shares_a_budget(self):
+        assert len(self._keys("2001:db8:1:1::1", "2001:db8:1:1:ffff::2", "2001:DB8:1:1::3")) == 1
+
+    def test_two_networks_do_not(self):
+        assert len(self._keys("2001:db8:1:1::1", "2001:db8:1:2::1")) == 2
+
+    def test_ipv4_addresses_written_as_ipv6_stay_apart(self):
+        """They all fall in one /64."""
+        assert len(self._keys("::ffff:203.0.113.7", "::ffff:203.0.113.8", "203.0.113.7")) == 2
+
+
 class TestEnforcement:
     def test_the_budget_runs_out(self):
         throttle = AnonymousIPRateThrottle(rate="3/min")
@@ -129,6 +150,53 @@ class TestEnforcement:
         limit, remaining, reset = request._access_token_ratelimit
         assert (limit, remaining) == (5, 4)
         assert reset > 0
+
+
+class TestConcurrentRequests:
+    """Ninja shares one throttle object between every request, each on its own thread."""
+
+    def test_a_request_from_elsewhere_mid_check_does_not_lift_the_limit(self, mocker):
+        """The other request starts while this one waits for its window to come back from the cache."""
+        throttle = AnonymousIPRateThrottle(rate="3/min")
+        window = AnonymousIPRateThrottle.cache.fget(throttle)
+        quiet = iter(f"198.51.100.{n}" for n in range(1, 100))
+
+        def get(key, default=None):
+            if key.endswith("_203.0.113.7"):
+                throttle.allow_request(_request(next(quiet)))
+            return window.get(key, default)
+
+        mocker.patch.object(
+            AnonymousIPRateThrottle, "cache", mocker.Mock(get=mocker.Mock(side_effect=get), set=window.set)
+        )
+
+        allowed = [throttle.allow_request(_request()) for _ in range(6)]
+
+        assert allowed == [True, True, True, False, False, False]
+
+    def test_the_wait_is_the_refused_callers_own(self):
+        throttle = AnonymousIPRateThrottle(rate="1/min")
+        cache.set("throttle_anon_ip_203.0.113.7", [time.time() - 50], 60)
+        assert throttle.allow_request(_request()) is False
+
+        other = Thread(target=throttle.allow_request, args=(_request("198.51.100.1"),))
+        other.start()
+        other.join()
+
+        assert 8 < throttle.wait() <= 10
+
+    def test_the_wait_is_known_outside_the_thread_that_checked(self):
+        """The MCP server checks in a worker thread and asks for the wait on its event loop."""
+        throttle = AnonymousIPRateThrottle(rate="1/min")
+        cache.set("throttle_anon_ip_203.0.113.7", [time.time() - 50], 60)
+
+        async def refuse() -> tuple[bool, float | None]:
+            return await sync_to_async(throttle.allow_request)(_request()), throttle.wait()
+
+        allowed, wait = async_to_sync(refuse)()
+
+        assert allowed is False
+        assert 8 < wait <= 10
 
 
 class TestTheBackendGoingDown:
@@ -182,6 +250,20 @@ class TestTheBackendGoingDown:
 
         throttle.allow_request(_request())
 
+        assert throttle.wait() == 5.0
+
+    def test_a_request_that_got_through_leaves_the_others_told_when_to_come_back(self, mocker):
+        """It clears the window every caller shares, possibly before this one asks for its wait."""
+        self._unreachable(mocker)
+        throttle = AnonymousIPRateThrottle()
+        assert throttle.allow_request(_request()) is False
+        mocker.stopall()
+
+        other = Thread(target=throttle.allow_request, args=(_request("198.51.100.1"),))
+        other.start()
+        other.join()
+
+        assert throttle._backend_refusal_until == 0.0
         assert throttle.wait() == 5.0
 
     def test_the_outage_is_logged_once_per_window_not_once_per_request(self, mocker):

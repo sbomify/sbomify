@@ -53,7 +53,8 @@ class TEAWellKnownView(View):
             log.warning("Well-known: custom domain not configured (key=%s)", team.key)
             return JsonResponse({"error": "Custom domain is not configured"}, status=400)
 
-        cache_key = tea_cache_key(team.key, cache_origin(request), "wellknown")
+        origin = cache_origin(request, team)
+        cache_key = tea_cache_key(team.key, origin, "wellknown") if origin else None
         cached = get_tea_cache(cache_key)
         if cached is not None:
             return JsonResponse(cached)

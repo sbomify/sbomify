@@ -101,9 +101,13 @@ class TestCache:
         assert cache.incr("counter") == 2
         assert cache.incr("counter", 5) == 7
 
-        cache.set_many({"tea:a": 1, "tea:b": 2, "other": 3}, timeout=60)
-        assert cache.delete_pattern("tea:*") == 2
-        assert cache.get_many(["tea:a", "tea:b", "other"]) == {"other": 3}
+        assert cache.get_or_set("generation", lambda: "first", timeout=60) == "first"
+        assert cache.get_or_set("generation", lambda: "second", timeout=60) == "first"
+        assert cache.delete("generation") is True
+        assert cache.get_or_set("generation", lambda: "second", timeout=60) == "second"
+
+        cache.set_many({"a": 1, "b": 2}, timeout=60)
+        assert cache.get_many(["a", "b", "missing"]) == {"a": 1, "b": 2}
 
     def test_throttle_alias_shares_the_store(self, caches: dict[str, RedisCache]) -> None:
         caches["throttle"].set("window", 3, timeout=60)

@@ -12,7 +12,10 @@ default cache (Redis in production, a separate service from Postgres) and, when
 a request fails because the database is unavailable, answers with that copy
 instead. Only content any anonymous visitor would see is stored:
 
-* the host is a Trust Center (custom domain or Trust Center subdomain),
+* the host is a Trust Center (custom domain or Trust Center subdomain), spelled
+  as the workspace spells it,
+* the path is one of a fixed set, or its view vouches for it with
+  ``keep_outage_copy``,
 * a plain ``GET`` with no query string, no session or auth credentials and no
   HTMX headers,
 * a complete ``200`` response that sets no cookie, is not marked private or
@@ -20,6 +23,11 @@ instead. Only content any anonymous visitor would see is stored:
 
 Anything else — gated documents behind a Trust Center session, signed-in users,
 forms, downloads — is never cached, so it can never be replayed to someone else.
+
+A visitor writes the URL, and any number of URLs can lead to one page: a slug is
+normalised before it is looked up, so ``/product/acme!/`` is ``/product/acme/``.
+A copy under each would let anyone fill the cache, so a path with an identifier in
+it is stored only if that is the object's own. The APIs are left out altogether.
 
 It sits at the top of the stack because the database errors it is there for are
 raised in middleware as well as views. Django turns each of those into a 500
@@ -41,12 +49,15 @@ from django.core.signals import got_request_exception
 from django.db import InterfaceError, OperationalError
 from django.http import HttpRequest, HttpResponse
 
+from sbomify.apps.core.url_utils import is_workspace_host
+
 logger = logging.getLogger(__name__)
 
 # Database failures that mean "unavailable", not "this query is wrong".
 DATABASE_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, InterfaceError)
 
 _DB_UNAVAILABLE_ATTR = "_sbomify_database_unavailable"
+_KEEP_ATTR = "_sbomify_keep_outage_copy"
 _KEY_PREFIX = "tc-stale:v1:"
 _FRESH_KEY_PREFIX = "tc-stale-fresh:v1:"
 
@@ -82,6 +93,25 @@ def _request_key(prefix: str, request: HttpRequest) -> str:
     # get_host() was validated by the time a response is stored; when serving,
     # an unvalidated host simply misses.
     return _cache_key(prefix, request.get_host(), request.path)
+
+
+def keep_outage_copy(request: HttpRequest, *named: tuple[str, Any]) -> None:
+    """Vouch for the path of a page that names an object, so that a copy of it may be kept.
+
+    ``named`` pairs each identifier in the path that is looked up loosely with the
+    object it led to. Only the object's own id or slug counts, as those are what
+    sbomify links to.
+    """
+    setattr(request, _KEEP_ATTR, all(identifier in (obj.pk, obj.slug) for identifier, obj in named))
+
+
+def _is_page_address(request: HttpRequest) -> bool:
+    """Whether the path is one of as many as there are pages, and not one of many for the same page."""
+    match = request.resolver_match
+    if match is None or request.path_info.startswith(("/api/", "/tea/")):
+        return False
+    # A route without parameters reads the same as the only path it matches.
+    return request.path_info == f"/{match.route}" or bool(getattr(request, _KEEP_ATTR, False))
 
 
 def _is_anonymous_shareable_request(request: HttpRequest) -> bool:
@@ -128,10 +158,13 @@ class TrustCenterStaleCacheMiddleware:
         if getattr(request, _DB_UNAVAILABLE_ATTR, False) and response.status_code >= 500:
             return self._serve_stale(request) or response
 
+        workspace = getattr(request, "custom_domain_team", None)
         if (
             request.method == "GET"
             and getattr(request, "is_custom_domain", False)
-            and getattr(request, "custom_domain_team", None) is not None
+            and workspace is not None
+            and is_workspace_host(request.get_host(), workspace)
+            and _is_page_address(request)
             and _is_anonymous_shareable_request(request)
             and _is_storable_response(response)
         ):

@@ -239,10 +239,10 @@ CACHES = {
 API_TOKEN_RATE_LIMIT = "1000000/min"
 API_TOKEN_HEAVY_RATE_LIMIT = "1000000/min"
 
-# Disable TEA response caching during tests. LocMemCache lacks
-# ``delete_pattern``, so workspace-scoped cache invalidation is a no-op
-# under tests; switching off the cache keeps API responses fresh and
-# avoids stale-read failures in mutation-then-read scenarios.
+# Disable TEA response caching during tests. It is invalidated on commit, and
+# the transaction a test runs in never commits; switching off the cache keeps
+# API responses fresh and avoids stale-read failures in mutation-then-read
+# scenarios.
 TEA_CACHE_TTL = 0
 # Tests that talk to a live_server opt in with override_settings.
 TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS = False

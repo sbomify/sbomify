@@ -12,6 +12,7 @@ from django.views import View
 
 from sbomify.apps.core.apis import _build_item_response, get_component
 from sbomify.apps.core.errors import error_response
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
@@ -149,6 +150,7 @@ class ComponentItemPublicView(View):
         component_obj = resolve_component_identifier(request, component_id)
         if not component_obj:
             return error_response(request, HttpResponseNotFound("Component not found"))
+        keep_outage_copy(request, (component_id, component_obj))
 
         # Use the resolved component's ID for API calls
         resolved_id = component_obj.id

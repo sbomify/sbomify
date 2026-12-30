@@ -17,7 +17,7 @@ from sbomify.apps.core.models import Product, ReleaseArtifact
 from sbomify.apps.core.models import Release as ProductRelease
 from sbomify.apps.tea import pins, sync
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription, TeaSubscriptionEvent
-from sbomify.apps.tea.tests.fakes import FakeServer, artifact
+from sbomify.apps.tea.tests.fakes import FakeServer, artifact, too_many_requests
 
 pytestmark = pytest.mark.django_db
 
@@ -231,6 +231,15 @@ class TestFailures:
         checked = run(subscription, server)
 
         assert checked.status == TeaSubscription.Status.NOT_FOUND
+
+    def test_a_server_that_limits_requests_is_checked_again_later(self, subscription, server):
+        server.failure = too_many_requests()
+
+        checked = run(subscription, server)
+
+        assert checked.status == TeaSubscription.Status.UNREACHABLE
+        assert checked.last_error == "The server is busy. sbomify will check again later."
+        assert checked.next_check_at > timezone.now()
 
     def test_an_unexpected_error_backs_off_too(self, subscription, server):
         server.failure = RuntimeError("bug")

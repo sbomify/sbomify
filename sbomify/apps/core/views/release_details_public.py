@@ -8,6 +8,7 @@ from sbomify.apps.core.apis import get_release
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.release_links import release_link_rows
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
@@ -34,6 +35,7 @@ class ReleaseDetailsPublicView(View):
         release_obj = resolve_release_identifier(request, product_obj, release_id)
         if not release_obj:
             return error_response(request, HttpResponseNotFound("Release not found"))
+        keep_outage_copy(request, (product_id, product_obj), (release_id, release_obj))
 
         # Use the resolved release's ID for API calls
         resolved_release_id = release_obj.id
