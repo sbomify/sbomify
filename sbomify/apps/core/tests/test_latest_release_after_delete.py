@@ -120,8 +120,8 @@ def test_deleting_several_at_once_pins_the_newest_left(component: Component, sam
     with CaptureQueriesContext(connection) as queries:
         component.delete()
     assert _versions(sample_product) == []
-    table = SBOM._meta.db_table
-    assert not [q for q in queries.captured_queries if f'ORDER BY "{table}"."created_at" DESC' in q["sql"]], (
+    order = str(SBOM.objects.order_by("-created_at", "-id").query).partition(" ORDER BY ")[2]
+    assert not [q for q in queries.captured_queries if order in q["sql"]], (
         "a component takes every artifact along, so none has to be looked for"
     )
 
