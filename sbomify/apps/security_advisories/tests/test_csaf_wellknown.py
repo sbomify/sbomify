@@ -874,6 +874,7 @@ class TestPublisherIdentityMovesTheMarker:
 
         assert self._marker(team) > before
 
+    @pytest.mark.usefixtures("every_claim_proven")
     @override_settings(TRUST_CENTER_DOMAIN="trustcenters.test")
     def test_probe_validation_moves_it(self, team, rich_advisory, mocker) -> None:  # noqa: F811
         """That path validates with ``queryset.update()``, which no model signal sees."""
