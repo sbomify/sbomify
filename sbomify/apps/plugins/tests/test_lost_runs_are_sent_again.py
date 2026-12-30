@@ -65,7 +65,7 @@ def test_a_waiting_run_is_sent_again_once_an_hour(sbom, send, run_reason) -> Non
     assert send.call_args.kwargs["_existing_run_id"] == str(run.id)
     assert send.call_args.kwargs["run_reason"] == run_reason
     assert send.call_args.kwargs["config"] == CONFIG
-    assert is_run_in_progress(sbom.id, PLUGIN)
+    assert is_run_in_progress(sbom.id, PLUGIN) is (run_reason in ("on_upload", "manual"))
 
     AssessmentRun.objects.update(retry_at=timezone.now() - timedelta(minutes=61))
     assert sweep_stranded_runs() == 0

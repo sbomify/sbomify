@@ -61,9 +61,14 @@ _STRANDED_MESSAGE = (
 
 
 def is_run_in_progress(sbom_id: str, plugin_name: str) -> bool:
-    """Whether a run of the plugin on the SBOM is queued or running. A stranded one is neither."""
+    """Whether a run of the plugin on the SBOM is queued or running. A stranded one is neither.
+
+    A queued background refresh does not count: no page shows it, so refusing a re-run because
+    of it would name a run nobody can see.
+    """
     return (
         AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=plugin_name, status__in=_UNSETTLED)
+        .exclude(run_reason__in=BACKGROUND_REFRESHES, started_at=None)
         .annotate(since=_SINCE)
         .filter(since__gte=timezone.now() - STRANDED_AFTER)
         .exists()

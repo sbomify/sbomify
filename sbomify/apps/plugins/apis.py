@@ -39,7 +39,12 @@ from .schemas import (
 from .sdk.enums import RunReason, RunStatus
 from .services.access import plugin_plan_requirement, plugins_outside_plan, team_has_plugin_access
 from .stranded import is_run_in_progress
-from .tasks import _create_pending_assessment_run, _drop_pending_run, run_assessment_task
+from .tasks import (
+    _create_pending_assessment_run,
+    _drop_pending_run,
+    announce_assessment_started,
+    run_assessment_task,
+)
 
 logger = getLogger(__name__)
 
@@ -1003,6 +1008,9 @@ def rerun_assessment(request: HttpRequest, sbom_id: str, plugin_name: str) -> tu
             }
         # The row is what the next request finds, and it shows the run as pending on the page.
         run_id = _create_pending_assessment_run(sbom.id, plugin_name, RunReason.MANUAL, user, None)
+        announce_assessment_started(
+            sbom.id, plugin_name, component_id=str(sbom.component_id), workspace_key=sbom.component.team.key
+        )
     try:
         run_assessment_task.send(
             sbom_id=sbom.id,

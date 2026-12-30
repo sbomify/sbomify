@@ -1,0 +1,200 @@
+"""Work that was asked for is in the database until it is done.
+
+A queued assessment used to exist only as a message. A broker that was down lost
+it without a trace, and a scheduled scan could not tell that the same scan was
+already waiting, so a backlog grew by a copy of itself with every tick.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from django.db import connection, transaction
+from django.utils import timezone
+
+from sbomify.apps.core.models import Component
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.sdk.enums import RunReason
+from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
+from sbomify.apps.plugins.tasks import enqueue_assessment, hourly_dt_scan_task, run_assessment_task
+from sbomify.apps.sboms.models import SBOM
+
+NTIA, CISA, PQC, DT = (
+    "ntia-minimum-elements-2021",
+    "cisa-minimum-elements-2025",
+    "pqc-readiness",
+    "dependency-track",
+)
+
+
+@pytest.fixture
+def workspace(transactional_db, team_with_business_plan, mocker) -> Any:
+    from django.apps import apps
+
+    apps.get_app_config("plugins")._register_builtin_plugins()
+    mocker.patch("sbomify.apps.plugins.signals.enqueue_assessments_for_existing_sboms_task")
+    mocker.patch("sbomify.apps.vulnerability_scanning.services.dt_release_tree.queue_sync")
+    return team_with_business_plan
+
+
+@pytest.fixture
+def send(mocker) -> MagicMock:
+    """The upload and the scheduled scans send with options, the sweep without."""
+    send = mocker.patch.object(run_assessment_task, "send_with_options")
+    mocker.patch.object(run_assessment_task, "send", side_effect=lambda **kwargs: send(kwargs=kwargs))
+    return send
+
+
+def upload(workspace: Any, name: str = "app", **fields: Any) -> SBOM:
+    component, _ = Component.objects.get_or_create(name=name, team=workspace)
+    fields = {"format": "cyclonedx", "format_version": "1.6", "has_crypto_assets": False, **fields}
+    with transaction.atomic():
+        return SBOM.objects.create(name=name, version="1", sbom_filename=f"{name}.json", component=component, **fields)
+
+
+def enable(workspace: Any, *plugins: str) -> None:
+    TeamPluginSettings.objects.create(team=workspace, enabled_plugins=list(plugins))
+
+
+def sent(send: MagicMock) -> list[tuple[str, str | None]]:
+    return [
+        (call.kwargs["kwargs"]["plugin_name"], call.kwargs["kwargs"]["_existing_run_id"]) for call in send.call_args_list
+    ]
+
+
+def rows() -> list[tuple[str, str]]:
+    return [(name, str(run_id)) for name, run_id in AssessmentRun.objects.values_list("plugin_name", "id")]
+
+
+def test_an_upload_records_a_run_for_every_message(workspace, send) -> None:
+    enable(workspace, NTIA, CISA)
+
+    upload(workspace)
+
+    assert sorted(sent(send)) == sorted(rows())
+    assert {name for name, _ in rows()} == {NTIA, CISA}
+
+
+def test_an_upload_that_is_rolled_back_leaves_nothing(workspace, send) -> None:
+    enable(workspace, NTIA)
+
+    with pytest.raises(RuntimeError), transaction.atomic():
+        upload(workspace)
+        raise RuntimeError
+
+    assert rows() == [] and sent(send) == []
+
+
+def test_the_broker_being_down_costs_an_upload_nothing(workspace, send) -> None:
+    """The next sweep sends what the upload could not, without waiting for the run to look stranded."""
+    enable(workspace, NTIA, CISA)
+    send.side_effect = ConnectionError("broker down")
+
+    sbom = upload(workspace)
+
+    assert SBOM.objects.filter(pk=sbom.pk).exists()
+    assert send.call_count == 1, "every further attempt would keep the uploader waiting"
+    assert {name for name, _ in rows()} == {NTIA, CISA}
+
+    send.reset_mock(side_effect=True)
+    assert sweep_stranded_runs() == 0
+    assert sorted(sent(send)) == sorted(rows())
+
+    send.reset_mock()
+    assert sweep_stranded_runs() == 0
+    send.assert_not_called()
+
+
+def test_a_failure_to_queue_does_not_take_the_upload_with_it(workspace, send, mocker) -> None:
+    enable(workspace, NTIA)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1 / 0")
+
+    mocker.patch("sbomify.apps.plugins.tasks._create_pending_assessment_run", side_effect=broken)
+
+    sbom = upload(workspace)
+
+    assert SBOM.objects.filter(pk=sbom.pk).exists()
+
+
+def test_a_plugin_that_does_not_assess_the_artifact_is_not_queued(workspace, send) -> None:
+    enable(workspace, NTIA, PQC)
+
+    upload(workspace, "plain")
+    assert {name for name, _ in sent(send)} == {NTIA}
+
+    send.reset_mock()
+    upload(workspace, "crypto", bom_type="cbom", has_crypto_assets=True)
+    assert PQC in {name for name, _ in sent(send)}
+
+
+def test_an_upload_tells_open_pages_once(workspace, send, mocker) -> None:
+    enable(workspace, NTIA, CISA)
+    broadcast = mocker.patch("sbomify.apps.plugins.tasks.broadcast_to_workspace")
+
+    upload(workspace)
+
+    assert [call.kwargs["message_type"] for call in broadcast.call_args_list] == ["assessment_started"]
+
+
+@pytest.mark.parametrize("waited_hours", [0, 5])
+def test_a_scan_that_waits_is_not_queued_again(workspace, send, waited_hours) -> None:
+    upload(workspace)
+    enable(workspace, DT)
+
+    assert hourly_dt_scan_task.fn()["assessments_enqueued"] == 1
+    AssessmentRun.objects.update(created_at=timezone.now() - timedelta(hours=waited_hours))
+    assert hourly_dt_scan_task.fn()["assessments_enqueued"] == 0
+
+    assert sorted(sent(send)) == sorted(rows())
+
+
+def test_two_schedulers_queue_a_scan_once(workspace, send) -> None:
+    """Each of two overlapping sweeps reads what is recent before the other has queued anything."""
+    upload(workspace)
+    enable(workspace, DT)
+
+    @contextmanager
+    def held_by_the_other_scheduler() -> Any:
+        other = connection.copy()
+        try:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended('scheduled-scans:hourly_dt_scan', 0))")
+            yield
+        finally:
+            other.close()
+
+    with held_by_the_other_scheduler():
+        assert hourly_dt_scan_task.fn()["status"] == "skipped"
+    assert sent(send) == []
+
+    assert hourly_dt_scan_task.fn()["assessments_enqueued"] == 1
+
+
+def test_a_broker_that_fails_stops_the_scheduled_scan(workspace, send) -> None:
+    """It would wait for the broker once per SBOM. The next scan asks for the rest."""
+    enable(workspace)
+    upload(workspace, "one")
+    upload(workspace, "two")
+    TeamPluginSettings.objects.update(enabled_plugins=[DT])
+    send.side_effect = ConnectionError("broker down")
+
+    assert hourly_dt_scan_task.fn()["status"] == "failed"
+
+    assert send.call_count == 1
+
+
+def test_a_waiting_refresh_does_not_refuse_a_rerun(workspace, send) -> None:
+    """No page shows the refresh, so nobody could tell what the re-run is waiting for."""
+    sbom = upload(workspace)
+    enqueue_assessment(sbom.id, DT, RunReason.SCHEDULED_REFRESH)
+    assert not is_run_in_progress(sbom.id, DT)
+
+    AssessmentRun.objects.update(status="running", started_at=timezone.now())
+    assert is_run_in_progress(sbom.id, DT)

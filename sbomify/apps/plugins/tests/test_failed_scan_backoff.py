@@ -237,11 +237,14 @@ class TestInFlightRunsDoNotDecideTheStreak:
         assert _sweep(monkeypatch) == []
 
     def test_a_pending_run_alone_is_not_a_failure(self, scannable_sbom, monkeypatch) -> None:
-        """And it must not count towards a streak either. Held by the ordinary
-        skip window if it is recent, not by this backoff."""
+        """And it must not count towards a streak either. It is held as a scan
+        that is already asked for, however long it has waited, not by this backoff."""
         _run_at_age(scannable_sbom, hours_ago=3, status=RunStatus.PENDING.value)
 
-        assert len(_sweep(monkeypatch)) == 1
+        enqueued, stats = _sweep_with_stats(monkeypatch)
+
+        assert enqueued == []
+        assert (stats["skipped_recent"], stats["skipped_failure_backoff"]) == (1, 0)
 
 
 @pytest.mark.django_db

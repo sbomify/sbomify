@@ -2,7 +2,7 @@
 
 - A Dependency-Track VEX sync that stores a new VEX row sends ``sbom_uploaded``,
   the same message and payload an upload sends.
-- Queuing a re-run, or eagerly creating a delayed plugin's pending run, sends
+- Queuing a re-run, or any run that is not a background refresh, sends
   ``assessment_started`` so open pages show the run as pending.
 
 Each is sent only once the change commits.
@@ -164,7 +164,7 @@ class TestAssessmentStarted:
             "plugin_name": NTIA,
         }
 
-    def test_an_immediate_enqueue_creates_no_pending_run_and_broadcasts_nothing(
+    def test_a_background_refresh_waits_without_a_broadcast(
         self,
         sample_sbom: SBOM,
         plugins: Any,  # noqa: F811
@@ -178,6 +178,7 @@ class TestAssessmentStarted:
             patch("sbomify.apps.plugins.tasks.broadcast_to_workspace") as mock_broadcast,
             django_capture_on_commit_callbacks(execute=True),
         ):
-            enqueue_assessment(sbom_id=sample_sbom.id, plugin_name=NTIA, run_reason=RunReason.ON_UPLOAD)
+            enqueue_assessment(sbom_id=sample_sbom.id, plugin_name=NTIA, run_reason=RunReason.SCHEDULED_REFRESH)
 
+        assert AssessmentRun.objects.get(sbom=sample_sbom).status == "pending"
         assert _calls(mock_broadcast, "assessment_started") == []
