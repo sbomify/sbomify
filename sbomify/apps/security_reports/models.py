@@ -201,6 +201,8 @@ class SecurityReportEvent(_AppendOnly):
         QUESTION_PROPOSED = "question_proposed", "Question drafted"
         QUESTION_SENT = "question_sent", "Question sent"
         QUESTION_DISCARDED = "question_discarded", "Question discarded"
+        # The researcher was emailed a new private link, and the one before it stopped working.
+        LINK_SENT = "link_sent", "Sent the researcher a new link"
 
     class Meta:
         db_table = "security_report_events"

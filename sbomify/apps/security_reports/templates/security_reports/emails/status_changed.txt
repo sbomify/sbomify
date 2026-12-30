@@ -1,0 +1,6 @@
+{% if replied %}The researcher wrote back on bug bounty report {{ report_id }} in {{ workspace_name }}. Its status is {{ status }}.{% else %}Bug bounty report {{ report_id }} in {{ workspace_name }} changed status. Its status is now {{ status }}.{% endif %}
+
+Open the report:
+{{ link }}
+
+You get this because the report is assigned to you. Reports are read in sbomify, never by email.

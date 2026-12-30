@@ -193,7 +193,7 @@ class TestSubmitting:
         BugBountyProgram.objects.filter(team=live).update(daily_cap=1)
         services.submit_report(live, email="early@example.com", title="One", details="Steps")
         assert submit(live).status_code == 429
-        assert mail.outbox == []
+        assert [m for m in mail.outbox if m.to == [EMAIL]] == []
 
     def test_unconfirmed_submissions_have_their_own_ceiling(self, live, submit, monkeypatch):
         monkeypatch.setattr(intake, "MAX_PENDING_PER_DAY", 2)
@@ -221,7 +221,7 @@ class TestConfirming:
         assert (report.title, report.details, report.status) == (TITLE, DETAILS, Status.NEW)
         assert not PendingReport.objects.exists()
         assert services.researcher_view(result.value).ok
-        [message] = mail.outbox
+        [message] = [m for m in mail.outbox if m.to == [EMAIL]]
         assert f"/report/r/{result.value}/" in message.body
         assert TITLE not in message.subject + message.body
 

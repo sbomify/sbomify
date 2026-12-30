@@ -1,0 +1,24 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}
+    {% if replied %}
+        You have a reply on your report
+    {% else %}
+        Your report changed status
+    {% endif %}
+{% endblock %}
+{% block content %}
+    {% if replied %}
+        <h1>You have a reply on your report</h1>
+        <p>
+            The team at <strong>{{ workspace_name }}</strong> wrote to you about your security report. Its status is {{ status }}.
+        </p>
+    {% else %}
+        <h1>Your report changed status</h1>
+        <p>
+            Your security report to <strong>{{ workspace_name }}</strong> changed status. Its status is now {{ status }}.
+        </p>
+    {% endif %}
+    {% include "core/emails/button.html.j2" with href=link label="Follow your report" %}
+    <p>This link replaces the ones we sent before, which no longer work.</p>
+    <p>Keep it private. Anyone with it can read the report and reply as you.</p>
+{% endblock %}

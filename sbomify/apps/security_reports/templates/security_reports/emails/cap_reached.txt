@@ -1,0 +1,6 @@
+The bug bounty form for {{ workspace_name }} is turning new reports away. It takes them again within 24 hours.
+
+{% if flood %}Many submissions are waiting for their senders to confirm them. That can mean someone is flooding the form. If it keeps up, you can switch the form off in your Trust Center settings:{% else %}It took as many reports as its daily cap allows. If this is real demand, raise the daily cap in your Trust Center settings:{% endif %}
+{{ link }}
+
+We send this at most once a day.

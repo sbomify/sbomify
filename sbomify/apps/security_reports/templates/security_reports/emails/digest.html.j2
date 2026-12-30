@@ -1,0 +1,16 @@
+{% extends "core/emails/base.html.j2" %}
+{% block title %}Bug bounty reports waiting for your team{% endblock %}
+{% block content %}
+    <h1>Bug bounty reports waiting for your team</h1>
+    <p>
+        Today in the bug bounty queue of <strong>{{ workspace_name }}</strong>:
+    </p>
+    <ul>
+        <li>{{ waiting }} waiting for review</li>
+        <li>{{ proposed }} proposed closure{{ proposed|pluralize }} to confirm</li>
+        <li>{{ quiet }} waiting on the researcher for over 7 days</li>
+        <li>{{ assigned }} assigned to you</li>
+    </ul>
+    {% include "core/emails/button.html.j2" with href=link label="Open the queue" %}
+    <p>We send this each morning while something in the queue waits for your team.</p>
+{% endblock %}

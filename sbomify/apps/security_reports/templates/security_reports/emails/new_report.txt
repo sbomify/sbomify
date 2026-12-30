@@ -1,0 +1,6 @@
+{{ workspace_name }} has a new bug bounty report, {{ report_id }}. Its status is {{ status }}.
+
+Open the report:
+{{ link }}
+
+Reports are read in sbomify. Their text is never sent by email.
