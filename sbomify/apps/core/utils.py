@@ -528,6 +528,17 @@ def _extract_team_id(item: Any) -> int | None:
     return None
 
 
+def credential_reaches_workspace(request: Any, team_id: int | None) -> bool:
+    """Whether the credential behind ``request`` may act in this workspace at all.
+
+    A token bound to a workspace reaches that workspace only, and so does a session
+    opened through a workspace's Trust Center host. Every other credential reaches
+    whatever its user does, which is for the caller's role or grant check to say.
+    """
+    bindings = (getattr(request, "token_team", None), getattr(request, "trust_center_scope_team", None))
+    return all(team is None or team.pk == team_id for team in bindings)
+
+
 def verify_item_access(
     request: HttpRequest,
     item: Any,  # Team | Product | Component | SBOM
@@ -540,8 +551,8 @@ def verify_item_access(
     resolved via ``_extract_team_id``: a Team object is used directly, otherwise
     the team id is taken from the object's ``team_id`` / ``team`` / ``component``.
 
-    If the request was authenticated with a scoped access token, access is
-    denied when the item belongs to a different team than the token's scope.
+    If the request's credential is bound to one workspace, access is denied when
+    the item belongs to another (see ``credential_reaches_workspace``).
 
     The role is read authoritatively from the database (the ``Member`` row), NOT
     from the session's cached ``user_teams`` snapshot. That snapshot is mutable
@@ -553,13 +564,7 @@ def verify_item_access(
         return False
 
     team_id = _extract_team_id(item)
-
-    # Enforce token workspace scoping.
-    token_team = getattr(request, "token_team", None)
-    if token_team is not None and team_id is not None and team_id != token_team.id:
-        return False
-
-    if team_id is None:
+    if team_id is None or not credential_reaches_workspace(request, team_id):
         return False
 
     # Import here to avoid circular imports

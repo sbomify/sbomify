@@ -18,9 +18,10 @@ from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
 
+from sbomify.apps.core.models import Product
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
-from sbomify.apps.sboms.models import Component
+from sbomify.apps.sboms.models import SBOM, Component
 from sbomify.apps.teams.models import Member, Workspace
 
 TRUST_HOST = "trust.example.com"
@@ -73,6 +74,15 @@ def team():
 @pytest.fixture
 def reader():
     return get_user_model().objects.create_user(username="reader", email="reader@example.com", password="x")
+
+
+@pytest.fixture
+def product_sbom(tmp_path):
+    """Stand in for the aggregate builder, which reads artifacts from object storage."""
+    package = tmp_path / "product.cdx.json"
+    package.write_text("{}")
+    with patch("sbomify.apps.core.views.get_product_sbom_package", return_value=package):
+        yield
 
 
 def _download(client: Client, document: Document):
@@ -263,6 +273,44 @@ class TestScopedSession:
         client.post(reverse("documents:request_access", kwargs={"workspace_key": team.key}))
 
         assert AccessRequest.objects.filter(team=team, user=reader, status=AccessRequest.Status.PENDING).exists()
+
+    def test_the_session_does_not_download_a_private_product_of_another_workspace(self, team, reader, product_sbom):
+        other = _workspace("Other Co", "trust.other.example.com")
+        Member.objects.create(team=other, user=reader, role="owner")
+        product = Product.objects.create(name="Secret", team=other, is_public=False)
+
+        client = _signed_in_trust_center(team, reader)
+
+        url = reverse("core:sbom_download_product", kwargs={"product_id": product.id})
+        assert client.get(url).status_code == 403
+
+    def test_a_member_downloads_a_private_product_of_the_workspace_they_signed_in_to(self, team, reader, product_sbom):
+        Member.objects.create(team=team, user=reader, role="operator")
+        product = Product.objects.create(name="Secret", team=team, is_public=False)
+
+        client = _signed_in_trust_center(team, reader)
+
+        url = reverse("core:sbom_download_product", kwargs={"product_id": product.id})
+        assert client.get(url).status_code == 200
+
+    def test_the_session_does_not_change_artifacts_of_another_workspace(self, team, reader):
+        other = _workspace("Other Co", "trust.other.example.com")
+        Member.objects.create(team=other, user=reader, role="owner")
+        document = _gated_document(other)
+        component = Component.objects.create(name="App", team=other, visibility=Component.Visibility.PUBLIC)
+        sbom = SBOM.objects.create(name="app", component=component, format="cyclonedx", format_version="1.6")
+
+        client = _signed_in_trust_center(team, reader)
+        sboms = reverse("sboms:sboms_table_public", kwargs={"component_id": component.id})
+        documents = reverse("documents:documents_table_public", kwargs={"component_id": document.component_id})
+        edit = {"document_id": document.id, "name": "Renamed", "version": "2", "document_type": "specification"}
+        client.post(sboms, {"_method": "DELETE", "sbom_id": sbom.id}, HTTP_HX_REQUEST="true")
+        client.post(documents, {"_method": "PATCH", **edit}, HTTP_HX_REQUEST="true")
+        assert Document.objects.get(pk=document.pk).name == document.name
+        client.post(documents, {"_method": "DELETE", "document_id": document.id}, HTTP_HX_REQUEST="true")
+
+        assert SBOM.objects.filter(pk=sbom.pk).exists()
+        assert Document.objects.filter(pk=document.pk).exists()
 
     def test_signing_out_of_the_trust_center_stays_on_it(self, team, reader):
         client = _signed_in_trust_center(team, reader)

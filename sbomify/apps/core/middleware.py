@@ -849,7 +849,7 @@ class TrustCenterSessionScopeMiddleware:
     A session handed over to a Trust Center host (see
     ``core/services/trust_center_session.py``) is anonymous wherever it may not
     act. Anywhere it may, the request carries the one workspace it is scoped to,
-    which ``check_component_access`` holds every artifact to.
+    which ``can`` holds every role and artifact check to.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
