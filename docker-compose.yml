@@ -70,10 +70,11 @@ x-common-env: &common-env
   # healthcheck. Must look like /some-segment/.
   HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
   # Upload and request body limits (.env.example). Empty leaves the app's own
-  # defaults. Raise CADDY_REQUEST_BODY_MAX_SIZE on the caddy service with the
-  # first.
+  # defaults. Raise both CADDY_*_MAX_SIZE limits on the caddy service with the
+  # first: the MCP limit follows it unless it is set.
   DATA_UPLOAD_MAX_MEMORY_SIZE_MB: ${DATA_UPLOAD_MAX_MEMORY_SIZE_MB:-}
   SBOM_MAX_UPLOAD_SIZE_MB: ${SBOM_MAX_UPLOAD_SIZE_MB:-}
+  MCP_MAX_UPLOAD_BYTES: ${MCP_MAX_UPLOAD_BYTES:-}
   REQUEST_BODY_SECONDS: ${REQUEST_BODY_SECONDS:-}
   REQUEST_BODY_LARGE_SLOTS: ${REQUEST_BODY_LARGE_SLOTS:-}
 

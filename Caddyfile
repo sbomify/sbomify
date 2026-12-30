@@ -35,7 +35,9 @@
 		# read the body, so without a limit here the client hears nothing and
 		# the connection stays open. A total, not an idle time: it has to stay
 		# above the longest upload the app allows, about 20 minutes for the
-		# largest body at the app's minimum rate.
+		# largest body at the app's minimum rate. Caddy 2.11.6 and later also
+		# drop a body that stops for a minute (read_body_idle, on by default).
+		# It is not set here because an older 2.x image refuses the option.
 		timeouts {
 			read_body {$CADDY_READ_BODY_TIMEOUT:30m}
 		}
@@ -58,8 +60,9 @@
 # The app stops a body at its artifact ceiling (DATA_UPLOAD_MAX_MEMORY_SIZE_MB,
 # 100 by default) plus a megabyte, and a /mcp body at three times
 # MCP_MAX_UPLOAD_BYTES, since an MCP upload carries its artifact base64-encoded
-# inside JSON. Caddy cannot add, so these do not follow those settings: when
-# you raise one, set CADDY_REQUEST_BODY_MAX_SIZE to the ceiling plus 10 MiB or
+# inside JSON. That limit is the artifact ceiling unless it is set, so raising
+# the ceiling raises both. Caddy cannot add, so these do not follow: set
+# CADDY_REQUEST_BODY_MAX_SIZE to the ceiling plus 10 MiB and
 # CADDY_MCP_REQUEST_BODY_MAX_SIZE to three times the MCP limit plus 20 MiB.
 (body_limits) {
 	@mcp_body path /mcp /mcp/*

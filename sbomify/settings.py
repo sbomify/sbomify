@@ -1226,7 +1226,8 @@ MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "")
 # Resource caps for the MCP endpoint. The caller there is an LLM whose inputs are
 # frequently attacker-influenced, so these bound what a coerced agent can consume.
 # See sbomify/apps/mcp/limits.py.
-MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES", ARTIFACT_MAX_UPLOAD_SIZE))
+# `or`, not a default argument: compose passes the variable through, empty when it is not set.
+MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES") or ARTIFACT_MAX_UPLOAD_SIZE)
 # Parsing an SBOM takes two to four times its size in memory, so this bounds one
 # call at roughly a hundred megabytes. See enforce_parse_size in mcp/limits.py.
 MCP_MAX_ARTIFACT_PARSE_BYTES = int(os.environ.get("MCP_MAX_ARTIFACT_PARSE_BYTES", 25 * 1024 * 1024))
