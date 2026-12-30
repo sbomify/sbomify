@@ -745,6 +745,9 @@ class OSVPlugin(AssessmentPlugin):
         #
         # A 0.0 does not end the search. A denial of service can score 0.0 in
         # V3 and 8.7 in V4, and both are on the record.
+        #
+        # Within one version the highest score wins, as it does in osv-scanner.
+        # A record can carry one from NVD and one from the vendor, in any order.
         scores: list[float | None] = []
         for wanted in ("CVSS_V3", "CVSS_V4", "CVSS_V2"):
             for severity_item in vuln.get("severity") or []:
@@ -752,12 +755,12 @@ class OSVPlugin(AssessmentPlugin):
                     continue
                 vector = severity_item.get("score")
                 if wanted == "CVSS_V4":
-                    score = self._scanner_cvss4_score(vuln.get("id"), vector, package or {})
+                    scores.append(self._scanner_cvss4_score(vuln.get("id"), vector, package or {}))
                 else:
-                    score = self._extract_cvss_score(vector)
-                if score:
-                    return self._score_to_severity(score), score
-                scores.append(score)
+                    scores.append(self._extract_cvss_score(vector))
+            best = max(filter(None, scores), default=None)
+            if best:
+                return self._score_to_severity(best), best
 
         # 2. The advisory source's own label. GitHub puts it on the record,
         # others on an affected range.

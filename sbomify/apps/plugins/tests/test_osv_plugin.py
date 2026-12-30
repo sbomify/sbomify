@@ -474,6 +474,14 @@ class TestOSVSeverityMapping:
 
         assert OSVPlugin()._map_severity({"severity": [zero], **rest}) == expected
 
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_the_highest_of_several_v3_scores_wins(self, order: int) -> None:
+        """UBUNTU-CVE-2025-15467 lists 8.8 from one source and 9.8 from another."""
+        vectors = [f"CVSS:3.1/AV:N/AC:L/PR:N/UI:{ui}/S:U/C:H/I:H/A:H" for ui in "RN"][::order]
+        vuln = {"severity": [{"type": "CVSS_V3", "score": vector} for vector in vectors]}
+
+        assert OSVPlugin()._map_severity(vuln) == ("critical", 9.8)
+
     def test_a_cvss2_vector_with_no_impact_is_not_negative_zero(self) -> None:
         """The two compare equal, so the text form is what tells them apart."""
         assert str(OSVPlugin()._extract_cvss_score("AV:L/AC:H/Au:N/C:N/I:N/A:N")) == "0.0"
