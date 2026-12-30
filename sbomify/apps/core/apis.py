@@ -56,7 +56,7 @@ from sbomify.apps.teams.apis import serialize_contact_profile
 from sbomify.apps.teams.models import ContactProfile, Workspace
 from sbomify.logging import getLogger
 
-from .models import Component, Product, Release, ReleaseArtifact, ReleaseSupersession, User
+from .models import Component, Product, Release, ReleaseArtifact, ReleaseSupersession, User, lock_latest_release_places
 from .schemas import (
     ComponentCreateSchema,
     ComponentPatchSchema,
@@ -2306,7 +2306,10 @@ def delete_component(request: HttpRequest, component_id: str) -> Any:
     component_name = component.name
 
     try:
-        component.delete()
+        with transaction.atomic():
+            # Before the delete reads what goes with the component: an upload or another delete may be adding to it.
+            lock_latest_release_places(component_id)
+            component.delete()
 
         # Broadcast to workspace for real-time UI updates (after transaction commits)
         if workspace_key:

@@ -251,3 +251,43 @@ def test_a_delete_during_waiting_uploads_loses_none_of_them(
     assert not _run_together(upload_to_the_other, upload, delete)
     assert answers == [204]
     assert _versions(sample_product) == [f"{kind} 3", f"{kind} 5"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("meanwhile", ["upload", "delete"])
+def test_a_component_goes_with_what_it_gains_at_the_same_moment(
+    component: Component, sample_product: Product, sample_access_token: AccessToken, meanwhile: str
+) -> None:
+    """An upload adds an SBOM and a pin. Deleting the newest SBOM adds a pin for the one before it."""
+    other = Component.objects.create(name="other", team=sample_product.team)
+    sample_product.components.add(other)
+    _sbom(component, "1")
+    newest = _sbom(component, "2")
+    headers = get_api_headers(sample_access_token)
+    held = threading.Event()
+    answers: list[int] = []
+
+    def upload_to_the_other() -> None:
+        with transaction.atomic():
+            _sbom(other, "5")
+            held.set()
+            _wait_for_blocked(2)
+
+    def change() -> None:
+        assert held.wait(10)
+        with transaction.atomic():
+            if meanwhile == "upload":
+                _sbom(component, "3")
+            else:
+                newest.delete()
+
+    def delete_component() -> None:
+        assert held.wait(10)
+        _wait_for_blocked(1)
+        url = reverse("api-1:delete_component", kwargs={"component_id": component.id})
+        answers.append(Client().delete(url, **headers).status_code)
+
+    assert not _run_together(upload_to_the_other, change, delete_component)
+    assert answers == [204]
+    assert not SBOM.objects.filter(component=component.pk).exists()
+    assert _versions(sample_product) == ["cyclonedx sbom 5"]
