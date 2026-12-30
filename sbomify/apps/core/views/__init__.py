@@ -31,6 +31,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.throttling import limit_by_address
 from sbomify.apps.core.adapters import OIDC_ID_TOKEN_SESSION_KEY
 from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock
 from sbomify.apps.core.authz import ADMINISTER, can
@@ -577,6 +578,7 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
     return redirect("core:components_dashboard")
 
 
+@limit_by_address
 def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponse:
     """Download the aggregated SBOM file for a product.
 

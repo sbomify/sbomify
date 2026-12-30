@@ -1,8 +1,10 @@
 import logging
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden, HttpResponseNotFound
+from django.utils.decorators import method_decorator
 from django.views import View
 
+from sbomify.apps.access_tokens.throttling import limit_by_address
 from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.object_store import StorageClient
@@ -13,6 +15,7 @@ from sbomify.apps.documents.models import Document
 logger = logging.getLogger(__name__)
 
 
+@method_decorator(limit_by_address, name="dispatch")
 class DocumentDownloadView(View):
     def get(self, request: HttpRequest, document_id: str) -> HttpResponseBase:
         try:

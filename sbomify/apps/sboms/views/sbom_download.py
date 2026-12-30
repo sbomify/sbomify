@@ -9,8 +9,10 @@ from django.http import (
     HttpResponseForbidden,
     HttpResponseNotFound,
 )
+from django.utils.decorators import method_decorator
 from django.views import View
 
+from sbomify.apps.access_tokens.throttling import limit_by_address
 from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.object_store import StorageClient
@@ -20,6 +22,7 @@ from sbomify.apps.sboms.models import SBOM
 logger = logging.getLogger(__name__)
 
 
+@method_decorator(limit_by_address, name="dispatch")
 class SbomDownloadView(View):
     def get(self, request: HttpRequest, sbom_id: str) -> HttpResponseBase:
         try:
