@@ -121,6 +121,10 @@ auth:
     # auth.oidc.clientSecret take precedence when set.
     clientId: "sbomify"
     clientSecret: ""
+    # Deleting an sbomify account also removes the user from the realm, once the
+    # client's service account may manage users. If the realm serves other
+    # applications, set USE_KEYCLOAK to "false" in extraEnv instead. See
+    # "Removing users from Keycloak" in docs/deployment.md.
   # Optional. Sign in through an OIDC provider other than Keycloak (Okta,
   # Auth0, Entra ID, Authentik, Zitadel, ...). See docs/deployment.md.
   oidc:

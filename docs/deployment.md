@@ -451,6 +451,37 @@ Configure before deploying sbomify:
    - Valid redirect URIs: `https://your-domain.com/*`
    - Valid web origins: `https://your-domain.com`
 3. **Get Client Secret**: From admin console → Clients → sbomify → Credentials
+4. **Let sbomify remove users**: See below.
+
+### Removing users from Keycloak
+
+When someone deletes their sbomify account, sbomify disables them in Keycloak at once and
+deletes them there after 14 days, together with the account. It does this as the client's own
+service account, which needs one role:
+
+1. Clients → sbomify → Settings: turn on **Service account roles**.
+2. Clients → sbomify → Service account roles → Assign role: the client role
+   `realm-management` → `manage-users`.
+
+Or with `kcadm.sh`:
+
+```bash
+kcadm.sh add-roles -r sbomify --uusername service-account-sbomify \
+  --cclientid realm-management --rolename manage-users
+```
+
+Without the role, deleting an sbomify account works, but the user stays in Keycloak. The worker
+logs an error, tries again for about a month, then logs the Keycloak user ID at `CRITICAL` so you
+can delete the user by hand.
+
+- If the realm also serves other applications, set `USE_KEYCLOAK=false`. sbomify then leaves
+  the realm's users alone.
+- If `OIDC_DISCOVERY_URL` points at a Keycloak realm, set `USE_KEYCLOAK=true` and
+  `KEYCLOAK_SERVER_URL`. sbomify otherwise takes it for another provider.
+- To give someone their account back within the 14 days, turn on `is_active` and clear
+  `deleted_at` in sbomify, then enable the user in Keycloak.
+- The worker makes these calls, so it needs the `KEYCLOAK_*` settings too. The Compose file and
+  the Helm chart pass them to it.
 
 ## Using another OIDC provider
 

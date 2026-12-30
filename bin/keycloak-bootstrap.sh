@@ -83,6 +83,11 @@ else
   fi
 fi
 
+# Deleting an sbomify account disables and later deletes the user here. The app
+# does that as the client's own service account, so it needs this one role.
+/opt/keycloak/bin/kcadm.sh add-roles -r "$REALM" --uusername "service-account-$CLIENT_ID" \
+  --cclientid realm-management --rolename manage-users
+
 # Always enable user registration after all other steps.
 # resetPasswordAllowed matches what create_realm sets in core/keycloak_utils.py;
 # without it the "Forgot password?" link never renders and the reset flow is

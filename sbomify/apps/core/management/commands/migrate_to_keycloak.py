@@ -56,6 +56,16 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write(self.style.WARNING("Running in dry run mode. No changes will be made in Keycloak."))
 
+        if (
+            not skip_realm_setup
+            and not dry_run
+            and not (settings.KEYCLOAK_ADMIN_USERNAME and settings.KEYCLOAK_ADMIN_PASSWORD)
+        ):
+            raise CommandError(
+                "Setting up the realm needs a Keycloak administrator. Set KEYCLOAK_ADMIN_USERNAME and "
+                "KEYCLOAK_ADMIN_PASSWORD, or pass --skip-realm-setup."
+            )
+
         # Initialize Keycloak manager
         try:
             keycloak_manager = KeycloakManager()

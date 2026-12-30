@@ -87,6 +87,7 @@ def test_a_deleted_account_cannot_be_migrated_by_address(admin: MagicMock) -> No
 @pytest.mark.parametrize("env_file", ["missing", "present", "unwritable"])
 def test_the_client_secret_is_never_printed(admin: MagicMock, settings, tmp_path, env_file: str) -> None:
     settings.BASE_DIR = tmp_path
+    settings.KEYCLOAK_ADMIN_USERNAME = settings.KEYCLOAK_ADMIN_PASSWORD = "administrator"
     if env_file != "missing":
         (tmp_path / ".env").write_text("DEBUG=True\n")
     admin.get_realms.return_value = [{"realm": settings.KEYCLOAK_REALM}]

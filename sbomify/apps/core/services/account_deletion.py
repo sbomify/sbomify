@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from allauth.socialaccount.models import SocialAccount
@@ -142,44 +143,35 @@ def cleanup_stripe_for_workspace(subscription_id: str | None, customer_id: str |
         return False
 
 
-def _disable_keycloak_user(user: User) -> bool:
-    """Disable (not delete) user in Keycloak. Returns True if successful or not needed."""
-    try:
-        social_account = SocialAccount.objects.get(user=user, provider="keycloak")
-    except SocialAccount.DoesNotExist:
-        return True
+def _queue_keycloak_change(user: User, action: str) -> None:
+    """Have a worker make the change at Keycloak once the current transaction commits.
 
-    if not getattr(settings, "USE_KEYCLOAK", True):
-        return True
+    The message carries the Keycloak user ID, so it can still be retried after
+    the purge has taken the only row that held it.
+    """
+    from sbomify.apps.core.tasks import end_keycloak_access
 
-    from sbomify.apps.core.keycloak_utils import KeycloakManager
+    if not settings.USE_KEYCLOAK:
+        return
 
-    try:
-        manager = KeycloakManager()
-        return manager.disable_user(social_account.uid)
-    except Exception as e:
-        logger.error("Failed to disable Keycloak user: %s", type(e).__name__)
-        return False
+    def queue(uid: str) -> None:
+        try:
+            end_keycloak_access.send(action, uid)
+        except Exception:
+            logger.critical("Could not queue the %s of Keycloak user %s. Do it by hand.", action, uid, exc_info=True)
+
+    for uid in SocialAccount.objects.filter(user=user, provider="keycloak").values_list("uid", flat=True):
+        transaction.on_commit(partial(queue, uid))
 
 
-def _delete_keycloak_user(user: User) -> bool:
-    """Delete user from Keycloak. Returns True if successful or not needed."""
-    try:
-        social_account = SocialAccount.objects.get(user=user, provider="keycloak")
-    except SocialAccount.DoesNotExist:
-        return True
+def _disable_keycloak_user(user: User) -> None:
+    """Disable (not delete) user in Keycloak."""
+    _queue_keycloak_change(user, "disable")
 
-    if not getattr(settings, "USE_KEYCLOAK", True):
-        return True
 
-    from sbomify.apps.core.keycloak_utils import KeycloakManager
-
-    try:
-        manager = KeycloakManager()
-        return manager.delete_user(social_account.uid)
-    except Exception as e:
-        logger.error("Failed to delete Keycloak user: %s", type(e).__name__)
-        return False
+def _delete_keycloak_user(user: User) -> None:
+    """Delete user from Keycloak."""
+    _queue_keycloak_change(user, "delete")
 
 
 def soft_delete_user_account(user: User) -> ServiceResult[str]:
@@ -195,7 +187,7 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     6. Set is_active=False and deleted_at=now
 
     After commit:
-    7. Disable in Keycloak (if linked)
+    7. Queue disabling the user in Keycloak (if linked)
     8. Invalidate sessions
     """
     from django.contrib.auth import get_user_model
@@ -244,9 +236,7 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
         locked_user.deleted_at = timezone.now()
         locked_user.save(update_fields=["is_active", "deleted_at"])
 
-    # External service calls after local commit succeeds — no DB locks held.
-    if not _disable_keycloak_user(locked_user):
-        logger.warning("Keycloak disable failed after soft-delete committed — will retry on hard-delete")
+    _disable_keycloak_user(locked_user)
 
     sessions_invalidated = invalidate_user_sessions(locked_user)
     logger.info("Invalidated %d sessions during account deletion", sessions_invalidated)
@@ -270,9 +260,6 @@ def hard_delete_user(user: User) -> bool:
         logger.warning("Attempted hard delete on active user — skipping")
         return False
 
-    if not _delete_keycloak_user(user):
-        logger.warning("Keycloak deletion failed — proceeding with DB deletion")
-
     logger.info("Hard-deleting user account")
 
     from sbomify.apps.teams.models import Member, Workspace
@@ -285,6 +272,7 @@ def hard_delete_user(user: User) -> bool:
         for team in Workspace.objects.filter(member__user=user).exclude(member__in=other_people):
             logger.info("Deleting workspace %s, which has no members left", team.key)
             delete_workspace_with_billing_cleanup(team)
+        _delete_keycloak_user(user)
         user.delete()
 
     return True

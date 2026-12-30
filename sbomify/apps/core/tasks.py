@@ -76,6 +76,41 @@ def report_installation_usage() -> Any:
     logger.info("Installation usage reported: %s", properties)
 
 
+# Dramatiq's own backoff spreads twenty retries over about a month, so there is time
+# to grant a permission that was missing.
+@dramatiq.actor(queue_name="default", max_retries=20, on_retry_exhausted="report_abandoned_cleanup")
+def end_keycloak_access(action: str, uid: str) -> None:
+    """Disable or delete the Keycloak user of a deleted account. ``action`` is "disable" or "delete".
+
+    Can run twice, and long after the account is gone from here.
+    """
+    from allauth.socialaccount.models import SocialAccount
+
+    from keycloak import KeycloakError
+    from sbomify.apps.core.keycloak_utils import KeycloakManager
+
+    # Restored within the grace period, or signed up again after it.
+    if SocialAccount.objects.filter(provider="keycloak", uid=uid, user__deleted_at__isnull=True).exists():
+        logger.warning("Keycloak user %s has an account again, so it stays as it is", uid)
+        return
+
+    manager = KeycloakManager()
+    try:
+        if action == "delete":
+            manager.delete_user(uid)
+        else:
+            manager.disable_user(uid)
+    except KeycloakError as e:
+        logger.error(
+            "Could not %s Keycloak user %s, will try again: %s. Keycloak answers 401 or 403 until the client's "
+            "service account may manage users, see docs/deployment.md.",
+            action,
+            uid,
+            e,
+        )
+        raise
+
+
 @dramatiq.actor(queue_name="default", max_retries=3)
 def report_abandoned_cleanup(message: dict[str, Any], retry_info: dict[str, Any]) -> None:
     """Say that a clean-up at another service ran out of retries, since nothing here will try it again.
