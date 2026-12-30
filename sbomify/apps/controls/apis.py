@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, cast
 
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, RawPostDataException
 from ninja import Router
 from ninja.security import django_auth
 
@@ -206,7 +206,11 @@ def import_oscal(request: HttpRequest) -> tuple[int, Any]:
     # A catalog is larger than a JSON call may be (the NIST SP 800-53 one runs
     # to megabytes), so it is read with its own ceiling, and refused if it
     # would parse into many times its size.
-    body = read_body(request, _MAX_OSCAL_SIZE)
+    try:
+        body = read_body(request, _MAX_OSCAL_SIZE)
+    except RawPostDataException:
+        # A multipart body sent with a session: the CSRF check has read the form, so there is no body left.
+        return 400, ErrorResponse(detail="Send the catalog as the raw request body, not as a form or a file upload.")
     if body is None or not within_parse_budget(body, _MAX_OSCAL_SIZE):
         return 400, ErrorResponse(detail="Request body too large. Maximum upload size is 20 MB.")
     try:

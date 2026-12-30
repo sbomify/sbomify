@@ -447,3 +447,21 @@ class TestOscalImportBody:
 
         assert response.status_code == 400
         assert response.json()["detail"] == "Request body too large. Maximum upload size is 20 MB."
+
+    def test_a_body_the_csrf_check_already_read_is_a_400(
+        self, authenticated_api_client, sample_team_with_owner_member, mocker
+    ):
+        """A multipart body sent with a session is read as a form by the CSRF check, and cannot be read again."""
+        from django.http import RawPostDataException
+
+        from sbomify.apps.controls import apis
+
+        mocker.patch.object(apis, "read_body", side_effect=RawPostDataException)
+        client, access_token = authenticated_api_client
+
+        response = client.post(
+            self.URL, data=_oscal_catalog(), content_type="application/json", **get_api_headers(access_token)
+        )
+
+        assert response.status_code == 400
+        assert "raw request body" in response.json()["detail"]
