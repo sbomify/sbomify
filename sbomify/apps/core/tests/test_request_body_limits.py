@@ -205,7 +205,9 @@ async def _never_called(scope, receive, send):  # pragma: no cover
 
 
 @pytest.mark.anyio
-async def test_a_refusal_is_sent_whole_and_the_rest_of_the_body_is_read_before_the_close(anyio_backend, settings) -> None:
+async def test_a_refusal_is_sent_whole_and_the_rest_of_the_body_is_read_before_the_close(
+    anyio_backend, settings
+) -> None:
     """A client that sends its whole body before it reads would lose the answer to a reset otherwise.
 
     Closing a socket that still has unread bytes queued resets the connection,
@@ -518,7 +520,9 @@ async def test_a_client_that_takes_its_answer_too_slowly_does_not_keep_the_slot(
 
 
 @pytest.mark.anyio
-async def test_a_small_request_may_take_as_long_as_it_likes_to_be_answered(anyio_backend, one_slot, monkeypatch) -> None:
+async def test_a_small_request_may_take_as_long_as_it_likes_to_be_answered(
+    anyio_backend, one_slot, monkeypatch
+) -> None:
     """No slot, no files on disk, so nothing to time: a streamed answer to an ordinary request is left alone."""
     monkeypatch.setattr("sbomify.asgi.BODY_SLOT_GRACE_SECONDS", 0.01)
 
@@ -552,6 +556,27 @@ async def test_a_body_that_stalls_while_it_holds_a_slot_is_cut_after_the_grace(
     began = loop.time()
     # Twelve bytes pass the ten-byte threshold and take the slot, then nothing more arrives.
     await router(_scope(), _paced(b"x" * 12, 1, 0.0, more=True), answer)
+
+    assert answer.status == 408
+    assert loop.time() - began < 5
+    assert not router.body_slots.locked()
+
+
+@pytest.mark.anyio
+async def test_bytes_sent_fast_buy_no_silence_while_a_slot_is_held(
+    anyio_backend, one_slot, settings, monkeypatch
+) -> None:
+    """At the minimum rate these bytes are worth a hundred seconds. A CI machine that vanishes late in a
+    fast upload would hold its slot for all of them."""
+    settings.REQUEST_BODY_SECONDS = 30
+    settings.REQUEST_BODY_MIN_BYTES_PER_SECOND = 1_000
+    monkeypatch.setattr("sbomify.asgi.BODY_SLOT_GRACE_SECONDS", 0.05)
+    loop = asyncio.get_running_loop()
+
+    router = MCPRouter(_reads_the_body_and_answers, None)
+    answer = _Answer()
+    began = loop.time()
+    await router(_scope(), _paced(b"x" * 50_000, 2, 0.0, more=True), answer)
 
     assert answer.status == 408
     assert loop.time() - began < 5
@@ -686,6 +711,29 @@ def test_the_edge_waits_for_a_body_longer_than_the_app_ever_does(file_name: str)
     )
 
     assert minutes * 60 > longest
+
+
+@pytest.mark.parametrize(
+    "file_name, pattern",
+    [
+        ("Caddyfile", r"response_header_timeout (\d+)s"),
+        ("Caddyfile.dev", r"response_header_timeout (\d+)s"),
+        ("charts/sbomify/values.yaml", r'responseHeader: "(\d+)s"'),
+    ],
+)
+def test_the_wait_for_a_slot_leaves_the_view_most_of_the_edges_patience(file_name: str, pattern: str) -> None:
+    """The edge gives up on an answer after this long, counted from when it has passed the body on.
+
+    A body just over the threshold is passed on at once, so the wait for a slot
+    and the view's own work come out of the same clock. With the two equal, a
+    queued upload got the edge's 504 where the app would have said 503, and one
+    let in late was stored after its caller had been told it failed.
+    """
+    import sbomify.asgi as door
+
+    timeouts = re.findall(pattern, (_REPOSITORY / file_name).read_text(encoding="utf-8"))
+
+    assert timeouts and all(door.BODY_SLOT_WAIT_SECONDS * 3 <= int(seconds) for seconds in timeouts)
 
 
 def test_the_door_admits_an_upload_of_exactly_the_artifact_ceiling() -> None:

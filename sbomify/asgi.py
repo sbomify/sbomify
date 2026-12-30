@@ -62,18 +62,24 @@ MCP_UPLOAD_BODY_SECONDS = 300.0
 
 # How long a large body bound for Django waits for a free slot before it is
 # told to retry. Longer than the MCP wait: these are uploads from people and
-# pipelines, which do better waiting out a burst than failing in it.
-BODY_SLOT_WAIT_SECONDS = 30.0
+# pipelines, which do better waiting out a burst than failing in it. A third
+# of the edge's response_header_timeout, and no more: that clock starts once
+# the proxy has passed the body on, which for a body just over the threshold
+# is at once, so the wait and the view's own work share it. Past it the
+# caller gets the edge's 504 in place of the 503, for an upload that may
+# still be stored.
+BODY_SLOT_WAIT_SECONDS = 10.0
 
 # How long, and how long without a byte, the door goes on reading a body it
 # has refused before it closes the connection. See ``_refuse``.
 REFUSAL_LINGER_SECONDS = 30.0
 REFUSAL_LINGER_IDLE_SECONDS = 5.0
 
-# The slack a body has once it holds a slot. From then on it has to keep up
-# with the minimum rate, so a slot cannot be held by a client that has stopped
-# sending: the long allowance before the first byte is for bodies that hold
-# nothing.
+# The slack a body has once it holds a slot, and the longest it may then go
+# without a byte. From then on it has to keep up with the minimum rate, and
+# bytes sent faster than that buy no silence later, so a slot is not held by
+# a client that has stopped sending: the long allowance before the first byte
+# is for bodies that hold nothing.
 BODY_SLOT_GRACE_SECONDS = 30.0
 
 
@@ -139,7 +145,8 @@ class _BodyCap:
     ``admit_after`` bytes: ``admit`` is awaited once, and if it says no the app
     is told the client hung up and the router answers for it. Once let in, the
     body's deadline starts again from that moment with ``admit_grace`` of
-    slack, so what it was let into is not held by a body that has stalled.
+    slack, and it may not go ``admit_grace`` without a byte, so what it was
+    let into is not held by a body that has stalled, however fast it came.
 
     It also keeps the answer's status and, unless ``keep_answer`` is off, its
     first and last bytes, so the router can audit a call the app rejected
@@ -167,6 +174,7 @@ class _BodyCap:
         self._admit_after = admit_after
         self._admit_grace = admit_grace
         self._counted_from = 0
+        self._silence: float | None = None
         self.unadmitted = False
         self.cap = cap
         self.deadline = asyncio.get_running_loop().time() + seconds
@@ -190,6 +198,8 @@ class _BodyCap:
         if self.body_done:
             return await self._receive()
         deadline = self.deadline + ((self.seen - self._counted_from) / self.min_rate if self.min_rate else 0.0)
+        if self._silence is not None:
+            deadline = min(deadline, asyncio.get_running_loop().time() + self._silence)
         try:
             async with asyncio.timeout_at(deadline):
                 message = await self._receive()
@@ -209,6 +219,7 @@ class _BodyCap:
                 if self.min_rate:
                     self.deadline = asyncio.get_running_loop().time() + self._admit_grace
                     self._counted_from = self.seen
+                    self._silence = self._admit_grace
             self.body_done = not message.get("more_body", False)
         return message
 
