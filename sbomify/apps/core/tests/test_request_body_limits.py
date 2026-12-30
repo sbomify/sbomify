@@ -754,7 +754,6 @@ def test_the_edge_waits_for_a_body_longer_than_the_app_ever_does(file_name: str)
     [
         ("Caddyfile", r"response_header_timeout (\d+)s"),
         ("Caddyfile.dev", r"response_header_timeout (\d+)s"),
-        ("charts/sbomify/values.yaml", r'responseHeader: "(\d+)s"'),
     ],
 )
 def test_the_wait_for_a_slot_leaves_the_view_most_of_the_edges_patience(file_name: str, pattern: str) -> None:
@@ -764,6 +763,9 @@ def test_the_wait_for_a_slot_leaves_the_view_most_of_the_edges_patience(file_nam
     and the view's own work come out of the same clock. With the two equal, a
     queued upload got the edge's 504 where the app would have said 503, and one
     let in late was stored after its caller had been told it failed.
+
+    The chart's timeout is held to the same rule by the Helm workflow: charts/
+    is left out of the image these tests run in.
     """
     import sbomify.asgi as door
 

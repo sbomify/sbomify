@@ -7,12 +7,16 @@ on:
     paths:
       - 'charts/**'
       - '.github/workflows/helm.yml'
+      # Holds the wait the chart's edge timeout is checked against below.
+      - 'sbomify/asgi.py'
   pull_request:
     branches:
       - master
     paths:
       - 'charts/**'
       - '.github/workflows/helm.yml'
+      # Holds the wait the chart's edge timeout is checked against below.
+      - 'sbomify/asgi.py'
   workflow_dispatch:
 
 permissions:
@@ -156,3 +160,21 @@ jobs:
             --values "$CHART/values-local.yaml" \
             --set 'caddy.extraRoutes[0].host=sso.example.com' \
             --set 'caddy.extraRoutes[0].upstream=keycloak.identity:8080'
+
+      - name: The edge waits for an answer three times as long as the app waits for a body slot
+        run: |
+          # sbomify/asgi.py makes a large upload wait BODY_SLOT_WAIT_SECONDS for
+          # a slot, and the edge's response_header_timeout has to cover that
+          # wait and the view's own work. The backend tests hold both Caddyfiles
+          # to this. The chart is not in the image those tests run in, so it is
+          # held here, against the Caddyfile the chart renders.
+          wait="$(sed -n 's/^BODY_SLOT_WAIT_SECONDS = \([0-9][0-9]*\)\.0$/\1/p' sbomify/asgi.py)"
+          test -n "$wait" || { echo "::error::BODY_SLOT_WAIT_SECONDS is not a whole number of seconds in sbomify/asgi.py"; exit 1; }
+          timeouts="$(helm template sbomify "$CHART" --values "$CHART/values-local.yaml" \
+            | sed -n 's/^ *response_header_timeout \([0-9][0-9]*\)s$/\1/p')"
+          test -n "$timeouts" || { echo "::error::the chart renders no response_header_timeout in seconds"; exit 1; }
+          for seconds in $timeouts; do
+            test "$((wait * 3))" -le "$seconds" \
+              || { echo "::error::response_header_timeout ${seconds}s is under three times the ${wait}s wait for a body slot"; exit 1; }
+          done
+          echo "ok - response_header_timeout ($timeouts s) against a ${wait}s wait for a body slot"
