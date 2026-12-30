@@ -16,7 +16,7 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from sbomify import settings as production_settings
-from sbomify.apps.core.models import Component, ReleaseArtifact
+from sbomify.apps.core.models import Component, Product, ReleaseArtifact
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.tea import apis
 from sbomify.apps.tea.cache import (
@@ -358,6 +358,80 @@ class TestKeysAnAnonymousCallerCanCreate:
         response = Client().get("/.well-known/tea", headers={"host": "acme.trustcenters.test:8443"})
         assert response.status_code == 200
         assert len(tea_keys()) == 1
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("tea_cache_on")
+class TestPageTokens:
+    """The API answers at two paths, which share one cached page and so must accept each other's tokens."""
+
+    @pytest.fixture
+    def workspace(self, tea_conformance_data):
+        team, *_ = tea_conformance_data
+        Product.objects.bulk_create(Product(team=team, name=f"p{n:02}", is_public=True) for n in range(25))
+        return team
+
+    @pytest.mark.parametrize("path", ["/products", "/productReleases"])
+    @pytest.mark.parametrize("filled_through_the_key", [True, False])
+    def test_a_page_cached_through_one_path_continues_on_the_other(
+        self, workspace, client, path, filled_through_the_key
+    ):
+        for product in Product.objects.filter(team=workspace, releases=None):
+            product.releases.create(name="1.0")
+        by_key = (f"/public/{workspace.key}{TEA_URL_PREFIX}{path}", {})
+        by_query = (f"{TEA_URL_PREFIX}{path}", {"workspace_key": workspace.key})
+        first, second = (by_key, by_query) if filled_through_the_key else (by_query, by_key)
+        client.get(*first)
+        url, query = second
+
+        page = client.get(url, query).json()
+        rest = client.get(url, {**query, "pageToken": page["nextPageToken"]})
+
+        assert rest.status_code == 200, rest.json()
+        assert not {row["uuid"] for row in rest.json()["results"]} & {row["uuid"] for row in page["results"]}
+
+    def test_the_workspace_key_in_the_path_is_free_text_on_a_custom_domain(self, workspace, client):
+        workspace.custom_domain, workspace.custom_domain_validated = "trust.example.com", True
+        workspace.save()
+        host = {"host": "trust.example.com"}
+        client.get(f"/public/anything{TEA_URL_PREFIX}/products", headers=host)
+
+        page = client.get(f"{TEA_URL_PREFIX}/products", headers=host).json()
+        rest = client.get(f"{TEA_URL_PREFIX}/products", {"pageToken": page["nextPageToken"]}, headers=host)
+
+        assert rest.status_code == 200, rest.json()
+
+    def test_a_uuid_in_capitals_is_the_same_query(self, workspace, client):
+        product = Product.objects.filter(team=workspace, name="p00").get()
+        for n in range(2):
+            product.releases.create(name=f"1.{n}")
+        url = f"/public/{workspace.key}{TEA_URL_PREFIX}/product"
+        page = client.get(f"{url}/{str(product.uuid).upper()}/releases", {"pageSize": 1}).json()
+
+        rest = client.get(f"{url}/{product.uuid}/releases", {"pageSize": 1, "pageToken": page["nextPageToken"]})
+
+        assert rest.status_code == 200, rest.json()
+
+    def test_a_token_is_refused_for_anything_else(self, workspace, client):
+        """Another workspace, another list, another product and another order are all different queries."""
+        products = list(Product.objects.filter(team=workspace, name__in=["p00", "p01"]))
+        for product in products:
+            for n in range(2):
+                product.releases.create(name=f"1.{n}")
+        other = type(workspace).objects.create(name="other", tea_enabled=True)
+        type(workspace).objects.filter(pk=other.pk).update(is_public=True)
+        url = f"/public/{workspace.key}{TEA_URL_PREFIX}"
+        one, two = (f"{url}/product/{product.uuid}/releases" for product in products)
+        listed = client.get(f"{url}/products", {"pageSize": 1}).json()["nextPageToken"]
+        released = client.get(one, {"pageSize": 1}).json()["nextPageToken"]
+
+        for path, query in (
+            (f"/public/{other.key}{TEA_URL_PREFIX}/products", {"pageToken": listed}),
+            (f"{url}/productReleases", {"pageToken": listed}),
+            (f"{url}/products", {"pageToken": listed, "sortOrder": "desc"}),
+            (two, {"pageToken": released}),
+        ):
+            refused = client.get(path, query)
+            assert (refused.status_code, refused.json().get("error")) == (400, "INVALID_PAGE_TOKEN"), path
 
 
 @pytest.mark.django_db

@@ -635,11 +635,16 @@ def _page(
 ) -> tuple[int, Any]:
     """Answer one page of ``rows``.
 
-    The page token is signed and carries the next offset plus ``state``, the
-    request path and every parameter that selects or orders the results, so a
-    token used with a different query is rejected, as TEA 1.0.0 requires.
+    The page token is signed and carries the next offset plus the query: the
+    workspace, the endpoint, the object and ``state``, every parameter that
+    selects or orders the results. A token used with a different query is
+    rejected, as TEA 1.0.0 requires. The path is left out. One query has many,
+    and a cached page is served to all of them.
     """
-    query = [request.path, *state]
+    match = request.resolver_match
+    assert match is not None  # Set for every request that reaches an endpoint.
+    uuid = match.kwargs.get("uuid")
+    query = [getattr(request, TEA_TEAM_ATTR).key, match.url_name, str(UUID(uuid)) if uuid else None, *state]
     offset = 0
     if page_token is not None:
         try:
