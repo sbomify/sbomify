@@ -61,7 +61,7 @@ from packaging import version as pkg_version
 from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
     fail_when_nothing_is_listed,
-    is_file_entry,
+    files_beside_components,
     lists_only_files,
 )
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
@@ -589,7 +589,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         # crash the assessment instead of producing a clean fail finding.
         # Mirrors the guard pattern already used in CISA and FDA.
         components = cyclonedx_components(data)
-        files_only = lists_only_files(components)
+        files = files_beside_components(data, components)
         dependencies_raw = data.get("dependencies") or []
         dependencies = dependencies_raw if isinstance(dependencies_raw, list) else []
         compositions_raw = data.get("compositions") or []
@@ -650,12 +650,13 @@ class BSICompliancePlugin(AssessmentPlugin):
         for i, component in enumerate(components):
             component_name = component.get("name", f"Component {i + 1}")
 
-            # Skip type=file components (e.g., lockfiles, scan inputs) for BSI
-            # per-component checks. BSI TR-03183-2 §5.2.2 fields apply to software
-            # components (type=library/application/framework/container/...), not to
-            # file-type entries that generators like syft emit for their scan input.
+            # Skip type=file components (e.g., lockfiles) for BSI per-component
+            # checks. BSI TR-03183-2 §5.2.2 fields apply to software components
+            # (type=library/application/framework/container/...), not to the files
+            # generators like syft list beside them. The primary is a component
+            # whatever its type (§3.2.1).
             # Component Name is still validated so misnamed file entries surface.
-            is_file_type = not files_only and is_file_entry(component)
+            is_file_type = i in files
 
             # 1. Component name (applies to all component types)
             if not component.get("name"):
@@ -1334,21 +1335,14 @@ class BSICompliancePlugin(AssessmentPlugin):
         # Component-level - mark most as fail with note about SPDX 2.x limitations.
         # Skip file-type entries (SPDXID contains "-File-") since BSI §5.2.2 applies
         # to software packages, not to file entries generators emit for their inputs.
-        files_only = lists_only_files(packages)
-
-        def _is_file_pkg(p: dict[str, Any]) -> bool:
-            return not files_only and is_file_entry(p)
+        files = files_beside_components(data, packages)
 
         name_failures = [p.get("name", f"Package {i}") for i, p in enumerate(packages) if not p.get("name")]
         version_failures = [
-            p.get("name", f"Package {i}")
-            for i, p in enumerate(packages)
-            if not _is_file_pkg(p) and not p.get("versionInfo")
+            p.get("name", f"Package {i}") for i, p in enumerate(packages) if i not in files and not p.get("versionInfo")
         ]
         supplier_failures = [
-            p.get("name", f"Package {i}")
-            for i, p in enumerate(packages)
-            if not _is_file_pkg(p) and not p.get("supplier")
+            p.get("name", f"Package {i}") for i, p in enumerate(packages) if i not in files and not p.get("supplier")
         ]
 
         findings.append(
@@ -1419,7 +1413,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         identifier_warnings = []
         source_downloads = spdx2_yocto_source_downloads(data)
         for i, pkg in enumerate(packages):
-            if _is_file_pkg(pkg) or str(pkg.get("SPDXID") or "") in source_downloads:
+            if i in files or str(pkg.get("SPDXID") or "") in source_downloads:
                 continue
             purl = pkg.get("purl")
             external_refs = pkg.get("externalRefs")
@@ -1456,7 +1450,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         deployable_warnings: list[str] = []
         original_licence_warnings: list[str] = []
         for i, pkg in enumerate(packages):
-            if _is_file_pkg(pkg):
+            if i in files:
                 continue
             pkg_name = pkg.get("name", f"Package {i}")
             if not self._spdx2_has_source_code_uri(pkg):

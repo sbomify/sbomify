@@ -23,6 +23,7 @@ NTIA, CISA, FDA, BSI = (
     BSICompliancePlugin,
 )
 FOUR = [NTIA, CISA, FDA, BSI]
+FIVE = [*FOUR, CISAMinimumElementsPlugin]
 
 FILE_ELEMENTS = {"filename", "hash_value", "executable_property", "archive_property", "structured_property"}
 
@@ -82,6 +83,7 @@ def _document() -> dict[str, Any]:
         "version": 1,
         "metadata": {"component": _component("product", type="firmware")},
         "components": [_component("library", components=[_component("nested")])],
+        "dependencies": [{"ref": "ref-product", "dependsOn": ["ref-library"]}],
     }
 
 
@@ -250,21 +252,33 @@ class TestNothingToCheckIsNoPass:
         document["metadata"]["component"] = {"type": "file", "name": "tool.bin"}
         assert _failed(plugin, document, tmp_path) == set(plugin.COMPONENT_ELEMENTS) - {"component_name"}
 
-    @pytest.mark.parametrize("plugin", FOUR)
+    @pytest.mark.parametrize("plugin", FIVE)
+    def test_so_is_one_that_has_other_components_beside_it(self, plugin: type, tmp_path: Path) -> None:
+        document = {**_document(), "metadata": {"component": _component("tool.bin", type="file")}}
+        assert _failed(plugin, document, tmp_path) == set()
+        document["metadata"]["component"] = {"type": "file", "name": "tool.bin"}
+        asked = set(plugin.COMPONENT_ELEMENTS) - {"component_name", "component_dependency_relationship"}
+        assert _failed(plugin, document, tmp_path) == asked
+
+    @pytest.mark.parametrize("plugin", FIVE)
     def test_a_file_beside_real_components_is_still_left_alone(self, plugin: type, tmp_path: Path) -> None:
         document = _document()
         document["components"].append({"type": "file", "name": "uv.lock"})
         assert _failed(plugin, document, tmp_path) == set()
 
-    @pytest.mark.parametrize("plugin", FOUR)
+    @pytest.mark.parametrize("plugin", FIVE)
     def test_spdx_2_files_count_only_where_there_is_nothing_else(self, plugin: type, tmp_path: Path) -> None:
         lockfile = {"SPDXID": "SPDXRef-DocumentRoot-File-uv.lock", "name": "uv.lock"}
         package = {"SPDXID": "SPDXRef-Package-a", "name": "a", "versionInfo": "1", "supplier": "Organization: A"}
-        version = "component_version" if plugin in (CISA, BSI) else "version"
+        version = "version" if plugin in (NTIA, FDA) else "component_version"
         document = {"spdxVersion": "SPDX-2.3", "packages": [lockfile, package]}
         assert version not in _failed(plugin, document, tmp_path)
-        document["packages"] = [lockfile]
-        assert version in _failed(plugin, document, tmp_path)
+        assert version in _failed(plugin, {**document, "packages": [lockfile]}, tmp_path)
+        # Or where the document is about the file.
+        described = {**document, "documentDescribes": [lockfile["SPDXID"]]}
+        assert version in _failed(plugin, described, tmp_path)
+        described["documentDescribes"] = [package["SPDXID"]]
+        assert version not in _failed(plugin, described, tmp_path)
 
 
 class TestBSILogicalComponents:

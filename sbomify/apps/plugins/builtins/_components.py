@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from sbomify.apps.plugins.builtins._spdx_shared import spdx2_root_spdxid
 from sbomify.apps.plugins.sdk.results import Finding
 
 
@@ -20,6 +21,25 @@ def is_file_entry(entry: dict[str, Any]) -> bool:
 def lists_only_files(entries: Sequence[dict[str, Any]]) -> bool:
     """Whether the document has nothing but files, which makes them its components."""
     return all(is_file_entry(entry) for entry in entries)
+
+
+def files_beside_components(data: dict[str, Any], entries: Sequence[dict[str, Any]]) -> set[int]:
+    """Indexes of the files listed beside the components, which are not asked for a component's fields.
+
+    What the document is about is never one of them, whatever its type: the
+    CycloneDX primary, which ``cyclonedx_components`` puts first, or the
+    package an SPDX 2 document describes.
+    """
+    if lists_only_files(entries):
+        return set()
+    metadata = data.get("metadata")
+    has_primary = isinstance(metadata, dict) and isinstance(metadata.get("component"), dict)
+    root = spdx2_root_spdxid(data)
+    return {
+        i
+        for i, entry in enumerate(entries)
+        if is_file_entry(entry) and not (i == 0 and has_primary) and (root is None or entry.get("SPDXID") != root)
+    }
 
 
 def fail_when_nothing_is_listed(

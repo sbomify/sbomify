@@ -35,8 +35,7 @@ from typing import Any
 from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
     fail_when_nothing_is_listed,
-    is_file_entry,
-    lists_only_files,
+    files_beside_components,
 )
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
@@ -265,7 +264,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         version_failures: list[str] = []
         unique_id_failures: list[str] = []
         source_downloads = spdx2_yocto_source_downloads(data)
-        files_only = lists_only_files(packages)
+        files = files_beside_components(data, packages)
 
         # Check each package for required elements
         for i, package in enumerate(packages):
@@ -274,7 +273,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             # Skip file-type packages (e.g., lockfiles) — they're input metadata,
             # not software packages. Detected by SPDXID containing "-File-".
             spdx_id = str(package.get("SPDXID") or "")
-            is_file = not files_only and is_file_entry(package)
+            is_file = i in files
 
             # 1. Supplier name
             if not is_file and not package.get("supplier"):
@@ -514,7 +513,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         """
         findings: list[Finding] = []
         components = cyclonedx_components(data)
-        files_only = lists_only_files(components)
+        files = files_beside_components(data, components)
         dependencies = _as_list(data.get("dependencies"))
         metadata = data.get("metadata") or {}
         if not isinstance(metadata, dict):
@@ -534,7 +533,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             # not software packages, so NTIA minimum-element fields (supplier, version,
             # unique identifiers) don't apply. Component Name is still checked because
             # even file-type entries should be named.
-            is_file_type = not files_only and is_file_entry(component)
+            is_file_type = i in files
 
             # 1. Supplier name (publisher or supplier.name)
             if not is_file_type:

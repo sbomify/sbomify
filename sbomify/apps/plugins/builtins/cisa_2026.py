@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from sbomify.apps.plugins.builtins._components import cyclonedx_components
+from sbomify.apps.plugins.builtins._components import cyclonedx_components, files_beside_components
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
@@ -680,12 +680,13 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
+        files = files_beside_components(data, components)
         for index, component in enumerate(components):
             name = _text(component.get("name")) or f"component at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(component.get("name"))))
-            if _text(component.get("type")).lower() == "file":
-                # A file entry is input metadata rather than a shipped
-                # component, and the per-component fields do not describe it.
+            if index in files:
+                # A file beside the components is input metadata rather than
+                # a shipped one, and the per-component fields do not describe it.
                 # Its name is still checked above, where a missing one is a
                 # data-quality problem whatever the entry is.
                 continue
@@ -711,7 +712,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
                 unknown=self._cyclonedx_license_unknown(component),
             )
 
-        assessed = sum(1 for c in components if _text(c.get("type")).lower() != "file")
+        assessed = len(components) - len(files)
         remediations = {
             "component_producer": "Add manufacturer.name for the organization that created the component, "
             "or authors[].name. supplier.name is accepted where the supplier is the producer.",
@@ -1015,14 +1016,14 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
-        assessed = 0
+        files = files_beside_components(data, packages)
+        assessed = len(packages) - len(files)
         source_downloads = spdx2_yocto_source_downloads(data)
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(package.get("name"))))
-            if "-File-" in _text(package.get("SPDXID")):
+            if index in files:
                 continue
-            assessed += 1
 
             # PackageOriginator is who created it, PackageSupplier who
             # distributed it. The producer is the originator, and a document
