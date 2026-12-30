@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from sbomify.apps.plugins.builtins._components import cyclonedx_components
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
@@ -609,7 +610,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         """Score a CycloneDX document."""
         metadata = data.get("metadata")
         metadata = metadata if isinstance(metadata, dict) else {}
-        components = self._cyclonedx_components(data, metadata)
+        components = cyclonedx_components(data)
 
         findings = [
             self._document_finding(
@@ -742,36 +743,6 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
         return self._ordered(findings)
-
-    @staticmethod
-    def _cyclonedx_components(data: dict[str, Any], metadata: dict[str, Any]) -> list[dict[str, Any]]:
-        """Every component the document describes, target and subcomponents alike.
-
-        The standard's Component Data elements cover "the target component
-        ... and all subcomponents", so the metadata component counts, and
-        CycloneDX's nested components are walked rather than only the top
-        level.
-        """
-        found: list[dict[str, Any]] = []
-        seen: set[int] = set()
-
-        def walk(entries: Any) -> None:
-            if not isinstance(entries, list):
-                return
-            for entry in entries:
-                if not isinstance(entry, dict) or id(entry) in seen:
-                    continue
-                seen.add(id(entry))
-                found.append(entry)
-                walk(entry.get("components"))
-
-        target = metadata.get("component")
-        if isinstance(target, dict):
-            seen.add(id(target))
-            found.append(target)
-            walk(target.get("components"))
-        walk(data.get("components"))
-        return found
 
     @staticmethod
     def _cyclonedx_has_author(metadata: dict[str, Any]) -> bool:

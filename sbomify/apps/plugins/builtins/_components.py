@@ -1,0 +1,127 @@
+"""What a document lists as components, read the same way by every compliance check."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any
+
+from sbomify.apps.plugins.sdk.results import Finding
+
+
+def is_file_entry(entry: dict[str, Any]) -> bool:
+    """A file a generator lists beside the components it found, such as a lockfile.
+
+    CycloneDX types it "file". SPDX 2 generators put "-File-" in its SPDXID.
+    """
+    return str(entry.get("type", "")).lower() == "file" or "-File-" in str(entry.get("SPDXID") or "")
+
+
+def lists_only_files(entries: Sequence[dict[str, Any]]) -> bool:
+    """Whether the document has nothing but files, which makes them its components."""
+    return all(is_file_entry(entry) for entry in entries)
+
+
+def fail_when_nothing_is_listed(
+    findings: list[Finding], listed: Sequence[Any], elements: Sequence[str]
+) -> list[Finding]:
+    """Fail the per-component elements of a document that lists no component.
+
+    A test over every component passes when there is none, so without this
+    an empty document meets each of them.
+    """
+    if listed:
+        return findings
+    return [
+        replace(
+            finding,
+            status="fail",
+            severity="medium",
+            description=f"{finding.description}. The document lists no component",
+            remediation="List the product and every component in it, each with this field.",
+        )
+        if finding.status == "pass" and (finding.metadata or {}).get("element") in elements
+        else finding
+        for finding in findings
+    ]
+
+
+def cyclonedx_components(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every component a CycloneDX document describes, each of them once.
+
+    The primary component comes first, then the listed ones, each followed by
+    the components nested in it. Many tools write the primary into components
+    as well, and a component can be repeated under the same bom-ref: what the
+    document says of it in those places is joined.
+
+    metadata.supplier and metadata.manufacture are "the organization that
+    supplied" and "that manufactured the component that the BOM describes",
+    so they speak for the primary where it names neither itself.
+    """
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    primary = metadata.get("component")
+    if not isinstance(primary, dict):
+        primary = None
+
+    # An explicit stack, since an upload decides how deep it nests.
+    stated: dict[Any, list[dict[str, Any]]] = {}
+    pending = [*_reversed_list(data.get("components")), primary]
+    while pending:
+        entry = pending.pop()
+        if not isinstance(entry, dict):
+            continue
+        pending.extend(_reversed_list(entry.get("components")))
+        if primary is not None and (entry is primary or _is_same(entry, primary)):
+            stated.setdefault("primary", []).append(entry)
+        else:
+            stated.setdefault(_identity(entry) or len(stated), []).append(entry)
+
+    if primary is not None:
+        stated["primary"].append(
+            {"supplier": metadata.get("supplier"), "manufacturer": metadata.get("manufacture")},
+        )
+    return [_joined(entries) if len(entries) > 1 else entries[0] for entries in stated.values()]
+
+
+def _reversed_list(value: Any) -> list[Any]:
+    return value[::-1] if isinstance(value, list) else []
+
+
+def _identity(entry: dict[str, Any]) -> tuple[Any, ...] | None:
+    """What makes two entries the same component, or None when this one is only itself."""
+    identity = tuple(entry.get(key) for key in ("bom-ref", "name", "version", "purl"))
+    if entry.get("bom-ref") and all(value is None or isinstance(value, str) for value in identity):
+        return identity
+    return None
+
+
+def _is_same(entry: dict[str, Any], primary: dict[str, Any]) -> bool:
+    """Whether a listed component is the primary again.
+
+    The name has to match and nothing may contradict it. Beyond that a shared
+    bom-ref or purl decides, or the same type and version for tools that write
+    neither.
+    """
+    if not entry.get("name") or entry.get("name") != primary.get("name"):
+        return False
+    if any(entry.get(key) and primary.get(key) and entry[key] != primary[key] for key in ("group", "version", "purl")):
+        return False
+    if any(entry.get(key) and entry.get(key) == primary.get(key) for key in ("bom-ref", "purl")):
+        return True
+    return bool(entry.get("version")) and all(
+        entry.get(key) == primary.get(key) for key in ("group", "version", "type")
+    )
+
+
+def _joined(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """One component from all that is stated of it: lists end to end, else the first value given."""
+    joined: dict[str, Any] = {}
+    for entry in entries:
+        for key, value in entry.items():
+            if isinstance(value, list) and isinstance(joined.get(key), list):
+                joined[key].extend(value)
+            elif not joined.get(key):
+                joined[key] = list(value) if isinstance(value, list) else value
+    return joined

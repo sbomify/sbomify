@@ -74,6 +74,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import (
+    cyclonedx_components,
+    fail_when_nothing_is_listed,
+    is_file_entry,
+    lists_only_files,
+)
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     get_spdx3_creation_info_fields,
@@ -156,6 +162,16 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         "support_status": "fda-2025:cle:support-status",
         "end_of_support": "fda-2025:cle:end-of-support",
     }
+
+    #: The fields asked of each component, as against those of the document.
+    COMPONENT_ELEMENTS = (
+        "supplier_name",
+        "component_name",
+        "version",
+        "unique_identifiers",
+        "support_status",
+        "end_of_support",
+    )
 
     # Human-readable titles for all findings
     FINDING_TITLES = {
@@ -328,6 +344,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         support_status_failures: list[str] = []
         end_of_support_failures: list[str] = []
         source_downloads = spdx2_yocto_source_downloads(data)
+        files_only = lists_only_files(packages)
 
         # Narrow doc-level CLE fallback, mirroring the CycloneDX path.
         # Only the SPDX root subject (DESCRIBES target) inherits document-level
@@ -347,19 +364,19 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             # Skip file-type packages (e.g., lockfiles) — they're input metadata,
             # not software packages. Detected by SPDXID containing "-File-".
             spdx_id = str(package.get("SPDXID") or "")
-            is_file_entry = "-File-" in spdx_id
+            is_file = not files_only and is_file_entry(package)
 
             # === NTIA Elements ===
 
             # 1. Supplier name
-            if not is_file_entry and not package.get("supplier"):
+            if not is_file and not package.get("supplier"):
                 supplier_failures.append(package_name)
 
             # 2. Component name (applies to all entries)
             if not package.get("name"):
                 component_name_failures.append(f"Package at index {i}")
 
-            if is_file_entry:
+            if is_file:
                 continue
 
             # 3. Version
@@ -506,7 +523,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
 
     def _spdx_supported_ids(self, data: dict[str, Any]) -> set[str]:
         """SPDXIDs a document-level annotation gives a valid CLE support status.
@@ -793,7 +810,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS)
 
     def _spdx3_supported_ids(self, data: dict[str, Any]) -> set[str]:
         """Ids of the elements an Annotation gives a valid CLE support status.
@@ -859,10 +876,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             List of findings for each element (7 NTIA + 2 CLE).
         """
         findings: list[Finding] = []
-        components = data.get("components") or []
-        if not isinstance(components, list):
-            components = []
-        components = [c for c in components if isinstance(c, dict)]
+        components = cyclonedx_components(data)
+        files_only = lists_only_files(components)
         dependencies = data.get("dependencies") or []
         if not isinstance(dependencies, list):
             dependencies = []
@@ -887,8 +902,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         # FDA V.A.4.b likewise requires per-component support data (or a
         # per-component justification when unknown).
         doc_lifecycle_eos = self._cyclonedx_has_lifecycle_property(metadata, "cdx:lifecycle:milestone:endOfSupport")
-        root_component = metadata.get("component") if isinstance(metadata.get("component"), dict) else {}
-        root_bom_ref = root_component.get("bom-ref") if isinstance(root_component, dict) else None
+        has_root = isinstance(metadata.get("component"), dict)
+        root_bom_ref = metadata["component"].get("bom-ref") if has_root else None
 
         # Check each component for required elements
         for i, component in enumerate(components):
@@ -897,7 +912,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             # Skip type=file components (e.g., lockfiles) — they're input metadata,
             # not software packages, so FDA/NTIA per-component fields don't apply.
             # Component Name is still checked so misnamed file entries surface.
-            is_file_type = str(component.get("type", "")).lower() == "file"
+            is_file_type = not files_only and is_file_entry(component)
 
             # === NTIA Elements ===
 
@@ -930,8 +945,9 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             # === FDA CLE Elements ===
 
             # Narrow doc-level fallback: the metadata lifecycle milestone
-            # applies only when this component IS the BOM subject.
-            is_root = bool(root_bom_ref) and component.get("bom-ref") == root_bom_ref
+            # applies only when this component IS the BOM subject, which is the
+            # first one when the document names it.
+            is_root = (has_root and i == 0) or (bool(root_bom_ref) and component.get("bom-ref") == root_bom_ref)
             doc_fallback = is_root and doc_lifecycle_eos
 
             # 8. Support status — derived from any status-bearing lifecycle
@@ -1073,7 +1089,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, components, self.COMPONENT_ELEMENTS)
 
     # Status-bearing milestones: presence of any of these on a component lets
     # an FDA reviewer determine its support level (active / deprecated / eol /
