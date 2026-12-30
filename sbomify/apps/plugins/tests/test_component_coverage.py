@@ -171,6 +171,7 @@ class TestAComponentCountsOnce:
             ({"bom-ref": "p", "version": "2"}, 2),
             ({"bom-ref": "p", "purl": "pkg:generic/other@1"}, 2),
             ({"type": "application", "version": "1", "group": "other"}, 2),
+            ({"type": "application", "version": "1", "bom-ref": "other"}, 2),
             ({"bom-ref": "p", "name": "renamed"}, 2),
         ],
     )
@@ -178,6 +179,18 @@ class TestAComponentCountsOnce:
         primary = {"type": "application", "bom-ref": "p", "name": "p", "version": "1", "purl": "pkg:generic/p@1"}
         document = {"metadata": {"component": primary}, "components": [{"name": "p", **listed}]}
         assert len(cyclonedx_components(document)) == expected
+
+    @pytest.mark.parametrize("plugin", FIVE)
+    def test_a_namesake_does_not_answer_for_the_primary(self, plugin: type, tmp_path: Path) -> None:
+        document = _document()
+        document["metadata"]["component"] = {"type": "library", "bom-ref": "root", "name": "core", "version": "1.0.0"}
+        document["components"] = [_component("core")]
+        version = "version" if plugin in (NTIA, FDA) else "component_version"
+        assert _failed(plugin, document, tmp_path) == set(plugin.COMPONENT_ELEMENTS) - {
+            "component_name",
+            "component_dependency_relationship",
+            version,
+        }
 
     def test_what_is_stated_in_both_places_is_kept(self) -> None:
         primary = {"name": "p", "bom-ref": "p", "properties": [{"name": "a"}], "version": ""}

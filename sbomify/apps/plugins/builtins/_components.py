@@ -121,8 +121,8 @@ def _is_same(entry: dict[str, Any], primary: dict[str, Any]) -> bool:
     """Whether a listed component is the primary again.
 
     The name has to match and nothing may contradict it. Beyond that a shared
-    bom-ref or purl decides, or the same type and version for tools that write
-    neither.
+    bom-ref or purl decides. The same type and version do so only where one of
+    the two has no bom-ref, since two bom-refs are two components.
     """
     if not entry.get("name") or entry.get("name") != primary.get("name"):
         return False
@@ -130,6 +130,8 @@ def _is_same(entry: dict[str, Any], primary: dict[str, Any]) -> bool:
         return False
     if any(entry.get(key) and entry.get(key) == primary.get(key) for key in ("bom-ref", "purl")):
         return True
+    if entry.get("bom-ref") and primary.get("bom-ref"):
+        return False
     return bool(entry.get("version")) and all(
         entry.get(key) == primary.get(key) for key in ("group", "version", "type")
     )
