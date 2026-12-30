@@ -212,8 +212,11 @@ async def test_a_body_that_arrives_too_slowly_gets_a_408(anyio_backend, settings
     assert answer.status == 408
 
 
-def _paced(chunk: bytes, count: int, every: float):
-    """A receive channel that delivers ``count`` chunks, one every ``every`` seconds, then waits."""
+def _paced(chunk: bytes, count: int, every: float, more: bool = False):
+    """A receive channel that delivers ``count`` chunks, one every ``every`` seconds, then waits.
+
+    With ``more`` the last chunk promises another that never comes: a body that stalls.
+    """
     sent = 0
 
     async def receive():
@@ -222,7 +225,7 @@ def _paced(chunk: bytes, count: int, every: float):
             await asyncio.Event().wait()
         await asyncio.sleep(every)
         sent += 1
-        return {"type": "http.request", "body": chunk, "more_body": sent < count}
+        return {"type": "http.request", "body": chunk, "more_body": more or sent < count}
 
     return receive
 
@@ -338,6 +341,73 @@ async def test_a_large_body_that_finds_no_free_slot_is_told_to_retry(anyio_backe
     assert (first.status, second.status) == (200, 503)
     assert json.loads(second.body) == {"detail": "The server is busy with other large uploads. Retry in a moment."}
     assert (b"retry-after", b"5") in second.headers
+    assert not router.body_slots.locked()
+
+
+@pytest.mark.anyio
+async def test_a_length_that_is_only_stated_takes_no_slot(anyio_backend, one_slot, settings) -> None:
+    """Nobody is known at the door, so a slot costs bytes that arrived, not a header."""
+    settings.REQUEST_BODY_SECONDS = 0.2
+    held = []
+
+    async def django(scope, receive, send):
+        held.append(router.body_slots.locked())
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    async def says_nothing():
+        held.append(router.body_slots.locked())
+        await asyncio.Event().wait()
+
+    router = MCPRouter(django, None)
+    answer = _Answer()
+    await router(_scope([(b"content-length", b"1000")]), says_nothing, answer)
+
+    assert answer.status == 408
+    assert held == [False, False]
+
+
+@pytest.mark.anyio
+async def test_the_slot_is_free_again_once_the_answer_starts(anyio_backend, one_slot) -> None:
+    """A client that reads its answer slowly must not keep the slot while it does."""
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def django(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await finish.wait()
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    router = MCPRouter(django, None)
+    running = asyncio.ensure_future(router(_scope([(b"content-length", b"20")]), _chunks(b"x" * 20), _Answer()))
+    await started.wait()
+    free_while_answering = not router.body_slots.locked()
+    finish.set()
+    await running
+
+    assert free_while_answering
+
+
+@pytest.mark.anyio
+async def test_a_body_that_stalls_while_it_holds_a_slot_is_cut_after_the_grace(
+    anyio_backend, one_slot, settings, monkeypatch
+) -> None:
+    """The long allowance is for bodies that hold nothing. Holding a slot, a body has to keep arriving."""
+    settings.REQUEST_BODY_SECONDS = 30
+    settings.REQUEST_BODY_MIN_BYTES_PER_SECOND = 1_000
+    monkeypatch.setattr("sbomify.asgi.BODY_SLOT_GRACE_SECONDS", 0.05)
+    loop = asyncio.get_running_loop()
+
+    router = MCPRouter(_reads_the_body_and_answers, None)
+    answer = _Answer()
+    began = loop.time()
+    # Twelve bytes pass the ten-byte threshold and take the slot, then nothing more arrives.
+    await router(_scope(), _paced(b"x" * 12, 1, 0.0, more=True), answer)
+
+    assert answer.status == 408
+    assert loop.time() - began < 5
     assert not router.body_slots.locked()
 
 

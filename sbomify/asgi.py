@@ -65,6 +65,12 @@ MCP_UPLOAD_BODY_SECONDS = 300.0
 # pipelines, which do better waiting out a burst than failing in it.
 BODY_SLOT_WAIT_SECONDS = 30.0
 
+# The slack a body has once it holds a slot. From then on it has to keep up
+# with the minimum rate, so a slot cannot be held by a client that has stopped
+# sending: the long allowance before the first byte is for bodies that hold
+# nothing.
+BODY_SLOT_GRACE_SECONDS = 30.0
+
 
 async def _send_error(
     send: Send, status: int, message: str, *, retry_after: int | None = None, www_authenticate: str | None = None
@@ -126,7 +132,9 @@ class _BodyCap:
 
     With ``admit`` the body has to be let in once it grows past
     ``admit_after`` bytes: ``admit`` is awaited once, and if it says no the app
-    is told the client hung up and the router answers for it.
+    is told the client hung up and the router answers for it. Once let in, the
+    body's deadline starts again from that moment with ``admit_grace`` of
+    slack, so what it was let into is not held by a body that has stalled.
 
     It also keeps the answer's status and, unless ``keep_answer`` is off, its
     first and last bytes, so the router can audit a call the app rejected
@@ -144,6 +152,7 @@ class _BodyCap:
         min_rate: float | None = None,
         admit: Callable[[], Awaitable[bool]] | None = None,
         admit_after: int = 0,
+        admit_grace: float = 0.0,
     ) -> None:
         self._receive = receive
         self._send = send
@@ -151,6 +160,8 @@ class _BodyCap:
         self.min_rate = min_rate
         self._admit = admit
         self._admit_after = admit_after
+        self._admit_grace = admit_grace
+        self._counted_from = 0
         self.unadmitted = False
         self.cap = cap
         self.deadline = asyncio.get_running_loop().time() + seconds
@@ -173,7 +184,7 @@ class _BodyCap:
             return {"type": "http.disconnect"}
         if self.body_done:
             return await self._receive()
-        deadline = self.deadline + (self.seen / self.min_rate if self.min_rate else 0.0)
+        deadline = self.deadline + ((self.seen - self._counted_from) / self.min_rate if self.min_rate else 0.0)
         try:
             async with asyncio.timeout_at(deadline):
                 message = await self._receive()
@@ -190,6 +201,9 @@ class _BodyCap:
                 if not await admit():
                     self.unadmitted = True
                     return {"type": "http.disconnect"}
+                if self.min_rate:
+                    self.deadline = asyncio.get_running_loop().time() + self._admit_grace
+                    self._counted_from = self.seen
             self.body_done = not message.get("more_body", False)
         return message
 
@@ -381,18 +395,22 @@ class MCPRouter:
 
         The cap bounds one body, not how many are on disk at once. Django
         moves a body to a temporary file past ``FILE_UPLOAD_MAX_MEMORY_SIZE``,
-        and nothing has authenticated anyone by then, so a body that states or
-        reaches more than that needs one of this process's
-        ``REQUEST_BODY_LARGE_SLOTS`` and keeps it until its request is
-        answered. One that cannot get a slot within ``BODY_SLOT_WAIT_SECONDS``
-        is told to retry with a 503. Smaller bodies never wait.
+        and nothing has authenticated anyone by then, so a body that grows
+        past that needs one of this process's ``REQUEST_BODY_LARGE_SLOTS``.
+        One that cannot get a slot within ``BODY_SLOT_WAIT_SECONDS`` is told to
+        retry with a 503. Smaller bodies never wait.
+
+        Nobody is known yet, so a slot is made hard to sit on. It is taken on
+        bytes that arrived, never on a length that was only stated. From then
+        on the body has ``BODY_SLOT_GRACE_SECONDS`` of slack and must keep up
+        with the minimum rate. And it is given back when the app starts its
+        answer, not when the client has finished reading it.
         """
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
         if stated is not None and not _states_at_most(stated, cap):
             await _send_detail(send, 413, f"Request body over {cap} bytes.")
             return
-        spooled_past = settings.FILE_UPLOAD_MAX_MEMORY_SIZE
         held = False
 
         async def admit() -> bool:
@@ -405,22 +423,30 @@ class MCPRouter:
             held = True
             return True
 
+        def give_back() -> None:
+            nonlocal held
+            if held:
+                held = False
+                self.body_slots.release()
+
+        async def send_giving_back(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                give_back()
+            await send(message)
+
         # One finally gives the slot back however the request ends, a client
         # that hangs up while it waits included.
         try:
-            states_large = stated is not None and int(stated) > spooled_past
-            if states_large and not await admit():
-                await _send_busy(send)
-                return
             body = _BodyCap(
                 receive,
-                send,
+                send_giving_back,
                 cap,
                 seconds,
                 keep_answer=False,
                 min_rate=settings.REQUEST_BODY_MIN_BYTES_PER_SECOND,
-                admit=None if states_large else admit,
-                admit_after=spooled_past,
+                admit=admit,
+                admit_after=settings.FILE_UPLOAD_MAX_MEMORY_SIZE,
+                admit_grace=BODY_SLOT_GRACE_SECONDS,
             )
             try:
                 await self.django_app(scope, body.receive, body.send)
@@ -437,8 +463,7 @@ class MCPRouter:
             elif body.unadmitted:
                 await _send_busy(send)
         finally:
-            if held:
-                self.body_slots.release()
+            give_back()
 
 
 class LifespanApp:
