@@ -140,6 +140,9 @@ class TestBillingProcessing:
         """Test handling subscription update with expired trial."""
         self.subscription.status = "trialing"
         self.subscription.trial_end = int((timezone.now() - datetime.timedelta(days=1)).timestamp())
+        self.team.billing_plan_limits["is_trial"] = True
+        self.team.save()
+        self.stripe_client.get_subscription.return_value.status = "canceled"
 
         billing_processing.handle_subscription_updated(self.subscription)
 

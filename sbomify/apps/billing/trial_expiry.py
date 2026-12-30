@@ -34,7 +34,7 @@ class TrialExpiryEmissionGuard:
     permanently swallow side effects on a mid-run crash.
 
     Usage in the caller's downgrade flow (see
-    ``handle_trial_period``)::
+    ``_announce_expired_trial``)::
 
         guard = TrialExpiryEmissionGuard()
         with transaction.atomic():

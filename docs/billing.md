@@ -222,7 +222,7 @@ Configure Stripe to send the following events:
 
 - Most important event for subscription lifecycle management
 - Handles trial-to-active transitions
-- Handles trial expiration (when payment fails after trial)
+- Handles trial expiration (when payment fails after trial). An event that still shows a trial after its end date is checked against Stripe first
 - Updates plan limits if subscription plan changes
 
 **`customer.subscription.deleted`**

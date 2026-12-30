@@ -21,7 +21,6 @@ from .billing_helpers import (
     apply_community_downgrade,
     downgrade_ended_subscription,
     generate_webhook_id,
-    get_community_plan_limits,
     notify_billing_managers,
     parse_cancel_at,
 )
@@ -199,24 +198,32 @@ def get_resource_limit(plan: BillingPlan, resource_type: str) -> int | None:
     return None
 
 
+def _shows_an_ended_trial(subscription: Any) -> bool:
+    """Whether this copy of the subscription is still trialing although the trial's end has passed."""
+    if subscription.status != "trialing" or not subscription.trial_end:
+        return False
+    try:
+        return int(subscription.trial_end) <= timezone.now().timestamp()
+    except (TypeError, ValueError):
+        return False
+
+
 @handle_stripe_errors
 def handle_trial_period(subscription: Any, team: Workspace) -> bool:
-    """Handle trial period status and notifications."""
+    """Record a running trial, and give notice when it is about to end.
+
+    It never ends the trial. Stripe charges the card, or cancels when there is none,
+    and that status is what moves the workspace off its plan.
+    """
     if subscription.status == "trialing" and subscription.trial_end:
         trial_end_value = subscription.trial_end
 
         try:
             trial_end = datetime.datetime.fromtimestamp(int(trial_end_value), tz=datetime.timezone.utc)
-            days_remaining = (trial_end - timezone.now()).days
+            days_remaining = max((trial_end - timezone.now()).days, 0)
         except (TypeError, ValueError, OSError) as e:
             logger.warning(f"Could not convert trial_end to datetime: {e}")
             return False
-
-        # Whether the trial is over is read from the timestamp, not from the day
-        # count. timedelta.days floors, so anything under 24 hours counts as 0,
-        # and expiring on that published every private component in the
-        # workspace up to a day before the trial actually ended.
-        trial_has_ended = trial_end <= timezone.now()
 
         with transaction.atomic():
             team = Workspace.objects.select_for_update().get(pk=team.pk)
@@ -227,73 +234,65 @@ def handle_trial_period(subscription: Any, team: Workspace) -> bool:
             team.billing_plan_limits = billing_limits
             team.save()
 
-        # An ended trial gets the expiry notice below instead.
-        if not trial_has_ended and days_remaining <= settings.TRIAL_ENDING_NOTIFICATION_DAYS:
+        # Stripe can take an hour to settle a trial that has just ended.
+        if not _shows_an_ended_trial(subscription) and days_remaining <= settings.TRIAL_ENDING_NOTIFICATION_DAYS:
             notify_billing_managers(team, email_notifications.notify_trial_ending, days_remaining)
             logger.info("Trial ending notification sent")
 
-        if trial_has_ended:
-            # See ``TrialExpiryEmissionGuard`` for the two-marker state machine
-            # that makes the side effects below crash-tolerant and idempotent
-            # across concurrent / redelivered webhooks.
-            from sbomify.apps.billing.trial_expiry import TrialExpiryEmissionGuard
-
-            guard = TrialExpiryEmissionGuard()
-            now = timezone.now()
-            with transaction.atomic():
-                team = Workspace.objects.select_for_update().get(pk=team.pk)
-                billing_limits = (team.billing_plan_limits or {}).copy()
-                should_run_side_effects = guard.should_claim(billing_limits, now)
-                billing_limits.update({"is_trial": False, "subscription_status": "canceled"})
-                team.billing_plan = "community"
-                billing_limits.update(get_community_plan_limits())
-                if should_run_side_effects:
-                    guard.stamp_claim(billing_limits, now)
-                team.billing_plan_limits = billing_limits
-                team.save()
-
-            if should_run_side_effects:
-                # Under the row lock again, and only if the plan is still Community:
-                # an update that restored the paid plan since the claim wins.
-                with transaction.atomic():
-                    locked = Workspace.objects.select_for_update().get(pk=team.pk)
-                    if locked.billing_plan == BillingPlan.KEY_COMMUNITY:
-                        apply_community_downgrade(locked)
-                notify_billing_managers(team, email_notifications.notify_trial_expired)
-                logger.info("Trial expired — downgraded team %s to community plan", team.key)
-
-                # Signal/background context: no request, so consent is not gated here.
-                # Distinct_id = team_key matches the Tier 1 signal pattern at
-                # sbomify/apps/core/signals.py (sbom:uploaded, document:uploaded) for
-                # consistent workspace-level attribution across tiers.
-                workspace_key = team.key or ""
-                distinct_id = workspace_key or "system"
-
-                # Stamp the completion marker FIRST, defer the PostHog capture
-                # via ``transaction.on_commit`` so the marker is durable before
-                # the event fires. See ``TrialExpiryEmissionGuard`` for why
-                # marker-then-event (vs. event-then-marker) is the correct
-                # crash-tolerance ordering.
-                with transaction.atomic():
-                    team = Workspace.objects.select_for_update().get(pk=team.pk)
-                    billing_limits = (team.billing_plan_limits or {}).copy()
-                    guard.stamp_emitted(billing_limits, timezone.now())
-                    team.billing_plan_limits = billing_limits
-                    team.save()
-
-                    from sbomify.apps.core.posthog_service import capture
-
-                    transaction.on_commit(
-                        lambda: capture(
-                            distinct_id,
-                            "billing:trial_expired",
-                            {"team_key": workspace_key},
-                            groups={"workspace": workspace_key} if workspace_key else None,
-                        )
-                    )
-
         return True
     return False
+
+
+def _announce_expired_trial(team: Workspace) -> None:
+    """Tell the workspace, once, that its trial ended without a payment."""
+    # See ``TrialExpiryEmissionGuard`` for the two-marker state machine that makes
+    # the side effects below crash-tolerant and idempotent across concurrent /
+    # redelivered webhooks.
+    from sbomify.apps.billing.trial_expiry import TrialExpiryEmissionGuard
+
+    guard = TrialExpiryEmissionGuard()
+    now = timezone.now()
+    with transaction.atomic():
+        team = Workspace.objects.select_for_update().get(pk=team.pk)
+        billing_limits = (team.billing_plan_limits or {}).copy()
+        if not guard.should_claim(billing_limits, now):
+            return
+        guard.stamp_claim(billing_limits, now)
+        team.billing_plan_limits = billing_limits
+        team.save()
+
+    notify_billing_managers(team, email_notifications.notify_trial_expired)
+    logger.info("Trial of team %s expired", team.key)
+
+    # Signal/background context: no request, so consent is not gated here.
+    # Distinct_id = team_key matches the Tier 1 signal pattern at
+    # sbomify/apps/core/signals.py (sbom:uploaded, document:uploaded) for
+    # consistent workspace-level attribution across tiers.
+    workspace_key = team.key or ""
+    distinct_id = workspace_key or "system"
+
+    # Stamp the completion marker FIRST, defer the PostHog capture
+    # via ``transaction.on_commit`` so the marker is durable before
+    # the event fires. See ``TrialExpiryEmissionGuard`` for why
+    # marker-then-event (vs. event-then-marker) is the correct
+    # crash-tolerance ordering.
+    with transaction.atomic():
+        team = Workspace.objects.select_for_update().get(pk=team.pk)
+        billing_limits = (team.billing_plan_limits or {}).copy()
+        guard.stamp_emitted(billing_limits, timezone.now())
+        team.billing_plan_limits = billing_limits
+        team.save()
+
+        from sbomify.apps.core.posthog_service import capture
+
+        transaction.on_commit(
+            lambda: capture(
+                distinct_id,
+                "billing:trial_expired",
+                {"team_key": workspace_key},
+                groups={"workspace": workspace_key} if workspace_key else None,
+            )
+        )
 
 
 @handle_stripe_errors
@@ -306,11 +305,6 @@ def handle_subscription_updated(subscription: Any, event: Any = None) -> None:
     """
     try:
         team, billing_limits = _resolve_team_from_subscription(subscription)
-
-        valid_statuses = LIVE_SUBSCRIPTION_STATUSES | TERMINAL_SUBSCRIPTION_STATUSES
-        if subscription.status not in valid_statuses:
-            raise StripeError(f"Invalid subscription status: {subscription.status}")
-
         webhook_id = generate_webhook_id(event, subscription, prefix="sub")
         last_processed_id = billing_limits.get("last_processed_webhook_id")
 
@@ -318,19 +312,32 @@ def handle_subscription_updated(subscription: Any, event: Any = None) -> None:
             logger.info("Webhook already processed, skipping")
             return
 
+        # Stripe retries an event for days, and its copy of the subscription goes on
+        # showing the trial. How the trial ended is Stripe's to say, and only now.
+        trial_ended = _shows_an_ended_trial(subscription)
+        if trial_ended:
+            subscription = stripe_client.get_subscription(subscription.id)
+
+        valid_statuses = LIVE_SUBSCRIPTION_STATUSES | TERMINAL_SUBSCRIPTION_STATUSES
+        if subscription.status not in valid_statuses:
+            raise StripeError(f"Invalid subscription status: {subscription.status}")
+
         applied, previous_status = _update_billing_from_subscription(
             team, subscription, webhook_id, _event_created(event)
         )
         if not applied:
             return
 
-        _best_effort(
-            "subscription updated notifications",
-            _send_subscription_notifications,
-            team,
-            subscription.status,
-            previous_status,
-        )
+        if trial_ended and subscription.status in TERMINAL_SUBSCRIPTION_STATUSES:
+            _best_effort("trial expired notification", _announce_expired_trial, team)
+        else:
+            _best_effort(
+                "subscription updated notifications",
+                _send_subscription_notifications,
+                team,
+                subscription.status,
+                previous_status,
+            )
 
         from sbomify.apps.core.posthog_service import capture, group_identify
 
@@ -458,6 +465,9 @@ def _update_billing_from_subscription(
         previous_status = billing_limits.get("subscription_status")
         billing_limits["subscription_status"] = subscription.status
         billing_limits["stripe_subscription_id"] = subscription.id
+        if subscription.status != "trialing" and billing_limits.get("is_trial"):
+            billing_limits["is_trial"] = False
+            billing_limits["trial_days_remaining"] = 0
         billing_limits["last_updated"] = timezone.now().isoformat()
         billing_limits["last_processed_webhook_id"] = webhook_id
         _record_event_created(billing_limits, created, webhook_id)
@@ -567,8 +577,8 @@ def _update_billing_from_subscription(
         try:
             handle_trial_period(subscription, team)
         except BillingRetryableError:
-            # Transient handle_trial_period failures (DB blip during the trial-expiry
-            # downgrade, etc.) are already surfaced as BillingRetryableError by its
+            # Transient handle_trial_period failures (a DB blip, etc.) are already
+            # surfaced as BillingRetryableError by its
             # @handle_stripe_errors decorator — propagate so the event retries (5xx).
             raise
         except StripeError as e:
