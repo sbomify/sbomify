@@ -23,9 +23,11 @@ from sbomify.apps.compliance.services._manufacturer_policy import (
 from sbomify.apps.compliance.services._reference_data import (
     read_harmonised_standards_bytes,
 )
+from sbomify.apps.compliance.services.document_generation_service import _sanitize
 from sbomify.apps.compliance.services.oscal_service import serialize_assessment_results
 from sbomify.apps.compliance.services.pdf_service import markdown_to_pdf
 from sbomify.apps.compliance.services.sbom_compliance_service import components_with_latest_sbom
+from sbomify.apps.core.models import Component
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.sboms.models import SBOM
@@ -230,6 +232,16 @@ def _article_14_reporting_readme() -> str:
     )
 
 
+def _sboms_readme(lines: list[str]) -> str:
+    """Which SBOM belongs to which component, and which component has none."""
+    return (
+        "# SBOMs in this package\n\n"
+        "The newest SBOM of each component of the product, exactly as it was uploaded.\n\n"
+        + ("\n".join(lines) or "This product has no component that holds an SBOM.")
+        + "\n"
+    )
+
+
 def _get_generated_doc_content(doc: CRAGeneratedDocument, storage_client: StorageClient | None = None) -> bytes | None:
     """Fetch document content from object storage. None unless it is the version the record describes."""
     try:
@@ -271,6 +283,7 @@ def build_export_package(
         │   ├── catalog.json
         │   └── assessment-results.json
         ├── sboms/
+        │   ├── README.md
         │   └── {component-slug}.{ext}
         ├── documents/
         │   ├── vulnerability-disclosure-policy.md
@@ -347,8 +360,13 @@ def build_export_package(
         sbom_ids = [c.latest_sbom_id for c in components if c.latest_sbom_id]
         sboms_by_id = {s.pk: s for s in SBOM.objects.filter(pk__in=sbom_ids)} if sbom_ids else {}
 
+        sbom_lines: list[str] = []
         for component in components:
+            component_label = _sanitize(component.name, escape_markdown=True)
             if not component.latest_sbom_id:
+                # A document component never holds an SBOM, so it is not one without.
+                if component.component_type == Component.ComponentType.BOM:
+                    sbom_lines.append(f"- {component_label}: **no SBOM**")
                 continue
             latest_sbom = sboms_by_id.get(component.latest_sbom_id)
             sbom_content = _get_sbom_content(latest_sbom, storage_client=sboms_storage) if latest_sbom else None
@@ -356,14 +374,24 @@ def build_export_package(
                 unreadable.append(f"SBOM of {component.name}")
                 continue
             ext = _FORMAT_EXT_MAP.get(latest_sbom.format, "json")
-            sbom_path = f"{prefix}/sboms/{slugify(component.name)}-{component.id}.{ext}"
-            _write_to_zip(zf, sbom_path, sbom_content, manifest_files, "Annex VII, §2")
+            sbom_file = f"{slugify(component.name)}-{component.id}.{ext}"
+            sbom_lines.append(f"- {component_label}: `{sbom_file}`")
+            _write_to_zip(zf, f"{prefix}/sboms/{sbom_file}", sbom_content, manifest_files, "Annex VII, §2")
 
         if unreadable:
             return ServiceResult.failure(
                 f"The package was not made. These files could not be read: {', '.join(unreadable)}.",
                 status_code=502,
             )
+
+        _write_md_with_pdf(
+            zf,
+            f"{prefix}/sboms/README.md",
+            _sboms_readme(sbom_lines).encode("utf-8"),
+            manifest_files,
+            "Annex VII, §2",
+            pdf_title="SBOMs in this package",
+        )
 
         # 5. Harmonised-standards reference copy — so the bundle is
         # self-contained and auditors / notified bodies don't have to

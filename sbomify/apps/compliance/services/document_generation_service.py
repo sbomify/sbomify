@@ -25,6 +25,7 @@ from sbomify.apps.compliance.services._reference_data import (
 from sbomify.apps.compliance.services._reference_data import (
     load_harmonised_standards as _load_harmonised_standards,
 )
+from sbomify.apps.compliance.services.sbom_compliance_service import sbom_evidence
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.services.contacts import get_manufacturer, get_security_contact
@@ -493,6 +494,7 @@ def _build_declaration_context(assessment: CRAAssessment, base: dict[str, Any]) 
     # Annex V item 7 — support period is part of the declaration scope
     # and must be visible on the DoC, not only in the risk assessment.
     base["support_period_end"] = assessment.support_period_end.isoformat() if assessment.support_period_end else None
+    base["sbom_evidence"] = sbom_evidence(assessment.product)
     # Annex V item 8 — signature block. Pass through the captured
     # values so the template can render filled fields (in which case
     # the underscore placeholders are dropped). Text fields are

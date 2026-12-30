@@ -93,9 +93,12 @@ The object of the declaration described above is in conformity with Regulation (
 ## 8. Supporting Documentation (Annex VII)
 
 The following artifacts accompanying this declaration demonstrate conformity:
-
+{% if sbom_evidence == "cyclonedx" %}
 - `sboms/*.cdx.json` — Software Bill of Materials in CycloneDX format (_Annex I Part II(1)_)
-- `documents/vulnerability-disclosure-policy.md` — Coordinated Vulnerability Disclosure policy (_Annex I Part II(5)-(6)_)
+{% elif sbom_evidence %}
+- `sboms/*.json`: Software Bill of Materials of each component listed in `sboms/README.md` (_Annex I Part II(1)_)
+{% else %}
+{% endif %}- `documents/vulnerability-disclosure-policy.md` — Coordinated Vulnerability Disclosure policy (_Annex I Part II(5)-(6)_)
 - `documents/risk-assessment.md` — Cybersecurity risk assessment (_Annex VII §3_)
 - `documents/user-instructions.md` — User information and instructions (_Annex II_)
 - `documents/secure-decommissioning.md` — Secure decommissioning procedure (_Annex I Part I §13_)

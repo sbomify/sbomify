@@ -25,7 +25,8 @@ from sbomify.apps.compliance.services.document_generation_service import (
     regenerate_stale,
 )
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact
 
 
@@ -142,6 +143,52 @@ class TestGenerateDocument:
         result = get_document_preview(assessment, "does-not-exist")
         assert not result.ok
         assert result.status_code == 400
+
+
+@pytest.mark.django_db
+class TestDeclarationNamesTheSbomsItHas:
+    """Annex VII evidence the declaration points to must be in the package."""
+
+    CYCLONEDX = "- `sboms/*.cdx.json` "
+    LISTED = "- `sboms/*.json`: Software Bill of Materials of each component listed in `sboms/README.md`"
+
+    def _component(self, assessment, name, *formats, component_type=Component.ComponentType.BOM):
+        component = Component.objects.create(name=name, team=assessment.team, component_type=component_type)
+        assessment.product.components.add(component)
+        for number, sbom_format in enumerate(formats):
+            SBOM.objects.create(name=name, component=component, format=sbom_format, version=str(number))
+        return component
+
+    def _declaration(self, assessment) -> str:
+        return get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY).value
+
+    def test_every_component_has_one(self, assessment):
+        self._component(assessment, "Firmware", "cyclonedx")
+        self._component(assessment, "Manual", component_type=Component.ComponentType.DOCUMENT)
+
+        assert self.CYCLONEDX in self._declaration(assessment)
+
+    @pytest.mark.parametrize("formats", [("spdx",), ("cyclonedx", "spdx"), ("spdx", "cyclonedx")])
+    def test_another_format_is_not_called_cyclonedx(self, assessment, formats):
+        self._component(assessment, "Firmware", *formats)
+
+        text = self._declaration(assessment)
+        assert self.LISTED in text
+        assert self.CYCLONEDX not in text
+
+    def test_a_component_without_one_is_left_to_the_list(self, assessment):
+        self._component(assessment, "Firmware", "cyclonedx")
+        self._component(assessment, "Bootloader")
+
+        text = self._declaration(assessment)
+        assert self.LISTED in text
+        assert self.CYCLONEDX not in text
+
+    def test_a_product_without_one_does_not_claim_it(self, assessment):
+        component = self._component(assessment, "Firmware")
+        SBOM.objects.create(name="vex", component=component, format="cyclonedx", bom_type=SBOM.BomType.VEX)
+
+        assert "sboms/" not in self._declaration(assessment)
 
 
 @pytest.mark.django_db
@@ -344,6 +391,10 @@ class TestDeclarationOfConformity:
 
     def test_lists_supporting_documentation_section(self, assessment):
         """Annex VII — DoC references the evidence files that back it."""
+        component = Component.objects.create(name="Firmware", team=assessment.team)
+        assessment.product.components.add(component)
+        SBOM.objects.create(name="fw", component=component, format="cyclonedx")
+
         result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY)
         content = result.value
         assert "Supporting Documentation" in content

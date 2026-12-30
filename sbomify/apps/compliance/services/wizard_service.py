@@ -1061,6 +1061,10 @@ def _save_step_2(
 ) -> ServiceResult[CRAAssessment]:
     """Save Step 2: SBOM Compliance.
 
+    The step reports on the SBOMs and does not require a passing one: it can
+    be completed without. The export package and its declaration then say
+    which components have an SBOM.
+
     Accepts an optional ``waivers`` payload: a dict mapping BSI
     finding id to ``{"justification": str}``. Every entry is stamped
     with ``waived_at`` (ISO-8601) and ``waived_by`` (user id) before

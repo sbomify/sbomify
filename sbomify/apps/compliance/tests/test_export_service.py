@@ -525,7 +525,52 @@ class TestBuildExportPackage:
 
         assert build_export_package(assessment_with_docs, sample_user).ok
 
-        assert _bundle_files(captured["bytes"], "/sboms/") == {f"part-{component.id}.cdx.json": b"sbom.cdx.json"}
+        files = _bundle_files(captured["bytes"], "/sboms/")
+        assert {name: data for name, data in files.items() if not name.startswith("README")} == {
+            f"part-{component.id}.cdx.json": b"sbom.cdx.json"
+        }
+
+    @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"text")
+    def test_the_sboms_folder_names_the_components_without_one(
+        self, mock_get_content, assessment_with_docs, sample_user, capturing_s3
+    ):
+        from sbomify.apps.core.models import Component
+        from sbomify.apps.sboms.models import SBOM
+
+        kinds = Component.ComponentType
+        parts = {
+            name: Component.objects.create(name=name, team=assessment_with_docs.team, component_type=kind)
+            for name, kind in (
+                ("Firmware", kinds.BOM),
+                ("Bootloader", kinds.BOM),
+                ("Manual", kinds.DOCUMENT),
+                ("Vendor radio", kinds.TEA_SUBSCRIPTION),
+            )
+        }
+        assessment_with_docs.product.components.add(*parts.values())
+        SBOM.objects.create(
+            name="fw", component=parts["Firmware"], format="spdx", sbom_filename="fw.spdx.json", version="1"
+        )
+        captured, s3 = capturing_s3
+        s3.return_value.get_sbom_data = lambda filename: b"{}"
+
+        result = build_export_package(assessment_with_docs, sample_user)
+
+        readme = _bundle_files(captured["bytes"], "/sboms/")["README.md"].decode()
+        assert readme.splitlines()[-2:] == [
+            "- Bootloader: **no SBOM**",
+            f"- Firmware: `firmware-{parts['Firmware'].id}.spdx.json`",
+        ]
+        assert any(f["path"].endswith("/sboms/README.md") for f in result.value.manifest["files"])
+
+    @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"text")
+    def test_the_sboms_folder_says_when_there_is_no_component(
+        self, mock_get_content, assessment_with_docs, sample_user, capturing_s3
+    ):
+        assert build_export_package(assessment_with_docs, sample_user).ok
+
+        readme = _bundle_files(capturing_s3[0]["bytes"], "/sboms/")["README.md"].decode()
+        assert "This product has no component that holds an SBOM." in readme
 
     @patch("sbomify.apps.compliance.services.export_service.StorageClient")
     @patch("sbomify.apps.compliance.services.export_service._get_generated_doc_content")
