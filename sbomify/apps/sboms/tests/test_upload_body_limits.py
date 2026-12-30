@@ -300,6 +300,8 @@ def test_an_xml_vex_of_tiny_elements_is_refused_before_it_is_parsed(
     [
         ("<!DOCTYPE bom>", "Invalid VEX: XML with a DOCTYPE declaration, which is not accepted"),
         ("", "Invalid VEX: XML that declares more than 16 namespaces, which is not accepted"),
+        ('<?xml version="1.0" encoding="Shift_JIS"?>', "Invalid VEX: XML in an encoding that is not supported"),
+        ('<?xml version="1.0" encoding="x-no-such"?>', "Invalid VEX: XML in an encoding that is not supported"),
     ],
 )
 def test_an_xml_vex_refused_for_what_it_declares_is_told_what_that_was(
