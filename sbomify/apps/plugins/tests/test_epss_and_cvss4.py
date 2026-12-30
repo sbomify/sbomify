@@ -18,6 +18,7 @@ CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"  # 10.0
 CVSS3_LOW = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"  # 3.7
 CVSS3_ZERO = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"  # 0.0
 CVSS4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"  # 9.3
+CVSS4_ZERO = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"  # 0.0
 CVSS4_LOW = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"  # 6.9
 
 
@@ -79,6 +80,19 @@ class TestOsvCvss4:
         records = {"GHSA-1": {"CVSS_V3": CVSS3_ZERO, "CVSS_V4": CVSS4}, "X-1": {"CVSS_V3": CVSS3}}
 
         assert self._scan(plugin, records, "10.0") == ("medium", None)
+
+    @pytest.mark.parametrize("other", [{"CVSS_V3": CVSS3_ZERO}, {"CVSS_V2": "AV:N/AC:L/Au:N/C:N/I:N/A:N"}, {}])
+    def test_a_v4_vector_with_no_impact_scores_zero(self, plugin, other):
+        """The group's maximum is 0.0 too, so it cannot say which vector it belongs to."""
+        assert self._scan(plugin, {"GHSA-1": {**other, "CVSS_V4": CVSS4_ZERO}}, "0.0") == ("info", 0.0)
+
+    def test_a_modified_metric_can_give_a_v4_vector_its_impact_back(self, plugin):
+        assert self._scan(plugin, {"GHSA-1": {"CVSS_V4": f"{CVSS4_ZERO}/MVA:H"}}, "8.7") == ("high", 8.7)
+
+    def test_v4_is_read_past_another_v4_vector_with_no_impact(self, plugin):
+        records = {"GHSA-1": {"CVSS_V4": CVSS4}, "X-1": {"CVSS_V4": CVSS4_ZERO}}
+
+        assert self._scan(plugin, records, "9.3") == ("critical", 9.3)
 
     def test_v4_alone_takes_the_scanner_score(self, plugin):
         assert self._scan(plugin, {"GHSA-1": {"CVSS_V4": CVSS4}}, "9.3") == ("critical", 9.3)

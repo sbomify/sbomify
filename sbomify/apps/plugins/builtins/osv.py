@@ -253,6 +253,12 @@ _CVSS2_WEIGHTS: dict[str, dict[str, float]] = {
 }
 
 _UNDEFINED_CVSS_METRIC = re.compile(r"/[A-Z]+:X(?=/|$)")
+# A 4.0 vector with no impact, which scores 0.0. A modified metric such as
+# MVA:H replaces the base one, so a vector that has one is not matched.
+_CVSS4_NO_IMPACT = re.compile(
+    r"CVSS:4\.0/AV:[NALP]/AC:[LH]/AT:[NP]/PR:[NLH]/UI:[NPA]/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N(?=/|$)"
+    r"(?!.*/M[VS][CIA]:[HLS])"
+)
 
 # How advisory sources word a severity. GitHub says "moderate".
 _SEVERITY_LABELS = {"critical": "critical", "high": "high", "moderate": "medium", "medium": "medium", "low": "low"}
@@ -755,10 +761,10 @@ class OSVPlugin(AssessmentPlugin):
                 if severity_item.get("type") != wanted:
                     continue
                 vector = severity_item.get("score")
-                if wanted == "CVSS_V4":
-                    scores.append(self._scanner_cvss4_score(vuln.get("id"), vector, package or {}))
-                else:
-                    scores.append(self._extract_cvss_score(vector))
+                score = self._extract_cvss_score(vector)
+                if score is None and wanted == "CVSS_V4":
+                    score = self._scanner_cvss4_score(vuln.get("id"), vector, package or {})
+                scores.append(score)
             best = max(filter(None, scores), default=None)
             if best:
                 return self._score_to_severity(best), best
@@ -829,10 +835,13 @@ class OSVPlugin(AssessmentPlugin):
 
         Returns:
             The base score, or None when a base metric is missing, repeated or
-            unknown, and for CVSS 4.0 (see :meth:`_scanner_cvss4_score`).
+            unknown. A CVSS 4.0 vector gives 0.0 when it has no impact, and
+            None otherwise (see :meth:`_scanner_cvss4_score`).
         """
         if not isinstance(vector, str):
             return None
+        if _CVSS4_NO_IMPACT.match(vector):
+            return 0.0
         is_v3 = vector.startswith(("CVSS:3.0/", "CVSS:3.1/"))
         pairs = [part.split(":") for part in vector.split("/")[1 if is_v3 else 0 :]]
         if any(len(pair) != 2 for pair in pairs):

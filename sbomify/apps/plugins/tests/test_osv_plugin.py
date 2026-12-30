@@ -506,6 +506,19 @@ class TestOSVSeverityMapping:
 
         assert OSVPlugin()._map_severity(vuln, {"package": scanned}) == expected
 
+    def test_a_v4_vector_with_no_impact_on_the_affected_package_is_info(self) -> None:
+        """BIT-python-2026-19552. osv-scanner gives no score for a record rated this way."""
+        package = {"name": "python", "ecosystem": "Bitnami"}
+        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N/E:X/MVC:X"
+        vuln = {
+            "id": "BIT-python-2026-19552",
+            "database_specific": {"severity": "None"},
+            "affected": [{"package": package, "severity": [{"type": "CVSS_V4", "score": vector}]}],
+        }
+        scanned = {"package": package, "groups": [{"ids": ["BIT-python-2026-19552"], "max_severity": ""}]}
+
+        assert OSVPlugin()._map_severity(vuln, scanned) == ("info", 0.0)
+
     def test_a_cvss2_vector_with_no_impact_is_not_negative_zero(self) -> None:
         """The two compare equal, so the text form is what tells them apart."""
         assert str(OSVPlugin()._extract_cvss_score("AV:L/AC:H/Au:N/C:N/I:N/A:N")) == "0.0"
