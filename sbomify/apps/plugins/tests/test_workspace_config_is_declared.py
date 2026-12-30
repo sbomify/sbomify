@@ -76,6 +76,28 @@ class TestSaving:
         assert "refreshPluginSettings" in response.headers["HX-Trigger"]
         assert TeamPluginSettings.objects.get(team=team).plugin_configs == {"osv": {}}
 
+    def test_the_settings_page_keeps_what_it_does_not_show(self, owner, ensure_billing_plans):
+        """The page posts the fields it shows, and the save replaces everything that is stored."""
+        client, team = owner
+        stored = {"dependency-track": {"dt_server_id": "0a7b", "sync_triage_vex": True}, "osv": ["odd"]}
+        TeamPluginSettings.objects.create(team=team, plugin_configs=stored)
+
+        response = client.post(
+            reverse("plugins:team_plugin_settings", args=[team.key]),
+            {"enabled_plugins": ["dependency-track"], "plugin_config_dependency-track_dt_server_id": ""},
+        )
+
+        assert "refreshPluginSettings" in response.headers["HX-Trigger"]
+        saved = TeamPluginSettings.objects.get(team=team).plugin_configs
+        assert saved["dependency-track"] == {"dt_server_id": "", "sync_triage_vex": True}
+
+    def test_the_api_can_still_take_a_hidden_setting_away(self, owner):
+        client, team = owner
+        TeamPluginSettings.objects.create(team=team, plugin_configs={"dependency-track": {"sync_triage_vex": True}})
+
+        assert _put(client, team, {"dependency-track": {"dt_server_id": ""}}).status_code == 200
+        assert TeamPluginSettings.objects.get(team=team).plugin_configs == {"dependency-track": {"dt_server_id": ""}}
+
     def test_declared_keys_are_stored(self, owner):
         client, team = owner
         config = {"dependency-track": {"dt_server_id": "0a7b", "sync_triage_vex": True}}
