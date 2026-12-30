@@ -1225,6 +1225,8 @@ if _trust_center_raw:
         _parsed_trust_center = urlparse(f"//{_trust_center_raw}")
     # Use netloc to preserve port for local/dev usage (e.g. "trustcenters.test:8000").
     TRUST_CENTER_DOMAIN = _parsed_trust_center.netloc or _parsed_trust_center.hostname or ""
+    # As browsers send it, because it is compared with the Host header.
+    TRUST_CENTER_DOMAIN = TRUST_CENTER_DOMAIN.lower().removesuffix(":443").removesuffix(":80")
 
 # How long a public Trust Center page is kept to be served while the database is
 # unavailable (see core/stale_cache.py). 0 turns it off.
