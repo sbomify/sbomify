@@ -1,5 +1,6 @@
 """API endpoints for the plugins framework."""
 
+import json
 from collections.abc import Callable
 from itertools import chain
 from typing import Any
@@ -50,6 +51,9 @@ router = Router(tags=["plugins"])
 # ``history_limit`` can lower it but not raise it, and ``all_runs_total`` tells a
 # caller whether there is more.
 DEFAULT_HISTORY_LIMIT = 50
+
+# A workspace's settings for a plugin travel in every message that queues a run of it.
+MAX_PLUGIN_CONFIG_LENGTH = 10_000
 
 
 def _readable_sbom(request: HttpRequest, sbom_id: str) -> SBOM | None:
@@ -677,7 +681,8 @@ CHOICE_RESOLVERS: dict[str, Callable[..., list[dict[str, Any]]]] = {
 def _resolve_config_schema(schema: list[dict[str, Any]], team: Workspace | None = None) -> list[dict[str, Any]]:
     """Resolve dynamic choices in a config schema.
 
-    Replaces `choices_source` keys with resolved `choices` lists.
+    Replaces `choices_source` keys with resolved `choices` lists, and leaves out the
+    fields marked `hidden`, which a workspace may set but no page offers.
 
     Args:
         schema: List of field definitions from RegisteredPlugin.config_schema.
@@ -688,6 +693,8 @@ def _resolve_config_schema(schema: list[dict[str, Any]], team: Workspace | None 
     """
     resolved = []
     for field in schema:
+        if field.get("hidden"):
+            continue
         field = {**field}  # shallow copy
         if field.get("choices_source"):
             resolver = CHOICE_RESOLVERS.get(field["choices_source"])
@@ -823,17 +830,23 @@ def update_team_plugin_settings(
             "Please upgrade to enable these plugins."
         }
 
-    # Get or create team plugin settings
-    settings, _ = TeamPluginSettings.objects.get_or_create(team=team)
-
-    # Enforce tier restrictions on plugin configs
+    # Keep only what each plugin lets a workspace set. The response shows what was kept.
+    plugin_configs: dict[str, dict[str, Any]] | None = None
     if payload.plugin_configs is not None:
+        plugin_configs = {
+            plugin.name: plugin.workspace_config(payload.plugin_configs[plugin.name])
+            for plugin in RegisteredPlugin.objects.filter(name__in=payload.plugin_configs)
+        }
         plan_key = (team.billing_plan or "").strip().lower()
         if plan_key != "enterprise":
             # Non-enterprise teams cannot select a specific DT server
-            dt_config = payload.plugin_configs.get("dependency-track")
-            if isinstance(dt_config, dict):
-                dt_config.pop("dt_server_id", None)
+            plugin_configs.get("dependency-track", {}).pop("dt_server_id", None)
+        for name, config in plugin_configs.items():
+            if len(json.dumps(config)) > MAX_PLUGIN_CONFIG_LENGTH:
+                return 400, {"detail": f"The settings for {name} are too long."}
+
+    # Get or create team plugin settings
+    settings, _ = TeamPluginSettings.objects.get_or_create(team=team)
 
     # Update settings. The payload replaces only the plugins the caller could have
     # spoken for: a plugin the plan excludes cannot be in it (the check above refuses
@@ -845,9 +858,10 @@ def update_team_plugin_settings(
     # run checks the plan (``enqueue_assessment``, the re-run endpoint), and anything
     # asking "what runs" filters through ``plugins_within_plan``.
     retained = plugins_outside_plan(team, settings.enabled_plugins or [])
-    settings.enabled_plugins = list(payload.enabled_plugins) + retained
-    if payload.plugin_configs is not None:
-        settings.plugin_configs = payload.plugin_configs
+    # Named once each: an upload queues a run per entry.
+    settings.enabled_plugins = list(dict.fromkeys(payload.enabled_plugins)) + retained
+    if plugin_configs is not None:
+        settings.plugin_configs = plugin_configs
     settings.save()
 
     return 200, {

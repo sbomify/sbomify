@@ -962,8 +962,9 @@ class PluginOrchestrator:
         if not registered.is_enabled:
             raise PluginOrchestratorError(f"Plugin '{plugin_name}' is disabled")
 
-        # Merge default config with provided config
-        merged_config = {**registered.default_config, **(config or {})}
+        # Filtered here as well as on save: a workspace can hold keys stored before the
+        # save checked them, and a message can carry them.
+        merged_config = {**registered.default_config, **registered.workspace_config(config)}
 
         # Import and instantiate the plugin class
         try:

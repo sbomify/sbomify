@@ -308,6 +308,8 @@ class PluginsConfig(AppConfig):
                         "choices_source": "dt_servers",
                         "hide_if_no_choices": True,
                     },
+                    # Set over the API by a workspace that triages in its own server.
+                    {"key": "sync_triage_vex", "type": "boolean", "hidden": True},
                 ],
             },
         )
