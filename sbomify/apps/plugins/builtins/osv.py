@@ -742,6 +742,10 @@ class OSVPlugin(AssessmentPlugin):
         # others only as a fallback: preferring V3 keeps a finding's score
         # stable across a rescan once OSV adds a V4 entry to a record that
         # already had V3. Dependency Track findings use the same order.
+        #
+        # A 0.0 does not end the search. A denial of service can score 0.0 in
+        # V3 and 8.7 in V4, and both are on the record.
+        scores: list[float | None] = []
         for wanted in ("CVSS_V3", "CVSS_V4", "CVSS_V2"):
             for severity_item in vuln.get("severity") or []:
                 if severity_item.get("type") != wanted:
@@ -751,8 +755,9 @@ class OSVPlugin(AssessmentPlugin):
                     score = self._scanner_cvss4_score(vuln.get("id"), vector, package or {})
                 else:
                     score = self._extract_cvss_score(vector)
-                if score is not None:
+                if score:
                     return self._score_to_severity(score), score
+                scores.append(score)
 
         # 2. The advisory source's own label. GitHub puts it on the record,
         # others on an affected range.
@@ -780,6 +785,10 @@ class OSVPlugin(AssessmentPlugin):
 
         if best_score is not None:
             return self._score_to_severity(best_score), best_score
+
+        # Every vector was read and none has an impact.
+        if scores and all(score == 0 for score in scores):
+            return self._score_to_severity(0.0), 0.0
 
         # Default
         return "medium", None
@@ -817,19 +826,19 @@ class OSVPlugin(AssessmentPlugin):
         except KeyError:
             return None
         impact = 1 - (1 - weight["C"]) * (1 - weight["I"]) * (1 - weight["A"])
+        if not impact:
+            return 0.0
 
         if not is_v3:
             impact *= 10.41
             exploitability = 20 * weight["AV"] * weight["AC"] * weight["Au"]
-            return round((0.6 * impact + 0.4 * exploitability - 1.5) * (1.176 if impact else 0), 1)
+            return round((0.6 * impact + 0.4 * exploitability - 1.5) * 1.176, 1)
 
         if weight["S"]:
             weight["PR"] = _CVSS3_PR_SCOPE_CHANGED[metrics["PR"]]
             impact = 7.52 * (impact - 0.029) - 3.25 * (impact - 0.02) ** 15
         else:
             impact *= 6.42
-        if impact <= 0:
-            return 0.0
         exploitability = 8.22 * weight["AV"] * weight["AC"] * weight["PR"] * weight["UI"]
         score = min((impact + exploitability) * (1.08 if weight["S"] else 1), 10)
         # Round up to one decimal the way the 3.1 specification (appendix A)

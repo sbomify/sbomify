@@ -16,6 +16,7 @@ from sbomify.apps.plugins.builtins.osv import OSVPlugin
 
 CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"  # 10.0
 CVSS3_LOW = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"  # 3.7
+CVSS3_ZERO = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"  # 0.0
 CVSS4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"  # 9.3
 CVSS4_LOW = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"  # 6.9
 
@@ -64,6 +65,21 @@ class TestOsvCvss4:
 
         assert self._scan(plugin, records, "9.3") == ("low", 3.7)
 
+    def test_a_zero_v3_score_does_not_hide_the_v4_one(self, plugin):
+        """GHSA-f96h-pmfr-66vw (starlette) and its PyPI copy, as published."""
+        record = {
+            "CVSS_V3": CVSS3_ZERO,
+            "CVSS_V4": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+        }
+
+        assert self._scan(plugin, {"GHSA-f96h-pmfr-66vw": record, "PYSEC-2026-1943": record}, "8.7") == ("high", 8.7)
+
+    def test_a_zero_v3_score_does_not_stand_in_for_an_unsettled_v4_one(self, plugin):
+        """The 4.0 vector has an impact, so "info" would be wrong."""
+        records = {"GHSA-1": {"CVSS_V3": CVSS3_ZERO, "CVSS_V4": CVSS4}, "X-1": {"CVSS_V3": CVSS3}}
+
+        assert self._scan(plugin, records, "10.0") == ("medium", None)
+
     def test_v4_alone_takes_the_scanner_score(self, plugin):
         assert self._scan(plugin, {"GHSA-1": {"CVSS_V4": CVSS4}}, "9.3") == ("critical", 9.3)
 
@@ -87,9 +103,9 @@ class TestOsvCvss4:
         ],
     )
     def test_v4_has_no_score_when_the_group_does_not_say(self, plugin, other, max_severity):
-        _, score = self._scan(plugin, {"GHSA-1": {"CVSS_V4": CVSS4}, "X-1": other}, max_severity)
+        records = {"GHSA-1": {"CVSS_V4": CVSS4}, "X-1": other}
 
-        assert score is None
+        assert self._scan(plugin, records, max_severity) == ("medium", None)
 
     def test_v4_has_no_score_when_the_scanner_gave_none(self, plugin):
         assert self._scan(plugin, {"GHSA-1": {"CVSS_V4": CVSS4}}, "")[1] is None

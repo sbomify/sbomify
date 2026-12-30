@@ -462,6 +462,23 @@ class TestOSVSeverityMapping:
         assert OSVPlugin()._map_severity(vuln) == (severity, score)
 
     @pytest.mark.parametrize(
+        ("rest", "expected"),
+        [
+            ({"database_specific": {"severity": "HIGH"}}, ("high", None)),
+            ({"affected": [{"ranges": [{"database_specific": {"cvss_score": 9.8}}]}]}, ("critical", 9.8)),
+            ({}, ("info", 0.0)),
+        ],
+    )
+    def test_a_zero_score_stands_only_when_nothing_else_rates_the_record(self, rest: dict, expected: tuple) -> None:
+        zero = {"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}
+
+        assert OSVPlugin()._map_severity({"severity": [zero], **rest}) == expected
+
+    def test_a_cvss2_vector_with_no_impact_is_not_negative_zero(self) -> None:
+        """The two compare equal, so the text form is what tells them apart."""
+        assert str(OSVPlugin()._extract_cvss_score("AV:L/AC:H/Au:N/C:N/I:N/A:N")) == "0.0"
+
+    @pytest.mark.parametrize(
         "vector",
         [
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H",  # no A
