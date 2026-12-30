@@ -14,21 +14,29 @@ may not connect.
 
 A handshake never passes through Django's HTTP middleware, so what a page load
 gets from there is applied here: a Trust Center session is held to its own host
-and channel.
+and channel, and a page of another site cannot open a socket at all.
 """
 
 from __future__ import annotations
 
 from io import BytesIO
 from typing import Any
+from urllib.parse import urlsplit
 
 from channels.auth import AuthMiddleware
 from channels.db import database_sync_to_async
+from channels.security.websocket import WebsocketDenier
 from channels.sessions import CookieMiddleware, SessionMiddleware
+from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import DisallowedHost
 from django.core.handlers.asgi import ASGIRequest
 
+from sbomify.apps.teams.utils import normalize_host
 from sbomify.backend_outage import report_backend_outage
+from sbomify.logging import getLogger
+
+logger = getLogger(__name__)
 
 # Set on the scope when the session or user could not be read. A consumer that
 # finds it must close for an outage, not for an unauthenticated client.
@@ -84,6 +92,45 @@ class ResilientAuthMiddleware(AuthMiddleware):
             scope[AUTH_UNAVAILABLE_SCOPE_KEY] = True
 
 
-def ResilientAuthMiddlewareStack(inner: Any) -> CookieMiddleware:
-    """``channels.auth.AuthMiddlewareStack`` with :class:`ResilientAuthMiddleware`."""
-    return CookieMiddleware(SessionMiddleware(ResilientAuthMiddleware(inner)))
+def _host_of(url: str) -> str | None:
+    """The hostname in ``url``, None when it names none (``Origin: null``) or does not parse."""
+    try:
+        return urlsplit(url).hostname
+    except ValueError:
+        return None
+
+
+class OwnOriginMiddleware:
+    """Refuse a WebSocket opened by another site's page.
+
+    A browser attaches the visitor's cookies to a handshake whichever page asks for
+    it, applies no CORS to it, and names that page in ``Origin``. A page connects to
+    the host that served it, so the two have to match. That holds for a Trust Center
+    on a customer's own domain as well, with no list of domains to keep. The app's
+    own host is accepted too, for a proxy that does not pass the host on. Ports are
+    left out of it, because a proxy may map them. A client that sends no ``Origin``
+    is not a browser and carries nobody else's cookies.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        request = _handshake_request(scope)
+        origin = request.headers.get("origin")
+        if origin is not None:
+            try:
+                own = normalize_host(request.get_host())
+            except DisallowedHost:
+                own = None
+            page = _host_of(origin)
+            if page is None or page not in (own, _host_of(settings.APP_BASE_URL)):
+                logger.warning("WebSocket refused: origin %r is not this host (%r)", origin, own)
+                await WebsocketDenier()(scope, receive, send)
+                return
+        await self.inner(scope, receive, send)
+
+
+def ResilientAuthMiddlewareStack(inner: Any) -> OwnOriginMiddleware:
+    """``channels.auth.AuthMiddlewareStack`` with :class:`ResilientAuthMiddleware`, for this site's own pages only."""
+    return OwnOriginMiddleware(CookieMiddleware(SessionMiddleware(ResilientAuthMiddleware(inner))))
