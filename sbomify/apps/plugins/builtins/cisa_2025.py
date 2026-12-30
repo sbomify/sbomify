@@ -67,9 +67,10 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_licenses,
     get_spdx3_creation_info_fields,
     get_spdx3_package_fields,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     has_spdx3_supplier,
     is_spdx3,
+    spdx3_licensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
@@ -612,7 +613,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         """
         findings: list[Finding] = []
         creation_info, packages, relationships, persons_orgs, tools = extract_spdx3_elements(data)
-        licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
         ci_fields = get_spdx3_creation_info_fields(creation_info, persons_orgs, tools)
 
         # Track element-level failures across all packages
@@ -652,8 +653,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # asks for, and hasConcludedLicense is the author's determination.
             # The relationship must also resolve to a licensing element, since
             # an edge pointing at nothing carries no licence.
-            if all(
-                get_spdx3_package_license(package, relationships, licenses, kind) is None
+            if not any(
+                has_spdx3_package_license(package, licensed, kind)
                 for kind in ("hasDeclaredLicense", "hasConcludedLicense")
             ):
                 license_failures.append(pkg_name)
