@@ -169,6 +169,25 @@ class TestAnAgentOnAPublishedAdvisory:
         assert response.json()["kind"] == "product_status"
         assert published.vulnerabilities.get().product_statuses.get().status == "exploitable"
 
+    def test_a_release_of_another_workspace_is_not_named(self, agent, published, product, other_team) -> None:
+        from sbomify.apps.core.models import Product, Release
+
+        ours = Release.objects.create(product=product, name="Spring release")
+        theirs = Release.objects.create(
+            product=Product.objects.create(name="Not ours", team=other_team), name="Their secret launch"
+        )
+        client, headers = agent
+
+        def fixed_in(release: Release) -> str:
+            sent = _patch(
+                client, headers, _url(published.id, f"/products/{product.id}/status"), {"fixed_release_id": release.id}
+            )
+            assert sent.status_code == 202, sent.content
+            return sent.json()["changes"][0]["after"]
+
+        assert fixed_in(ours) == "Spring release"
+        assert fixed_in(theirs) == theirs.id
+
     def test_adding_a_product_is_held(self, agent, published, team) -> None:
         from sbomify.apps.core.models import Product
 
