@@ -123,7 +123,8 @@ def _filtered(workspace_id: int, filters: AuditFilters) -> QuerySet[AuditEvent]:
             | Q(actor_label__icontains=filters.search)
             | Q(action__icontains=filters.search)
         )
-    return queryset.order_by("-id")
+    # The chain's unique constraint is an index on (workspace_id, chain_seq), so a page reads its workspace's rows only.
+    return queryset.order_by("-chain_seq")
 
 
 def list_events(
@@ -133,7 +134,8 @@ def list_events(
     limit = max(1, min(limit, MAX_PAGE_SIZE))
     queryset = _filtered(workspace_id, filters)
     if cursor is not None:
-        queryset = queryset.filter(id__lt=cursor)
+        last = AuditEvent.objects.filter(workspace_id=workspace_id, pk=cursor)
+        queryset = queryset.filter(chain_seq__lt=last.values("chain_seq"))
     rows = list(queryset[: limit + 1])
     next_cursor = rows[limit - 1].id if len(rows) > limit else None
     return AuditPage(events=rows[:limit], next_cursor=next_cursor, filters=filters)

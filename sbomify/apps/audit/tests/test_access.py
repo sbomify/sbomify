@@ -9,7 +9,9 @@ import json
 import pytest
 from django.urls import reverse
 
+from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.audit.recorder import Target, record
+from sbomify.apps.audit.services import AuditFilters, list_events
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
 from sbomify.apps.teams.models import Member
 from sbomify.apps.teams.settings_tabs import visible_tabs
@@ -101,6 +103,13 @@ def test_api_lists_with_a_cursor(client, seeded, make_token):
     second = client.get(f"{url}?limit=1&cursor={first['next_cursor']}", **headers).json()
     assert [item["action"] for item in second["items"]] == ["product.created"]
     assert second["next_cursor"] is None
+
+
+def test_a_cursor_is_an_event_of_the_same_workspace(seeded, sample_team):
+    AuditEvent.objects.create(workspace_id=sample_team.pk, action="product.created")
+    elsewhere = AuditEvent.objects.create(workspace_id=sample_team.pk, action="product.created")
+
+    assert list_events(seeded.pk, AuditFilters(), cursor=elsewhere.pk).events == []
 
 
 def test_api_jsonl_export(client, seeded, make_token):
