@@ -237,15 +237,19 @@ You can reply to this email and we'll receive your message at {settings.ENTERPRI
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
 def sync_active_subscriptions_task() -> None:
-    """Safety-net sync of every team that has a Stripe subscription.
+    """Queue a safety-net sync for every workspace that has a Stripe subscription.
 
     Subscription data is normally kept current by Stripe webhooks
     (customer.subscription.updated / invoice.*). This task — scheduled daily by
     ``billing.cron.daily_subscription_sync`` — is the fallback for missed/failed
     webhooks, and replaces the per-request Stripe sync that used to run inside
     the ``team_context`` context processor on every authenticated page load.
+
+    Each workspace gets a task of its own, so no number of them reaches the time
+    limit and leaves the rest without a sync.
     """
-    from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
+    from sbomify.apps.billing.models import BillingPlan
+    from sbomify.apps.billing.stripe_client import TERMINAL_SUBSCRIPTION_STATUSES
     from sbomify.apps.teams.models import Workspace
 
     record_task_breadcrumb("sync_active_subscriptions_task", "start")
@@ -255,19 +259,29 @@ def sync_active_subscriptions_task() -> None:
 
     # JSON path lookup (portable across SQLite/Postgres, unlike has_key) — also
     # naturally excludes a null subscription id.
-    teams_with_subscriptions = Workspace.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
+    workspaces = Workspace.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
 
-    synced = 0
-    errors = 0
-    for team in teams_with_subscriptions.iterator():
-        try:
-            if sync_subscription_from_stripe(team, force_refresh=True):
-                synced += 1
-        except Exception:
-            logger.warning("Failed to sync subscription for team %s", team.key, exc_info=True)
-            errors += 1
+    queued = 0
+    for pk, plan, limits in workspaces.values_list("pk", "billing_plan", "billing_plan_limits").iterator():
+        status = (limits or {}).get("subscription_status")
+        # Ended and already on Community: Stripe has nothing left to say about it.
+        if plan == BillingPlan.KEY_COMMUNITY and status in TERMINAL_SUBSCRIPTION_STATUSES:
+            continue
+        sync_workspace_subscription_task.send(pk)
+        queued += 1
 
-    logger.info("Subscription sync complete: synced=%d, errors=%d", synced, errors)
+    logger.info("Subscription sync queued for %d workspaces", queued)
+
+
+@dramatiq.actor(queue_name="billing", max_retries=1, time_limit=60000)  # 1 minute
+def sync_workspace_subscription_task(workspace_pk: int) -> None:
+    """Bring one workspace's stored subscription in line with Stripe."""
+    from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
+    from sbomify.apps.teams.models import Workspace
+
+    # Gone when the workspace was deleted after it was queued.
+    if team := Workspace.objects.filter(pk=workspace_pk).first():
+        sync_subscription_from_stripe(team, force_refresh=True)
 
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
