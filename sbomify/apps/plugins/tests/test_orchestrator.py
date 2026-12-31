@@ -472,6 +472,29 @@ class TestDependencyChecking:
         assert result["passing_plugins"] == []
         assert "sbom-verification" in result["failed_plugins"]
 
+    @pytest.mark.parametrize("check", ["_check_one_of", "_check_all_of"])
+    @pytest.mark.parametrize("newest_passes", [True, False])
+    def test_a_category_is_judged_by_the_newest_run_of_each_plugin(self, test_sbom, db, check, newest_passes) -> None:
+        """A pass that a later run took back no longer satisfies the gate, and no plugin is on both lists."""
+        for passes in (not newest_passes, newest_passes):
+            AssessmentRun.objects.create(
+                sbom_id=test_sbom.id,
+                plugin_name="sbom-verification",
+                plugin_version="1.0.0",
+                category="attestation",
+                run_reason="manual",
+                status=RunStatus.COMPLETED.value,
+                result={"summary": {"fail_count": int(not passes), "error_count": 0, "pass_count": int(passes)}},
+            )
+
+        result = getattr(PluginOrchestrator(), check)(test_sbom.id, [{"type": "category", "value": "attestation"}])
+
+        assert result == {
+            "satisfied": newest_passes,
+            "passing_plugins": ["sbom-verification"] if newest_passes else [],
+            "failed_plugins": [] if newest_passes else ["sbom-verification"],
+        }
+
     def test_check_one_of_by_plugin_name(self, test_sbom, db) -> None:
         """Test _check_one_of with specific plugin dependency."""
         AssessmentRun.objects.create(

@@ -992,6 +992,16 @@ class PluginOrchestrator:
 
         return dependency_status if dependency_status else None
 
+    @staticmethod
+    def _newest_in_category(sbom_id: str, category: str | None) -> QuerySet[AssessmentRun]:
+        """The newest completed run of each plugin in the category, since an older one no longer speaks for it."""
+        return (
+            AssessmentRun.objects.filter(sbom_id=sbom_id, category=category, status=RunStatus.COMPLETED.value)
+            .only("plugin_name", "category", "status", "result")
+            .order_by("plugin_name", "-created_at", "-id")
+            .distinct("plugin_name")
+        )
+
     def _check_one_of(self, sbom_id: str, deps: list[dict[str, str]]) -> DependencyCheckResult:
         """Check if at least one dependency is satisfied (OR logic).
 
@@ -1011,12 +1021,7 @@ class PluginOrchestrator:
 
             if dep_type == "category":
                 # Find any passing plugin in this category
-                runs = AssessmentRun.objects.filter(
-                    sbom_id=sbom_id,
-                    category=dep_value,
-                    status=RunStatus.COMPLETED.value,
-                ).only("plugin_name", "category", "status", "result")
-                for run in runs:
+                for run in self._newest_in_category(sbom_id, dep_value):
                     if self._is_passing(run):
                         passing.append(run.plugin_name)
                     else:
@@ -1068,12 +1073,7 @@ class PluginOrchestrator:
 
             if dep_type == "category":
                 # At least one plugin in this category must pass
-                runs = AssessmentRun.objects.filter(
-                    sbom_id=sbom_id,
-                    category=dep_value,
-                    status=RunStatus.COMPLETED.value,
-                ).only("plugin_name", "category", "status", "result")
-                for run in runs:
+                for run in self._newest_in_category(sbom_id, dep_value):
                     if self._is_passing(run):
                         passing.append(run.plugin_name)
                         dep_satisfied = True
