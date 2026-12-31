@@ -1329,6 +1329,10 @@ def _download(
     if media_type is not None and _media_type(media_type) != _media_type(fmt["media_type"]):
         return 406, TEAErrorResponse(error=ErrorType.NO_ACCEPTABLE_FORMAT)
     location = fmt["signature_url"] if signature else fmt["url"]
+    if signature and not location and isinstance(found, SBOM) and found.signature_blob_key:
+        # Not published as signatureUrl. TEA keeps that for signatures hosted elsewhere, and adding it to
+        # a published revision would show a subscriber that its pinned artifact changed.
+        location = f"{base_url}/api/v1/sboms/sbom/{found.id}/signature"
     if not location:
         return 404, TEAErrorResponse(error=ErrorType.SIGNATURE_NOT_FOUND)
     return HttpResponseRedirect(location)
