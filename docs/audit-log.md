@@ -16,6 +16,7 @@ is kept. The design decisions are in [ADR-010](ADR/0010-append-only-audit-log.md
 | Exporting the log | `audit_log.exported` | the format and the filters used |
 | Work on the CRA record of a product | `cra.scope_screening.write`, `cra.assessment.*`, `cra.finding.update`, `cra.evidence.added`, `cra.document.generated`, `cra.declaration.signed`, `cra.export.*`, `cra.report.*` | `cra.finding.update` with `{"control_id": "…", "changes": {"status": {"from": "unanswered", "to": "satisfied"}}, "changed": ["notes"]}` |
 | Importing control mappings in bulk | `control_mapping.imported` | how many were added |
+| A provider that refuses a connection made on the Integrations tab | `integration.connect` | outcome `failure`, with the provider as the target |
 | Any other state-changing request | `request.post`, `request.put`, `request.patch`, `request.delete` | the route, the status, and the `*_action` field of the settings form submitted |
 
 The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:

@@ -149,6 +149,18 @@ def test_a_form_that_shows_an_error_is_recorded_as_failed(
     assert (event.outcome, event.status_code) == (outcome, status)
 
 
+def test_a_refused_provider_connection_is_recorded_as_failed(owner_client, enterprise, django_capture_on_commit_callbacks):
+    with django_capture_on_commit_callbacks(execute=True):
+        response = owner_client.post(
+            reverse("integrations:panel", kwargs={"workspace_key": enterprise.key}),
+            {"action": "connect", "provider": "vanta"},
+        )
+    assert "Could not connect Vanta" in response.content.decode()
+
+    [event] = events(enterprise)
+    assert (event.action, event.target_label, event.outcome) == ("integration.connect", "vanta", Outcome.FAILURE)
+
+
 def test_reads_are_not_recorded(owner_client, enterprise, django_capture_on_commit_callbacks):
     with django_capture_on_commit_callbacks(execute=True):
         owner_client.get("/api/v1/products")
