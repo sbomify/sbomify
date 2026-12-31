@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from sbomify.apps.compliance.models import CRAGeneratedDocument
-from sbomify.apps.compliance.services.document_generation_service import regenerate_all
+from sbomify.apps.compliance.services.document_generation_service import get_document_preview, regenerate_all
 from sbomify.apps.compliance.services.staleness_service import check_staleness, mark_stale_documents
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
 from sbomify.apps.core.models import Component, Product
@@ -320,6 +320,32 @@ class TestOnAssessmentSaveSignal:
 
         stale = CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True)
         assert kind in stale.values_list("document_kind", flat=True)
+
+    @pytest.mark.parametrize(
+        ("field", "value", "kinds"),
+        [
+            ("intended_use", "Control pumps", {"risk_assessment", "user_instructions"}),
+            (
+                "target_eu_markets",
+                ["DE"],
+                {"risk_assessment", "security_txt", "early_warning", "full_notification"},
+            ),
+            ("is_open_source_steward", True, set()),
+        ],
+    )
+    def test_an_answer_the_declaration_does_not_print_leaves_it(self, assessment_with_docs, field, value, kinds):
+        """A stale declaration leaves the trust center, and generating it again would give the same text."""
+
+        def texts():
+            return {k: get_document_preview(assessment_with_docs, k).value for k in CRAGeneratedDocument.DocumentKind}
+
+        before = texts()
+        setattr(assessment_with_docs, field, value)
+        assessment_with_docs.save()
+
+        stale = CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True)
+        assert set(stale.values_list("document_kind", flat=True)) == kinds
+        assert {kind for kind, text in texts().items() if text != before[kind]} == kinds
 
     def test_wizard_state_save_does_not_mark_stale(self, assessment_with_docs):
         assessment = assessment_with_docs

@@ -112,11 +112,10 @@ def on_contact_profile_contact_save(sender: type, instance: Any, created: bool, 
 
 _FIELD_SOURCE_MAP: dict[str, str] = {
     # Step 1 fields — affect declaration, risk assessment, user instructions, etc.
-    "intended_use": "product",
-    "target_eu_markets": "product",
+    "intended_use": "intended_use",
+    "target_eu_markets": "target_markets",
     "support_period_end": "product",
     "product_category": "product",
-    "is_open_source_steward": "product",
     "conformity_assessment_procedure": "product",
     "is_eu_established": "product",
     "authorized_rep_name": "product",

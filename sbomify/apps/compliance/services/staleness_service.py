@@ -21,6 +21,17 @@ STALENESS_MAP: dict[str, list[str]] = {
         DocumentKind.DECLARATION_OF_CONFORMITY,
         DocumentKind.SECURITY_TXT,
     ],
+    # Two scope answers that the declaration does not print.
+    "intended_use": [
+        DocumentKind.RISK_ASSESSMENT,
+        DocumentKind.USER_INSTRUCTIONS,
+    ],
+    "target_markets": [
+        DocumentKind.RISK_ASSESSMENT,
+        DocumentKind.SECURITY_TXT,
+        DocumentKind.EARLY_WARNING,
+        DocumentKind.FULL_NOTIFICATION,
+    ],
     "manufacturer_contact": [
         DocumentKind.VDP,
         DocumentKind.SECURITY_TXT,
