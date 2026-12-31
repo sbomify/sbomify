@@ -35,6 +35,9 @@ logger = getLogger(__name__)
 # channels again each time, short enough that a channel created a minute ago
 # is there when somebody goes looking for it.
 CHANNEL_CACHE_SECONDS = 300
+# Slack not answering is remembered too, so that each render does not wait for
+# the same timeout again.
+CHANNEL_FAILURE_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,8 @@ def list_channels(integration: Integration) -> ServiceResult[list[Channel]]:
     cached = cache.get(_cache_key(integration))
     if isinstance(cached, list):
         return ServiceResult.success([Channel(**item) for item in cached])
+    if isinstance(cached, str):
+        return ServiceResult.failure(cached, status_code=502)
 
     try:
         channels = _client(integration).list_channels()
@@ -94,6 +99,7 @@ def list_channels(integration: Integration) -> ServiceResult[list[Channel]]:
         mark_revoked(integration, exc.detail)
         return ServiceResult.failure(exc.detail, status_code=exc.status_code)
     except ExternalServiceError as exc:
+        cache.set(_cache_key(integration), exc.detail, CHANNEL_FAILURE_SECONDS)
         return ServiceResult.failure(exc.detail, status_code=exc.status_code)
 
     cache.set(
