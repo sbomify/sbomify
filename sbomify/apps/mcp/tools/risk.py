@@ -389,7 +389,7 @@ def register_tools(mcp: FastMCP) -> None:
             wanted = severity.strip().lower() if severity else ""
             if severity and wanted not in SEVERITIES:
                 # An unrecognised name ("moderate", "warning") must not
-                # read as an empty-but-valid result — the agent would
+                # read as an empty-but-valid result: the agent would
                 # relay "none found" for findings that exist under a
                 # bucket it did not guess.
                 raise ToolError(f"Unknown severity {severity!r}; expected one of: {', '.join(SEVERITIES)}.")
