@@ -338,7 +338,11 @@ class DependencyTrackPlugin(AssessmentPlugin):
             raise RetryLaterError("Dependency Track lost this SBOM; it is being uploaded again")
         except Exception as e:
             logger.error("[DT] Failed to poll results for SBOM %s: %s", sbom_id, e)
-            return self._create_error_result(f"Failed to poll DT results: {e}")
+            # The error names the server, which a workspace on a shared one has no business with.
+            return self._create_error_result(
+                "sbomify could not read the results from Dependency Track, so this scan has no result. "
+                "It tries again at the next scan."
+            )
         # The tree may have put another SBOM in the project while this one was read.
         if not type(holder).objects.filter(pk=holder.pk, sbom_id=sbom.id).exists():
             raise RetryLaterError("Dependency Track's project moved on to another SBOM while it was read")

@@ -124,6 +124,18 @@ class TestScanFromTheTree:
         client.upload_sbom_with_project_creation.assert_not_called()
         assert result.metadata["dt_project_name"] == scan.holder.dt_name
 
+    def test_a_server_that_cannot_be_read_is_not_named_in_the_result(self, scan):
+        """Everyone who can open the run reads it."""
+        client = _client()
+        client.get_project_vulnerabilities.side_effect = DependencyTrackAPIError(
+            "Request failed: HTTPConnectionPool(host='dtrack-api.internal', port=8080)", unavailable=True
+        )
+
+        result = _assess(scan, client)
+
+        assert result.summary.error_count == 1
+        assert "internal" not in json.dumps([finding.description for finding in result.findings])
+
     def test_a_release_project_is_read_before_latest_builds(self, scan):
         release = DependencyTrackTreeProject.objects.create(
             dt_server=scan.server,
