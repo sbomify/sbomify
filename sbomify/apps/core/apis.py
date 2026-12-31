@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import tempfile
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -4251,6 +4252,25 @@ def download_release(
         )
 
 
+# Packed, a merged document is a small part of its size. One that is still over this is not
+# kept: the cache shares its Redis server with the task queue.
+MAX_CACHED_DOCUMENT_BYTES = 8 * 1024 * 1024
+
+
+def _cached_release_document(cache_key: str, build: Callable[[], dict[str, Any] | None]) -> dict[str, Any]:
+    """What ``build`` returns, or ``{"__absent__": True}`` for nothing, kept packed for 15 minutes."""
+    from django.core.cache import cache
+
+    cache_key = f"packed:{cache_key}"
+    if (packed := cache.get(cache_key)) is not None:
+        return cast(dict[str, Any], json.loads(zlib.decompress(packed)))
+    document = build() or {"__absent__": True}
+    packed = zlib.compress(json.dumps(document).encode(), 1)
+    if len(packed) <= MAX_CACHED_DOCUMENT_BYTES:
+        cache.set(cache_key, packed, 900)
+    return document
+
+
 @router.get(
     "/releases/{release_id}/vex/download",
     response={200: None, 403: ErrorResponse, 404: ErrorResponse, 500: ErrorResponse},
@@ -4277,8 +4297,6 @@ def download_release_vex(request: HttpRequest, release_id: str) -> Any:
         if not _can_read_release(request, release.product):
             return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
-    from django.core.cache import cache
-
     from sbomify.apps.vulnerability_scanning import vex as vex_module
     from sbomify.apps.vulnerability_scanning.vex_formats import MAX_VEX_STATEMENTS
 
@@ -4302,12 +4320,9 @@ def download_release_vex(request: HttpRequest, release_id: str) -> Any:
     scope = "all" if include_non_public else "public"
     # Formats other than CycloneDX are derived under the statement limit, so it is in the key too.
     cache_key = f"release-vex:{release.id}:{scope}:{MAX_VEX_STATEMENTS}:{fingerprint}"
-    document = cache.get(cache_key)
-    if document is None:
-        document = vex_module.build_release_vex(release, include_non_public=include_non_public, rows=rows) or {
-            "__absent__": True
-        }
-        cache.set(cache_key, document, 900)
+    document = _cached_release_document(
+        cache_key, lambda: vex_module.build_release_vex(release, include_non_public=include_non_public, rows=rows)
+    )
     if document.get("__absent__"):
         return 404, {"detail": "No VEX available for this release", "error_code": ErrorCode.NOT_FOUND}
 
@@ -4335,20 +4350,15 @@ def _release_cbom_document(release: Release, version: str, *, include_non_public
     fresh document. The audience is part of the key, so a member's full document
     never answers a caller who gets the public view.
     """
-    from django.core.cache import cache
-
     from sbomify.apps.sboms.cbom import build_release_cbom, release_cbom_artifacts
 
     cbom_ids = release_cbom_artifacts(release, include_non_public=include_non_public).values_list("sbom_id", flat=True)
     fingerprint = hashlib.sha256(",".join(cbom_ids.order_by("sbom_id")).encode()).hexdigest()
     scope = "all" if include_non_public else "public"
     cache_key = f"release-cbom:{release.id}:{scope}:{version}:{fingerprint}"
-    document = cache.get(cache_key)
-    if document is None:
-        document = build_release_cbom(release, spec_version=version, include_non_public=include_non_public) or {
-            "__absent__": True
-        }
-        cache.set(cache_key, document, 900)
+    document = _cached_release_document(
+        cache_key, lambda: build_release_cbom(release, spec_version=version, include_non_public=include_non_public)
+    )
     return None if document.get("__absent__") else document
 
 
