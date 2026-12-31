@@ -49,6 +49,7 @@ from sbomify.task_utils import format_task_error
 from ..announce import announce_assessment_settled
 from ..latest import BACKGROUND_REFRESHES
 from ..orchestrator import (
+    DocumentWaitsError,
     PluginOrchestrator,
     PluginOrchestratorError,
     RunTakenError,
@@ -345,6 +346,9 @@ def _backed_off_sbom_ids(plugin_name: str, team_ids: set[int], since: Any) -> se
 # worker is held while it runs down.
 RETRY_LATER_DELAYS_MS = [minutes * 60 * 1000 for minutes in (2, 4, 8, 16, 32, 60, 60, 60, 60, 60)]
 
+#: How long a large document waits before it asks again whether the one before it is done.
+DOCUMENT_WAITS_MS = 15_000
+
 
 def _capture_scan_completed(
     sbom_id: str, plugin_name: str, status: str, run_reason: str, workspace_key: str | None = None
@@ -487,14 +491,17 @@ def run_assessment_task(
             run_id = retry_later_info["run_id"]
             retry_error = retry_later_info["error"]
 
-            if _retry_later_count < len(RETRY_LATER_DELAYS_MS):
-                delay_ms = RETRY_LATER_DELAYS_MS[_retry_later_count]
+            # Waiting for its turn is no attempt, so it uses up none.
+            waits = isinstance(retry_error, DocumentWaitsError)
+            if waits or _retry_later_count < len(RETRY_LATER_DELAYS_MS):
+                delay_ms = DOCUMENT_WAITS_MS if waits else RETRY_LATER_DELAYS_MS[_retry_later_count]
+                retry_count = _retry_later_count if waits else _retry_later_count + 1
                 if retry_error.retry_after_seconds is not None:
                     delay_ms = max(delay_ms, retry_error.retry_after_seconds * 1000)
                 logger.info(
                     f"[TASK_run_assessment] Transient condition for SBOM {sbom_id} "
                     f"(run: {run_id or 'unknown'}): {retry_error}. "
-                    f"Scheduling retry {_retry_later_count + 1}/{len(RETRY_LATER_DELAYS_MS)} "
+                    f"Scheduling retry {retry_count}/{len(RETRY_LATER_DELAYS_MS)} "
                     f"in {delay_ms // 1000}s"
                 )
 
@@ -507,7 +514,7 @@ def run_assessment_task(
                     "triggered_by_user_id": triggered_by_user_id,
                     "triggered_by_token_id": triggered_by_token_id,
                     "release_id": release_id,
-                    "_retry_later_count": _retry_later_count + 1,
+                    "_retry_later_count": retry_count,
                 }
                 if run_id is not None:
                     retry_kwargs["_existing_run_id"] = run_id
@@ -536,7 +543,7 @@ def run_assessment_task(
                     "status": "pending_retry",
                     "plugin_name": plugin_name,
                     "message": f"Transient condition, retry scheduled in {delay_ms // 1000}s",
-                    "retry_count": _retry_later_count + 1,
+                    "retry_count": retry_count,
                 }
                 if run_id is not None:
                     response["assessment_run_id"] = run_id

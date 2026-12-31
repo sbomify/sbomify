@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import tempfile
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -46,6 +47,12 @@ CLAIM_LASTS = timedelta(minutes=8)
 #: hosts differ a little. Shorter than the shortest wait before a retry.
 RETRY_MAY_BE_EARLY = timedelta(minutes=1)
 
+#: From this many bytes on, a worker process assesses one document at a time. As text and
+#: parsed tree a document takes several times its size, once for each thread that has it.
+#: ponytail: per process, so two processes in one container still hold two. Share the lock if that is ever run.
+LARGE_DOCUMENT = 20 * 1024 * 1024
+_large_document = threading.Lock()
+
 
 class DependencyCheckResult(TypedDict):
     """Result of checking a single dependency group."""
@@ -70,6 +77,17 @@ class DependencyStatus(TypedDict, total=False):
 
     requires_one_of: DependencyCheckResult
     requires_all: DependencyCheckResult
+
+
+def _stored_size(sbom: SBOM) -> int:
+    """Bytes the stored document has, or 0 when storage does not say. The download then reports what is wrong."""
+    from sbomify.apps.core.object_store import StorageClient
+
+    try:
+        return StorageClient(bucket_type="SBOMS").get_sbom_size(sbom.sbom_filename) or 0
+    except Exception:
+        logger.warning(f"[PLUGIN] Could not read the stored size of SBOM {sbom.id}", exc_info=True)
+        return 0
 
 
 def load_plugin_class(plugin_class_path: str) -> type[AssessmentPlugin]:
@@ -129,6 +147,10 @@ class RunTakenError(Exception):
             f"AssessmentRun {run_id} is " + (f"claimed until {free_at}" if free_at else "already dealt with")
         )
         self.free_at = free_at
+
+
+class DocumentWaitsError(RetryLaterError):
+    """The document is large, and this worker has another large one in hand."""
 
 
 class PluginOrchestrator:
@@ -264,24 +286,15 @@ class PluginOrchestrator:
                 rerun_requested=run_reason is RunReason.MANUAL and first_attempt,
             )
 
-            # Fetch SBOM from storage, unless the plugin does without and its digest is on record
-            if sbom_instance.sha256_hash and not plugin.needs_document(sbom_context):
-                sbom_bytes = b""
-                assessment_run.input_content_digest = sbom_instance.sha256_hash
-            else:
-                _, sbom_bytes = get_sbom_data_bytes(sbom_id)
-                assessment_run.input_content_digest = compute_content_digest(sbom_bytes)
-            assessment_run.save(update_fields=["input_content_digest"])
-
-            # Write to temporary file and execute plugin
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                suffix=".json",
-                delete=True,
-            ) as temp_file:
-                temp_file.write(sbom_bytes)
-                temp_file.flush()
-                temp_path = Path(temp_file.name)
+            # Fetched from storage, unless the plugin does without and the digest is on record
+            document = (
+                self._no_document(sbom_instance.sha256_hash)
+                if sbom_instance.sha256_hash and not plugin.needs_document(sbom_context)
+                else self._document(sbom_instance)
+            )
+            with document as (temp_path, content_digest):
+                assessment_run.input_content_digest = content_digest
+                assessment_run.save(update_fields=["input_content_digest"])
 
                 logger.debug(f"[PLUGIN] Running plugin {metadata.name} on SBOM {sbom_id} (temp file: {temp_path})")
 
@@ -463,7 +476,7 @@ class PluginOrchestrator:
             # This is expected for transient conditions (e.g., attestations not yet processed).
             logger.info(f"[PLUGIN] Transient condition for run {assessment_run.id}, will be retried by task layer")
             # Mark as pending so it can be retried
-            if not self._release(assessment_run):
+            if not self._release(assessment_run, unstarted=first_attempt and isinstance(e, DocumentWaitsError)):
                 raise RunTakenError(assessment_run.id) from e
             # Attach run ID to exception for task layer to use
             e.assessment_run_id = str(assessment_run.id)
@@ -489,6 +502,41 @@ class PluginOrchestrator:
             self._mark_failed(assessment_run, str(e))
 
         return assessment_run
+
+    @staticmethod
+    @contextmanager
+    def _no_document(digest: str) -> Iterator[tuple[Path, str]]:
+        with tempfile.NamedTemporaryFile(suffix=".json") as empty_file:
+            yield Path(empty_file.name), digest
+
+    @staticmethod
+    @contextmanager
+    def _document(sbom: SBOM) -> Iterator[tuple[Path, str]]:
+        """The stored document as a file, and its digest. One large document at a time.
+
+        The file is the only copy the framework keeps, since the plugin makes its own.
+
+        Raises:
+            DocumentWaitsError: If the document is large and another large one is being assessed.
+        """
+        busy = DocumentWaitsError("Another large document is being assessed")
+        # Asked only then, so an ordinary run makes one request to storage.
+        if _large_document.locked() and _stored_size(sbom) >= LARGE_DOCUMENT:
+            raise busy
+        _, sbom_bytes = get_sbom_data_bytes(sbom.id)
+        is_large = len(sbom_bytes) >= LARGE_DOCUMENT
+        if is_large and not _large_document.acquire(blocking=False):
+            raise busy
+        try:
+            digest = compute_content_digest(sbom_bytes)
+            with tempfile.NamedTemporaryFile(suffix=".json") as temp_file:
+                temp_file.write(sbom_bytes)
+                temp_file.flush()
+                del sbom_bytes
+                yield Path(temp_file.name), digest
+        finally:
+            if is_large:
+                _large_document.release()
 
     def _claim(
         self, run_id: str, sbom_id: str, metadata: PluginMetadata, config_hash: str
