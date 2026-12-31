@@ -90,6 +90,7 @@ def test_public_release_page_shows_vuln_posture(sample_team_with_owner_member):
         "high": 1,
         "medium": 0,
         "low": 0,
+        "info": 0,
         "unknown": 0,
         "total": 1,
         "malicious": 0,
@@ -102,6 +103,23 @@ def test_public_release_page_shows_vuln_posture(sample_team_with_owner_member):
     # Each id carries the Insights page the row links to.
     assert by_id["CVE-2026-1"]["url"] == "https://insights.sbomify.com/CVE-2026-1/"
     assert 'x-if="f.url"' in html
+    # Nothing rated info, so no card for it.
+    assert "data.counts.info" not in html
+
+
+@pytest.mark.django_db
+def test_an_info_finding_gets_its_own_card(sample_team_with_owner_member):
+    """Without one the cards would not add up to the total above them."""
+    product, release = _public_release_with_scan(sample_team_with_owner_member.team)
+    run = AssessmentRun.objects.get()
+    run.result["findings"].append({"id": "CVE-2026-2", "severity": "info", "component": {"name": "zero"}})
+    run.save()
+
+    html = Client().get(_url(product, release)).content.decode()
+
+    counts = _posture_of(html)["counts"]
+    assert (counts["high"], counts["info"], counts["unknown"], counts["total"]) == (1, 1, 0, 2)
+    assert "data.counts.info" in html
 
 
 @pytest.mark.django_db

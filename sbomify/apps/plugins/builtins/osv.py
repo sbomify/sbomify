@@ -14,6 +14,7 @@ Reference:
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from sbomify.apps.plugins.builtins._cvss4 import cvss4_score
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import (
@@ -229,6 +231,32 @@ def _is_unsupported_spec_version(stderr: str) -> bool:
     return any(phrase in haystack for phrase in _UNSUPPORTED_SPEC_VERSION_PHRASES)
 
 
+# Base metric weights from the CVSS v3.1 specification, section 7.4 (3.0 has the
+# same ones), and the CVSS v2 guide, section 3.2.1.
+_CVSS3_WEIGHTS: dict[str, dict[str, float]] = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "PR": {"N": 0.85, "L": 0.62, "H": 0.27},
+    "UI": {"N": 0.85, "R": 0.62},
+    "S": {"U": 0, "C": 1},
+    "C": {"H": 0.56, "L": 0.22, "N": 0},
+    "I": {"H": 0.56, "L": 0.22, "N": 0},
+    "A": {"H": 0.56, "L": 0.22, "N": 0},
+}
+_CVSS3_PR_SCOPE_CHANGED = {"N": 0.85, "L": 0.68, "H": 0.5}
+_CVSS2_WEIGHTS: dict[str, dict[str, float]] = {
+    "AV": {"L": 0.395, "A": 0.646, "N": 1.0},
+    "AC": {"H": 0.35, "M": 0.61, "L": 0.71},
+    "Au": {"M": 0.45, "S": 0.56, "N": 0.704},
+    "C": {"N": 0, "P": 0.275, "C": 0.66},
+    "I": {"N": 0, "P": 0.275, "C": 0.66},
+    "A": {"N": 0, "P": 0.275, "C": 0.66},
+}
+
+# How advisory sources word a severity. GitHub says "moderate".
+_SEVERITY_LABELS = {"critical": "critical", "high": "high", "moderate": "medium", "medium": "medium", "low": "low"}
+
+
 class OSVPlugin(AssessmentPlugin):
     """OSV vulnerability scanning plugin.
 
@@ -245,7 +273,7 @@ class OSVPlugin(AssessmentPlugin):
         scanner_path: Path to osv-scanner binary (default: DEFAULT_SCANNER_PATH).
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.2.0"
     DEFAULT_TIMEOUT = 300
     DEFAULT_SCANNER_PATH = "/usr/local/bin/osv-scanner"
     # osv-scanner exits 0 when it matched nothing and 1 when it found
@@ -668,7 +696,7 @@ class OSVPlugin(AssessmentPlugin):
                 }
 
                 for vuln in package.get("vulnerabilities", []):
-                    severity, cvss_score = self._map_severity(vuln)
+                    severity, cvss_score = self._map_severity(vuln, package)
                     references = [ref.get("url") for ref in vuln.get("references", []) if ref.get("url")]
                     aliases = vuln.get("aliases", [])
 
@@ -693,44 +721,51 @@ class OSVPlugin(AssessmentPlugin):
 
         return findings
 
-    def _map_severity(self, vuln: dict[str, Any]) -> tuple[str, float | None]:
+    def _map_severity(self, vuln: dict[str, Any], package: dict[str, Any] | None = None) -> tuple[str, float | None]:
         """Map OSV vulnerability data to severity level and CVSS score.
 
         Checks multiple sources in order:
-        1. CVSS v3 vector in severity field
+        1. CVSS vector in the severity field
         2. Explicit severity in database_specific
         3. CVSS numeric scores in database_specific
 
         Args:
             vuln: OSV vulnerability dict.
+            package: The osv-scanner package entry the vulnerability came from.
 
         Returns:
             Tuple of (severity_string, cvss_score_or_none).
         """
-        cvss_score: float | None = None
+        # 1. CVSS vector in the severity field. V3 is checked first and the
+        # others only as a fallback: preferring V3 keeps a finding's score
+        # stable across a rescan once OSV adds a V4 entry to a record that
+        # already had V3. Dependency Track findings use the same order.
+        #
+        # A 0.0 does not end the search. A denial of service can score 0.0 in
+        # V3 and 8.7 in V4, and both are on the record.
+        #
+        # Within one version the highest score wins, as it does in osv-scanner.
+        # A record can carry one from NVD and one from the vendor, in any order.
+        scores: list[float | None] = []
+        entries = self._severity_entries(vuln, package or {})
+        for wanted in ("CVSS_V3", "CVSS_V4", "CVSS_V2"):
+            for severity_item in entries:
+                if severity_item.get("type") != wanted:
+                    continue
+                scores.append(self._extract_cvss_score(severity_item.get("score")))
+            best = max(filter(None, scores), default=None)
+            if best:
+                return self._score_to_severity(best), best
 
-        # 1. CVSS vector in the severity field. V3 is checked first and V4 only
-        # as a fallback: both encode base score the same way, and preferring V3
-        # keeps a finding's score stable across a rescan once OSV adds a V4
-        # entry to a record that already had V3.
-        for wanted in ("CVSS_V3", "CVSS_V4"):
-            for severity_item in vuln.get("severity", []):
-                if severity_item.get("type") == wanted:
-                    score = self._extract_cvss_score(severity_item.get("score", ""))
-                    if score is not None:
-                        cvss_score = score
-                        return self._score_to_severity(score), cvss_score
-
-        # 2. Check database_specific severity in affected ranges
-        for affected in vuln.get("affected", []):
-            for range_item in affected.get("ranges", []):
-                db_specific = range_item.get("database_specific", {})
-                if "severity" in db_specific:
-                    sev = db_specific["severity"]
-                    if isinstance(sev, list) and sev:
-                        return sev[0].lower(), cvss_score
-                    elif isinstance(sev, str):
-                        return sev.lower(), cvss_score
+        # 2. The advisory source's own label. GitHub puts it on the record,
+        # others on an affected range.
+        ranges = [range_item for affected in vuln.get("affected", []) for range_item in affected.get("ranges", [])]
+        for source in (vuln, *ranges):
+            label = (source.get("database_specific") or {}).get("severity")
+            if isinstance(label, list) and label:
+                label = label[0]
+            if isinstance(label, str) and label.lower() in _SEVERITY_LABELS:
+                return _SEVERITY_LABELS[label.lower()], None
 
         # 3. Check CVSS scores in database_specific
         best_score: float | None = None
@@ -749,62 +784,84 @@ class OSVPlugin(AssessmentPlugin):
         if best_score is not None:
             return self._score_to_severity(best_score), best_score
 
+        # Every vector was read and none has an impact.
+        if scores and all(score == 0 for score in scores):
+            return self._score_to_severity(0.0), 0.0
+
         # Default
         return "medium", None
 
-    def _extract_cvss_score(self, cvss_string: str) -> float | None:
-        """Extract numeric CVSS score from a CVSS v3 or v4 vector string.
+    @staticmethod
+    def _severity_entries(vuln: dict[str, Any], package: dict[str, Any]) -> list[dict[str, Any]]:
+        """The severity entries that apply to the scanned package.
 
-        Uses a regex to find the base score at the end of the vector.
-        If that fails, uses simple heuristics on the vector components.
+        A record rates either the vulnerability or each affected package.
+        Bitnami does the second.
+        """
+        if vuln.get("severity"):
+            return list(vuln["severity"])
+        scanned = package.get("package") or {}
+        return [
+            item
+            for affected in vuln.get("affected") or []
+            if all((affected.get("package") or {}).get(key) == scanned.get(key) for key in ("name", "ecosystem"))
+            for item in affected.get("severity") or []
+        ]
 
-        Note: The heuristic fallback produces approximate scores based on
-        impact metrics only: C/I/A and Scope for v3, and their v4 renames
-        VC/VI/VA (4.0 having dropped Scope). It does not account for
-        exploitability metrics (AV, AC, PR, UI), so scores may differ from
-        a full CVSS calculation. This is acceptable because most OSV entries
-        include a proper numeric score; the heuristic is a last resort.
+    @staticmethod
+    def _extract_cvss_score(vector: Any) -> float | None:
+        """Compute the score of a CVSS vector.
+
+        OSV carries the vector and never the number. osv-scanner reports a
+        number, but only the highest one in a group of related records, and it
+        groups an Ubuntu notice with every CVE that notice covers. So the score
+        is worked out from the record's own vector.
 
         Args:
-            cvss_string: CVSS v3 or v4 vector string (e.g. "CVSS:3.1/AV:N/..."
-                or "CVSS:4.0/AV:N/...").
+            vector: CVSS vector string, e.g. "CVSS:3.1/AV:N/..." or, for 2.0,
+                "AV:N/AC:L/Au:N/...".
 
         Returns:
-            Numeric CVSS score or None if the vector cannot be parsed.
+            The base score for CVSS 2.0, 3.0 and 3.1. For 4.0 the threat and
+            environmental metrics count too. None when a base metric is missing,
+            repeated or unknown.
         """
-        if not cvss_string or not cvss_string.startswith(("CVSS:3", "CVSS:4")):
+        if not isinstance(vector, str):
             return None
-
-        # Try to extract trailing numeric score (some formats append it)
-        score_match = re.search(r"/(\d+\.?\d*)$", cvss_string)
-        if score_match:
-            try:
-                return float(score_match.group(1))
-            except ValueError:
-                pass
-
-        # Heuristic scoring based on vector components. CVSS 4.0 renamed the
-        # impact metrics to VC/VI/VA and dropped Scope, so the v3 substrings
-        # never match a v4 vector and it would fall through to None.
-        if cvss_string.startswith("CVSS:4"):
-            if "VC:H/VI:H/VA:H" in cvss_string:
-                return 9.0
-            elif any(f"{m}:H" in cvss_string for m in ("VC", "VI", "VA")):
-                return 7.5
-            elif any(f"{m}:L" in cvss_string for m in ("VC", "VI", "VA")):
-                return 4.0
+        if vector.startswith("CVSS:4.0/"):
+            return cvss4_score(vector)
+        is_v3 = vector.startswith(("CVSS:3.0/", "CVSS:3.1/"))
+        pairs = [part.split(":") for part in vector.split("/")[1 if is_v3 else 0 :]]
+        if any(len(pair) != 2 for pair in pairs):
             return None
+        metrics = dict(pairs)
+        if len(metrics) != len(pairs):
+            return None
+        try:
+            weight = {
+                name: weights[metrics[name]] for name, weights in (_CVSS3_WEIGHTS if is_v3 else _CVSS2_WEIGHTS).items()
+            }
+        except KeyError:
+            return None
+        impact = 1 - (1 - weight["C"]) * (1 - weight["I"]) * (1 - weight["A"])
+        if not impact:
+            return 0.0
 
-        if "C:H/I:H/A:H" in cvss_string and "S:C" in cvss_string:
-            return 10.0
-        elif "C:H/I:H/A:H" in cvss_string:
-            return 9.0
-        elif any(f"{m}:H" in cvss_string for m in ("C", "I", "A")):
-            return 7.5
-        elif any(f"{m}:L" in cvss_string for m in ("C", "I", "A")):
-            return 4.0
+        if not is_v3:
+            impact *= 10.41
+            exploitability = 20 * weight["AV"] * weight["AC"] * weight["Au"]
+            return round((0.6 * impact + 0.4 * exploitability - 1.5) * 1.176, 1)
 
-        return None
+        if weight["S"]:
+            weight["PR"] = _CVSS3_PR_SCOPE_CHANGED[metrics["PR"]]
+            impact = 7.52 * (impact - 0.029) - 3.25 * (impact - 0.02) ** 15
+        else:
+            impact *= 6.42
+        exploitability = 8.22 * weight["AV"] * weight["AC"] * weight["PR"] * weight["UI"]
+        score = min((impact + exploitability) * (1.08 if weight["S"] else 1), 10)
+        # Round up to one decimal the way the 3.1 specification (appendix A)
+        # does, on integers, so a float a hair over 4.0 does not become 4.1.
+        return math.ceil(round(score * 100_000) / 10_000) / 10
 
     @staticmethod
     def _score_to_severity(score: float) -> str:
@@ -814,7 +871,8 @@ class OSVPlugin(AssessmentPlugin):
             score: CVSS numeric score (0-10).
 
         Returns:
-            Severity string: "critical", "high", "medium", or "low".
+            Severity string: "critical", "high", "medium", "low", or "info" for
+            a score of 0.0, which CVSS rates as None.
         """
         if score >= 9.0:
             return "critical"
@@ -822,7 +880,7 @@ class OSVPlugin(AssessmentPlugin):
             return "high"
         elif score >= 4.0:
             return "medium"
-        return "low"
+        return "low" if score > 0 else "info"
 
     _SCANNED_PACKAGES = re.compile(r"found (\d+) package", re.IGNORECASE)
 

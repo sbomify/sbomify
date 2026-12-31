@@ -111,12 +111,15 @@
                 {% endif %}
                 <c-branded.surface class="flex flex-col gap-5">
                 {# Severity breakdown (VEX applied) #}
-                <div class="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <div class="grid grid-cols-2 {% if vuln_posture.counts.info %}sm:grid-cols-7{% else %}sm:grid-cols-6{% endif %} gap-3">
                     <c-layout.stat-card compact x_value="data.counts.total" label="Total" />
                     <c-layout.stat-card compact accent="severity-critical" x_value="data.counts.critical" label="Critical" />
                     <c-layout.stat-card compact accent="severity-high" x_value="data.counts.high" label="High" />
                     <c-layout.stat-card compact accent="severity-medium" x_value="data.counts.medium" label="Medium" />
                     <c-layout.stat-card compact accent="severity-low" x_value="data.counts.low" label="Low" />
+                    {% if vuln_posture.counts.info %}
+                        <c-layout.stat-card compact accent="muted" x_value="data.counts.info" label="Info" />
+                    {% endif %}
                     <c-layout.stat-card compact accent="muted" x_value="data.counts.unknown" label="Unknown" />
                 </div>
                 {# Suppression note #}

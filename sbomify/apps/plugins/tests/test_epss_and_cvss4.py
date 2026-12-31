@@ -7,13 +7,19 @@ base scores, so EPSS and the publish timestamps never left the payload.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from sbomify.apps.plugins.builtins.dependency_track import DependencyTrackPlugin, _first_float
 from sbomify.apps.plugins.builtins.osv import OSVPlugin
 
-CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"  # S:C -> 10.0, v4 gives 9.0
-CVSS4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+CVSS3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"  # 10.0
+CVSS3_LOW = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"  # 3.7
+CVSS3_ZERO = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"  # 0.0
+CVSS4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"  # 9.3
+CVSS4_ZERO = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"  # 0.0
+CVSS4_LOW = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"  # 6.9
 
 
 class TestFirstFloat:
@@ -39,43 +45,47 @@ class TestOsvCvss4:
     def plugin(self):
         return OSVPlugin(config={})
 
-    def test_a_v4_vector_now_scores(self, plugin):
-        """It returned None before, so a v4-only advisory scored nothing."""
-        assert plugin._extract_cvss_score(CVSS4) == 9.0
+    @staticmethod
+    def _scan(plugin, *records):
+        """(severity, score) of the first record, scanned with the others in one group."""
+        ids = [f"GHSA-{number}" for number in range(len(records))]
+        package = {
+            "package": {"name": "pkg", "version": "1.0", "ecosystem": "PyPI"},
+            "vulnerabilities": [
+                {"id": vuln_id, "severity": [{"type": kind, "score": vector} for kind, vector in vectors.items()]}
+                for vuln_id, vectors in zip(ids, records, strict=True)
+            ],
+            "groups": [{"ids": ids, "max_severity": "10.0"}],
+        }
+        findings = plugin._parse_scan_output(json.dumps({"results": [{"packages": [package]}]}), returncode=1)
+        return findings[0].severity, findings[0].cvss_score
 
-    def test_a_v3_vector_still_scores(self, plugin):
-        assert plugin._extract_cvss_score(CVSS3) == 10.0
-
-    def test_v4_impact_metrics_are_the_renamed_ones(self, plugin):
-        """CVSS 4.0 uses VC/VI/VA, so the v3 substrings never match."""
-        low = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
-
-        assert plugin._extract_cvss_score(low) == 4.0
-
-    def test_a_foreign_vector_is_still_rejected(self, plugin):
-        assert plugin._extract_cvss_score("CVSS:2.0/AV:N/AC:L/Au:N/C:P/I:P/A:P") is None
+    @pytest.mark.parametrize("other", [{"CVSS_V3": CVSS3}, {"CVSS_V4": CVSS4_LOW}, {"CVSS_V4": CVSS4_ZERO}])
+    def test_v4_is_scored_whatever_the_rest_of_the_group_scores(self, plugin, other):
+        """osv-scanner reports one number per group of related records, 10.0 here."""
+        assert self._scan(plugin, {"CVSS_V4": CVSS4}, other) == ("critical", 9.3)
 
     def test_v3_is_preferred_when_a_record_carries_both(self, plugin):
         """Keeps a finding's score stable across a rescan once OSV adds a v4
         entry to a record that already had v3."""
-        vuln = {
-            "severity": [
-                {"type": "CVSS_V4", "score": CVSS4},
-                {"type": "CVSS_V3", "score": CVSS3},
-            ]
-        }
+        assert self._scan(plugin, {"CVSS_V4": CVSS4, "CVSS_V3": CVSS3_LOW}) == ("low", 3.7)
 
-        _, score = plugin._map_severity(vuln)
+    def test_v4_is_preferred_to_v2(self, plugin):
+        assert self._scan(plugin, {"CVSS_V2": "AV:N/AC:L/Au:N/C:P/I:P/A:P", "CVSS_V4": CVSS4_LOW}) == ("medium", 6.9)
 
-        assert score == 10.0
+    def test_a_zero_v3_score_does_not_hide_the_v4_one(self, plugin):
+        """GHSA-f96h-pmfr-66vw (starlette), as published."""
+        v4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
 
-    def test_v4_alone_is_used(self, plugin):
-        vuln = {"severity": [{"type": "CVSS_V4", "score": CVSS4}]}
+        assert self._scan(plugin, {"CVSS_V3": CVSS3_ZERO, "CVSS_V4": v4}) == ("high", 8.7)
 
-        severity, score = plugin._map_severity(vuln)
+    def test_a_zero_v3_score_does_not_stand_in_for_an_unreadable_v4_one(self, plugin):
+        """The 4.0 vector may have an impact, so "info" would be a guess."""
+        assert self._scan(plugin, {"CVSS_V3": CVSS3_ZERO, "CVSS_V4": "CVSS:4.0/AV:N"}) == ("medium", None)
 
-        assert score == 9.0
-        assert severity == "critical"
+    @pytest.mark.parametrize("other", [{"CVSS_V3": CVSS3_ZERO}, {"CVSS_V2": "AV:N/AC:L/Au:N/C:N/I:N/A:N"}, {}])
+    def test_a_v4_vector_with_no_impact_is_info(self, plugin, other):
+        assert self._scan(plugin, {**other, "CVSS_V4": CVSS4_ZERO}) == ("info", 0.0)
 
 
 class TestDependencyTrackCapture:
