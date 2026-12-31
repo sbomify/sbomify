@@ -90,6 +90,7 @@ from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
     iter_spdx3_elements,
     spdx2_annotation_targets_document,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_root_spdxid,
     spdx2_yocto_source_downloads,
@@ -139,7 +140,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.1.0"
+    VERSION = "1.2.0"
     STANDARD_NAME = "FDA Cybersecurity in Medical Devices"
     STANDARD_VERSION = "2025-06"  # June 2025 guidance
     STANDARD_URL = "https://www.fda.gov/media/119933/download"
@@ -468,14 +469,15 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         )
 
         # 6. SBOM author (document-level)
-        creators = creation_info.get("creators", [])
+        authors = spdx2_authors(creation_info.get("creators"))
         findings.append(
             self._create_finding(
                 "sbom_author",
                 is_ntia=True,
-                status="pass" if creators else "fail",
-                details=None if creators else "No creators found in creationInfo",
-                remediation="Add creators field in creationInfo section with tool or person information.",
+                status="pass" if authors else "fail",
+                details=None if authors else "creationInfo.creators names no Person or Organization",
+                remediation='Add "Organization: Acme Inc" or "Person: Jane Doe" to creationInfo.creators. '
+                "A Tool entry names the tool, not the author.",
             )
         )
 

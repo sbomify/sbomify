@@ -46,6 +46,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_yocto_source_downloads,
 )
@@ -87,7 +88,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.1.0"
+    VERSION = "1.2.0"
     STANDARD_NAME = "NTIA Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2021-07"  # July 2021 report
     STANDARD_URL = "https://www.ntia.gov/report/2021/minimum-elements-software-bill-materials-sbom"
@@ -353,13 +354,14 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         # 6. SBOM author (document-level)
-        creators = creation_info.get("creators", [])
+        authors = spdx2_authors(creation_info.get("creators"))
         findings.append(
             self._create_finding(
                 "sbom_author",
-                status="pass" if creators else "fail",
-                details=None if creators else "No creators found in creationInfo",
-                remediation="Add creators field in creationInfo section with tool or person information.",
+                status="pass" if authors else "fail",
+                details=None if authors else "creationInfo.creators names no Person or Organization",
+                remediation='Add "Organization: Acme Inc" or "Person: Jane Doe" to creationInfo.creators. '
+                "A Tool entry names the tool, not the author.",
             )
         )
 

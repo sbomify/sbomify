@@ -81,6 +81,7 @@ from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
     iter_spdx3_elements,
     spdx2_annotation_targets_document,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_root_spdxid,
     spdx2_yocto_source_downloads,
@@ -168,7 +169,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.1.0"
+    VERSION = "1.2.0"
     STANDARD_NAME = "CISA 2025 Minimum Elements for a Software Bill of Materials (SBOM) - Public Comment Draft"
     STANDARD_VERSION = "2025-08-draft"  # August 2025 public comment draft
     STANDARD_URL = "https://www.cisa.gov/sites/default/files/2025-08/2025_CISA_SBOM_Minimum_Elements.pdf"
@@ -500,12 +501,14 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         # ``startswith`` for the tool check below to call.
         raw_creators = creation_info.get("creators", [])
         creators = [entry for entry in raw_creators if isinstance(entry, str)] if isinstance(raw_creators, list) else []
+        authors = spdx2_authors(creators)
         findings.append(
             self._create_finding(
                 "sbom_author",
-                status="pass" if creators else "fail",
-                details=None if creators else "No creators found in creationInfo",
-                remediation="Add creators field in creationInfo with tool or person information.",
+                status="pass" if authors else "fail",
+                details=None if authors else "creationInfo.creators names no Person or Organization",
+                remediation='Add "Organization: Acme Inc" or "Person: Jane Doe" to creationInfo.creators. '
+                "A Tool entry names the tool, not the author.",
             )
         )
 

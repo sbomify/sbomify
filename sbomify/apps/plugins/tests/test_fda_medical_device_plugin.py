@@ -32,7 +32,7 @@ class TestFDAPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "fda-medical-device-2025"
-        assert metadata.version == "1.1.0"
+        assert metadata.version == "1.2.0"
         assert metadata.category == AssessmentCategory.COMPLIANCE
 
     def test_plugin_standard_info(self) -> None:
@@ -1161,7 +1161,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }
@@ -1222,7 +1222,7 @@ class TestSPDXValidation:
                     }
                 ],
                 "creationInfo": {
-                    "creators": ["Tool: example-tool"],
+                    "creators": ["Organization: Example Corp", "Tool: example-tool"],
                     "created": "2023-01-01T00:00:00Z",
                 },
             }
@@ -1274,7 +1274,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }
@@ -1314,7 +1314,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }

@@ -264,6 +264,9 @@ def get_spdx3_creation_info_fields(
     creators: list[str] = []
     for ref in created_by:
         entity = resolve_spdx3_agent(ref, persons_orgs)
+        # A SoftwareAgent is the tool that made the document, not its author.
+        if str(entity.get("type", entity.get("@type", ""))).rsplit("/", 1)[-1] == "SoftwareAgent":
+            continue
         name = entity.get("name", "")
         if name:
             creators.append(name)

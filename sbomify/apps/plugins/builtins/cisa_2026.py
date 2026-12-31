@@ -66,6 +66,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     spdx2_annotation_targets_document,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_root_spdxid,
     spdx2_yocto_source_downloads,
@@ -940,9 +941,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         raw_packages = data.get("packages")
         packages = [p for p in raw_packages if isinstance(p, dict)] if isinstance(raw_packages, list) else []
 
-        # The author is a Person or an Organization. A Tool: entry names the
-        # tool, which the standard says is not the author.
-        authors = [c for c in creators if c.startswith(("Person:", "Organization:")) and c.split(":", 1)[1].strip()]
+        authors = spdx2_authors(creators)
         tools = [c for c in creators if c.startswith("Tool:") and c.split(":", 1)[1].strip()]
 
         findings = [
