@@ -27,7 +27,7 @@ from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason
 from sbomify.apps.plugins.sdk.results import AssessmentResult, AssessmentSummary, PluginMetadata
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
-from sbomify.apps.plugins.tasks import run_assessment_task
+from sbomify.apps.plugins.tasks import _run_scheduled_security_scans, run_assessment_task
 from sbomify.apps.sboms.models import SBOM
 
 PLUGIN = "committed-first"
@@ -274,6 +274,41 @@ def test_a_check_given_up_on_before_its_message_came_still_runs_once(sbom, queue
     assert AssessmentRun.objects.values().get(id=queued.id) == given_up_with
     [latest] = latest_run_ids(AssessmentRun.objects.all(), [sbom.id])
     assert latest != queued.id
+
+
+@pytest.mark.parametrize("last", ["manual", "scheduled_refresh"])
+def test_the_run_that_did_its_work_last_is_the_latest(sbom, last) -> None:
+    """A re-run overtakes a scheduled scan that waits in the slower queue, or the other way round."""
+    fields = {"sbom": sbom, "plugin_name": PLUGIN, "plugin_version": "1.0.0", "category": "compliance"}
+    # In the order they were queued, which is the wrong one for the scan that is done last.
+    first = "scheduled_refresh" if last == "manual" else "manual"
+    late = AssessmentRun.objects.create(run_reason=last, **fields)
+    early = AssessmentRun.objects.create(run_reason=first, **fields)
+
+    deliver(sbom, early)
+    deliver(sbom, late)
+
+    assert latest_run_ids(AssessmentRun.objects.all(), [sbom.id]) == [late.id]
+
+
+def test_a_scan_that_waited_long_is_recent_once_it_is_done(sbom, queued) -> None:
+    """Its hour counts from the work. From when it was queued, a backlog would queue every scan it just did again."""
+    with patch("sbomify.apps.plugins.signals.enqueue_assessments_for_existing_sboms_task"):
+        TeamPluginSettings.objects.create(team=sbom.component.team, enabled_plugins=[PLUGIN])
+    AssessmentRun.objects.update(created_at=timezone.now() - timedelta(minutes=70), run_reason="scheduled_refresh")
+
+    def tick() -> int:
+        stats = _run_scheduled_security_scans(
+            plugin_name=PLUGIN, plan_filter=lambda team: True, skip_hours=1, task_name="probe", dry_run=True
+        )
+        assert stats["sboms_found"] == 1
+        return stats["assessments_enqueued"]
+
+    assert deliver(sbom, queued)["status"] == "completed"
+    assert tick() == 0
+
+    AssessmentRun.objects.update(created_at=timezone.now() - timedelta(minutes=61))
+    assert tick() == 1
 
 
 def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, queued, mocker) -> None:

@@ -239,7 +239,8 @@ class AssessmentRun(models.Model):
         result: JSON containing the AssessmentResult.
         result_schema_version: Version of the result schema.
         raw_output_key: S3 key for raw tool output (optional).
-        created_at: When the record was created.
+        created_at: When the record was created. Once the run is settled, when the
+            attempt that settled it began, so runs rank in the order of their work.
     """
 
     class Meta:

@@ -368,6 +368,7 @@ class PluginOrchestrator:
                         "result_schema_version",
                         "status",
                         "completed_at",
+                        "created_at",
                     ]
                 )
 
@@ -610,6 +611,9 @@ class PluginOrchestrator:
             # against the current version to mark a result out of date.
             run.plugin_version = metadata.version
             run.save(update_fields=["status", "started_at", "retry_at", "plugin_config_hash", "plugin_version"])
+            # Saved with the outcome. Readers rank runs by it, and a scan that waited in the slower
+            # queue would otherwise rank below one that was asked for later and done earlier.
+            run.created_at = now
         return run, first_attempt
 
     @staticmethod
@@ -699,7 +703,7 @@ class PluginOrchestrator:
         # the missing-content handler, which already holds it, is unaffected.
         with self._settling(assessment_run):
             assessment_run.completed_at = timezone.now()
-            assessment_run.save(update_fields=["status", "error_message", "completed_at"])
+            assessment_run.save(update_fields=["status", "error_message", "completed_at", "created_at"])
 
     def finalize_retry_exhausted(
         self, run_id: str, error_message: str, title: str | None = None
