@@ -400,6 +400,17 @@ def test_only_a_request_from_here_signs_the_reader_out(
 
 
 @pytest.mark.django_db
+def test_sign_in_error_page_shows_no_text_from_the_address(client: Client) -> None:
+    page = client.get("/login_error", {"error": "invalid_grant", "error_description": "Call this number"})
+    assert "The authorization code has expired" in page.text
+    assert "Call this number" not in page.text
+
+    page = client.get("/login_error", {"error": "Your account is locked"})
+    assert "Unknown error occurred during authentication" in page.text
+    assert "Your account is locked" not in page.text
+
+
+@pytest.mark.django_db
 def test_logout_unauthenticated_user_redirects_to_login(client: Client) -> None:
     """Unauthenticated user accessing logout should redirect to login page.
 

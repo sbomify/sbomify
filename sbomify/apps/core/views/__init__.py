@@ -484,6 +484,16 @@ def _end_session_url(request: HttpRequest) -> str:
     return f"{settings.KEYCLOAK_PUBLIC_URL.rstrip('/')}/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/logout"
 
 
+# The page says what these codes mean in our words. The address can hold any text, so none of it is shown.
+_LOGIN_ERRORS = {
+    "access_denied": "Access was refused, or the sign-in was cancelled",
+    "invalid_grant": "The authorization code has expired",
+    "login_required": "You need to sign in again",
+    "server_error": "The identity provider ran into a problem",
+    "temporarily_unavailable": "The identity provider is not available right now",
+}
+
+
 def login_error(request: HttpRequest) -> HttpResponse:
     """Handle login errors and display more information."""
     # If user is already authenticated, redirect to home instead of showing an error
@@ -491,10 +501,12 @@ def login_error(request: HttpRequest) -> HttpResponse:
     if request.user.is_authenticated:
         return redirect("/")
 
-    error_message = request.GET.get("error", "Unknown error occurred during authentication")
-    error_description = request.GET.get("error_description", "No additional information available")
-
-    context = {"error_message": error_message, "error_description": error_description}
+    error = request.GET.get("error", "")
+    known = error in _LOGIN_ERRORS
+    context = {
+        "error_message": error if known else "Unknown error occurred during authentication",
+        "error_description": _LOGIN_ERRORS[error] if known else "No additional information available",
+    }
     return render(request, "socialaccount/authentication_error.html.j2", context)
 
 
