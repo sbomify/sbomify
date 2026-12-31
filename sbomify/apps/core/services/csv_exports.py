@@ -28,6 +28,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from defusedcsv import csv
 
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.sboms.crypto_inventory import every_component
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import SBOMDataError, get_sbom_data_bytes
 
@@ -111,7 +112,7 @@ def package_identity(name: str, purl: str) -> str:
 
 
 def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
-    """Normalise CycloneDX components / SPDX packages into one row shape.
+    """Normalise CycloneDX components (nested ones too) / SPDX packages into one row shape.
 
     Name and version are always text: an artifact can carry a number there, and
     the NOTICE sorts on both. A CycloneDX ``name`` carries its ``group``
@@ -119,9 +120,7 @@ def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, A
     is what tells one package from another (see ``package_identity``)."""
     rows: list[dict[str, Any]] = []
     if sbom_format.lower() == "cyclonedx":
-        for entry in payload.get("components") or []:
-            if not isinstance(entry, dict):
-                continue
+        for entry in every_component(payload.get("components")):
             supplier = entry.get("supplier")
             name = str(entry.get("name") or "")
             group = str(entry.get("group") or "").strip()

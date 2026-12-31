@@ -110,6 +110,18 @@ class TestInventoryCsv:
         assert "requests,2.32.3,PSF,Apache-2.0,pkg:pypi/requests@2.32.3" in body
         assert "left-pad,1.3.0,npm,MIT,pkg:npm/left-pad@1.3.0" in body
 
+    def test_a_package_nested_in_another_is_in_every_export(self, inventory, stub_sbom_bytes):
+        team, _, docs = inventory
+        inner = {"type": "library", "name": "zlib", "version": "1.3.1", "licenses": [{"license": {"id": "Zlib"}}]}
+        layer = {"type": "container", "name": "layer", "components": [inner]}
+        for sbom_id in docs:
+            docs[sbom_id] = {"components": [{"type": "library", "name": "first"}, layer, {"name": "last"}]}
+
+        rows = csv_exports.export_inventory_csv(team).value.splitlines()
+        assert [row.split(",")[2] for row in rows[1:5]] == ["first", "layer", "zlib", "last"]
+        assert "Zlib,1," in csv_exports.export_licenses_csv(team).value
+        assert "zlib" in csv_exports.export_notice_text(team).value
+
     def test_formula_injection_is_neutralised(self, inventory, stub_sbom_bytes):
         team, _, _ = inventory
         import csv as stdlib_csv
