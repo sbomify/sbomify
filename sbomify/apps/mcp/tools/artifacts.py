@@ -8,6 +8,7 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any, Literal
 
 from mcp.server.fastmcp.exceptions import ToolError
@@ -259,39 +260,52 @@ class _PackageLists:
     """The package lists this process read last, so that paging through one artifact parses it once.
 
     An artifact never changes, so nothing here goes stale; the caller is
-    authorized before it asks. One artifact is read at a time: parsing holds the
-    GIL, so two at once are no faster, and a page asked for meanwhile finds the
-    list ready.
+    authorized before it asks. Callers who want the same artifact at the same
+    time share one read of it, and its failure too: with the store away, each
+    would otherwise wait for a timeout after the one before. Reads of different
+    artifacts do not wait for one another.
     """
 
     def __init__(self, max_bytes: int) -> None:
         self._max_bytes = max_bytes
         self._packed: OrderedDict[str, bytes] = OrderedDict()
-        self._reading = threading.Lock()
+        self._reading: dict[str, Future[bytes]] = {}
         self._changing = threading.Lock()
-
-    def _get(self, key: str) -> bytes | None:
-        with self._changing:
-            if key in self._packed:
-                self._packed.move_to_end(key)
-            return self._packed.get(key)
 
     def rows(self, key: str, read: Callable[[], bytes]) -> Iterator[bytes]:
         """The JSON line of each package of ``key``, from ``read`` when it is not held."""
-        packed = self._get(key)
-        if packed is None:
-            with self._reading:
-                packed = self._get(key)
-                if packed is None:
-                    packed = read()
-                    with self._changing:
-                        self._packed[key] = packed
-                        while sum(map(len, self._packed.values())) > self._max_bytes:
-                            self._packed.popitem(last=False)
-        return iter(gzip.GzipFile(fileobj=io.BytesIO(packed)))
+        return iter(gzip.GzipFile(fileobj=io.BytesIO(self._get(key, read))))
+
+    def _get(self, key: str, read: Callable[[], bytes]) -> bytes:
+        with self._changing:
+            if (packed := self._packed.get(key)) is not None:
+                self._packed.move_to_end(key)
+                return packed
+            begun = self._reading.get(key)
+            reading = self._reading.setdefault(key, Future())
+        if begun is not None:
+            return begun.result()
+        try:
+            packed = read()
+            with self._changing:
+                self._packed[key] = packed
+                while sum(map(len, self._packed.values())) > self._max_bytes:
+                    self._packed.popitem(last=False)
+            reading.set_result(packed)
+            return packed
+        except BaseException as error:
+            reading.set_exception(error)
+            raise
+        finally:
+            with self._changing:
+                del self._reading[key]
 
 
 _package_lists = _PackageLists(max_bytes=16 * 1024 * 1024)
+
+_parsing = threading.Lock()
+"""Held for the parse of an artifact, never for its download. The parse holds the
+GIL, so two at once are no faster, and each takes several times the document."""
 
 
 def register_tools(mcp: FastMCP) -> None:
@@ -422,7 +436,6 @@ def register_tools(mcp: FastMCP) -> None:
                     enforce_parse_size(raw, artifact_id=artifact_id)
                     if not raw:
                         raise ToolError(f"Could not read artifact {artifact_id}: it is empty.")
-                    payload = json.loads(raw)
                 except SBOMDataError as exc:
                     raise ToolError(f"Could not read artifact {artifact_id}: {exc}") from exc
                 except (ClientError, BotoCoreError) as exc:
@@ -433,15 +446,18 @@ def register_tools(mcp: FastMCP) -> None:
                     # what is a retryable storage fault. Message kept generic: a
                     # botocore message can carry bucket names and key paths.
                     raise ToolError(f"Could not read artifact {artifact_id}: artifact storage is unavailable.") from exc
-                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                    raise ToolError(f"Artifact {artifact_id} is not valid JSON: {exc}") from exc
 
-                if not isinstance(payload, dict):
-                    # A stored artifact whose top level is a list, string or null,
-                    # reachable via the non-validating upload paths. Without this,
-                    # payload.get below raises and the agent sees an opaque error.
-                    raise ToolError(f"Artifact {artifact_id} is not a JSON object; cannot list its packages.")
-                return _packed_packages(payload, obj.format)
+                with _parsing:
+                    try:
+                        payload = json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                        raise ToolError(f"Artifact {artifact_id} is not valid JSON: {exc}") from exc
+                    if not isinstance(payload, dict):
+                        # A stored artifact whose top level is a list, string or null,
+                        # reachable via the non-validating upload paths. Without this,
+                        # payload.get below raises and the agent sees an opaque error.
+                        raise ToolError(f"Artifact {artifact_id} is not a JSON object; cannot list its packages.")
+                    return _packed_packages(payload, obj.format)
 
             safe_page, safe_size = clamp_page(page, page_size, default_size=50)
             start = (safe_page - 1) * safe_size

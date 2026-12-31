@@ -702,3 +702,39 @@ def test_package_lists_are_read_once_and_held_within_their_bound():
     with pytest.raises(OSError, match="store"):
         lists.rows("d", lambda: (_ for _ in ()).throw(OSError("the store is away")))
     assert ask("d") == [b"{}\n", b"{}\n"]
+
+
+def test_a_store_that_hangs_costs_each_caller_one_timeout(monkeypatch):
+    """Under one lock for all artifacts, the last of eight callers waited for eight timeouts."""
+    import threading
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    from sbomify.apps.mcp.tools import artifacts
+
+    # Passes only while three artifacts are read and three callers wait for one of those reads.
+    everyone = threading.Barrier(6)
+
+    class SharedRead(Future):
+        def result(self, timeout: float | None = None) -> bytes:
+            everyone.wait(timeout=10)
+            return super().result(timeout=10)
+
+    monkeypatch.setattr(artifacts, "Future", SharedRead)
+    lists = artifacts._PackageLists(max_bytes=1000)
+    reads: list[str] = []
+
+    def hang(key: str) -> bytes:
+        reads.append(key)
+        everyone.wait(timeout=10)
+        raise OSError("the store is away")
+
+    def ask(key: str) -> str:
+        with pytest.raises(OSError, match="away") as failure:
+            lists.rows(key, lambda: hang(key))
+        return str(failure.value)
+
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(ask, ["a", "b", "c"] * 2)) == ["the store is away"] * 6
+
+    assert sorted(reads) == ["a", "b", "c"]
+    assert lists._reading == {}
