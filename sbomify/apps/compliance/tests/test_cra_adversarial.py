@@ -44,7 +44,9 @@ from sbomify.apps.compliance.services.wizard_service import (
     get_step_context,
     save_step_data,
 )
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import ContactEntity, ContactProfile
 
 
@@ -405,6 +407,33 @@ class TestBsiWaiverLifecycle:
         ctx = get_step_context(assessment, 2)
         assert ctx.ok
         assert "components" in ctx.value
+
+    def test_a_component_passes_once_every_failure_is_waived(self, assessment, sample_user):
+        ids = ["bsi-tr03183:hash-value", "bsi-tr03183:filename"]
+        component = Component.objects.create(name="firmware", team=assessment.team)
+        assessment.product.components.add(component)
+        sbom = SBOM.objects.create(component=component, name="s", format="cyclonedx", format_version="1.6")
+        AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="bsi-tr03183-v2.1-compliance",
+            category="compliance",
+            run_reason="on_upload",
+            status="completed",
+            result={
+                "summary": {"pass_count": 5, "fail_count": 2, "warning_count": 0},
+                "findings": [{"id": finding_id, "status": "fail"} for finding_id in ids],
+            },
+        )
+
+        def waive(*finding_ids):
+            waivers = {finding_id: {"justification": "syft cannot write it"} for finding_id in finding_ids}
+            assert save_step_data(assessment, 2, {"waivers": waivers}, sample_user).ok
+            step = get_step_context(assessment, 2).value
+            return step["components"][0]["bsi_assessment"]["unwaived_fail_count"], step["summary"]["overall_gate"]
+
+        assert waive() == (2, False)
+        assert waive(ids[0]) == (1, False)
+        assert waive(*ids) == (0, True)
 
     def test_stale_waiver_is_preserved_not_pruned(self, assessment, sample_user):
         """A waiver for a finding that isn't currently failing (or
@@ -985,9 +1014,9 @@ class TestStep2WaiverComplexCases:
         bsi = comp["bsi_assessment"]
         # All listed failing checks got waived by the overlay...
         assert bsi["failing_checks"][0]["waived"] is True
-        # ...but the summary's larger fail_count wins: 3 phantom
-        # failures keep the component from being "effectively passing".
-        assert bsi["unwaived_fail_count"] == 3
+        # ...but the two failures the run counts and does not list keep
+        # the component from being "effectively passing".
+        assert bsi["unwaived_fail_count"] == 2
         assert comp["effectively_passing"] is False
         # Product gate stays false — no component passes.
         assert ctx.value["summary"]["overall_gate"] is False
