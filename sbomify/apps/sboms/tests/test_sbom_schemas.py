@@ -856,8 +856,9 @@ class TestSPDXTestFixtures:
             result = plugin.assess(
                 "test-sbom-id",
                 Path(f.name),
-                dependency_status={"requires_one_of": {"satisfied": True}},
-                context=SBOMContext(signature_blob_key="signatures/test.sig", signature_type="cosign-bundle"),
+                context=SBOMContext(
+                    signature_blob_key="signatures/test.sig", signature_type="cosign-bundle", signature_verified=True
+                ),
             )
 
         assert result.summary.fail_count == 0, f"Failed findings: {[f.id for f in result.findings if f.status == 'fail']}"

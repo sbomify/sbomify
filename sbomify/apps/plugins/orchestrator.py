@@ -26,6 +26,7 @@ from .public_assessment_utils import _is_run_passing
 from .sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from .sdk.enums import AssessmentCategory, RunReason, RunStatus, ScanMode
 from .sdk.results import PluginMetadata
+from .services.signature_status import get_signature_status
 from .utils import compute_config_hash, compute_content_digest
 
 if TYPE_CHECKING:
@@ -293,6 +294,9 @@ class PluginOrchestrator:
 
                 # Check dependencies and pass status to plugin
                 dependency_status = self._check_dependencies(sbom_id, metadata.name)
+                if dependency_status and sbom_context.signature_blob_key:
+                    signature = get_signature_status(sbom_id).value
+                    sbom_context.signature_verified = signature is not None and signature.state == "verified"
 
                 # Execute the plugin with dependency status and context
                 result = plugin.assess(sbom_id, temp_path, dependency_status, context=sbom_context)

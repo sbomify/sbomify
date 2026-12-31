@@ -44,8 +44,8 @@ The SBOM Author Signature element has no in-document home in SPDX, and
 CycloneDX carries one only in its own JSF ``signature`` block. The standard
 says implementations should use existing signing infrastructure, so a
 signature stored alongside the artifact satisfies the element for any format
-once the SBOM Verification plugin has verified the SBOM. Until then all that is
-known is that a file is attached, which reports as a warning.
+once the SBOM Verification plugin has verified that signature. Until then all
+that is known is that a file is attached, which reports as a warning.
 """
 
 import json
@@ -432,7 +432,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         if not isinstance(data, dict):
             return self._error_result("The document is valid JSON but not an object")
 
-        signature = self._stored_signature(context, dependency_status)
+        signature = self._stored_signature(context)
         sbom_format = self._detect_format(data)
         if sbom_format == "spdx3":
             findings = self._validate_spdx3(data, signature)
@@ -577,12 +577,11 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         return f"{shown} and {remaining} more" if remaining > 0 else shown
 
     @staticmethod
-    def _stored_signature(context: SBOMContext | None, dependency_status: dict[str, Any] | None) -> str:
+    def _stored_signature(context: SBOMContext | None) -> str:
         """What stands for the signature stored beside the artifact: "pass", "warning", or "" for none."""
         if not (context and context.signature_blob_key):
             return ""
-        verification = (dependency_status or {}).get("requires_one_of") or {}
-        return "pass" if verification.get("satisfied") else "warning"
+        return "pass" if context.signature_verified else "warning"
 
     def _signature_finding(self, *, in_document: bool, stored: str, note: str) -> Finding:
         """SBOM Author Signature, which a verified detached signature can satisfy for any format."""
