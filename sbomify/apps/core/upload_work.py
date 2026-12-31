@@ -41,7 +41,13 @@ _STORED_FACTOR = 2
 """A document is never parsed: it takes its bytes, and what the store's client makes of them to send them on."""
 
 DOOR_WAIT_SCOPE_KEY = "sbomify.body_slot_waited"
-"""Where the door notes, on the ASGI scope, how long the body has waited already."""
+"""Where the door notes, on the ASGI scope, how long the request has waited already."""
+
+
+def patience(request: HttpRequest) -> float:
+    """How long an upload may wait for its turn, after what it has waited at the door."""
+    waited: float = getattr(request, "scope", {}).get(DOOR_WAIT_SCOPE_KEY, 0.0)
+    return WORK_WAIT_SECONDS - waited
 
 
 @dataclass(eq=False)
@@ -151,8 +157,7 @@ class LargeUploadMiddleware:
         needed = _memory_for(request)
         if is_small(needed):
             return self.get_response(request)
-        waited = getattr(request, "scope", {}).get(DOOR_WAIT_SCOPE_KEY, 0.0)
-        with upload_work.turn(_caller(request), needed, WORK_WAIT_SECONDS - waited) as started:
+        with upload_work.turn(_caller(request), needed, patience(request)) as started:
             if started:
                 return self.get_response(request)
         logger.warning("Refused an upload that takes %d bytes of memory, no room for it in time", needed)

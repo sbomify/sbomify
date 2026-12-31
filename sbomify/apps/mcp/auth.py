@@ -66,6 +66,7 @@ from sbomify.apps.access_tokens.throttling import (
     AnonymousIPRateThrottle,
 )
 from sbomify.apps.access_tokens.utils import get_user_and_token_record
+from sbomify.apps.core.upload_work import DOOR_WAIT_SCOPE_KEY
 from sbomify.apps.core.utils import get_client_ip
 
 from . import oauth
@@ -371,6 +372,10 @@ async def principal_for(starlette_request: Request, *, attempted_action: str) ->
     state = starlette_request.scope.get("state") or {}
     principal: Principal | None = state.get(PRINCIPAL_STATE)
     if principal is not None:
+        # Only the number (``upload_work.patience``). The scope leads back here, and
+        # the stub holds the upload, which would then outlive the request.
+        waited = starlette_request.scope.get(DOOR_WAIT_SCOPE_KEY, 0.0)
+        setattr(principal.request, "scope", {DOOR_WAIT_SCOPE_KEY: waited})
         return principal
     if (refusal := state.get(REFUSAL_STATE)) is not None:
         raise type(refusal)(*refusal.args)

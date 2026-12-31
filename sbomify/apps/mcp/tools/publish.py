@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from mcp.server.fastmcp.exceptions import ToolError
 
 from sbomify.apps.core.parse_budget import WorkingMemory
-from sbomify.apps.core.upload_work import BUSY, is_small, upload_work
+from sbomify.apps.core.upload_work import BUSY, is_small, patience, upload_work
 
 from ..auth import Principal
 from ..limits import enforce_upload_size
@@ -75,7 +75,7 @@ def _upload_turn(principal: Principal, raw: bytes) -> Iterator[None]:
     if is_small(needed):
         yield
         return
-    with upload_work.turn(str(principal.request.user.pk), needed) as started:
+    with upload_work.turn(str(principal.request.user.pk), needed, patience(principal.request)) as started:
         if not started:
             raise ToolError(BUSY)
         yield

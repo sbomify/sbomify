@@ -376,6 +376,8 @@ class MCPRouter:
         if path == MCP_PATH_PREFIX or path.startswith(f"{MCP_PATH_PREFIX}/"):
             wanted = [self.upload_slots, self.mcp_slots] if _may_carry_large_body(scope) else [self.mcp_slots]
             held: list[asyncio.Semaphore] = []
+            loop = asyncio.get_running_loop()
+            began = loop.time()
             # One finally gives back whatever was taken however the request
             # ends: a timeout, a client that hangs up mid-wait (a cancellation,
             # not a timeout), or a normal finish.
@@ -410,6 +412,8 @@ class MCPRouter:
                     if _states_large_body(scope) and not may_upload:
                         await _send_too_large(scope, send, cap, may_upload=False)
                         return
+                    # An upload waits once more, for memory, and the edge's clock runs through both.
+                    scope[DOOR_WAIT_SCOPE_KEY] = loop.time() - began
                     seconds = MCP_UPLOAD_BODY_SECONDS if may_upload else MCP_BODY_SECONDS
                     body = _BodyCap(receive, send, cap, seconds)
                     try:

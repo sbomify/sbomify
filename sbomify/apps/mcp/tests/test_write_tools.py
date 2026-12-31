@@ -197,7 +197,7 @@ async def test_a_large_upload_takes_its_turn_with_those_over_rest(
 
     work = UploadWork(100_000)
     turn, asked = work.turn, []
-    monkeypatch.setattr(work, "turn", lambda caller, size: asked.append((caller, size)) or turn(caller, size, 0))
+    monkeypatch.setattr(work, "turn", lambda caller, size, wait=0.0: asked.append((caller, size)) or turn(caller, size, 0))
     monkeypatch.setattr("sbomify.apps.mcp.tools.publish.upload_work", work)
     settings.FILE_UPLOAD_MAX_MEMORY_SIZE = 10
     token = await sync_to_async(make_token)(["artifact:publish", "artifact:publish_vex"])
