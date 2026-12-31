@@ -1044,17 +1044,30 @@ class TestGetGeneratedDocContent:
 class TestDownloadSbom:
     """False unless the SBOM is on disk, so the export names it instead of leaving it out."""
 
-    def _download(self, tmp_path, sbom_filename, side_effect):
+    def _download(self, tmp_path, sbom_filename, side_effect, sha256_hash=None):
         storage = MagicMock()
         storage.download_file.side_effect = side_effect
         path = tmp_path / "sbom"
-        return _download_sbom(MagicMock(sbom_filename=sbom_filename), path, storage), path
+        return _download_sbom(MagicMock(sbom_filename=sbom_filename, sha256_hash=sha256_hash), path, storage), path
 
-    def test_saves_the_file(self, tmp_path):
-        saved, path = self._download(tmp_path, "a.cdx.json", lambda bucket, key, path: Path(path).write_bytes(b"{}"))
+    @pytest.mark.parametrize("sha256_hash", [hashlib.sha256(b"{}").hexdigest(), None, ""])
+    def test_saves_the_file(self, tmp_path, sha256_hash):
+        saved, path = self._download(
+            tmp_path, "a.cdx.json", lambda bucket, key, path: Path(path).write_bytes(b"{}"), sha256_hash
+        )
 
         assert saved
         assert path.read_bytes() == b"{}"
+
+    def test_is_false_for_another_file_than_the_one_uploaded(self, tmp_path):
+        saved, _ = self._download(
+            tmp_path,
+            "a.cdx.json",
+            lambda bucket, key, path: Path(path).write_bytes(b'{"changed": 1}'),
+            hashlib.sha256(b"{}").hexdigest(),
+        )
+
+        assert not saved
 
     @pytest.mark.parametrize(
         ("sbom_filename", "side_effect"),

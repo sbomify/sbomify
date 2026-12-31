@@ -269,11 +269,15 @@ def _get_generated_doc_content(doc: CRAGeneratedDocument, storage_client: Storag
 
 
 def _download_sbom(sbom: SBOM, path: Path, storage_client: StorageClient) -> bool:
-    """Save an SBOM to ``path``. False when it cannot be read."""
+    """Save an SBOM to ``path``. False when it cannot be read, or is not the file that was uploaded."""
     if not sbom.sbom_filename:
         return False
     try:
         storage_client.download_file(django_settings.AWS_SBOMS_STORAGE_BUCKET_NAME, sbom.sbom_filename, str(path))
+        # An SBOM uploaded before hashes were recorded has none to check.
+        if sbom.sha256_hash and _file_sha256(path) != sbom.sha256_hash:
+            logger.error("Stored SBOM %s is not the file that was uploaded", sbom.sbom_filename)
+            return False
         return path.stat().st_size > 0
     except Exception:
         logger.exception("Failed to fetch SBOM %s from storage", sbom.sbom_filename)
