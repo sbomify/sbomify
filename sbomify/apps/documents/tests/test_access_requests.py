@@ -193,7 +193,7 @@ class TestTrustCenterInvitation:
     def test_inviting_an_existing_account_records_the_admin_as_inviter(
         self, authenticated_web_client, team_with_business_plan, sample_user, guest_user
     ):
-        """The invited account's request and the invitation name the admin who sent it."""
+        """The invitation names the admin who sent it."""
         guest_user.email_verified = True
         guest_user.save(update_fields=["email_verified"])
         setup_authenticated_client_session(authenticated_web_client, team_with_business_plan, sample_user)
@@ -204,7 +204,7 @@ class TestTrustCenterInvitation:
         )
 
         invitation = Invitation.objects.get(team=team_with_business_plan, email=guest_user.email)
-        assert AccessRequest.objects.get(team=team_with_business_plan, user=guest_user).decided_by == sample_user
+        assert invitation.invited_by == sample_user
         assert cache.get(f"invitation_inviter:{invitation.token}") == sample_user.id
 
 

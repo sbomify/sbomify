@@ -408,36 +408,14 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     # Check for company-wide NDA requirement
     company_nda = invitation.team.get_company_nda_document()
     if company_nda:
-        # Check if user has already signed the NDA
-        from django.contrib.auth import get_user_model
-
-        # Get or create access request for this user
-        # Try to get inviter from cache if this is from a trust center invitation
-        from django.core.cache import cache
-
         from sbomify.apps.documents.access_models import AccessRequest
 
-        inviter_id = cache.get(f"invitation_inviter:{invite_token}")
-        inviter = None
-        if inviter_id:
-            try:
-                inviter = get_user_model().objects.get(id=inviter_id)
-            except get_user_model().DoesNotExist:
-                # Inviter user not found in cache, continue without inviter
-                pass
-
-        access_request, created = AccessRequest.objects.get_or_create(
-            team=invitation.team,
-            user=request.user,
-            defaults={
-                "status": AccessRequest.Status.PENDING,
-                "decided_by": inviter,
-            },
+        # The signing page records who invited them when it approves the request.
+        access_request, _ = AccessRequest.objects.get_or_create(
+            team=invitation.team, user=request.user, defaults={"status": AccessRequest.Status.PENDING}
         )
-        # If AccessRequest already exists, update decided_by if not set
-        if not created and not access_request.decided_by and inviter:
-            access_request.decided_by = inviter
-            access_request.save(update_fields=["decided_by"])
+        if access_request.status == AccessRequest.Status.PENDING and access_request.decided_by_id:
+            access_request.claim()
 
         # If NDA is required, user MUST sign it before joining
         # Always redirect to NDA signing page - it will handle approval after signing
@@ -513,15 +491,13 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     )
     # Count this as a document-access approval only when it actually came
     # from a trust-center invitation flow. Two valid trust-center cases:
-    #   (1) An existing user had an AccessRequest pre-staged as PENDING by
-    #       documents/views/access_requests.py at invite-send time; the
-    #       acceptance here transitions it to APPROVED.
-    #   (2) A brand-new user had no AccessRequest pre-staged (their user
-    #       row didn't exist yet at invite-send time), so this branch is
-    #       both the create and the approval. The `inviter` (from the
-    #       `invitation_inviter:` cache key set only by the trust-center
-    #       flow) discriminates this case from regular workspace invites,
-    #       which also reach this branch but should not be counted.
+    #   (1) The person had asked for access before they were invited; the
+    #       acceptance here transitions their request to APPROVED.
+    #   (2) They had not, so this branch is both the create and the
+    #       approval. The `inviter` (from the `invitation_inviter:` cache
+    #       key set only by the trust-center flow) discriminates this case
+    #       from regular workspace invites, which also reach this branch
+    #       but should not be counted.
     access_request_approved_here = False
     if created and inviter is not None:
         access_request_approved_here = True

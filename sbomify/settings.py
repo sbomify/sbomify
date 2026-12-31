@@ -1089,9 +1089,6 @@ LOGGING = {
 logging.getLogger("uvicorn.access").addFilter(redact_access_log_secrets)
 
 
-# Feature flags
-USE_KEYCLOAK = os.environ.get("USE_KEYCLOAK", "").lower() in ("true", "1", "yes")
-
 # Authentication settings
 AUTHENTICATION_BACKENDS = [
     "django.contrib.auth.backends.ModelBackend",
@@ -1099,6 +1096,9 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # AllAuth settings
+# Every account comes from the identity provider. This keeps allauth's own pages
+# for local accounts (sign-up, password, email address) off the URL map.
+SOCIALACCOUNT_ONLY = True
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
 SOCIALACCOUNT_EMAIL_REQUIRED = True
@@ -1110,7 +1110,7 @@ SOCIALACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomSocialAccountAdapter"
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*"]
 ACCOUNT_UNIQUE_EMAIL = True
-ACCOUNT_EMAIL_VERIFICATION = "mandatory"
+ACCOUNT_EMAIL_VERIFICATION = "none"  # SOCIALACCOUNT_ONLY requires it; the provider confirms addresses
 ACCOUNT_USER_MODEL_USERNAME_FIELD = None
 ACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomAccountAdapter"
 
@@ -1130,8 +1130,11 @@ KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "sbomify")
 # names is unchanged.
 KEYCLOAK_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID") or os.environ.get("KEYCLOAK_CLIENT_ID", "sbomify")
 KEYCLOAK_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET") or os.environ.get("KEYCLOAK_CLIENT_SECRET", "")
-KEYCLOAK_ADMIN_USERNAME = os.environ.get("KEYCLOAK_ADMIN_USERNAME", "admin")
-KEYCLOAK_ADMIN_PASSWORD = os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "admin")
+# A master realm administrator, for setting up a realm (migrate_to_keycloak).
+# Without one the Admin API is called as the client's own service account, which
+# can do only what the realm grants it. See docs/deployment.md.
+KEYCLOAK_ADMIN_USERNAME = os.environ.get("KEYCLOAK_ADMIN_USERNAME", "")
+KEYCLOAK_ADMIN_PASSWORD = os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "")
 
 # Generic OIDC overrides, for an identity provider other than Keycloak (Auth0,
 # Entra ID, Okta, Authentik, Zitadel, ...). An install that sets neither is
@@ -1145,6 +1148,18 @@ KEYCLOAK_ADMIN_PASSWORD = os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "admin")
 # endpoint under KEYCLOAK_PUBLIC_URL otherwise.
 OIDC_DISCOVERY_URL = os.environ.get("OIDC_DISCOVERY_URL", "")
 OIDC_LOGOUT_URL = os.environ.get("OIDC_LOGOUT_URL", "")
+
+
+def _uses_keycloak(value: str, discovery_url: str) -> bool:
+    """USE_KEYCLOAK when it is set. Otherwise whether no other provider is configured."""
+    value = value.strip().lower()
+    return value in ("true", "1", "yes") if value else not discovery_url
+
+
+# Whether people sign in through Keycloak, whose Admin API can disable and delete
+# them. Every provider is registered as "keycloak" below, so the accounts here
+# cannot tell.
+USE_KEYCLOAK = _uses_keycloak(os.environ.get("USE_KEYCLOAK", ""), OIDC_DISCOVERY_URL)
 
 
 def _trusted_email(value: str) -> bool | list[str]:

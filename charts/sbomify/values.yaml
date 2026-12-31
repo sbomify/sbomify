@@ -121,6 +121,11 @@ auth:
     # auth.oidc.clientSecret take precedence when set.
     clientId: "sbomify"
     clientSecret: ""
+    # Give the client's service account the realm-management role manage-users.
+    # Someone disabled or deleted in Keycloak then loses their access here, and
+    # someone who deletes their account here is removed from the realm. If the
+    # realm serves other applications, set USE_KEYCLOAK to "false" in extraEnv
+    # instead. See "Removing users" in docs/deployment.md.
   # Optional. Sign in through an OIDC provider other than Keycloak (Okta,
   # Auth0, Entra ID, Authentik, Zitadel, ...). See docs/deployment.md.
   oidc:

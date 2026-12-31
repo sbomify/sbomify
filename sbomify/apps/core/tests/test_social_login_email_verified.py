@@ -15,7 +15,7 @@ import importlib
 from unittest.mock import MagicMock, patch
 
 import pytest
-from allauth.account.models import EmailAddress, EmailConfirmationHMAC
+from allauth.account.models import EmailAddress
 from allauth.core.context import request_context
 from allauth.socialaccount.adapter import get_adapter as get_social_adapter
 from allauth.socialaccount.helpers import complete_social_login
@@ -37,7 +37,7 @@ from sbomify.apps.core.context_processors import pending_invitations_context
 from sbomify.apps.core.keycloak_events import KeycloakEventPoller
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.account_deletion import soft_delete_user_account
-from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.core.services.keycloak_access import _deactivate
 from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.documents.models import Document
 from sbomify.apps.teams.models import Invitation, Member, Workspace
@@ -49,7 +49,10 @@ from sbomify.apps.teams.utils import create_user_team_and_subscription
 
 
 def _sign_in(email: str, *, verified: bool, sub: str = "new-identity") -> HttpRequest:
-    """Sign in with Keycloak as the OpenID Connect callback does, and return the request."""
+    """Sign in with Keycloak as the OpenID Connect callback does, and return the request.
+
+    What the browser would be sent is on ``request.answer``.
+    """
     request = RequestFactory().get("/")
     SessionMiddleware(lambda r: HttpResponse()).process_request(request)
     MessageMiddleware(lambda r: HttpResponse()).process_request(request)
@@ -59,7 +62,7 @@ def _sign_in(email: str, *, verified: bool, sub: str = "new-identity") -> HttpRe
         provider = get_social_adapter().get_provider(request, "keycloak")
         sociallogin = provider.sociallogin_from_response(request, {"userinfo": claims, "id_token": claims})
         sociallogin.state = {"process": "login"}
-        complete_social_login(request, sociallogin)
+        request.answer = complete_social_login(request, sociallogin)
     return request
 
 
@@ -86,20 +89,14 @@ def _linked_account() -> User:
     return account
 
 
-def _take_address(user: User, email: str, how: str) -> None:
-    """Add ``email`` on allauth's email page and make it the account's address.
+def _take_address(user: User, email: str, *, confirmed: bool) -> None:
+    """Make ``email`` the account's address, as allauth's email page did while it was served.
 
-    ``how`` is "primary" to press Make Primary, or "link" for whoever reads the
-    mailbox to follow the confirmation link allauth mails there.
+    ``confirmed`` is whether somebody followed the link allauth mailed to the new address.
     """
-    client = Client()
-    client.force_login(user)
-    client.post(reverse("account_email"), {"action_add": "", "email": email})
-    if how == "primary":
-        client.post(reverse("account_email"), {"action_primary": "", "email": email})
-    else:
-        address = EmailAddress.objects.get(user=user, email=email)
-        Client().post(reverse("account_confirm_email", args=[EmailConfirmationHMAC(address).key]))
+    EmailAddress.objects.create(user=user, email=email, primary=True, verified=confirmed)
+    user.email = email
+    user.save(update_fields=["email"])
     user.refresh_from_db()
 
 
@@ -113,8 +110,21 @@ class TestLinkingAnIdentity:
         assert not request.user.is_authenticated
         assert not SocialAccount.objects.exists()
         assert list(User.objects.all()) == [holder]
-        # allauth mails the address its account-already-exists notice instead.
-        assert [m.to for m in mail.outbox] == [[holder.email]]
+        assert request.answer.status_code == 409
+        assert b"Another account already uses this email address." in request.answer.content
+        assert mail.outbox == []
+
+    def test_a_confirmed_email_on_another_accounts_file_starts_no_sign_up(self) -> None:
+        """allauth's sign-up form would let them type a different address, and count that one as confirmed."""
+        holder = User.objects.create_user(username="holder", email="current@example.com", last_login=timezone.now())
+        EmailAddress.objects.create(user=holder, email="former@example.com", verified=True)
+
+        request = _sign_in("former@example.com", verified=True)
+
+        assert not request.user.is_authenticated
+        assert request.answer.status_code == 409
+        assert "socialaccount_sociallogin" not in request.session
+        assert list(User.objects.all()) == [holder]
 
     def test_a_confirmed_email_links_the_existing_account(self) -> None:
         holder = User.objects.create_user(username="holder", email="holder@example.com")
@@ -171,16 +181,54 @@ class TestLinkingAnIdentity:
 
         assert request.user == holder
 
-    @pytest.mark.parametrize("how", ["primary", "link"])
-    def test_a_confirmed_email_does_not_link_an_account_that_took_it_on_the_email_page(self, how: str) -> None:
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_a_confirmed_email_does_not_link_an_account_that_took_it_on_the_email_page(self, confirmed: bool) -> None:
         holder = _linked_account()
-        _take_address(holder, "holder@example.com", how)
+        _take_address(holder, "holder@example.com", confirmed=confirmed)
         assert holder.email == "holder@example.com"
 
         request = _sign_in(holder.email, verified=True, sub="second")
 
         assert request.user != holder
         assert list(SocialAccount.objects.filter(user=holder).values_list("uid", flat=True)) == ["linked"]
+
+
+@pytest.mark.django_db
+class TestComingBack:
+    """Someone Keycloak shut out signs in again before the next run notices that it lets them in."""
+
+    @pytest.mark.parametrize("sub", ["linked", "added-again"])
+    def test_a_sign_in_brings_the_account_back(self, sub: str) -> None:
+        account = _linked_account()
+        _deactivate(account)
+
+        request = _sign_in(account.email, verified=True, sub=sub)
+
+        assert request.user == account
+        account.refresh_from_db()
+        assert account.is_active
+        assert not account.groups.exists()
+
+    def test_a_new_identity_needs_a_confirmed_address(self) -> None:
+        account = _linked_account()
+        _deactivate(account)
+
+        request = _sign_in(account.email, verified=False, sub="added-again")
+
+        assert not request.user.is_authenticated
+        account.refresh_from_db()
+        assert not account.is_active
+
+    @pytest.mark.parametrize("sub", ["linked", "added-again"])
+    def test_an_account_staff_deactivated_stays_out(self, sub: str) -> None:
+        account = _linked_account()
+        User.objects.filter(pk=account.pk).update(is_active=False)
+
+        request = _sign_in(account.email, verified=True, sub=sub)
+
+        assert not request.user.is_authenticated
+        account.refresh_from_db()
+        assert not account.is_active
 
 
 @pytest.mark.django_db
@@ -243,12 +291,12 @@ class TestRecordingTheConfirmation:
         user.refresh_from_db()
         assert (user.email, user.email_verified) == ("new@example.com", False)
 
-    @pytest.mark.parametrize("how", ["primary", "link"])
-    def test_an_address_taken_on_the_email_page_starts_unconfirmed(self, how: str) -> None:
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_an_address_taken_on_the_email_page_starts_unconfirmed(self, confirmed: bool) -> None:
         user = _linked_account()
         assert user.email_verified is True
 
-        _take_address(user, "new@example.com", how)
+        _take_address(user, "new@example.com", confirmed=confirmed)
 
         assert (user.email, user.email_verified) == ("new@example.com", False)
 
@@ -260,7 +308,10 @@ class TestRecordingTheConfirmation:
         cases = {
             "confirmed@example.com": ({"userinfo": {"email": "confirmed@example.com", "email_verified": True}}, True),
             "id-token@example.com": ({"id_token": {"email": "id-token@example.com", "email_verified": True}}, True),
-            "unconfirmed@example.com": ({"userinfo": {"email": "unconfirmed@example.com", "email_verified": False}}, False),
+            "unconfirmed@example.com": (
+                {"userinfo": {"email": "unconfirmed@example.com", "email_verified": False}},
+                False,
+            ),
             "moved@example.com": ({"userinfo": {"email": "elsewhere@example.com", "email_verified": True}}, False),
         }
         for email, (extra_data, _) in cases.items():
@@ -399,21 +450,6 @@ class TestInvitations:
         _invite(Workspace.objects.create(name="Inviting Workspace"))
 
         assert (check_member_removal(admin, membership) is None) is verified
-
-    @pytest.mark.parametrize("verified", [True, False])
-    def test_a_trust_center_invitation_files_a_request_only_for_a_confirmed_account(
-        self, client: Client, team_with_business_plan: Workspace, sample_user: User, verified: bool
-    ) -> None:
-        invitee = _invitee(verified)
-        setup_authenticated_client_session(client, team_with_business_plan, sample_user)
-
-        client.post(
-            reverse("documents:access_request_queue", kwargs={"workspace_key": team_with_business_plan.key}),
-            {"action": "invite", "email": invitee.email},
-        )
-
-        assert Invitation.objects.filter(team=team_with_business_plan, email=invitee.email).exists()
-        assert AccessRequest.objects.filter(team=team_with_business_plan, user=invitee).exists() is verified
 
     @pytest.mark.parametrize("verified", [True, False])
     def test_pending_invitations_are_shown_only_for_a_confirmed_email(self, verified: bool) -> None:

@@ -7,12 +7,18 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode
 
 from allauth.account.adapter import DefaultAccountAdapter
+from allauth.account.models import EmailAddress
+from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter, get_adapter
 from allauth.socialaccount.models import SocialLogin
 from allauth.socialaccount.providers.oauth2.client import OAuth2Client
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db.models import Q
 from django.http import HttpRequest
+from django.shortcuts import redirect, render
+
+from sbomify.apps.core.services.keycloak_access import deactivated_by_keycloak, reactivate
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -40,6 +46,12 @@ def _account_owns_its_email(user: Any) -> bool:
     person who clicked.
     """
     return bool(user.email_verified or (user.last_login is None and not user.has_usable_password()))
+
+
+def _sign_in_conflict(request: HttpRequest, message: str) -> ImmediateHttpResponse:
+    return ImmediateHttpResponse(
+        render(request, "socialaccount/authentication_error.html.j2", {"error_message": message}, status=409)
+    )
 
 
 class SpaceEncodedOAuth2Client(OAuth2Client):  # type: ignore[misc]
@@ -313,9 +325,6 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
     ) -> Any:
         """Redirect already-authenticated users home instead of showing an error page."""
         if request.user.is_authenticated:
-            from allauth.exceptions import ImmediateHttpResponse
-            from django.shortcuts import redirect
-
             raise ImmediateHttpResponse(redirect("/"))
 
     def pre_social_login(self, request: HttpRequest, sociallogin: SocialLogin) -> None:
@@ -336,12 +345,12 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
         if existing_user.id is None and existing_user.email:
             # Block soft-deleted users from re-authenticating via SSO
             if User.objects.filter(email__iexact=existing_user.email, deleted_at__isnull=False).exists():
-                from allauth.exceptions import ImmediateHttpResponse
-                from django.shortcuts import render
-
                 raise ImmediateHttpResponse(render(request, "account/account_deactivated.html.j2", status=403))
 
-            holders = User.objects.filter(email__iexact=existing_user.email, is_active=True, deleted_at__isnull=True)
+            # Someone deleted at Keycloak and added again comes with a new identity.
+            holders = User.objects.filter(email__iexact=existing_user.email, deleted_at__isnull=True).filter(
+                Q(is_active=True) | Q(pk__in=deactivated_by_keycloak().values("pk"))
+            )
             try:
                 existing_user = holders.get()
                 # Only an address the provider confirmed may claim an existing account, and only an
@@ -353,16 +362,8 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
             except User.MultipleObjectsReturned:
                 ids = sorted(holders.values_list("id", flat=True))
                 logger.warning("Social sign-in refused: accounts %s share one email address", ids)
-                from allauth.core.exceptions import ImmediateHttpResponse
-                from django.shortcuts import render
-
-                raise ImmediateHttpResponse(
-                    render(
-                        request,
-                        "socialaccount/authentication_error.html.j2",
-                        {"error_message": "More than one account uses this email address. Contact support to sign in."},
-                        status=409,
-                    )
+                raise _sign_in_conflict(
+                    request, "More than one account uses this email address. Contact support to sign in."
                 )
 
         # Sync email_verified status from social provider on every login
@@ -379,8 +380,12 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
         else:
             email_verified = None  # Unknown provider, don't sync
 
-        # Update existing user's email_verified status if changed
         user = sociallogin.user
+        if user.pk is not None and not user.is_active:
+            # This sign-in is Keycloak letting them in.
+            reactivate(user)
+
+        # Update existing user's email_verified status if changed
         if email_verified is not None and user.pk is not None and user.email_verified != email_verified:
             user.email_verified = email_verified
             user.save(update_fields=["email_verified"])
@@ -434,6 +439,25 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
             logger.debug(f"Generated username: {username}")
 
         return user
+
+    def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
+        """Refuse a sign-up whose address another account holds.
+
+        ``pre_social_login`` has linked every identity that may claim that
+        account, so this one may not. allauth would offer its sign-up form next,
+        where a different address could be typed for this identity.
+        """
+        email = sociallogin.user.email
+        if email and (
+            User.objects.filter(email__iexact=email).exists()
+            or EmailAddress.objects.filter(email__iexact=email).exists()
+        ):
+            raise _sign_in_conflict(
+                request,
+                "Another account already uses this email address. "
+                "Confirm the address and sign in again, or contact support.",
+            )
+        return bool(super().is_open_for_signup(request, sociallogin))
 
     def is_auto_signup_allowed(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         """
