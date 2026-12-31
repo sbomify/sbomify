@@ -845,22 +845,20 @@ class PluginOrchestrator:
             # too; the other order would deadlock against it. Waiting on the row
             # instead lets the worker settle, and the filter below then finds
             # nothing left to finalise.
-            locked = (
-                AssessmentRun.objects.select_for_update()
-                .filter(id=run_id, status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value))
-                .values_list("id", flat=True)
-                .first()
-            )
+            #
+            # A run whose claim still stands is not finalised either: a worker
+            # took it since the caller looked, and will bring its outcome.
+            unfinished = AssessmentRun.objects.filter(
+                id=run_id, status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value)
+            ).exclude(status=RunStatus.RUNNING.value, retry_at__gt=now)
+            locked = unfinished.select_for_update().values_list("id", flat=True).first()
             if locked is not None:
                 self._lock_missing_content_report(run)
             now = timezone.now()
             synthesized_result["assessed_at"] = now.isoformat()
             # update() skips the save() that fills the result columns, and
             # readers that never load the blob go by those columns alone.
-            updated = AssessmentRun.objects.filter(
-                id=run_id,
-                status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value),
-            ).update(
+            updated = unfinished.update(
                 status=RunStatus.COMPLETED.value,
                 result=synthesized_result,
                 result_summary=synthesized_result["summary"],
@@ -870,14 +868,11 @@ class PluginOrchestrator:
                 completed_at=now,
             )
             if updated == 0:
-                # Another worker finished the run between the read and the
-                # update. Re-fetch and return the canonical row — never
+                # Another worker finished or took the run between the read and the
+                # update. Re-fetch and return the canonical row, and never
                 # overwrite legitimate result data.
                 run.refresh_from_db()
-                logger.info(
-                    f"[PLUGIN] finalize {kind}: run {run_id} was finalised by another path "
-                    f"(status={run.status}); leaving its result in place"
-                )
+                logger.info(f"[PLUGIN] finalize {kind}: run {run_id} is with another path (status={run.status})")
                 return run
 
             run.refresh_from_db()

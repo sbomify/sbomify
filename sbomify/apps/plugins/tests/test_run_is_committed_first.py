@@ -250,6 +250,16 @@ def test_a_worker_that_lost_its_claim_cannot_fail_the_run(sbom, queued) -> None:
     assert late and seen_by_others() == ["completed"]
 
 
+@pytest.mark.parametrize("finalize", ["finalize_retry_exhausted", "finalize_stranded"])
+def test_a_run_that_a_worker_has_is_not_given_up_on(sbom, queued, finalize) -> None:
+    """It was taken between the decision to give up on it and the write."""
+    with working(lambda: getattr(PluginOrchestrator(), finalize)(str(queued.id), "gave up")):
+        assert deliver(sbom, queued)["status"] == "completed"
+
+    queued.refresh_from_db()
+    assert (queued.status, queued.error_message) == ("completed", "")
+
+
 def test_a_database_fault_leaves_no_run_behind_that_its_message_does_not_name(sbom) -> None:
     """A message from before runs were recorded names none, so its next delivery makes another."""
     faults: list[Exception | None] = [OperationalError("server closed the connection")] * 3 + [None]
