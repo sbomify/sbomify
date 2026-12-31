@@ -5,6 +5,7 @@ Sign-up once created a user without the email address the identity provider sent
 Stripe refused the trial, and the workspace was left without plan limits. Every
 other way to create a workspace writes limits, free ones included, so workspaces
 without limits whose owner has no email address are the ones this command repairs.
+Those whose owner has an email address by now are listed, and repaired with --user-id.
 
 It can take the address from the owner's social account and then start the trial.
 It only shows what it would do unless --apply is given.
@@ -78,18 +79,21 @@ class Command(BaseCommand):
         owners = Member.objects.filter(
             team__in=workspaces, role="owner", user__is_active=True, user__deleted_at__isnull=True
         )
+        owners = owners.select_related("user", "team").order_by("pk")
         if user_id is None:
-            owners = owners.filter(user__email="")
+            selected = owners.filter(user__email="")
         elif User.objects.filter(pk=user_id).exists():
-            owners = owners.filter(user_id=user_id)
+            selected = owners.filter(user_id=user_id)
         else:
             raise CommandError(f"User with ID {user_id} not found")
 
         emails = trials = failures = 0
         settled: set[int] = set()
+        # One object per owner, so an address found for one workspace holds for the next.
+        users: dict[int, Any] = {}
 
-        for owner in owners.select_related("user", "team").order_by("pk"):
-            user, workspace = owner.user, owner.team
+        for owner in selected:
+            user, workspace = users.setdefault(owner.user_id, owner.user), owner.team
             # A co-owner had it, or it got a plan while this ran.
             if workspace.pk in settled or not workspaces.filter(pk=workspace.pk).exists():
                 continue
@@ -118,6 +122,16 @@ class Command(BaseCommand):
                 failures += 1
                 self.stdout.write(self.style.ERROR("  Failed, see the log. The workspace is on the Community plan now"))
 
+        if user_id is None:
+            # Nothing says why these have no limits, so a person decides.
+            for owner in owners.exclude(user__email="").exclude(team__in=settled):
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"\nNot selected: workspace {owner.team.name} ({owner.team.key}) has no plan limits, but its "
+                        f"owner has an email address. If its trial failed, use --user-id={owner.user_id}"
+                    )
+                )
+
         self.stdout.write(f"\nEmail addresses: {emails}. Trials: {trials}. Failures: {failures}.")
         if not apply:
             self.stdout.write(self.style.WARNING("DRY RUN: no changes were made. Use --apply to make them."))
@@ -134,7 +148,7 @@ class Command(BaseCommand):
                         validate_email(email)
                     except ValidationError:
                         continue
-                    if not User.objects.filter(email__iexact=email).exists():
+                    if not User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
                         return email
                     self.stdout.write(self.style.WARNING(f"  {email} belongs to another account"))
         return ""

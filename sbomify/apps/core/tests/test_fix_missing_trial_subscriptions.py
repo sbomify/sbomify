@@ -104,16 +104,22 @@ def test_other_workspaces_are_left_alone(stripe_client: MagicMock) -> None:
     _workspace(without_email, "Free", billing_plan="community", billing_plan_limits={"max_products": 1})
     _workspace(without_email, "Enterprise", billing_plan="enterprise")
     _workspace(without_email, "Guest", role="admin")
-    _workspace(_user("grace", email="grace@example.com"), "Older than the plans")
+    grace = _user("grace", email="grace@example.com")
+    older = _workspace(grace, "Older than the plans")
     gone = _user("alan", claims={"email": "alan@example.com"})
     User.objects.filter(pk=gone.pk).update(deleted_at=timezone.now())
     _workspace(gone, "Deleted account")
 
     output = _run(*BOTH, "--apply")
 
+    older.refresh_from_db()
     assert not stripe_client.mock_calls
     assert "Workspace " not in output
     assert not User.objects.exclude(email="").exclude(username="grace").exists()
+    assert older.billing_plan_limits is None
+    assert output.count("Not selected") == 1
+    assert f"Not selected: workspace Older than the plans ({older.key})" in output
+    assert f"--user-id={grace.pk}" in output
 
 
 def test_a_named_owner_may_have_an_email_address_by_now(stripe_client: MagicMock) -> None:
@@ -131,6 +137,34 @@ def test_a_named_owner_may_have_an_email_address_by_now(stripe_client: MagicMock
 
     with pytest.raises(CommandError, match="not found"):
         _run(*BOTH, "--user-id=999999")
+
+
+def test_the_two_steps_can_run_one_after_the_other(stripe_client: MagicMock) -> None:
+    ada = _user("ada", claims={"email": "ada@example.com"})
+    broken = _workspace(ada)
+
+    for step in (_run("--fix-emails", "--apply"), _run("--create-subscriptions", "--apply")):
+        assert f"--user-id={ada.pk}" in step
+    assert not stripe_client.mock_calls
+
+    _run("--create-subscriptions", "--apply", f"--user-id={ada.pk}")
+
+    broken.refresh_from_db()
+    assert broken.billing_plan == "business"
+
+
+def test_every_workspace_of_one_owner_is_repaired(stripe_client: MagicMock) -> None:
+    ada = _user("ada", claims={"email": "ada@example.com"})
+    workspaces = [_workspace(ada, name) for name in ("One", "Two")]
+
+    for output in (_run(*BOTH), _run(*BOTH, "--apply")):
+        assert "Email addresses: 1. Trials: 2. Failures: 0." in output
+        assert "another account" not in output
+        assert "Not selected" not in output
+
+    for workspace in workspaces:
+        workspace.refresh_from_db()
+        assert workspace.billing_plan == "business"
 
 
 def test_an_address_of_another_account_is_not_taken(stripe_client: MagicMock) -> None:
