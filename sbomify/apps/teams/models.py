@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinLengthValidator, MinValueValidator, RegexValidator
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.text import slugify
@@ -61,19 +61,20 @@ def generate_unique_slug(name: str, exclude_pk: int | None = None) -> str:
     # Truncate to 63 chars (DNS label limit)
     base = base[:63].rstrip("-")
 
+    # Every candidate below starts like this: room for a suffix is only ever cut from what comes after.
+    others = Workspace.objects.filter(slug__startswith=base[:50])
+    if exclude_pk is not None:
+        others = others.exclude(pk=exclude_pk)
+    taken = RESERVED_SLUGS.union(others.values_list("slug", flat=True))
+
     candidate = base
     suffix = 2
-    while True:
-        if candidate not in RESERVED_SLUGS:
-            qs = Workspace.objects.filter(slug=candidate)
-            if exclude_pk is not None:
-                qs = qs.exclude(pk=exclude_pk)
-            if not qs.exists():
-                return candidate
+    while candidate in taken:
         # Make room for the suffix
         max_base_len = 63 - len(f"-{suffix}")
         candidate = f"{base[:max_base_len].rstrip('-')}-{suffix}"
         suffix += 1
+    return candidate
 
 
 def format_workspace_name(name: str) -> str:
@@ -492,7 +493,14 @@ class Workspace(models.Model):
         # Auto-generate slug from display_name if not set
         if not self.slug:
             self.slug = generate_unique_slug(self.display_name, exclude_pk=self.pk)
-        super().save(update_fields=["key", "slug"])
+        try:
+            with transaction.atomic():
+                super().save(update_fields=["key", "slug"])
+        except IntegrityError:
+            # Another workspace took the slug after it was chosen, and is committed by now, so this sees it.
+            # A slug that was asked for never gets here: the insert above refuses one that is taken.
+            self.slug = generate_unique_slug(self.display_name, exclude_pk=self.pk)
+            super().save(update_fields=["key", "slug"])
 
         # Clear any negative cache entry for the auto-generated slug so the
         # new trust center subdomain is resolvable immediately.
