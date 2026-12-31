@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from freezegun import freeze_time
 
 from sbomify.apps.plugins.builtins.cert_lifecycle import CertificateLifecyclePlugin
@@ -78,11 +79,50 @@ def test_expiring_soon_certificate_warns(tmp_path: Path):
     assert "10" in finding.description
 
 
-def test_long_validity_window_warns_with_sc081_ceiling(tmp_path: Path):
-    # Issued after the SC-081 cutover, so the 200-day ceiling applies.
-    finding = _one(_cert("CN=long.example.com", _NOW - timedelta(days=30), _NOW + timedelta(days=700)), tmp_path)
-    assert finding.status == "warning"
-    assert "200" in finding.description
+@pytest.mark.parametrize(
+    ("issued", "ceiling"),
+    [
+        ("2026-03-14", 398),
+        ("2026-03-15", 200),
+        ("2027-03-14", 200),
+        ("2027-03-15", 100),
+        ("2029-03-14", 100),
+        ("2029-03-15", 47),
+    ],
+)
+def test_the_ceiling_is_the_one_of_the_day_of_issue(issued: str, ceiling: int, tmp_path: Path):
+    not_before = datetime.fromisoformat(issued).replace(tzinfo=timezone.utc)
+
+    # Graded long before the expiry, so that only the length of the window decides.
+    with freeze_time(not_before - timedelta(days=100)):
+        at_the_ceiling = _one(_cert("CN=a", not_before, not_before + timedelta(days=ceiling)), tmp_path)
+        over_it = _one(_cert("CN=a", not_before, not_before + timedelta(days=ceiling + 1)), tmp_path)
+
+    assert at_the_ceiling.status == "pass"
+    assert over_it.status == "warning"
+    assert f"exceeds the {ceiling}-day" in over_it.description
+
+
+@freeze_time("2026-06-01")
+def test_the_ceiling_is_not_applied_to_a_ca(tmp_path: Path):
+    issued = datetime(2026, 4, 1, tzinfo=timezone.utc)
+
+    def certificate(name: str, issuer: str, **properties: object) -> dict:
+        component = _cert(name, issued, issued + timedelta(days=3650))
+        component["cryptoProperties"]["certificateProperties"].update(issuerName=issuer, **properties)
+        return component
+
+    def constraints(value: str) -> list[dict]:
+        return [{"commonExtensionName": "basicConstraints", "commonExtensionValue": value}]
+
+    document = _cbom(
+        certificate("CN=root", "CN=root"),
+        certificate("CN=intermediate", "CN=root"),
+        certificate("CN=leaf", "CN=intermediate", certificateExtensions=constraints("CA:FALSE")),
+        certificate("CN=other intermediate", "CN=not listed", certificateExtensions=constraints("CA:TRUE, pathlen:0")),
+    )
+
+    assert [f.status for f in _assess(document, tmp_path).findings] == ["pass", "pass", "warning", "pass"]
 
 
 @freeze_time("2026-06-01")
@@ -96,8 +136,9 @@ def test_pre_sc081_certificates_keep_the_398_day_ceiling(tmp_path: Path):
         assert "Expiring" in finding.title
 
 
+@freeze_time("2026-06-01")
 def test_healthy_certificate_passes(tmp_path: Path):
-    finding = _one(_cert("CN=ok.example.com", _NOW - timedelta(days=30), _NOW + timedelta(days=150)), tmp_path)
+    finding = _one(_cert("CN=ok.example.com", "2026-05-01T00:00:00Z", "2026-10-28T00:00:00Z"), tmp_path)
     assert finding.status == "pass"
 
 
