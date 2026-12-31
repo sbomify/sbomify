@@ -434,6 +434,10 @@ class NDASigningView(View):
         if access_request.user != request.user:
             return error_response(request, HttpResponse(status=403, content="Forbidden"))
 
+        if access_request.is_closed:
+            messages.error(request, "This access request is closed. Request access again before you sign.")
+            return redirect("documents:request_access", workspace_key=workspace_key)
+
         # Get company-wide NDA
         company_nda = team.get_company_nda_document()
         if not company_nda:
@@ -480,6 +484,10 @@ class NDASigningView(View):
         # Verify user owns the request
         if access_request.user != request.user:
             return error_response(request, HttpResponse(status=403, content="Forbidden"))
+
+        if access_request.is_closed:
+            messages.error(request, "This access request is closed. Request access again before you sign.")
+            return redirect("documents:request_access", workspace_key=workspace_key)
 
         # Get company-wide NDA
         company_nda = team.get_company_nda_document()

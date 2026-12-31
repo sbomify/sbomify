@@ -404,6 +404,95 @@ class TestSignNDAAPI:
 
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("name", ["", "  ", "x" * 256])
+    @patch("sbomify.apps.documents.access_apis.StorageClient")
+    def test_signing_takes_a_name(
+        self, storage, name, team_with_business_plan, pending_access_request, company_nda_document, guest_user
+    ):
+        storage.return_value.get_document_data.return_value = b"Test NDA Content"
+        url = reverse(
+            "api-1:sign_nda",
+            kwargs={"team_key": team_with_business_plan.key, "request_id": pending_access_request.id},
+        )
+
+        response = _session_client(guest_user).post(
+            url, json.dumps({"signed_name": name, "consent": True}), content_type="application/json"
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "INVALID_DATA"
+        assert not NDASignature.objects.exists()
+
+    @patch("sbomify.apps.documents.access_apis.notify_admins_of_access_request")
+    @patch("sbomify.apps.documents.access_apis.StorageClient")
+    def test_signing_twice_answers_with_the_first_signature(
+        self,
+        storage,
+        notify,
+        team_with_business_plan,
+        pending_access_request,
+        company_nda_document,
+        guest_user,
+        django_capture_on_commit_callbacks,
+    ):
+        storage.return_value.get_document_data.return_value = b"Test NDA Content"
+        url = reverse(
+            "api-1:sign_nda",
+            kwargs={"team_key": team_with_business_plan.key, "request_id": pending_access_request.id},
+        )
+        client = _session_client(guest_user)
+
+        with django_capture_on_commit_callbacks(execute=True):
+            first, second = (
+                client.post(url, json.dumps({"signed_name": name, "consent": True}), content_type="application/json")
+                for name in (" Test User ", "Somebody Else")
+            )
+
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json()
+        assert first.json()["signed_name"] == "Test User"
+        assert NDASignature.objects.count() == 1
+        notify.assert_called_once()
+
+    @pytest.mark.parametrize("status", [AccessRequest.Status.REJECTED, AccessRequest.Status.REVOKED])
+    @patch("sbomify.apps.documents.views.access_requests.StorageClient")
+    @patch("sbomify.apps.documents.access_apis.StorageClient")
+    def test_a_closed_request_is_not_signed(
+        self,
+        api_storage,
+        page_storage,
+        status,
+        team_with_business_plan,
+        pending_access_request,
+        company_nda_document,
+        guest_user,
+    ):
+        for storage in (api_storage, page_storage):
+            storage.return_value.get_document_data.return_value = b"Test NDA Content"
+        AccessRequest.objects.update(status=status)
+        team_key, request_id = team_with_business_plan.key, pending_access_request.id
+        client = _session_client(guest_user)
+        page = reverse("documents:sign_nda", kwargs={"workspace_key": team_key, "request_id": request_id})
+        ask_again = reverse("documents:request_access", kwargs={"workspace_key": team_key})
+
+        api = client.post(
+            reverse("api-1:sign_nda", kwargs={"team_key": team_key, "request_id": request_id}),
+            json.dumps({"signed_name": "Test User", "consent": True}),
+            content_type="application/json",
+        )
+
+        assert api.status_code == 400
+        assert "Request access again" in api.json()["detail"]
+        assert client.get(page).url == ask_again
+        assert client.post(page, {"signed_name": "Test User", "consent": "on"}).url == ask_again
+        assert not NDASignature.objects.exists()
+
+        # Asking again opens it, and the reader signs as before.
+        client.post(ask_again)
+        client.post(page, {"signed_name": "Test User", "consent": "on"})
+
+        assert NDASignature.objects.live().get().access_request_id == request_id
+
     @patch("sbomify.apps.documents.access_apis.StorageClient")
     def test_sign_nda_captures_correct_ip_with_proxy(
         self,
