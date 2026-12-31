@@ -2819,7 +2819,7 @@ def list_component_releases(
 
         response_data = []
         reads_internal = _release_internal_readers(request)
-        artifact_counts = _listed_artifact_counts(paginated_releases)
+        artifact_counts = _listed_artifact_counts(paginated_releases, reads_internal)
         for release in paginated_releases:
             response_data.append(
                 {
@@ -3216,7 +3216,7 @@ def releases_page(
         # Build response items
         response_data = []
         reads_internal = _release_internal_readers(request)
-        artifact_counts = _listed_artifact_counts(paginated_releases)
+        artifact_counts = _listed_artifact_counts(paginated_releases, reads_internal)
         for release in paginated_releases:
             try:
                 # Ensure the product exists
@@ -3322,9 +3322,19 @@ def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
     return release.artifacts.filter(remote_artifact__isnull=True)
 
 
-def _listed_artifact_counts(releases: list[Release]) -> dict[str, int]:
-    """How many ``_listed_artifacts`` each release has, in one query. A release with none is absent."""
+def _listed_artifact_counts(releases: list[Release], reads_internal: Callable[[Product], bool]) -> dict[str, int]:
+    """How many ``_listed_artifacts`` each release has for this reader, in one query. A release with none is absent.
+
+    Outside the workspace an artifact of a private component does not exist, as in ``_build_release_response``.
+    """
     rows = ReleaseArtifact.objects.filter(release__in=releases, remote_artifact__isnull=True)
+    if outside := [release for release in releases if not reads_internal(release.product)]:
+        listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
+        rows = rows.filter(
+            ~Q(release__in=outside)
+            | Q(sbom__component__visibility__in=listable)
+            | Q(document__component__visibility__in=listable)
+        )
     return dict(rows.values_list("release_id").annotate(Count("id")))
 
 
