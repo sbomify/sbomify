@@ -401,6 +401,42 @@ class TestDistributionMarker:
         row.delete()
         assert self._marker(team) > before
 
+    def test_deleting_an_advisory_costs_the_same_however_long_its_timeline(self, team) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def queries_to_delete(entries: int) -> int:
+            advisory = SecurityAdvisory.objects.create(team=team, title="Draft")
+            for _ in range(entries):
+                AdvisoryEvent.objects.create(advisory=advisory, event_type=AdvisoryEvent.EventType.UPDATE, body="x")
+            with CaptureQueriesContext(connection) as queries:
+                advisory.delete()
+            return len(queries)
+
+        assert queries_to_delete(8) == queries_to_delete(1)
+
+    def test_a_new_row_is_read_back_once(self, team, rich_advisory, gateway) -> None:  # noqa: F811 (shared pytest fixtures)
+        """Its document is found in that one read, not by a query per step up to the advisory."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        status = rich_advisory.products.get(product=gateway).statuses.get()
+        rows = {
+            "security_advisories_events": lambda: AdvisoryEvent.objects.create(
+                advisory=rich_advisory, event_type=AdvisoryEvent.EventType.UPDATE, body="Fix released."
+            ),
+            "security_advisories_version_ranges": lambda: status.version_ranges.create(
+                introduced="1.0", last_affected="1.0"
+            ),
+        }
+
+        for table, create in rows.items():
+            with CaptureQueriesContext(connection) as queries:
+                create()
+            reads = [q["sql"] for q in queries if q["sql"].startswith('SELECT "security_advisories_')]
+            assert len(reads) == 1, reads
+            assert f'FROM "{table}"' in reads[0]
+
     @pytest.mark.parametrize("entity", ["advisory", "product", "component"])
     def test_rolled_back_deletion_does_not_move_it(self, team, rich_advisory, gateway, entity) -> None:  # noqa: F811 (shared pytest fixtures)
         team = _public(team)

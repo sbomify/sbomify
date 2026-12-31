@@ -87,6 +87,22 @@ _TO_ADVISORY: dict[type, Callable[[Any], SecurityAdvisory | None]] = {
     AdvisoryVersionRange: lambda row: row.product_status.vulnerability.advisory,
 }
 
+# What the same row needs beside it for ``_renders_in_public_document``.
+_READ_WITH: dict[type, tuple[str, ...]] = {
+    SecurityAdvisory: ("team",),
+    AdvisoryVulnerability: ("advisory",),
+    AdvisoryReference: ("advisory",),
+    AdvisoryProduct: ("advisory__team",),
+    AdvisoryEvent: ("advisory",),
+    AdvisoryProductStatus: ("vulnerability__advisory__team", "advisory_product"),
+    AdvisoryVersionRange: ("product_status__vulnerability__advisory__team", "product_status__advisory_product"),
+}
+
+
+def _stored(sender: Any, pk: Any) -> Any:
+    """The row as the table holds it, with its advisory, in one query."""
+    return sender.objects.select_related(*_READ_WITH[sender]).filter(pk=pk).first()
+
 
 def _forward_only(column: str) -> Any:
     # Greatest against the stored value, so an out-of-order commit cannot install
@@ -145,6 +161,7 @@ def _schedule(team_ids: Iterable[Any], advisory_ids: Iterable[Any] = ()) -> None
 
 
 def _renders_in_public_document(advisory: SecurityAdvisory, instance: Any) -> bool:
+    """Whether a row ``_stored`` read is in what anybody can fetch."""
     if advisory.status == SecurityAdvisory.Status.DRAFT:
         return False
     if advisory.visibility != SecurityAdvisory.Visibility.PUBLIC:
@@ -174,12 +191,7 @@ def _renders_in_public_document(advisory: SecurityAdvisory, instance: Any) -> bo
         if instance.product_status.advisory_component_id is not None:
             return False
         product_link = instance.product_status.advisory_product
-    if product_link is not None:
-        # Fetch the current relation: callers can retain objects across ACL changes.
-        current = AdvisoryProduct.objects.filter(pk=product_link.pk).first()
-        if current is None or not product_link_is_readable(current, anonymous_viewer_scope(advisory.team)):
-            return False
-    return True
+    return product_link is None or product_link_is_readable(product_link, anonymous_viewer_scope(advisory.team))
 
 
 def _before_advisory_save(sender: Any, instance: SecurityAdvisory, **kwargs: Any) -> None:
@@ -200,7 +212,7 @@ def _before_child_save(sender: Any, instance: Any, **kwargs: Any) -> None:
     receiver can only see where the row landed — so where it came from is read
     here, while the old value is still in the table.
     """
-    previous = sender.objects.filter(pk=instance.pk).first()
+    previous = None if instance._state.adding else _stored(sender, instance.pk)
     instance._csaf_previous_public = None
     if previous is not None:
         advisory = _TO_ADVISORY[sender](previous)
@@ -211,11 +223,13 @@ def _before_child_save(sender: Any, instance: Any, **kwargs: Any) -> None:
 def _on_advisory_write(sender: Any, instance: Any, **kwargs: Any) -> None:
     if kwargs.get("raw"):
         return
+    if sender is not SecurityAdvisory and isinstance(kwargs.get("origin"), SecurityAdvisory):
+        return  # Deleted with its advisory, whose own receiver has moved the markers.
     touched = {instance.__dict__.pop("_csaf_previous_public", None)}
     resolve = _TO_ADVISORY.get(type(instance))
     if resolve is None:
         return
-    persisted = sender.objects.filter(pk=instance.pk).first()
+    persisted = _stored(sender, instance.pk)
     if persisted is None:
         return
     advisory = resolve(persisted)
