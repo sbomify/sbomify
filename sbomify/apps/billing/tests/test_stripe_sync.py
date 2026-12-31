@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
+from dramatiq.errors import Retry
 
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.stripe_client import StripeError
@@ -440,6 +441,20 @@ class TestSyncIntegration:
         sync_workspace_subscription_task(team_with_subscription.pk)
 
         mock_sync.assert_called_once_with(team_with_subscription, force_refresh=True)
+
+    @patch("sbomify.apps.billing.stripe_sync.stripe_client")
+    def test_a_workspace_sync_that_fails_is_tried_again(self, mock_client, team_with_subscription):
+        """Otherwise one dropped connection would leave the workspace without a sync for a day."""
+        from sbomify.apps.billing.tasks import sync_workspace_subscription_task
+
+        mock_client.get_subscription.side_effect = StripeError("Could not connect to payment provider.")
+        with pytest.raises(Retry):
+            sync_workspace_subscription_task(team_with_subscription.pk)
+
+        # Settled since it was queued: there is nothing to ask Stripe about, so nothing to repeat.
+        Workspace.objects.filter(pk=team_with_subscription.pk).update(billing_plan_limits={})
+        sync_workspace_subscription_task(team_with_subscription.pk)
+        assert mock_client.get_subscription.call_count == 1
 
     @pytest.mark.parametrize(
         ("plan", "status", "queued"),

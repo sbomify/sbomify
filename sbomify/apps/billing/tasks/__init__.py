@@ -288,9 +288,13 @@ def sync_workspace_subscription_task(workspace_pk: int) -> None:
     from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
     from sbomify.apps.teams.models import Workspace
 
-    # Gone when the workspace was deleted after it was queued.
-    if team := Workspace.objects.filter(pk=workspace_pk).first():
-        sync_subscription_from_stripe(team, force_refresh=True)
+    # The workspace or its subscription can be gone since the task was queued.
+    team = Workspace.objects.filter(pk=workspace_pk).first()
+    if team is None or not (team.billing_plan_limits or {}).get("stripe_subscription_id"):
+        return
+    # The sync returns False for a failed request, and the Stripe library sends each only once.
+    if not sync_subscription_from_stripe(team, force_refresh=True):
+        raise Retry("The subscription could not be synced")
 
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
