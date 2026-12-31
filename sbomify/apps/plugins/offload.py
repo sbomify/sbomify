@@ -8,8 +8,9 @@ so readers would stop touching the blob.
 
 So this demotes the payload of runs that are no longer the current answer for
 anything, leaving the row and its summary columns exactly where they are. Such a
-run has no ``Finding`` rows to leave: a newer run of its key supersedes it, and
-the projection drops a superseded run's rows (``findings.sync_findings``).
+run has no ``Finding`` rows that depend on it: a newer run of its key supersedes
+it, and the projection drops a superseded run's rows or keeps them as they are
+(``findings.droppable_run_ids``).
 See :mod:`sbomify.apps.plugins.result_store` for where the bytes go and why
 the keys are shaped as they are.
 

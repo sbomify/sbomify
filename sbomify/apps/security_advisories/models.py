@@ -290,7 +290,7 @@ class SecurityAdvisory(models.Model):
     # timeline cannot carry that on its own: a CVSS edit or a renamed product
     # changes the document and posts no public event. ``signals.py`` advances
     # these from every write the document is rendered from; see
-    # ``csaf._document`` for how they become the last revision entry.
+    # ``csaf._document`` for how they join the timeline's own revisions.
     csaf_revision = models.PositiveIntegerField(default=0, editable=False)
     csaf_revision_at = models.DateTimeField(null=True, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)

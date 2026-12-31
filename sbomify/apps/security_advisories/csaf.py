@@ -113,29 +113,25 @@ def _document(
     projection: dict[str, Any], *, publisher: dict[str, str], self_url: str, generator: str
 ) -> dict[str, Any]:
     published_at = projection.get("published_at")
-    revisions = [
-        {"date": _stamp(event["created_at"]), "number": "0", "summary": event.get("note") or event.get("kind", "")}
-        for event in sorted(projection.get("timeline", []), key=lambda e: e["created_at"])
-    ]
-    if not revisions:
-        revisions = [{"date": _stamp(published_at), "number": "0", "summary": "Published."}]
-    for index, revision in enumerate(revisions, start=1):
-        revision["number"] = str(index)
-        revision["summary"] = revision["summary"] or "Updated."
     # The public timeline is not the whole story: a CVSS correction or a renamed
     # product changes these bytes and posts no event, and a consumer that
     # deduplicates by (tracking id, version) would drop the refetched document.
-    # One trailing entry carries every such change, numbered past the timeline so
-    # the sequence stays unique and only ever grows.
-    distribution_revision = projection.get("csaf_revision") or 0
-    if distribution_revision:
-        revisions.append(
-            {
-                "date": _stamp(projection.get("csaf_revision_at")),
-                "number": str(len(revisions) + distribution_revision),
-                "summary": "Updated.",
-            }
-        )
+    # Each such change is a revision too, and CSAF refuses a history that leaves
+    # a number out (6.1.21), so each gets its entry. Only the date of the latest
+    # is kept, and the entries before it say so.
+    unposted = projection.get("csaf_revision") or 0
+    changed_at = projection.get("csaf_revision_at") or published_at
+    changes = [
+        (event["created_at"], event.get("note") or event.get("kind") or "Updated.")
+        for event in projection.get("timeline", [])
+    ] or [(published_at or changed_at, "Published.")]
+    if unposted:
+        changes += [(changed_at, "Updated on or before this date.")] * (unposted - 1) + [(changed_at, "Updated.")]
+    # Numbered in date order, so the last entry is both the newest and the version.
+    revisions = [
+        {"date": _stamp(date), "number": str(number), "summary": summary}
+        for number, (date, summary) in enumerate(sorted(changes, key=lambda change: change[0]), start=1)
+    ]
 
     notes = [
         {"category": category, "text": text}

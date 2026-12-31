@@ -40,6 +40,7 @@ from sbomify.apps.security_advisories.models import (
     Severity,
     validate_publishable,
 )
+from sbomify.apps.security_advisories.signals import one_csaf_revision
 from sbomify.apps.teams.broadcasts import broadcast_on_commit
 from sbomify.apps.teams.models import Workspace
 
@@ -890,6 +891,7 @@ def _field_change_body(field: str, old: Any, new: Any, *, label: str | None = No
 
 
 @transaction.atomic
+@one_csaf_revision()
 def update_advisory(
     team: Any,
     user: Any,
@@ -1458,8 +1460,6 @@ def _update_statuses(
     changes: dict[str, Any],
     via: dict[str, str] | None,
 ) -> None:
-    from sbomify.apps.security_advisories.signals import one_csaf_revision
-
     many = advisory.vulnerabilities.count() > 1
     problems = _publish_problems(advisory)
     changed = False
@@ -1611,8 +1611,6 @@ def add_advisory_product(
             if release.product_id != product.id:
                 raise _Refused("Affected releases must belong to the product being added.")
 
-        from sbomify.apps.security_advisories.signals import one_csaf_revision
-
         problems = _publish_problems(advisory)
         link = advisory.products.filter(product=product).first()
         if problem := missing_line_problem(link, line):
@@ -1713,6 +1711,7 @@ PUBLISHABLE_VISIBILITIES: dict[str, dict[str, str]] = {
 
 
 @transaction.atomic
+@one_csaf_revision()
 def publish_advisory(
     team: Any, user: Any, advisory_id: str, *, visibility: str, via: dict[str, str] | None = None
 ) -> ServiceResult[str]:
@@ -1781,6 +1780,7 @@ def publish_advisory(
 
 
 @transaction.atomic
+@one_csaf_revision()
 def withdraw_advisory(
     team: Any, user: Any, advisory_id: str, *, reason: str, via: dict[str, str] | None = None
 ) -> ServiceResult[str]:
@@ -1831,6 +1831,7 @@ def withdraw_advisory(
 
 
 @transaction.atomic
+@one_csaf_revision()
 def post_update(
     team: Any,
     user: Any,
