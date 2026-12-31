@@ -2,7 +2,8 @@
 
 The task's message holds the whole contact form. Dramatiq's worker logs the
 message of a task that raises, and the Sentry integration adds it to every
-report, so these run the task through a real worker and read both.
+report, so these run the task through a real worker and read both. The request
+that posts the form is reported with its body, so that one is sent for real too.
 """
 
 from __future__ import annotations
@@ -14,14 +15,22 @@ from typing import Any
 import dramatiq
 import pytest
 import sentry_sdk
+from asgiref.sync import async_to_sync
+from asgiref.testing import ApplicationCommunicator
+from django.core.asgi import get_asgi_application
+from django.urls import reverse
+from django.utils.http import urlencode
 from dramatiq.brokers.stub import StubBroker
+from dramatiq.errors import ConnectionClosed
 from dramatiq.middleware import Retries, TimeLimitExceeded
 from sentry_sdk.envelope import Envelope
+from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.dramatiq import DramatiqIntegration, SentryMiddleware
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.transport import Transport
 
 from sbomify.apps.billing.tasks import report_unsent_enterprise_inquiry, send_enterprise_inquiry_email
+from sbomify.sentry_config import _PERSONAL_DATA_PATH
 
 FORM = {
     "company_name": "Typedcompany",
@@ -51,7 +60,11 @@ def reports():
     sentry_sdk.init(
         dsn="https://public@example.invalid/1",
         transport=transport,
-        integrations=[DramatiqIntegration(), LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+        integrations=[
+            DjangoIntegration(),
+            DramatiqIntegration(),
+            LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
+        ],
         before_send=original.options["before_send"],
         before_send_transaction=original.options["before_send_transaction"],
         traces_sample_rate=1.0,
@@ -117,3 +130,42 @@ def test_a_lost_inquiry_is_reported_without_the_form(mocker, broker, reports: li
     assert message.message_id in lost[0]
     assert report_unsent_enterprise_inquiry.actor_name in json.dumps(reports)
     assert [dead.message_id for dead in broker.dead_letters] == [message.message_id]
+
+
+@pytest.mark.django_db
+def test_a_form_that_cannot_be_queued_is_reported_without_its_body(mocker, settings, reports: list[str]) -> None:
+    settings.TURNSTILE_SECRET_KEY = ""
+    mocker.patch.object(send_enterprise_inquiry_email, "send", side_effect=ConnectionClosed("broker is down"))
+    csrf = "a" * 32
+    page = reverse("public_enterprise_contact")
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "path": page,
+        "query_string": b"",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            (b"cookie", f"{settings.CSRF_COOKIE_NAME}={csrf}".encode()),
+            (b"x-csrftoken", csrf.encode()),
+        ],
+    }
+    choices = {"company_size": "small", "primary_use_case": "audit"}
+    body = urlencode({**FORM, "message": "Typedmessage, long enough", **choices})
+
+    async def post() -> int:
+        app = ApplicationCommunicator(get_asgi_application(), scope)
+        await app.send_input({"type": "http.request", "body": body.encode()})
+        return (await app.receive_output(timeout=10))["status"]
+
+    assert async_to_sync(post)() == 200
+    sentry_sdk.flush()
+
+    assert any("Failed to queue enterprise contact email" in report for report in reports)
+    assert any('"type":"transaction"' in report for report in reports)
+    for report in reports:
+        assert page in report
+        assert "typed" not in report.lower()
+    # The page for signed in users is told by the same part of its address.
+    assert _PERSONAL_DATA_PATH in reverse("billing:enterprise_contact")

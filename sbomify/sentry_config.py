@@ -538,9 +538,20 @@ def _hide_cut_short(text: str, secrets: set[str]) -> str:
 #: Actors whose message holds what a visitor typed into a form.
 PERSONAL_DATA_ACTORS = frozenset({"send_enterprise_inquiry_email", "report_unsent_enterprise_inquiry"})
 
+#: In the address of the pages with that form, for visitors and for signed in users.
+_PERSONAL_DATA_PATH = "enterprise-contact"
+
 
 def _without_personal_data(event: Any) -> Any:
-    """Keep only what names the message of ``PERSONAL_DATA_ACTORS``. The SDK adds all of it to every report."""
+    """Leave out what a visitor typed into a form.
+
+    The SDK adds the body of the request, or the whole message of the task, to every report.
+    """
+    request = event.get("request") or {}
+    if "data" in request and _PERSONAL_DATA_PATH in f"{request.get('url')} {event.get('transaction')}":
+        event = {**event, "request": {key: value for key, value in request.items() if key != "data"}}
+
+    # Of the message only what names it is kept.
     contexts = event.get("contexts") or {}
     message = (contexts.get("dramatiq") or {}).get("data")
     if not isinstance(message, dict) or message.get("actor_name") not in PERSONAL_DATA_ACTORS:
