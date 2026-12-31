@@ -90,6 +90,29 @@ class TestKeepRule:
         assert older.id in doomed
         assert len(doomed) == 3
 
+    def test_at_most_two_completed_runs_outlive_the_quota(self, sample_sbom):
+        """The newest that scanned and the newest that did not, not one for each way a scan can end."""
+        for _ in range(3):
+            AssessmentRun.objects.filter(pk=_run(sample_sbom, "osv", days_ago=1).pk).update(
+                status=RunStatus.FAILED.value
+            )
+        completed = []
+        for age, outcome in enumerate(
+            [
+                {"result_skipped": False, "result_summary": {"error_count": 0}},
+                {"result_summary": {"error_count": 1}},
+                {"result_summary": {"error_count": 2}},
+                {"result_skipped": True},
+                {"result_summary": {}},
+                {},  # from before the columns
+            ]
+        ):
+            run = _run(sample_sbom, "osv", days_ago=100 + age)
+            AssessmentRun.objects.filter(pk=run.pk).update(**outcome)
+            completed.append(run.id)
+
+        assert set(prunable_run_ids(keep_per_plugin=3, min_age_days=30)) == set(completed[2:])
+
 
 class TestTtlFloor:
     def test_nothing_recent_is_touched_however_many_there_are(self, sample_sbom):

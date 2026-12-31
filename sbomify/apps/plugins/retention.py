@@ -17,8 +17,8 @@ Two rules, deliberately both:
 A run is deleted only when *both* rules agree, so the pair is a floor rather
 than a race. The newest run per (sbom, plugin) can never qualify whatever its
 age, because deleting it would empty a card with no newer result to replace it.
-Neither can the newest completed one, nor the newest that scanned: when every
-later run failed or was skipped, it is the last known result.
+Neither can the newest one that scanned, nor the newest completed one that did
+not: when every later run failed, they are the last known result.
 """
 
 from __future__ import annotations
@@ -60,11 +60,11 @@ def prunable_run_ids(
     That is why the age test wraps the ranked query instead of joining its
     filter, where Django would apply it before ranking.
 
-    ``outcome_rank`` ranks the runs of a pair among those with the same outcome:
-    its status, whether it was skipped and its count of errors, NULL in a run
-    from before those columns, which reads as a scan.
+    ``outcome_rank`` ranks the completed runs of a pair that scanned, and apart
+    from them those that were skipped or met an error, so it protects two runs
+    at most. A run from before those columns reads as a scan.
     """
-    from django.db.models import F, Window
+    from django.db.models import Case, F, Q, When, Window
     from django.db.models.functions import RowNumber
 
     from sbomify.apps.plugins.models import AssessmentRun
@@ -78,6 +78,7 @@ def prunable_run_ids(
     min_age_days = max(0, min_age_days)
 
     cutoff = timezone.now() - timedelta(days=min_age_days)
+    did_not_scan = Q(result_skipped=True) | Q(result_summary__error_count__gt=0)
 
     beyond_quota = (
         AssessmentRun.objects.order_by()
@@ -93,8 +94,7 @@ def prunable_run_ids(
                     F("sbom_id"),
                     F("plugin_name"),
                     F("status"),
-                    F("result_skipped"),
-                    F("result_summary__error_count"),
+                    Case(When(did_not_scan, then=False), default=True),
                 ],
                 order_by=[F("created_at").desc(), F("id").desc()],
             ),
