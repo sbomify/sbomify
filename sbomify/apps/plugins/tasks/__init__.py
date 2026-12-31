@@ -1276,8 +1276,10 @@ def detach_release_from_runs_task(sbom_id: str, release_id: str) -> dict[str, An
     release from every AssessmentRun M2M for the SBOM and calls each
     continuous plugin's ``sync_release_tags`` hook with the canonical set
     (minus the just-removed release). It re-reads the full set, as the attach
-    path does, so the order of attach and detach does not matter. No built-in
-    plugin overrides the hook today.
+    path does. No built-in plugin overrides the hook today.
+
+    An SBOM can be back in the release before this runs, and the attach that
+    put it back may have run already. Then there is nothing left to detach.
 
     Args:
         sbom_id: The SBOM primary key.
@@ -1288,10 +1290,13 @@ def detach_release_from_runs_task(sbom_id: str, release_id: str) -> dict[str, An
     """
     connection.ensure_connection()
 
-    from sbomify.apps.core.models import Release
+    from sbomify.apps.core.models import Release, ReleaseArtifact
 
     from ..models import AssessmentRun, AssessmentRunRelease
     from ..sdk.enums import RunStatus
+
+    if ReleaseArtifact.objects.filter(sbom_id=sbom_id, release_id=release_id).exists():
+        return {"detached_runs": 0, "synced_plugins": []}
 
     # Remove the M2M rows for this (sbom, release) pair across all runs.
     # Note: if the Release itself was deleted, the M2M rows are already

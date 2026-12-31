@@ -657,6 +657,33 @@ class TestDetachReleaseFromRunsTask:
         assert result["detached_runs"] == 1
         assert "dependency-track" in result["synced_plugins"]
 
+    def test_an_sbom_put_back_before_the_detach_stays(self, sample_team_with_owner_member):
+        """Remove it, add it again: the attach may run first, and the late detach must not undo it."""
+        team = sample_team_with_owner_member.team
+        _make_dt_plugin()
+        product = Product.objects.create(name="p", team=team)
+        component = Component.objects.create(name="c", team=team)
+        product.components.add(component)
+        sbom = SBOM.objects.create(name="s", component=component, format="cyclonedx")
+        release = Release.objects.create(product=product, name="v1.0.0", version="1.0.0")
+        run = AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name="dependency-track",
+            plugin_version="1.1.0",
+            plugin_config_hash="abc",
+            category=AssessmentCategory.SECURITY.value,
+            run_reason="on_upload",
+            status=RunStatus.COMPLETED.value,
+            result={"summary": {"total_findings": 0}},
+        )
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        attach_release_to_runs_task.fn(sbom_id=str(sbom.id), release_id=str(release.id))
+
+        result = detach_release_from_runs_task.fn(sbom_id=str(sbom.id), release_id=str(release.id))
+
+        assert result == {"detached_runs": 0, "synced_plugins": []}
+        assert list(run.releases.all()) == [release]
+
     def test_noop_when_no_matching_m2m_row(self, sample_team_with_owner_member):
         """If there's nothing to detach (e.g. release was already removed via CASCADE),
         the task returns cleanly without error."""
