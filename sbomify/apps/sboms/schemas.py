@@ -5,10 +5,19 @@ import re
 from datetime import date, datetime
 from enum import Enum
 from types import ModuleType
-from typing import Any
+from typing import Annotated, Any
 
 from ninja import Schema
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.core.utils import set_values_if_not_empty
@@ -55,6 +64,7 @@ __all__ = [
     "spdx23",
     "validate_cyclonedx_sbom",
     "validate_spdx_sbom",
+    "validation_summary",
 ]
 
 logger = logging.getLogger(__name__)
@@ -204,6 +214,32 @@ def get_cyclonedx_module(spec_version: CycloneDXSupportedVersion) -> ModuleType:
 def get_supported_cyclonedx_versions() -> list[str]:
     """Get list of supported CycloneDX version strings."""
     return [v.value for v in CycloneDXSupportedVersion]
+
+
+_ERRORS_SHOWN = 5
+_ERRORS_LISTED_UP_TO = 1000
+_SUMMARY_MAX_CHARS = 2000
+
+
+def validation_summary(error: ValueError) -> str:
+    """How many errors a rejected document has and what the first few are, in bounded space.
+
+    ``str()`` of a pydantic error renders every error together with the input
+    it refused. A 60 KB document of invalid values came back as 4.2 MB of text,
+    built in memory and then sent to the caller. ``errors()`` builds a dict per
+    error as well, so past ``_ERRORS_LISTED_UP_TO`` only the count is reported.
+    The final clamp is for a location or a message that quotes the document.
+    """
+    if not isinstance(error, ValidationError):
+        return str(error)[:_SUMMARY_MAX_CHARS]
+    count = error.error_count()
+    summary = f"{count} validation error{'' if count == 1 else 's'}"
+    if count <= _ERRORS_LISTED_UP_TO:
+        shown = error.errors(include_url=False, include_context=False, include_input=False)[:_ERRORS_SHOWN]
+        summary += ": " + "; ".join(": ".join(filter(None, (".".join(map(str, e["loc"])), e["msg"]))) for e in shown)
+        if count > len(shown):
+            summary += f"; and {count - len(shown)} more"
+    return summary[:_SUMMARY_MAX_CHARS]
 
 
 def validate_cyclonedx_sbom(
@@ -564,15 +600,42 @@ class ComponentMetaData(BaseModel):
         return result
 
 
+# How many authors, licences, supplier contacts or supplier URLs a metadata
+# request may carry. Without a length every item is validated, and an item
+# that fails leaves an error behind for each thing it could have been. Past
+# the length pydantic reports one error and reads no further.
+MAX_METADATA_LIST_ITEMS = 500
+
+
+def _supplier_lists_within_length(supplier: Any) -> Any:
+    """Refuse a request's supplier whose contacts or URLs are over the length, before any is validated.
+
+    On the request models and not on ``SupplierSchema``, which is also what a
+    response is built from: a length there fails the read of anything stored
+    longer, and a contact profile's entity may hold more.
+    """
+    if isinstance(supplier, dict):
+        for name in ("contacts", "url"):
+            items = supplier.get(name)
+            if isinstance(items, list) and len(items) > MAX_METADATA_LIST_ITEMS:
+                raise ValueError(f"{name} should have at most {MAX_METADATA_LIST_ITEMS} items, not {len(items)}")
+    return supplier
+
+
+_RequestSupplier = Annotated[SupplierSchema, BeforeValidator(_supplier_lists_within_length)]
+
+
 class ComponentMetaDataUpdate(BaseModel):
     """Schema for updating component metadata (excludes read-only fields like id and name)."""
 
     model_config = ConfigDict(extra="ignore")
 
     contact_profile_id: str | None = None
-    supplier: SupplierSchema = Field(default_factory=SupplierSchema)
-    authors: list[ComponentAuthorSchema] = Field(default_factory=list)
-    licenses: list[LicenseSchema | CustomLicenseSchema | str] = Field(default_factory=list)
+    supplier: _RequestSupplier = Field(default_factory=SupplierSchema)
+    authors: list[ComponentAuthorSchema] = Field(default_factory=list, max_length=MAX_METADATA_LIST_ITEMS)
+    licenses: list[LicenseSchema | CustomLicenseSchema | str] = Field(
+        default_factory=list, max_length=MAX_METADATA_LIST_ITEMS
+    )
     lifecycle_phase: str | None = None
 
     # Lifecycle event fields (aligned with Common Lifecycle Enumeration)
@@ -614,9 +677,11 @@ class ComponentMetaDataPatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     contact_profile_id: str | None = None
-    supplier: SupplierSchema | None = None
-    authors: list[ComponentAuthorSchema] | None = None
-    licenses: list[LicenseSchema | CustomLicenseSchema | str] | None = None
+    supplier: _RequestSupplier | None = None
+    authors: list[ComponentAuthorSchema] | None = Field(default=None, max_length=MAX_METADATA_LIST_ITEMS)
+    licenses: list[LicenseSchema | CustomLicenseSchema | str] | None = Field(
+        default=None, max_length=MAX_METADATA_LIST_ITEMS
+    )
     lifecycle_phase: str | None = None
 
     # Lifecycle event fields (aligned with Common Lifecycle Enumeration)

@@ -111,7 +111,7 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- include "sbomify.scratchVolumes" . | nindent 8 }}
+        {{- include "sbomify.webScratchVolumes" . | nindent 8 }}
         {{- with .Values.web.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

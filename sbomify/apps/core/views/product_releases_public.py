@@ -4,7 +4,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.shortcuts import render
 from django.views import View
 
-from sbomify.apps.core.apis import get_product, list_all_releases
+from sbomify.apps.core.apis import EVERY_ROW, get_product, list_all_releases
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import LATEST_RELEASE_NAME
 from sbomify.apps.core.url_utils import (
@@ -38,7 +38,7 @@ class ProductReleasesPublicView(View):
                 request, HttpResponse(status=status_code, content=product.get("detail", "Unknown error"))
             )
 
-        status_code, releases = list_all_releases(request, product_id=resolved_id, page=1, page_size=-1)
+        status_code, releases = list_all_releases(request, product_id=resolved_id, page=1, page_size=EVERY_ROW)
         if status_code != 200:
             return error_response(
                 request, HttpResponse(status=status_code, content=releases.get("detail", "Unknown error"))
