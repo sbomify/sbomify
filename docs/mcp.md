@@ -65,6 +65,10 @@ a package by ecosystem, name and version, so for its findings the agent leaves `
 advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
 
+Page 1 of `list_vulnerabilities` always reads what is open now. The pages after it continue that list
+for up to five minutes, so a scan or a decision made in between neither skips nor repeats a row. Ask
+for page 1 again to see what changed.
+
 ### Signing in instead of using a token
 
 A client that speaks MCP OAuth, such as Claude Code, can connect with no token to copy. In Claude

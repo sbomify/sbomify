@@ -26,14 +26,18 @@ SBOM content is passed through ``limits.untrusted`` before it reaches the model.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
 
+from django.core.cache import cache
 from mcp.server.fastmcp.exceptions import ToolError
 
 from .. import serializers
 from ..auth import Principal, require
 from ..limits import untrusted
-from ._base import clamp_page, mcp_tool, resolve_workspace, run_db
+from ._base import MAX_PAGE_SIZE, clamp_page, mcp_tool, resolve_workspace, run_db
 from .catalog import _get_release, _lookup_component, _lookup_product, _lookup_release
 
 if TYPE_CHECKING:
@@ -158,9 +162,8 @@ def _scoped_snapshot(
     product_id: str | None,
     component_id: str | None,
     release_id: str | None,
-    include_suppressed: bool,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The workspace's findings snapshot narrowed to the requested scope, and that scope.
+) -> tuple[Callable[..., dict[str, Any]], dict[str, Any], Any]:
+    """A reader of the findings snapshot narrowed to the requested scope, that scope, and its workspace.
 
     Each id is resolved first, so an unknown or out-of-workspace id raises a
     uniform not-found rather than silently matching nothing. Otherwise a typo
@@ -182,20 +185,64 @@ def _scoped_snapshot(
         # Demanding release:read for the narrowing would advertise-then-refuse
         # a token scoped to exactly the declared action.
         release_obj = _lookup_release(principal, release_id)
-        return _release_snapshot(release_obj, include_suppressed=include_suppressed), {"release_id": release_id}
+        return partial(_release_snapshot, release_obj), {"release_id": release_id}, team
 
     if component_id is not None:
         component = _lookup_component(principal, component_id)
-        return _snapshot(team, [component.id], include_suppressed=include_suppressed), {"component_id": component_id}
+        return partial(_snapshot, team, [component.id]), {"component_id": component_id}, team
 
     if product_id is not None:
         from sbomify.apps.core.models import Component
 
         product = _lookup_product(principal, product_id)
         members = list(Component.objects.filter(team=team, products__id=product.id).values_list("id", flat=True))
-        return _snapshot(team, members, include_suppressed=include_suppressed), {"product_id": product_id}
+        return partial(_snapshot, team, members), {"product_id": product_id}, team
 
-    return _snapshot(team, include_suppressed=include_suppressed), {"workspace": team.key}
+    return partial(_snapshot, team), {"workspace": team.key}, team
+
+
+#: How long the pages after the first are cut from the list the first one built.
+LISTING_CACHE_SECONDS = 300
+
+
+def _keep_listing(key: str, rows: list[dict[str, Any]], unavailable: int) -> None:
+    """Keep a listing for its later pages, in blocks, so a page reads its own rows and not every row.
+
+    The blocks carry an id of their own, so a page never mixes two listings.
+    """
+    listing = uuid4().hex
+    cache.set_many(
+        {
+            f"{key}:{listing}:{start // MAX_PAGE_SIZE}": rows[start : start + MAX_PAGE_SIZE]
+            for start in range(0, len(rows), MAX_PAGE_SIZE)
+        },
+        LISTING_CACHE_SECONDS,
+    )
+    cache.set(key, (listing, len(rows), unavailable), LISTING_CACHE_SECONDS)
+
+
+def _kept_page(key: str, team: Any, start: int, size: int) -> tuple[list[dict[str, Any]], int, int] | None:
+    """The rows from ``start`` of the listing kept under ``key``, its total and its unavailable SBOMs.
+
+    ``None`` when any of it is gone, or when a component on the page has left the workspace since.
+    """
+    from sbomify.apps.core.models import Component
+
+    kept = cache.get(key)
+    if kept is None:
+        return None
+    listing, total, unavailable = kept
+    end = min(start + size, total)
+    keys = [f"{key}:{listing}:{block}" for block in range(start // MAX_PAGE_SIZE, -(-end // MAX_PAGE_SIZE))]
+    blocks = cache.get_many(keys)
+    if len(blocks) != len(keys):
+        return None
+    offset = start % MAX_PAGE_SIZE
+    rows = [row for block in keys for row in blocks[block]][offset : offset + size]
+    component_ids = {row["component_id"] for row in rows}
+    if Component.objects.filter(team=team, id__in=component_ids).count() != len(component_ids):
+        return None
+    return rows, total, unavailable
 
 
 def _present(row: dict[str, Any], *, concise: bool = False) -> dict[str, Any]:
@@ -280,13 +327,10 @@ def register_tools(mcp: FastMCP) -> None:
         """
 
         def query() -> dict[str, Any]:
-            picture, scope = _scoped_snapshot(
-                principal,
-                product_id=product_id,
-                component_id=component_id,
-                release_id=release_id,
-                include_suppressed=True,
+            snapshot, scope, _team = _scoped_snapshot(
+                principal, product_id=product_id, component_id=component_id, release_id=release_id
             )
+            picture = snapshot(include_suppressed=True)
             rows = picture["findings"]
             unavailable = _unavailable(picture)
             return {
@@ -330,42 +374,52 @@ def register_tools(mcp: FastMCP) -> None:
         malicious and known-exploited markers. Use it when triaging what
         matters and "detailed" when acting on one.
 
-        Narrow with `product_id` or `component_id` on a large workspace: each
-        page folds every open finding in scope across providers before it
-        pages. `sboms_unavailable`, when present, counts SBOMs whose scans
-        report findings that cannot be listed yet, so they are not in the list.
+        Narrow with `product_id` or `component_id` on a large workspace: the
+        first page folds every open finding in scope across providers. The
+        pages after it continue that list for a few minutes; ask for page 1
+        again to see what changed since. `sboms_unavailable`, when present,
+        counts SBOMs whose scans report findings that cannot be listed yet, so
+        they are not in the list.
         """
 
         def query() -> dict[str, Any]:
-            picture, _scope = _scoped_snapshot(
-                principal,
-                product_id=product_id,
-                component_id=component_id,
-                release_id=release_id,
-                include_suppressed=include_suppressed,
+            snapshot, scope, team = _scoped_snapshot(
+                principal, product_id=product_id, component_id=component_id, release_id=release_id
             )
-            rows = picture["findings"]
-            unavailable = _unavailable(picture)
-            if severity:
-                wanted = severity.strip().lower()
-                if wanted not in SEVERITIES:
-                    # An unrecognised name ("moderate", "warning") must not
-                    # read as an empty-but-valid result — the agent would
-                    # relay "none found" for findings that exist under a
-                    # bucket it did not guess.
-                    raise ToolError(f"Unknown severity {severity!r}; expected one of: {', '.join(SEVERITIES)}.")
-                rows = [row for row in rows if _severity_bucket(row) == wanted]
+            wanted = severity.strip().lower() if severity else ""
+            if severity and wanted not in SEVERITIES:
+                # An unrecognised name ("moderate", "warning") must not
+                # read as an empty-but-valid result — the agent would
+                # relay "none found" for findings that exist under a
+                # bucket it did not guess.
+                raise ToolError(f"Unknown severity {severity!r}; expected one of: {', '.join(SEVERITIES)}.")
 
             safe_page, safe_size = clamp_page(page, page_size)
             start = (safe_page - 1) * safe_size
+            [(scope_name, scope_id)] = scope.items()
+            key = (
+                f"mcp-vulnerabilities:v1:{team.pk}:{principal.credential_kind}:{principal.credential_id}"
+                f":{scope_name}:{scope_id}:{wanted}:{include_suppressed}"
+            )
+            # The first page always reads what is open now, so an agent that starts over sees its own changes.
+            kept = _kept_page(key, team, start, safe_size) if safe_page > 1 else None
+            if kept is None:
+                picture = snapshot(include_suppressed=include_suppressed)
+                rows = [row for row in picture["findings"] if not wanted or _severity_bucket(row) == wanted]
+                kept = rows[start : start + safe_size], len(rows), len(_unavailable(picture))
+                if len(rows) > safe_size:
+                    _keep_listing(key, rows, kept[2])
+                else:
+                    cache.delete(key)
+            shown, total, unavailable = kept
             page_of = serializers.paginated(
-                [_present(row, concise=response_format == "concise") for row in rows[start : start + safe_size]],
+                [_present(row, concise=response_format == "concise") for row in shown],
                 page=safe_page,
                 page_size=safe_size,
-                total=len(rows),
+                total=total,
             )
             if unavailable:
-                page_of["sboms_unavailable"] = len(unavailable)
+                page_of["sboms_unavailable"] = unavailable
             return page_of
 
         return await run_db(query)
