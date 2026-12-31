@@ -239,10 +239,19 @@ def _fetch_github_jwks() -> dict[str, Any]:
         logger.warning("GitHub JWKS response was not valid JSON (%s): %s", url, exc)
         return _jwks_fallback_or_raise(OIDCJWKSUnavailable(f"upstream JWKS not parseable: {exc}"), cause=exc)
 
+    keys = jwks.get("keys") if isinstance(jwks, dict) else None
+    if isinstance(keys, list):
+        # A key of another kind, added for another use, says nothing about the
+        # ones beside it.
+        usable = [key for key in keys if _is_valid_signing_jwk(key)]
+        if len(usable) < len(keys):
+            logger.warning("Ignoring %d GitHub JWKS keys that are not RSA signing keys", len(keys) - len(usable))
+        jwks = {**jwks, "keys": usable}
+
     if not _jwks_passes_validation(jwks):
         # Reached GitHub and did not recognise what it said, which is a
         # different problem from an outage: the document has changed shape, or
-        # carries a key type we reject. Logged at error rather than warning
+        # has no key left that we accept. Logged at error rather than warning
         # because the fallback below will hide it for as long as it lasts, and
         # the deployment then fails all at once when that expires — a day after
         # the only signal.
