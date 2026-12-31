@@ -52,8 +52,12 @@ from urllib.parse import urlparse
 import requests
 from django.conf import settings
 
-from sbomify.apps.plugins.builtins._spdx3_helpers import is_spdx3
-from sbomify.apps.plugins.builtins._spdx_shared import spdx2_root_spdxid
+from sbomify.apps.plugins.builtins._spdx3_helpers import extract_spdx3_elements, is_spdx3, spdx3_refs
+from sbomify.apps.plugins.builtins._spdx_shared import (
+    iter_spdx3_elements,
+    spdx2_root_spdxid,
+    spdx3_document_subjects,
+)
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, ScanMode
 from sbomify.apps.plugins.sdk.results import (
@@ -1054,29 +1058,41 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return None
 
     def _extract_vcs_info_spdx3(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        elements = sbom_data.get("@graph", sbom_data.get("elements", []))
-        for element in elements:
-            elem_type = element.get("type", element.get("@type", ""))
-            if "software_Package" not in elem_type and elem_type != "Package":
-                continue
+        def spdx_id(element: dict[str, Any]) -> str:
+            return str(element.get("spdxId") or element.get("@id") or "")
 
-            download_location = element.get("software_downloadLocation", "")
-            if download_location and download_location not in ("NOASSERTION", "NONE"):
-                vcs_url = self._parse_spdx_download_location(download_location) or download_location
-                parsed = self._parse_github_url(vcs_url)
+        # The document can name an Sbom as its root, which names the package in turn.
+        _, subjects = spdx3_document_subjects(sbom_data)
+        for element in iter_spdx3_elements(sbom_data):
+            if spdx_id(element) in subjects:
+                subjects.update(ref for ref in spdx3_refs(element.get("rootElement")) if isinstance(ref, str))
+
+        # The subject is read first. Any other package is a dependency, whose
+        # repository never attests this SBOM, and its answer is tagged so.
+        _, packages, *_ = extract_spdx3_elements(sbom_data)
+        for package in sorted(packages, key=lambda package: spdx_id(package) not in subjects):
+            if parsed := self._vcs_info_of_spdx3_package(package):
+                return {**parsed, "source": "document" if spdx_id(package) in subjects else "package"}
+        return None
+
+    def _vcs_info_of_spdx3_package(self, element: dict[str, Any]) -> dict[str, str] | None:
+        download_location = element.get("software_downloadLocation", "")
+        if download_location and download_location not in ("NOASSERTION", "NONE"):
+            vcs_url = self._parse_spdx_download_location(download_location) or download_location
+            parsed = self._parse_github_url(vcs_url)
+            if parsed:
+                return parsed
+
+        for ref in element.get("externalRef", []):
+            if str(ref.get("externalRefType", "")).lower() != "vcs":
+                continue
+            locators = ref.get("locator") or []
+            if isinstance(locators, str):
+                locators = [locators]
+            for locator in locators:
+                parsed = self._parse_github_url(locator) if locator else None
                 if parsed:
                     return parsed
-
-            for ref in element.get("externalRef", []):
-                if str(ref.get("externalRefType", "")).lower() != "vcs":
-                    continue
-                locators = ref.get("locator") or []
-                if isinstance(locators, str):
-                    locators = [locators]
-                for locator in locators:
-                    parsed = self._parse_github_url(locator) if locator else None
-                    if parsed:
-                        return parsed
         return None
 
     def _extract_vcs_info_spdx(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:

@@ -447,3 +447,36 @@ class TestAnSpdxSubjectIsTheDescribedPackage:
         info = SBOMVerificationPlugin()._extract_vcs_info(doc)
 
         assert info == {"org": "psf", "repo": "requests", "source": "package"}
+
+
+class TestAnSpdx3SubjectIsTheRootPackage:
+    @staticmethod
+    def _document(*root: str, subject_repo: str | None = f"https://github.com/{ORG}/{REPO}") -> dict:
+        def package(spdx_id: str, url: str | None) -> dict:
+            refs = [{"type": "ExternalRef", "externalRefType": "vcs", "locator": [url]}] if url else []
+            return {"type": "software_Package", "spdxId": spdx_id, "name": spdx_id, "externalRef": refs}
+
+        return {
+            "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+            "@graph": [
+                {"type": "SpdxDocument", "spdxId": "urn:doc", "rootElement": list(root)},
+                {"type": "software_Sbom", "spdxId": "urn:sbom", "rootElement": ["urn:subject"]},
+                package("urn:dependency", "https://github.com/upstream/library"),
+                package("urn:subject", subject_repo),
+            ],
+        }
+
+    @pytest.mark.parametrize("root", ["urn:subject", "urn:sbom"])
+    def test_the_root_package_names_the_repository(self, root: str) -> None:
+        """The document names the package itself, or an Sbom that names it."""
+        info = SBOMVerificationPlugin()._extract_vcs_info(self._document(root))
+
+        assert info == {"org": ORG, "repo": REPO, "source": "document"}
+
+    @pytest.mark.parametrize("roots", [(), ("urn:subject",)])
+    def test_a_dependency_repository_stays_tagged_as_one(self, roots: tuple[str, ...]) -> None:
+        document = self._document(*roots, subject_repo=None)
+
+        info = SBOMVerificationPlugin()._extract_vcs_info(document)
+
+        assert info == {"org": "upstream", "repo": "library", "source": "package"}
