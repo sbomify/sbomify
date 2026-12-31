@@ -39,6 +39,29 @@ if TYPE_CHECKING:
 
 _CATALOG_PATH = Path(__file__).resolve().parent.parent / "oscal_data" / "cra-annex-i-catalog.json"
 
+
+def oscal_to_json(model: Any) -> str:
+    """Serialize a trestle OSCAL model to compact JSON with the stdlib encoder.
+
+    trestle's ``oscal_serialize_json`` uses ``orjson.dumps``, and orjson
+    3.13.0 (the version trestle pins, and the latest release) overflows its
+    output buffer in compact mode when list items exhaust the space it
+    reserved (CVE-2026-111186, CVE-2026-120506). Assessment results carry
+    finding notes that users write, so they must not go through it. This
+    produces the same wrapped document. Datetimes are written the way
+    orjson writes them (``isoformat()``, keeping microseconds), and
+    everything else goes through the model's own encoder.
+    """
+    encoder = model.__json_encoder__
+
+    def default(value: Any) -> Any:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return encoder(value)
+
+    return json.dumps(model.oscal_dict(), default=default, ensure_ascii=False, separators=(",", ":"))
+
+
 _CRA_CATALOG_NAME = "EU CRA Annex I"
 _CRA_CATALOG_VERSION = "1.1.0"
 
@@ -63,7 +86,7 @@ def import_catalog_to_db(trestle_catalog: Catalog, name: str, version: str) -> O
     from django.db import transaction
 
     with transaction.atomic():
-        catalog_json = json.loads(trestle_catalog.oscal_serialize_json())
+        catalog_json = json.loads(oscal_to_json(trestle_catalog))
         db_catalog = OSCALCatalog.objects.create(
             name=name,
             version=version,
@@ -399,5 +422,4 @@ def build_trestle_assessment_results(ar: OSCALAssessmentResult) -> AssessmentRes
 def serialize_assessment_results(ar: OSCALAssessmentResult) -> str:
     """Build and serialize an ``AssessmentResults`` to a JSON string."""
     trestle_ar = build_trestle_assessment_results(ar)
-    result: str = trestle_ar.oscal_serialize_json()
-    return result
+    return oscal_to_json(trestle_ar)
