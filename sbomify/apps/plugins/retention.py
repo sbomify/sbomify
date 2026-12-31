@@ -131,18 +131,16 @@ def prune_assessment_runs(
 
     batch_size = max(1, batch_size)
     removed = 0
+    offloaded: list[str] = []
     for start in range(0, len(doomed), batch_size):
         batch = doomed[start : start + batch_size]
         with transaction.atomic():
-            # A run whose payload was offloaded is the only pointer to its
-            # objects, so they go once the row has: never a row pointing at a
-            # deleted object. If deleting them fails after the commit, the
-            # orphan sweep in the daily task collects them by run id. Every row of the batch is locked while its key is
-            # read and the row deleted, not only rows already offloaded: an
-            # offload writes its key in one UPDATE that waits on the same lock,
-            # so one landing mid-batch is either seen here or finds the row gone
-            # and writes nothing, deleting what it stored.
-            offloaded = [
+            # Every row of the batch is locked while its key is read and the row
+            # deleted, not only rows already offloaded: an offload writes its key
+            # in one UPDATE that waits on the same lock, so one landing mid-batch
+            # is either seen here or finds the row gone and writes nothing,
+            # deleting what it stored.
+            offloaded += [
                 key
                 for key in AssessmentRun.objects.select_for_update()
                 .filter(id__in=batch)
@@ -155,7 +153,10 @@ def prune_assessment_runs(
             # run whole, findings blob included, just to delete it.
             _, per_model = AssessmentRun.objects.filter(id__in=batch).only("id").delete()
         removed += per_model.get("plugins.AssessmentRun", 0)
-        delete_result_objects(offloaded)
     if removed:
         logger.info(f"[RETENTION] pruned {removed} assessment runs")
+    # Once every row has gone: no row ever points at a deleted object, and an
+    # object store that does not answer cannot stop the prune. What a failure
+    # leaves here, the orphan sweep in the daily task collects by run id.
+    delete_result_objects(offloaded)
     return removed

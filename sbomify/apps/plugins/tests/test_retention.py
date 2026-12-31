@@ -219,22 +219,6 @@ class TestCost:
 
         assert set(FindingRecord.objects.values_list("advisory_id", flat=True)) == {"CVE-2026-0001"}
 
-    def test_the_daily_prune_runs_when_the_object_store_does_not_answer(self, sample_sbom, monkeypatch, mocker):
-        """The table grows with every scan. The failure still surfaces, so the storage cleanup is retried."""
-        from sbomify.apps.plugins import result_store
-        from sbomify.apps.plugins.tasks import prune_assessment_runs_task
-
-        monkeypatch.setattr(result_store, "delete_orphaned_result_objects", mocker.Mock(side_effect=OSError("down")))
-        old = _run(sample_sbom, "osv", days_ago=200)
-        for _ in range(10):
-            _run(sample_sbom, "osv", days_ago=1)
-        AssessmentRun.objects.filter(pk=old.pk).update(status=RunStatus.FAILED.value)
-
-        with pytest.raises(OSError):
-            prune_assessment_runs_task.fn()
-
-        assert not AssessmentRun.objects.filter(pk=old.pk).exists()
-
     def test_runs_sharing_a_timestamp_still_rank_by_id(self, sample_sbom):
         """Runs created in one transaction can share ``created_at``; the id
         breaks the tie, so the quota keeps exactly ``keep_per_plugin`` of them."""

@@ -2043,8 +2043,9 @@ def prune_assessment_runs_task() -> None:
     # A pruned run's finding rows go with it, and the records they shared with no
     # other run are left behind.
     records = delete_orphaned_records()
-    # Last: an object store that cannot be listed must not let the table grow. A
-    # delete that failed in the prune is collected here once a retry gets past it.
+    # Last: an object store that does not answer must not let the table grow. When
+    # the prune could not delete its objects, the retry has no rows left to prune
+    # and gets here.
     orphans = result_store.delete_orphaned_result_objects()
     shared = result_store.delete_unreferenced_findings_objects()
     logger.info(

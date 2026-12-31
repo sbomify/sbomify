@@ -891,7 +891,7 @@ class TestRetentionReclaimsTheStoredPayload:
         for run in superseded:
             assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
 
-    def test_each_prune_batch_deletes_its_own_objects(self, sbom, bucket):
+    def test_the_objects_of_every_prune_batch_are_deleted_together(self, sbom, bucket):
         from sbomify.apps.plugins.retention import prune_assessment_runs
 
         _run(sbom, days_ago=400)
@@ -900,7 +900,7 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert prune_assessment_runs(keep_per_plugin=1, min_age_days=0, batch_size=2) == 3
 
-        assert bucket.batch_deletes == 2
+        assert bucket.batch_deletes == 1
         for run in superseded:
             assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
 
@@ -914,33 +914,40 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert bucket.batch_deletes == 0
 
-    def test_a_failed_batch_leaves_no_row_pointing_at_a_deleted_object(self, sbom, bucket):
-        """The batch that failed lost its rows and kept its objects, for the
-        orphan sweep. The batches after it were never started, so their rows
-        and objects are both still there for the next prune."""
-        from sbomify.apps.plugins.result_store import delete_orphaned_result_objects
-        from sbomify.apps.plugins.retention import prune_assessment_runs
+    def test_an_object_store_outage_does_not_stop_the_daily_prune(self, sbom, bucket, monkeypatch):
+        """Nearly every run old enough to prune was offloaded, so each batch has
+        objects to delete. The rows of all of them go at the first attempt, the
+        records they left at the retry, and the objects once the store answers."""
+        from sbomify.apps.plugins import retention
+        from sbomify.apps.plugins.tasks import prune_assessment_runs_task
+        from sbomify.apps.vulnerability_scanning.models import FindingRecord
 
-        _run(sbom, days_ago=400)
-        superseded = [_run(sbom, days_ago=800 + index) for index in range(2)]
-        assert offload_assessment_results() == 2
+        prune = retention.prune_assessment_runs
+        monkeypatch.setattr(
+            retention, "prune_assessment_runs", lambda: prune(keep_per_plugin=1, min_age_days=0, batch_size=1)
+        )
+        current = _run(sbom, days_ago=400)
+        for index in range(3):
+            _run(sbom, days_ago=800 + index)
+        assert offload_assessment_results() == 3
+        FindingRecord.objects.create(digest=b"o" * 32, advisory_id="CVE-2026-0001", severity="low")
 
-        def unreachable(bucket_name: str, keys: list[str]) -> None:
+        def unreachable(*args: Any) -> None:
             raise ConnectionError("object store unreachable")
 
-        bucket.delete_objects = unreachable  # type: ignore[method-assign]
-        with pytest.raises(ConnectionError):
-            prune_assessment_runs(keep_per_plugin=1, min_age_days=0, batch_size=1)
-        del bucket.delete_objects
+        with monkeypatch.context() as outage:
+            for call in ("delete_object", "delete_objects", "iter_cached_aggregates"):
+                outage.setattr(bucket, call, unreachable)
+            with pytest.raises(ConnectionError):
+                prune_assessment_runs_task.fn()
+            assert list(AssessmentRun.objects.values_list("pk", flat=True)) == [current.pk]
+            with pytest.raises(ConnectionError):
+                prune_assessment_runs_task.fn()
+            assert not FindingRecord.objects.exists()
 
-        left = list(AssessmentRun.objects.filter(pk__in=[run.pk for run in superseded]))
-        assert len(left) == 1
-        assert left[0].result_object_key in bucket.objects
-
-        assert delete_orphaned_result_objects() == 1
-        assert prune_assessment_runs(keep_per_plugin=1, min_age_days=0) == 1
-        for run in superseded:
-            assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
+        assert [key for key in bucket.objects if key.startswith(RESULT_PREFIX)]
+        prune_assessment_runs_task.fn()
+        assert not bucket.objects
 
     def test_an_earlier_revision_of_a_pruned_run_is_left_to_the_orphan_sweep(self, sbom, bucket):
         """The row names only its current revision, so the prune deletes that
