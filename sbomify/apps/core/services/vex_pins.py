@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.db import transaction
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,6 +56,7 @@ def _wanted_vex_ids(component: Any, version_keys: set[str]) -> set[Any]:
     return set(newest.values())
 
 
+@transaction.atomic
 def sync_vex_pins(release: Any, component: Any, *, bump: bool = True) -> bool:
     """Make the release's auto VEX pins for ``component`` match the versions it ships.
 

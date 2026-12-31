@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
@@ -772,3 +772,35 @@ def test_component_products_clear_refreshes_previous_products_latest_releases(
     # The pre_clear snapshot must have been consumed (deleted) so a stale
     # value can't survive a subsequent reload of the same instance.
     assert not hasattr(component, "_sbomify_pending_clear_product_ids")
+
+
+def _failing_statement(*args, **kwargs):
+    """What a lock timeout or a clash with another writer does: the database refuses, and the transaction with it."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1 / 0")
+
+
+@pytest.mark.django_db
+def test_pin_upkeep_that_fails_does_not_take_the_change_it_reacts_to_with_it(sample_component: Component):
+    product = sample_component.products.get()
+    latest = Release.get_or_create_latest_release(product)
+    release = Release.objects.create(product=product, name="v1")
+    sbom = SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="1.0")
+    SBOM.objects.create(component=sample_component, format="cyclonedx", name="VEX", version="1.0", bom_type="vex")
+    pinned = set(latest.artifacts.values_list("id", flat=True))
+    assert pinned
+
+    # Refused after the old pins are gone: a rebuild, an upload, and a hand-made release each end in this.
+    with patch.object(Release, "bump_collection_version", _failing_statement):
+        with transaction.atomic():
+            added = Component.objects.create(name="added", team=product.team)
+            product.components.add(added)
+        with transaction.atomic():
+            upload = SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="2.0")
+        with transaction.atomic():
+            artifact = ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+    assert added in product.components.all()
+    assert SBOM.objects.filter(pk=upload.pk).exists()
+    assert list(release.artifacts.all()) == [artifact]
+    assert set(latest.artifacts.values_list("id", flat=True)) == pinned

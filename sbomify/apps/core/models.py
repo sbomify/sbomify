@@ -7,7 +7,7 @@ from typing import Any
 
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q, QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -495,6 +495,7 @@ class Release(models.Model):
 
         return latest_release
 
+    @transaction.atomic
     def refresh_latest_artifacts(self) -> None:
         """Refresh this release to contain the latest artifacts from all components in the product.
 
@@ -503,6 +504,9 @@ class Release(models.Model):
 
         Suppresses collection versioning signals during the bulk delete+re-add
         to prevent N*2 version bumps, then bumps once at the end.
+
+        Atomic, like the other pin upkeep the signal handlers call: they log an error and
+        go on, so without a savepoint it would roll back the change they react to.
         """
         if not self.is_latest:
             raise ValueError("refresh_latest_artifacts() can only be called on latest releases")
@@ -563,6 +567,7 @@ class Release(models.Model):
         for doc_type, document in latest_documents.items():
             ReleaseArtifact.objects.create(release=self, document=document, auto_pinned=True)
 
+    @transaction.atomic
     def add_artifact_to_latest_release(self, artifact: Any) -> None:
         """Add or update an artifact in the latest release.
 
