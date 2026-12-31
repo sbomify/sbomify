@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from django.core import mail
+from django.core.mail import EmailMultiAlternatives
 from django.test import Client
 from django.utils import timezone
 
@@ -129,6 +130,17 @@ class TestInvitationsApi:
 
         assert replaced.status_code == 201
         assert list(Invitation.objects.filter(team=team).values_list("pk", flat=True)) == [replaced.json()["id"]]
+
+    def test_an_email_that_fails_leaves_no_invitation(self, team, make_member, mocker):
+        """It would hold a seat, and the next try would answer that one was sent."""
+        client = _client(make_member(team, "inv-owner11", "owner"))
+        mocker.patch.object(EmailMultiAlternatives, "send", side_effect=ConnectionRefusedError)
+
+        assert _invite(client, team).status_code == 502
+        assert not Invitation.objects.filter(team=team).exists()
+
+        mocker.stopall()
+        assert _invite(client, team).status_code == 201
 
     def test_a_read_only_token_cannot_invite_or_list(self, team, make_member):
         client = _client(make_member(team, "inv-owner7", "owner"), scopes=SCOPE_PRESETS["read_only"])

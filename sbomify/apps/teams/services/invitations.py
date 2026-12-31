@@ -25,6 +25,9 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.utils import user_seat
+from sbomify.logging import getLogger
+
+logger = getLogger(__name__)
 
 # Guests are invited from the Trust Center tab, by invite_guest.
 MEMBER_INVITE_ROLES = tuple(role for role, _label in settings.WORKSPACE_INVITABLE_ROLES if role != ROLE_GUEST)
@@ -66,6 +69,20 @@ def _reserve_seat(
         # The same address invited twice at once: the duplicate check above
         # passed for both, and the unique (team, email) row lets one through.
         return ServiceResult.failure(duplicate, status_code=409)
+
+
+def _send(message: EmailMultiAlternatives, invitation: Invitation) -> ServiceResult[Invitation]:
+    """Send the invitation, and take it back if that fails.
+
+    Left there, it would hold a seat and answer the next try with "already sent".
+    """
+    try:
+        message.send()
+    except Exception:
+        logger.exception("Could not send an invitation of workspace %s", invitation.team_id)
+        invitation.delete()
+        return ServiceResult.failure("The email could not be sent, so nobody was invited. Try again.", status_code=502)
+    return ServiceResult.success(invitation)
 
 
 def invite_guest(team: Workspace, email: str, inviter: User) -> ServiceResult[Invitation]:
@@ -111,15 +128,15 @@ def invite_guest(team: Workspace, email: str, inviter: User) -> ServiceResult[In
     message.attach_alternative(
         render_to_string("teams/emails/trust_center_invite_email.html.j2", email_context), "text/html"
     )
-    message.send()
-    return ServiceResult.success(invitation)
+    return _send(message, invitation)
 
 
 def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) -> ServiceResult[Invitation]:
     """Invite ``email`` to ``team`` as ``role`` and send the invitation.
 
     Fails with 400 for an address or role the members page would not take, 409
-    while a live invitation exists, and 403 when the plan has no seat left.
+    while a live invitation exists, 403 when the plan has no seat left, and 502
+    when the email could not be sent.
     """
     email = email.strip()
     try:
@@ -150,10 +167,11 @@ def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) 
         reply_to=["hello@sbomify.com"],
     )
     message.attach_alternative(render_to_string("teams/emails/team_invite_email.html.j2", email_context), "text/html")
-    message.send()
+    sent = _send(message, invitation)
+    if not sent.ok:
+        return sent
 
-    # Capture AFTER message.send() — if SMTP fails (transient outage,
-    # template render error) the request raises and we want the
+    # Capture AFTER the email went out: if SMTP fails we want the
     # funnel to reflect "no invite shipped", not an inflated
     # "invite_sent" count. Ship the email DOMAIN only — never the
     # local-part. The local-part identifies a person; the domain

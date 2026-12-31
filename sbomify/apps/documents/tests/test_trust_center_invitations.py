@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from django.contrib.messages import get_messages
 from django.core import mail
+from django.core.mail import EmailMultiAlternatives
 from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
@@ -334,6 +335,18 @@ class TestWhatAnInvitationNeeds:
         Invitation.objects.update(expires_at=timezone.now() - timedelta(days=1))
         _invite(admin, team)
         assert len(mail.outbox) == 2
+
+    def test_a_mail_server_that_answers(self, admin: Client, team: Workspace) -> None:
+        with patch.object(EmailMultiAlternatives, "send", side_effect=ConnectionRefusedError):
+            self._refused(
+                admin,
+                team,
+                "invitee@example.com",
+                "The email could not be sent, so nobody was invited. Try again.",
+            )
+
+        _invite(admin, team)
+        assert len(mail.outbox) == 1
 
     def test_no_more_than_the_daily_number_however_many_are_cancelled(
         self, admin: Client, team: Workspace, monkeypatch: pytest.MonkeyPatch
