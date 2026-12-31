@@ -12,7 +12,7 @@ from django.utils import timezone
 from sbomify.logging import getLogger
 
 from .models import BillingPlan
-from .stripe_client import BillingRetryableError, StripeError, get_stripe_client
+from .stripe_client import BillingRetryableError, StripeError, StripeResourceMissingError, get_stripe_client
 
 logger = getLogger(__name__)
 
@@ -267,17 +267,23 @@ class StripePricingService:
     def _stripe_ids(plan: BillingPlan) -> tuple[str | None, str | None, str | None]:
         return plan.stripe_product_id, plan.stripe_price_monthly_id, plan.stripe_price_annual_id
 
-    @staticmethod
-    def _find_price(plan_key: str | None, prices: list[Any], interval: str, stored_id: str | None) -> Any | None:
+    def _find_price(
+        self, plan_key: str | None, stripe_data: dict[str, Any], interval: str, stored_id: str | None
+    ) -> Any | None:
         """The plan's price among the product's active ones, or None to keep what is stored.
 
         The stored price stays the plan's price whatever else the product offers: a
-        second price can be one customer's deal. Another takes over only when there is
-        nothing to keep. For a plan without a price that is the oldest, as in the price
-        sync. For one whose price was archived it is the only one left, as when a price
-        is raised in Stripe. With several left, choosing is up to a person.
+        second price can be one customer's deal. A plan without a price takes the
+        oldest, as in the price sync. A price archived in Stripe can no longer be
+        bought, and only the product's default price takes its place, because somebody
+        chose that one. Stripe has one default per product, so for the other interval
+        a person has to set the new ID.
         """
-        offered = [p for p in prices if p.recurring and p.recurring.interval == interval and p.unit_amount is not None]
+        offered = [
+            p
+            for p in stripe_data["prices"]
+            if p.recurring and p.recurring.interval == interval and p.unit_amount is not None
+        ]
         stored = next((p for p in offered if p.id == stored_id), None)
         if stored:
             return stored
@@ -285,14 +291,28 @@ class StripePricingService:
         offered = [p for p in offered if p.recurring.interval_count == 1]
         if not stored_id:
             return min(offered, key=lambda p: p.created, default=None)
-        found = offered[0] if len(offered) == 1 else None
-        logger.warning(
-            "The %sly price stored for plan %s is not among the active ones of its product; %s",
+
+        try:
+            archived = self.stripe_client.get_price(stored_id)
+        except StripeResourceMissingError:
+            archived = None
+        if archived and archived.active:
+            # Not among the product's prices with an amount, but it can be bought.
+            return None
+        default_id = getattr(stripe_data["product"], "default_price", None)
+        default = next((p for p in offered if p.id == default_id), None)
+        if archived and default and default.currency == archived.currency:
+            logger.warning(
+                "The %sly price of plan %s was archived; taking the default price of its product", interval, plan_key
+            )
+            return default
+        # An error, because every checkout and trial with this price fails from now on.
+        logger.error(
+            "The %sly price of plan %s can no longer be bought in Stripe; set the ID of its new price on the plan",
             interval,
             plan_key,
-            "taking the one that is" if found else "keeping it",
         )
-        return found
+        return None
 
     def _process_stripe_data(self, db_plan: BillingPlan, stripe_data: dict[str, Any] | None) -> dict[str, Any]:
         """Process Stripe product/price data into pricing dict, keeping what is stored where Stripe has no answer."""
@@ -310,17 +330,16 @@ class StripePricingService:
             "discount_percent_annual": 0,
         }
 
-        prices = stripe_data["prices"]
         product_metadata = stripe_data["product"].metadata
 
         # Find monthly price
-        monthly = self._find_price(db_plan.key, prices, "month", db_plan.stripe_price_monthly_id)
+        monthly = self._find_price(db_plan.key, stripe_data, "month", db_plan.stripe_price_monthly_id)
         if monthly:
             pricing["monthly_price"] = Decimal(monthly.unit_amount) / Decimal("100")
             pricing["monthly_id"] = monthly.id
 
         # Find annual price
-        annual = self._find_price(db_plan.key, prices, "year", db_plan.stripe_price_annual_id)
+        annual = self._find_price(db_plan.key, stripe_data, "year", db_plan.stripe_price_annual_id)
         if annual:
             pricing["annual_price"] = Decimal(annual.unit_amount) / Decimal("100")
             pricing["annual_id"] = annual.id

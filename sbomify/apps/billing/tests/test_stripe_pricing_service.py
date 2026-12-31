@@ -11,7 +11,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from sbomify.apps.billing.models import BillingPlan
-from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeError
+from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeError, StripeResourceMissingError
 from sbomify.apps.billing.stripe_pricing_service import StripePricingService
 
 
@@ -81,19 +81,35 @@ class TestStripePricingService:
 
     @staticmethod
     def _price(
-        price_id: str, amount: int | None, interval: str = "month", count: int = 1, created: int = 0
+        price_id: str,
+        amount: int | None,
+        interval: str = "month",
+        count: int = 1,
+        created: int = 0,
+        currency: str = "usd",
+        active: bool = True,
     ) -> SimpleNamespace:
         recurring = SimpleNamespace(interval=interval, interval_count=count)
-        return SimpleNamespace(id=price_id, unit_amount=amount, recurring=recurring, created=created)
+        return SimpleNamespace(
+            id=price_id, unit_amount=amount, recurring=recurring, created=created, currency=currency, active=active
+        )
 
     @staticmethod
     def _stripe_lists(
-        client: MagicMock, *prices: SimpleNamespace, product: str = "prod_business", **metadata: str
+        client: MagicMock,
+        *prices: SimpleNamespace,
+        product: str = "prod_business",
+        default_price: str | None = None,
+        **metadata: str,
     ) -> None:
-        """Stripe's answer, newest price first as it sends them."""
+        """Stripe's answer, newest price first as it sends them. A price it does not list is archived."""
         client.get_all_products_with_prices.return_value = [
-            {"product": SimpleNamespace(id=product, metadata=metadata), "prices": list(prices)}
+            {
+                "product": SimpleNamespace(id=product, metadata=metadata, default_price=default_price),
+                "prices": list(prices),
+            }
         ]
+        client.get_price.return_value = SimpleNamespace(active=False, currency="usd")
 
     @pytest.fixture
     def pinned(self, mock_plans: list[BillingPlan]) -> BillingPlan:
@@ -142,28 +158,66 @@ class TestStripePricingService:
         "listed",
         [
             pytest.param([], id="nothing"),
-            pytest.param([("price_a", 100, "month", 1), ("price_b", 200, "month", 1)], id="several_to_choose_from"),
-            pytest.param([("price_quarter", 100, "month", 3)], id="quarterly"),
-            pytest.param([("price_week", 100, "week", 1)], id="another_interval"),
-            pytest.param([("price_tiered", None, "month", 1)], id="no_amount"),
+            pytest.param([("price_deal", 100)], id="one_that_is_not_the_default"),
+            pytest.param([("price_a", 100), ("price_b", 200)], id="several_that_are_not_the_default"),
+            pytest.param([("price_default", 100, "month", 3)], id="quarterly_default"),
+            pytest.param([("price_default", 100, "week")], id="default_of_another_interval"),
+            pytest.param([("price_default", None)], id="default_without_an_amount"),
+            pytest.param([("price_default", 100, "month", 1, 0, "eur")], id="default_in_another_currency"),
         ],
     )
-    def test_a_stored_price_stripe_no_longer_lists_is_kept(self, service, mock_stripe_client, pinned, listed):
-        self._stripe_lists(mock_stripe_client, *[self._price(*price) for price in listed])
+    def test_an_archived_price_is_kept_and_reported_without_a_fitting_default(
+        self, service, mock_stripe_client, pinned, listed
+    ):
+        self._stripe_lists(
+            mock_stripe_client,
+            *[self._price(*price) for price in listed],
+            self._price("price_year", 190800, "year"),
+            default_price="price_default",
+        )
 
-        service.get_all_plans_pricing(force_refresh=True)
+        with self._watch_logger() as logger:
+            service.get_all_plans_pricing(force_refresh=True)
 
         assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        assert [call.args[1:] for call in logger.error.call_args_list] == [("month", "business")]
 
-    def test_the_only_price_left_follows_an_archived_one(self, service, mock_stripe_client, pinned):
-        """Raising a price in Stripe means adding a new one and archiving the old one, which can no longer be bought."""
+    def test_the_default_price_of_the_product_follows_an_archived_one(self, service, mock_stripe_client, pinned):
+        """Raising a price in Stripe means adding one, making it the default and archiving the old one."""
         self._stripe_lists(
-            mock_stripe_client, self._price("price_raised", 24900), self._price("price_year", 190800, "year")
+            mock_stripe_client,
+            self._price("price_deal", 100, created=3),
+            self._price("price_raised", 24900, created=2),
+            self._price("price_year", 190800, "year"),
+            default_price="price_raised",
         )
 
         service.get_all_plans_pricing(force_refresh=True)
 
         assert self._stored(pinned) == ("price_raised", Decimal("249.00"), "price_year", Decimal("1908.00"))
+        mock_stripe_client.get_price.assert_called_once_with("price_month")
+
+    def test_a_price_that_can_be_bought_is_kept_although_the_product_does_not_list_it(
+        self, service, mock_stripe_client, pinned
+    ):
+        self._stripe_lists(mock_stripe_client, self._price("price_raised", 24900), default_price="price_raised")
+        mock_stripe_client.get_price.return_value = SimpleNamespace(active=True, currency="usd")
+
+        with self._watch_logger() as logger:
+            service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        logger.error.assert_not_called()
+
+    def test_a_price_stripe_does_not_know_is_kept_and_reported(self, service, mock_stripe_client, pinned):
+        self._stripe_lists(mock_stripe_client, self._price("price_raised", 24900), default_price="price_raised")
+        mock_stripe_client.get_price.side_effect = StripeResourceMissingError("No such price")
+
+        with self._watch_logger() as logger:
+            service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        assert [call.args[1:] for call in logger.error.call_args_list] == [("month", "business"), ("year", "business")]
 
     def test_a_plan_without_a_price_takes_the_oldest(self, service, mock_stripe_client, mock_plans):
         self._stripe_lists(
