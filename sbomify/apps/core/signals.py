@@ -8,9 +8,10 @@ from typing import Any
 from allauth.account.signals import user_signed_up
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 
+from sbomify.apps.core.services.stored_files import FILE_COLUMNS, note_files_of_deleted
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -422,6 +423,78 @@ def auto_create_component_release_on_sbom_save(sender: Any, instance: Any, creat
         logger.error("Error auto-creating ComponentRelease for SBOM %s", instance.id, exc_info=True)
 
 
+def _goes_with_its_component(model: Any, origin: Any) -> bool:
+    """Whether the SBOM or document being deleted is part of a larger delete, the one ``origin`` started.
+
+    Nothing but its component takes one along.
+    """
+    return getattr(origin, "model", type(origin)) is not model
+
+
+@receiver(pre_delete, sender="sboms.SBOM")
+@receiver(pre_delete, sender="documents.Document")
+def lock_latest_release_places_before_delete(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
+    """Django sends every ``pre_delete`` before the delete changes a row, so uploads and deletes lock in one order."""
+    from sbomify.apps.core.models import lock_latest_release_places
+
+    if not _goes_with_its_component(sender, origin):
+        lock_latest_release_places(instance.component_id)
+
+
+def _fill_latest_release_slot(field: str, slot: Any, origin: Any) -> None:
+    """Have the newest artifact left in ``slot`` take its place in the latest releases that do not hold it.
+
+    ``slot`` is the component's artifacts of the one kind a latest release holds
+    one of, and ``field`` the ``ReleaseArtifact`` column they are pinned in. A
+    component takes the whole slot along, so then there is nothing to ask.
+    """
+    from sbomify.apps.core.models import Release, ReleaseArtifact
+
+    if _goes_with_its_component(slot.model, origin):
+        return
+
+    try:
+        with transaction.atomic():
+            newest = slot.order_by("-created_at", "-id").first()
+            if newest is None:
+                return
+            releases = (
+                Release.objects.filter(is_latest=True, product__components=newest.component_id)
+                .exclude(pk__in=ReleaseArtifact.objects.filter(**{field: newest}).values("release_id"))
+                .select_related("product__team")
+                .order_by("product_id")
+            )
+            for release in releases:
+                release.add_artifact_to_latest_release(newest)
+                _schedule_latest_release_updated(release, release.product)
+    except Exception:
+        logger.error("Error filling the latest release slot of a deleted artifact", exc_info=True)
+
+
+@receiver(post_delete, sender="sboms.SBOM")
+def previous_sbom_takes_the_latest_release_slot(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
+    """A VEX is pinned by the version it was written for, and ``schedule_vex_reapply`` re-pins those."""
+    from sbomify.apps.sboms.models import SBOM
+
+    if instance.bom_type != SBOM.BomType.VEX.value:
+        _fill_latest_release_slot(
+            "sbom",
+            SBOM.objects.filter(component_id=instance.component_id, format=instance.format, bom_type=instance.bom_type),
+            origin,
+        )
+
+
+@receiver(post_delete, sender="documents.Document")
+def previous_document_takes_the_latest_release_slot(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
+    from sbomify.apps.documents.models import Document
+
+    _fill_latest_release_slot(
+        "document",
+        Document.objects.filter(component_id=instance.component_id, document_type=instance.document_type),
+        origin,
+    )
+
+
 @receiver(post_delete, sender="sboms.SBOM")
 def cleanup_component_release_on_sbom_delete(sender: Any, instance: Any, **kwargs: Any) -> Any:
     """Clean up ComponentRelease when an SBOM is deleted.
@@ -708,6 +781,16 @@ def tell_releases_shipping_the_new_newest(sender: Any, instance: Any, **kwargs: 
     )
     if newest and newest[1] <= instance.created_at:
         _tell_releases_shipping([newest[0]])
+
+
+def delete_files_of_deleted_record(sender: Any, instance: Any, origin: Any = None, **kwargs: Any) -> None:
+    note_files_of_deleted(instance, origin)
+
+
+for _label in FILE_COLUMNS:
+    post_delete.connect(
+        delete_files_of_deleted_record, sender=_label, dispatch_uid=f"sbomify.core.signals.delete_files:{_label}"
+    )
 
 
 @receiver(post_save, sender="core.User")

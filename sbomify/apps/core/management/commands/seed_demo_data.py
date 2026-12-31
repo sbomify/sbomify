@@ -34,6 +34,7 @@ from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.utils import add_artifact_to_release
 from sbomify.apps.documents.models import Document
+from sbomify.apps.documents.services.documents import upload_document_file
 from sbomify.apps.sboms.apis import sbom_upload_cyclonedx, sbom_upload_spdx
 from sbomify.apps.sboms.models import SBOM, ProductComponent, ProductIdentifier, ProductLink
 from sbomify.apps.security_advisories.models import (
@@ -807,19 +808,19 @@ class Command(BaseCommand):
 
         body = _document_body(name, version, team.name)
 
-        filename = StorageClient("DOCUMENTS").upload_document(body)
-        document = Document.objects.create(
-            name=name,
-            version=version,
-            document_filename=filename,
-            component=component,
-            source="seed_demo_data",
-            content_type="text/markdown",
-            file_size=len(body),
-            document_type=doc_type,
-            description=f"Sample {doc_type.replace('-', ' ')} used for local demo data.",
-            compliance_subcategory=subcategory,
-        )
+        with transaction.atomic():
+            document = Document.objects.create(
+                name=name,
+                version=version,
+                document_filename=upload_document_file(StorageClient("DOCUMENTS"), body),
+                component=component,
+                source="seed_demo_data",
+                content_type="text/markdown",
+                file_size=len(body),
+                document_type=doc_type,
+                description=f"Sample {doc_type.replace('-', ' ')} used for local demo data.",
+                compliance_subcategory=subcategory,
+            )
         totals.documents += 1
         return document
 

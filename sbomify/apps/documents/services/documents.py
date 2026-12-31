@@ -7,7 +7,10 @@ from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.models import lock_latest_release_places
+from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.services.stored_files import lock_files
 from sbomify.apps.core.utils import broadcast_to_workspace
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.schemas import DocumentUpdateRequest
@@ -18,6 +21,17 @@ from sbomify.apps.documents.utils import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def upload_document_file(s3: StorageClient, data: bytes) -> str:
+    """Store a document's bytes and return their key. The caller saves the row in this same transaction.
+
+    See ``upload_sbom_file``: identical bytes share one key across every
+    workspace, and the lock keeps the removal of a deleted document's file from
+    taking the object before the new row commits.
+    """
+    lock_files("DOCUMENTS", [StorageClient.document_object_name(data)])
+    return s3.upload_document(data)
 
 
 def serialize_document(document: Document) -> dict[str, Any]:
@@ -152,7 +166,11 @@ def delete_document_record(request: HttpRequest, document_id: str) -> ServiceRes
     document_name = document.name
 
     try:
-        document.delete()
+        with transaction.atomic():
+            # Read again under the lock: another delete may just have given it a place in a latest release.
+            lock_latest_release_places(component_id)
+            if locked := Document.objects.filter(pk=document_id).first():
+                locked.delete()
 
         # Broadcast to workspace for real-time UI updates (after transaction commits)
         transaction.on_commit(

@@ -11,6 +11,7 @@ import json
 from typing import Any, Callable, Generator
 from unittest.mock import MagicMock, Mock
 
+import dramatiq
 import pytest
 from pytest_mock import MockerFixture
 
@@ -208,6 +209,60 @@ def s3_error_mock(mocker: MockerFixture) -> Generator[MockStorageClient, None, N
 
     mocker.patch("sbomify.apps.core.object_store.StorageClient", return_value=mock_client)
     yield mock_client
+
+
+class MemoryObjectStore:
+    """The store under ``StorageClient``, in memory, so a test sees the real keys and what each one holds."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.puts: list[str] = []
+        self.down = False
+
+    def _check(self) -> None:
+        if self.down:
+            raise ConnectionError("object storage is down")
+
+    def put_object(self, bucket_name: str, key: str, data: bytes, content_type: str | None = None) -> None:
+        self._check()
+        self.puts.append(key)
+        self.objects[key] = data
+
+    def get_object(self, bucket_name: str, key: str) -> bytes | None:
+        self._check()
+        return self.objects.get(key)
+
+    def delete_object(self, bucket_name: str, key: str) -> None:
+        self.delete_objects(bucket_name, [key])
+
+    def delete_objects(self, bucket_name: str, keys: list[str]) -> None:
+        self._check()
+        for key in keys:
+            self.objects.pop(key, None)
+
+
+def queued_file_deletes() -> list[dramatiq.Message[Any]]:
+    """Take what the deletes so far queued for the ``stored_files`` worker, in the form it would read."""
+    queue = getattr(dramatiq.get_broker(), "queues").get("stored_files")
+    messages = []
+    while queue and not queue.empty():
+        messages.append(dramatiq.Message.decode(queue.get_nowait()))
+    return messages
+
+
+def run_file_deletes() -> None:
+    """Run what the deletes so far queued, as the worker would."""
+    for message in queued_file_deletes():
+        dramatiq.get_broker().get_actor(message.actor_name)(*message.args, **message.kwargs)
+
+
+@pytest.fixture
+def object_store(mocker: MockerFixture) -> MemoryObjectStore:
+    """Every ``StorageClient`` the code under test makes writes to this one store."""
+    queued_file_deletes()  # what earlier tests left
+    store = MemoryObjectStore()
+    mocker.patch("sbomify.apps.core.object_store._create_store", return_value=store)
+    return store
 
 
 def create_s3_method_mock(
