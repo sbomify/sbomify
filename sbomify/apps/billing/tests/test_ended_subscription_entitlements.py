@@ -200,13 +200,33 @@ def test_a_restricted_workspace_stays_restricted_when_stripe_stops_retrying(paid
     assert not paid_workspace.is_payment_restricted
 
 
-def test_a_workspace_first_seen_unpaid_still_gets_its_grace_period(paid_workspace):
-    _sync_from_stripe(paid_workspace, "unpaid")
+@pytest.mark.parametrize("stored", ["active", "unpaid", "past_due"])
+def test_a_failed_payment_without_a_date_gets_its_grace_period(paid_workspace, stored):
+    """The row can hold the failed status already and still miss the date that ends the grace period."""
+    paid_workspace.billing_plan_limits["subscription_status"] = stored
+    paid_workspace.save()
+
+    _sync_from_stripe(paid_workspace, "unpaid" if stored == "active" else stored)
 
     paid_workspace.refresh_from_db()
-    assert paid_workspace.billing_plan_limits["payment_failed_at"]
     assert paid_workspace.is_in_grace_period
     assert not paid_workspace.is_payment_restricted
+    with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(days=30)):
+        assert paid_workspace.is_payment_restricted
+
+
+def test_an_old_failure_date_does_not_outlive_the_payment(paid_workspace):
+    """Kept, it would take the grace period away from the next failure."""
+    paid_workspace.billing_plan_limits |= {
+        "subscription_status": "active",
+        "payment_failed_at": (timezone.now() - timedelta(days=90)).isoformat(),
+    }
+    paid_workspace.save()
+
+    _sync_from_stripe(paid_workspace, "active")
+
+    paid_workspace.refresh_from_db()
+    assert "payment_failed_at" not in paid_workspace.billing_plan_limits
 
 
 def test_stripe_sync_of_an_ended_subscription_moves_to_community(paid_workspace):

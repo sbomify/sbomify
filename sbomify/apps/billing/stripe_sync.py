@@ -16,10 +16,9 @@ from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.teams.models import Workspace
 from sbomify.logging import getLogger
 
-from .billing_helpers import downgrade_ended_subscription, parse_cancel_at
+from .billing_helpers import downgrade_ended_subscription, parse_cancel_at, track_payment_failure
 from .stripe_cache import get_cached_subscription, invalidate_subscription_cache, set_cached_subscription
 from .stripe_client import (
-    PAYMENT_FAILED_STATUSES,
     TERMINAL_SUBSCRIPTION_STATUSES,
     StripeError,
     StripeResourceMissingError,
@@ -229,17 +228,12 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
             needs_update = True
             updated_fields.append("subscription_status")
 
-            # If payment failed, set payment_failed_at if not already set
-            if real_sub_status in PAYMENT_FAILED_STATUSES and not billing_limits.get("payment_failed_at"):
-                billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                updated_fields.append("payment_failed_at")
-                logger.info("Payment failure detected, setting payment_failed_at")
-
-            # If payment was restored, clear payment_failed_at
-            elif current_sub_status in PAYMENT_FAILED_STATUSES and real_sub_status in ["active", "trialing"]:
-                billing_limits.pop("payment_failed_at", None)
-                updated_fields.append("payment_failed_at (cleared)")
-                logger.info("Payment restored, clearing payment_failed_at")
+        # On every sync, not only when the status changes, which also repairs a row stored without the date.
+        stored_failed_at = billing_limits.get("payment_failed_at")
+        track_payment_failure(billing_limits)
+        if billing_limits.get("payment_failed_at") != stored_failed_at:
+            needs_update = True
+            updated_fields.append("payment_failed_at")
 
         # Check cancel_at_period_end
         if real_cancel_at_period_end != current_cancel_at_period_end:
@@ -338,20 +332,6 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
                 for field in updated_fields:
                     if field == "subscription_status":
                         billing_limits["subscription_status"] = real_sub_status
-                        # Also handle payment_failed_at when status changes
-                        if real_sub_status in PAYMENT_FAILED_STATUSES and not billing_limits.get("payment_failed_at"):
-                            billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                            logger.debug("Set payment_failed_at due to failed payment")
-                        elif real_sub_status in ["active", "trialing"] and billing_limits.get("payment_failed_at"):
-                            billing_limits.pop("payment_failed_at", None)
-                            logger.debug("Cleared payment_failed_at due to restored status")
-                    elif field == "payment_failed_at":
-                        # Set payment_failed_at (already set above, but ensure it's in transaction)
-                        if real_sub_status in PAYMENT_FAILED_STATUSES:
-                            billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                    elif field == "payment_failed_at (cleared)":
-                        # Clear payment_failed_at
-                        billing_limits.pop("payment_failed_at", None)
                     elif field == "cancel_at_period_end":
                         billing_limits["cancel_at_period_end"] = real_cancel_at_period_end
                         # Also handle scheduled_downgrade_plan when cancellation is detected
@@ -371,6 +351,7 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
                         next_billing_date = get_period_end_from_subscription(subscription)
                         if next_billing_date:
                             billing_limits["next_billing_date"] = next_billing_date
+                track_payment_failure(billing_limits)
 
                 billing_limits["last_updated"] = timezone.now().isoformat()
                 # Ensure both customer_id and subscription_id are present or both absent (constraint requirement)

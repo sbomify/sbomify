@@ -23,6 +23,7 @@ from .billing_helpers import (
     generate_webhook_id,
     notify_billing_managers,
     parse_cancel_at,
+    track_payment_failure,
 )
 from .config import get_unlimited_plan_limits, is_billing_enabled
 from .models import BillingPlan
@@ -475,10 +476,7 @@ def _update_billing_from_subscription(
         # The invoice event that starts or ends a payment failure can arrive after
         # this update and be ignored as older, so the grace period follows the
         # status here too, as it does in the Stripe sync.
-        if subscription.status == "past_due" and not billing_limits.get("payment_failed_at"):
-            billing_limits["payment_failed_at"] = timezone.now().isoformat()
-        elif subscription.status in ("active", "trialing"):
-            billing_limits.pop("payment_failed_at", None)
+        track_payment_failure(billing_limits)
 
         from .stripe_sync import get_period_end_from_subscription
 

@@ -313,6 +313,21 @@ class TestEverythingElseKeepsRetrying:
         assert team.name == "Renamed"
         assert landed.items() <= team.billing_plan_limits.items()
 
+    @pytest.mark.parametrize("run", [_run_sweep, _run_command], ids=["sweep", "command"])
+    def test_the_failure_date_follows_the_status(self, run: Any) -> None:
+        """Without a date the grace period never ends, and with an old one the next failure gets none."""
+        team = _expired_trial_team()
+
+        for status, has_date in (("past_due", True), ("active", False), ("unpaid", True)):
+            # The sweep looks only at rows that still say trial.
+            team.billing_plan_limits["is_trial"] = True
+            team.save()
+            run(MagicMock(return_value=MagicMock(status=status)))
+
+            team.refresh_from_db()
+            assert team.billing_plan_limits["subscription_status"] == status
+            assert bool(team.billing_plan_limits.get("payment_failed_at")) is has_date
+
 
 @pytest.mark.django_db
 class TestAReplacementSubscriptionSurvives:
