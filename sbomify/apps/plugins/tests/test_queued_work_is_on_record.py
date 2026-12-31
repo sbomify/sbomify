@@ -169,11 +169,13 @@ def test_two_schedulers_queue_a_scan_once(workspace, send) -> None:
 
     @contextmanager
     def held_by_the_other_scheduler() -> Any:
-        other = connection.copy()
+        other, lock = connection.copy(), "hashtextextended('scheduled-scans:hourly_dt_scan', 0)"
         try:
             with other.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_lock(hashtextextended('scheduled-scans:hourly_dt_scan', 0))")
-            yield
+                cursor.execute(f"SELECT pg_advisory_lock({lock})")
+                yield
+                # The server drops the lock of a closed session a moment later, and the next sweep starts at once.
+                cursor.execute(f"SELECT pg_advisory_unlock({lock})")
         finally:
             other.close()
 
