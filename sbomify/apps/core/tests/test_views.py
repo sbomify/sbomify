@@ -250,6 +250,12 @@ def test_delete_another_users_token(guest_user: AbstractBaseUser, sample_user: A
 
 
 @pytest.mark.django_db
+def test_delete_access_token_with_an_id_that_is_no_number_is_not_found(client: Client, sample_user: AbstractBaseUser):
+    client.force_login(sample_user)
+    assert client.post("/access_tokens/abc/delete").status_code == 404
+
+
+@pytest.mark.django_db
 def test_delete_access_token_with_delete_method(sample_user: AbstractBaseUser):
     """Test that DELETE method works for deleting access tokens."""
     from sbomify.apps.access_tokens.utils import create_personal_access_token

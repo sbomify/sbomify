@@ -43,7 +43,7 @@ urlpatterns = [
         name="reject_user_invitation",
     ),
     path("settings/trust-centers/", TrustCenterAccessView.as_view(), name="trust_center_access"),
-    path("access_tokens/<token_id>/delete", views.delete_access_token, name="delete_access_token"),
+    path("access_tokens/<int:token_id>/delete", views.delete_access_token, name="delete_access_token"),
     path("logout", views.logout, name="logout"),
     path("signed-out/", views.SignedOutView.as_view(), name="signed_out"),
     path("login_error", views.login_error, name="login_error"),
