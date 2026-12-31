@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -94,6 +94,8 @@ from .schemas import (
     ProductUpdateSchema,
     ReleaseArtifactAddResponseSchema,
     ReleaseArtifactCreateSchema,
+    ReleaseArtifactsAddResponseSchema,
+    ReleaseArtifactsAddSchema,
     ReleaseCreateSchema,
     ReleaseLifecycleSchema,
     ReleaseLinkCreateSchema,
@@ -4695,46 +4697,9 @@ def list_release_artifacts(
 @decorate_view(optional_token_auth)
 def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: ReleaseArtifactCreateSchema) -> Any:
     """Add artifacts to a release."""
-    try:
-        release = Release.objects.select_related("product").get(pk=release_id)
-    except Release.DoesNotExist:
-        return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
-
-    if not can(request, "release:tag", release.product):
-        return 403, {
-            "detail": "You do not have permission to add artifacts to this release",
-            "error_code": ErrorCode.FORBIDDEN,
-        }
-
-    # Confine an OIDC bot to releases of products that contain its bound component: the rule and
-    # the per-cause wording create_release uses. Fail closed for an orphan bot with no binding.
-    from sbomify.apps.oidc.permissions import bound_component_id_for_request, is_authorised_for_product
-
-    if not is_authorised_for_product(request, release.product):
-        bound_component_id = bound_component_id_for_request(request)
-        if bound_component_id is None:
-            return 403, {
-                "detail": (
-                    "This OIDC token has no component binding, so it cannot add artifacts to releases. "
-                    "Re-create the trusted-publishing binding for the component."
-                ),
-                "error_code": ErrorCode.FORBIDDEN,
-            }
-        return 403, {
-            "detail": (
-                f"Component {bound_component_id} is not part of product {release.product_id}, so this "
-                "OIDC token cannot add artifacts to its releases. Add the component to the product, "
-                "then retry."
-            ),
-            "error_code": ErrorCode.FORBIDDEN,
-        }
-
-    # Prevent adding artifacts to latest releases
-    if release.is_latest:
-        return 400, {
-            "detail": "Cannot add artifacts to 'latest' release",
-            "error_code": ErrorCode.RELEASE_MODIFICATION_NOT_ALLOWED,
-        }
+    release = _release_to_tag(request, release_id)
+    if isinstance(release, tuple):
+        return release
 
     from sbomify.apps.core.utils import add_artifact_to_release
 
@@ -4842,6 +4807,95 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
         return 201, created
 
     return 400, {"detail": "Either sbom_id or document_id must be provided", "error_code": ErrorCode.BAD_REQUEST}
+
+
+def _release_to_tag(request: HttpRequest, release_id: str) -> Release | tuple[int, dict[str, Any]]:
+    """The release, if this caller may add artifacts to it, else the refusal."""
+    try:
+        release = Release.objects.select_related("product").get(pk=release_id)
+    except Release.DoesNotExist:
+        return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
+
+    if not can(request, "release:tag", release.product):
+        return 403, {
+            "detail": "You do not have permission to add artifacts to this release",
+            "error_code": ErrorCode.FORBIDDEN,
+        }
+
+    # Confine an OIDC bot to releases of products that contain its bound component: the rule and
+    # the per-cause wording create_release uses. Fail closed for an orphan bot with no binding.
+    from sbomify.apps.oidc.permissions import bound_component_id_for_request, is_authorised_for_product
+
+    if not is_authorised_for_product(request, release.product):
+        bound_component_id = bound_component_id_for_request(request)
+        if bound_component_id is None:
+            return 403, {
+                "detail": (
+                    "This OIDC token has no component binding, so it cannot add artifacts to releases. "
+                    "Re-create the trusted-publishing binding for the component."
+                ),
+                "error_code": ErrorCode.FORBIDDEN,
+            }
+        return 403, {
+            "detail": (
+                f"Component {bound_component_id} is not part of product {release.product_id}, so this "
+                "OIDC token cannot add artifacts to its releases. Add the component to the product, "
+                "then retry."
+            ),
+            "error_code": ErrorCode.FORBIDDEN,
+        }
+
+    # Prevent adding artifacts to latest releases
+    if release.is_latest:
+        return 400, {
+            "detail": "Cannot add artifacts to 'latest' release",
+            "error_code": ErrorCode.RELEASE_MODIFICATION_NOT_ALLOWED,
+        }
+
+    return release
+
+
+@router.post(
+    "/releases/{release_id}/artifacts/bulk",
+    response={
+        200: ReleaseArtifactsAddResponseSchema,
+        400: ErrorResponse,
+        403: ErrorResponse,
+        404: ErrorResponse,
+    },
+    auth=None,
+    tags=["Releases"],
+)
+@decorate_view(optional_token_auth)
+def add_many_artifacts_to_release(request: HttpRequest, release_id: str, payload: ReleaseArtifactsAddSchema) -> Any:
+    """Add several artifacts to a release: SBOMs, documents and remote artifacts, by id.
+
+    Each one is added as it would be on its own, in the order sent, so what
+    cannot be added does not hold back the rest. The answer lists the ids added,
+    and the others with the reason.
+    """
+    release = _release_to_tag(request, release_id)
+    if isinstance(release, tuple):
+        return release
+
+    from sbomify.apps.tea.subscriptions_api import PinIn, add_pin
+
+    def outcomes() -> Iterator[tuple[str, int, Any]]:
+        for pk in payload.sbom_ids:
+            yield pk, *add_artifacts_to_release(request, release_id, ReleaseArtifactCreateSchema(sbom_id=pk))
+        for pk in payload.document_ids:
+            yield pk, *add_artifacts_to_release(request, release_id, ReleaseArtifactCreateSchema(document_id=pk))
+        for pk in payload.remote_artifact_ids:
+            yield pk, *add_pin(request, release_id, PinIn(remote_artifact_id=pk))
+
+    added: list[str] = []
+    errors: list[dict[str, Any]] = []
+    for pk, status_code, answer in outcomes():
+        if status_code == 201:
+            added.append(pk)
+        else:
+            errors.append({"id": pk, "detail": answer["detail"], "error_code": answer.get("error_code")})
+    return 200, {"added": added, "errors": errors}
 
 
 @router.delete(

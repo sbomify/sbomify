@@ -252,6 +252,29 @@ def test_bot_creates_a_release_but_cannot_name_what_it_replaces(bot_token, own_r
     assert create().status_code == 201
 
 
+def test_bot_adds_many_only_to_a_release_it_publishes_to_and_only_its_own_artifacts(
+    bot_token, bound_component, other_component, own_release, other_release
+):
+    ReleaseArtifact.objects.all().delete()
+    own = SBOM.objects.create(name="own", version="2", component=bound_component, format="spdx", format_version="2.3")
+    other = SBOM.objects.create(
+        name="other", version="2", component=other_component, format="spdx", format_version="2.3"
+    )
+
+    def add(release: Release):
+        return Client().post(
+            f"/api/v1/releases/{release.id}/artifacts/bulk",
+            {"sbom_ids": [own.id, other.id]},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {bot_token}",
+        )
+
+    assert add(other_release).status_code == 403
+    assert not other_release.artifacts.exists()
+    body = add(own_release).json()
+    assert (body["added"], [error["id"] for error in body["errors"]]) == ([own.id], [other.id])
+
+
 def test_bot_sees_why_a_release_was_withdrawn_only_on_a_product_it_publishes_to(
     bot_token, bound_component, own_release, other_component, public_other_release
 ):
