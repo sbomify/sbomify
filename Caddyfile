@@ -28,6 +28,19 @@
 		# request it proxies, so unlike X-Forwarded-For it is a single address
 		# that a client cannot prepend to.
 		client_ip_headers Cf-Connecting-Ip X-Forwarded-For X-Real-IP
+
+		# How long a client may take, in all, to send a request body. The app
+		# gives up on a stalled or trickling body itself and answers 408, but
+		# this hop cannot pass that answer on while it is still waiting to
+		# read the body, so without a limit here the client hears nothing and
+		# the connection stays open. A total, not an idle time: it has to stay
+		# above the longest upload the app allows, about 20 minutes for the
+		# largest body at the app's minimum rate. Caddy 2.11.6 and later also
+		# drop a body that stops for a minute (read_body_idle, on by default).
+		# It is not set here because an older 2.x image refuses the option.
+		timeouts {
+			read_body {$CADDY_READ_BODY_TIMEOUT:30m}
+		}
 	}
 
 	# On-demand TLS configuration
@@ -37,8 +50,35 @@
 	}
 }
 
+# Snippet: Request body limits
+#
+# The app counts every body itself and answers 413 in its own words
+# (sbomify/asgi.py). These sit a little above the app's caps, so they are a
+# backstop behind it and not the answer a client normally sees. Sizes are
+# binary (MiB): Caddy reads "100MB" as 100,000,000 bytes.
+#
+# The app stops a body at its artifact ceiling (DATA_UPLOAD_MAX_MEMORY_SIZE_MB,
+# 100 by default) plus a megabyte, and a /mcp body at three times
+# MCP_MAX_UPLOAD_BYTES, since an MCP upload carries its artifact base64-encoded
+# inside JSON. That limit is the artifact ceiling unless it is set, so raising
+# the ceiling raises both. Caddy cannot add, so these do not follow: set
+# CADDY_REQUEST_BODY_MAX_SIZE to the ceiling plus 10 MiB and
+# CADDY_MCP_REQUEST_BODY_MAX_SIZE to three times the MCP limit plus 20 MiB.
+(body_limits) {
+	@mcp_body path /mcp /mcp/*
+	request_body @mcp_body {
+		max_size {$CADDY_MCP_REQUEST_BODY_MAX_SIZE:320MiB}
+	}
+	@other_body not path /mcp /mcp/*
+	request_body @other_body {
+		max_size {$CADDY_REQUEST_BODY_MAX_SIZE:110MiB}
+	}
+}
+
 # Snippet: Common proxy configuration
 (proxy_common) {
+	import body_limits
+
 	# Caddy readiness check for Docker
 	@health {
 		path /health
@@ -115,11 +155,12 @@
 		health_timeout 3s
 		health_status 200
 
-		# Aggressive retry logic for resilience
+		# Aggressive retry logic for resilience. No fail_duration or max_fails:
+		# with one upstream, counting failures can only mark the whole site
+		# down, and an upload a client abandons halfway counts as one. Six of
+		# those from anyone made the next page wait 28 seconds.
 		lb_try_duration 60s
 		lb_try_interval 100ms
-		fail_duration 30s
-		max_fails 5
 	}
 
 	# Compression
@@ -159,6 +200,8 @@ https:// {
 		format console
 		level {$LOG_LEVEL:INFO}
 	}
+
+	import body_limits
 
 	# Health check endpoints - serve directly without HTTPS redirect
 	# This prevents TLS certificate requests for internal health checks
@@ -225,8 +268,6 @@ https:// {
 			health_status 200
 			lb_try_duration 60s
 			lb_try_interval 100ms
-			fail_duration 30s
-			max_fails 5
 		}
 
 		encode gzip zstd

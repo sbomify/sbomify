@@ -22,11 +22,14 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from channels.db import database_sync_to_async
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import ValidationError
 
 from sbomify.apps.audit import mcp as audit_mcp
 from sbomify.apps.audit.context import enter as enter_audit_context
 from sbomify.apps.audit.context import leave as leave_audit_context
 from sbomify.apps.core.authz import scope_permits
+from sbomify.apps.core.parse_budget import holds_more_values_than
+from sbomify.apps.sboms.schemas import validation_summary
 
 from .. import registry
 from ..auth import (
@@ -136,6 +139,15 @@ def _annotations(*, title: str, writes: bool, idempotent: bool | None) -> ToolAn
     )
 
 
+MAX_ARGUMENT_VALUES = 50_000
+"""How many values the arguments of one call may hold, counting every list item and object member.
+
+The largest call a tool is built for, a thousand triage rulings with twenty
+aliases each, is 27,000. A request body is a megabyte, which is half a million
+one character values, and each one that fails validation costs several hundred
+bytes of error."""
+
+
 def _refuse_unknown_arguments(mcp: FastMCP, name: str) -> None:
     """Make the tool refuse an argument it does not take, and say so in its schema.
 
@@ -152,6 +164,24 @@ def _refuse_unknown_arguments(mcp: FastMCP, name: str) -> None:
     strict = cast(
         "type[ArgModelBase]", type(base.__name__, (base,), {"model_config": {**base.model_config, "extra": "forbid"}})
     )
+    validate = strict.model_validate
+
+    def bounded(obj: Any, **kwargs: Any) -> Any:
+        """Validate a call's arguments, at a bounded cost where they are refused.
+
+        FastMCP reports a failure here with ``str()`` of the pydantic error,
+        outside the tool wrapper and so outside its response cap: 8 KB of
+        invalid list items was answered with 1.6 MB, and pydantic holds an
+        error for every one of them while it works.
+        """
+        if holds_more_values_than(obj, MAX_ARGUMENT_VALUES):
+            raise ToolError(f"These arguments hold more than {MAX_ARGUMENT_VALUES} values, the most one call takes.")
+        try:
+            return validate(obj, **kwargs)
+        except ValidationError as exc:
+            raise ToolError(f"Invalid arguments: {validation_summary(exc)}") from None
+
+    strict.model_validate = bounded  # type: ignore[method-assign]
     tool.fn_metadata.arg_model = strict
     tool.parameters = strict.model_json_schema(by_alias=True)
 

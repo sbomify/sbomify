@@ -58,14 +58,21 @@ from typing import Any
 
 from packaging import version as pkg_version
 
+from sbomify.apps.plugins.builtins._components import (
+    fail_when_nothing_is_listed,
+    files_beside_components,
+    lists_only_files,
+    walk_cyclonedx_components,
+)
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
     get_spdx3_package_fields,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     is_spdx3,
     iter_spdx3_external_identifiers,
     resolve_spdx3_agent,
+    spdx3_licensed_elements,
     spdx3_refs,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
@@ -104,6 +111,18 @@ URL_PATTERN = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
 CYCLONEDX_SERIAL_NUMBER_URN = re.compile(
     r"^urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+
+SHA512_HEX = re.compile(r"[0-9a-fA-F]{128}")
+
+
+def _is_sha512(value: Any) -> bool:
+    """Whether value is a SHA-512 digest in hex, and not only labelled as one."""
+    return isinstance(value, str) and bool(SHA512_HEX.fullmatch(value))
+
+
+def _dict_entries(value: Any) -> list[dict[str, Any]]:
+    """The dicts of a list, and nothing for any other shape an uploaded document can hold."""
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
 
 
 def _is_valid_email(value: str) -> bool:
@@ -188,7 +207,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         STANDARD_URL: Official URL to the guideline.
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "BSI TR-03183-2: Cyber Resilience Requirements - Part 2: SBOM"
     STANDARD_VERSION = "2.1.0"
     STANDARD_URL = "https://bsi.bund.de/dok/TR-03183-en"
@@ -320,6 +339,25 @@ class BSICompliancePlugin(AssessmentPlugin):
             "to verify SBOM provenance and integrity (BSI TR-03183-2 §3.2, CRA Article 10)"
         ),
     }
+
+    #: The fields asked of each component, as against those of the document.
+    COMPONENT_ELEMENTS = (
+        "component_name",
+        "component_version",
+        "component_creator",
+        "filename",
+        "distribution_licences",
+        "hash_value",
+        "executable_property",
+        "archive_property",
+        "structured_property",
+    )
+
+    #: What a logical component can be, section 8.1.3: "an operating system, application, framework, container, etc."
+    LOGICAL_TYPES = frozenset({"application", "container", "device", "framework", "operatingsystem", "platform"})
+
+    # Follows the name of a component whose hashes include no SHA-512 digest.
+    OTHER_HASH_NOTE = "(has a hash, but no valid SHA-512)"
 
     # Supported attestation plugins — at least one must pass for BSI compliance.
     # The unified ``sbom-verification`` plugin (in the ``attestation`` category)
@@ -550,14 +588,16 @@ class BSICompliancePlugin(AssessmentPlugin):
         # `"components": null` / `"metadata": "string"` would otherwise
         # crash the assessment instead of producing a clean fail finding.
         # Mirrors the guard pattern already used in CISA and FDA.
-        components_raw = data.get("components") or []
-        components = [c for c in components_raw if isinstance(c, dict)] if isinstance(components_raw, list) else []
+        walked = walk_cyclonedx_components(data, self._conceals_parts)
+        components = [component for component, _ in walked]
+        files = files_beside_components(data, components)
         dependencies_raw = data.get("dependencies") or []
         dependencies = dependencies_raw if isinstance(dependencies_raw, list) else []
         compositions_raw = data.get("compositions") or []
         compositions = compositions_raw if isinstance(compositions_raw, list) else []
         metadata_raw = data.get("metadata") or {}
         metadata = metadata_raw if isinstance(metadata_raw, dict) else {}
+        primary_combines = isinstance(metadata.get("component"), dict) and not lists_only_files(components[1:])
 
         # === SBOM-level required fields (§5.2.1) ===
 
@@ -597,11 +637,12 @@ class BSICompliancePlugin(AssessmentPlugin):
         creator_failures: list[str] = []
         filename_failures: list[str] = []
         licence_failures: list[str] = []
-        hash_failures: list[str] = []  # No hash at all
-        hash_warnings: list[str] = []  # Has hash but not SHA-512
+        hash_failures: list[str] = []
         executable_failures: list[str] = []
         archive_failures: list[str] = []
         structured_failures: list[str] = []
+        logical: list[str] = []
+        concealed: list[str] = []
         identifier_warnings: list[str] = []
         # §5.2.4 additional-data-fields "MUST if exists" — track as warnings
         source_code_uri_warnings: list[str] = []
@@ -611,12 +652,13 @@ class BSICompliancePlugin(AssessmentPlugin):
         for i, component in enumerate(components):
             component_name = component.get("name", f"Component {i + 1}")
 
-            # Skip type=file components (e.g., lockfiles, scan inputs) for BSI
-            # per-component checks. BSI TR-03183-2 §5.2.2 fields apply to software
-            # components (type=library/application/framework/container/...), not to
-            # file-type entries that generators like syft emit for their scan input.
+            # Skip type=file components (e.g., lockfiles) for BSI per-component
+            # checks. BSI TR-03183-2 §5.2.2 fields apply to software components
+            # (type=library/application/framework/container/...), not to the files
+            # generators like syft list beside them. The primary is a component
+            # whatever its type (§3.2.1).
             # Component Name is still validated so misnamed file entries surface.
-            is_file_type = str(component.get("type", "")).lower() == "file"
+            is_file_type = i in files
 
             # 1. Component name (applies to all component types)
             if not component.get("name"):
@@ -634,9 +676,17 @@ class BSICompliancePlugin(AssessmentPlugin):
             if not creator:
                 creator_failures.append(component_name)
 
+            is_logical = self._is_logical_cyclonedx(component, combines=i == 0 and primary_combines)
+            is_concealed = walked[i][1]
+            if is_logical:
+                logical.append(component_name)
+            elif is_concealed:
+                concealed.append(component_name)
+            may_omit = is_logical or is_concealed
+
             # 4. Filename (BSI property)
             filename = self._get_bsi_property(component, "filename")
-            if not filename:
+            if not filename and not may_omit:
                 filename_failures.append(component_name)
 
             # 5. Distribution licences (SPDX identifiers)
@@ -644,26 +694,26 @@ class BSICompliancePlugin(AssessmentPlugin):
             if not has_valid_licence:
                 licence_failures.append(component_name)
 
-            # 6. Hash value (SHA-512 preferred, other hashes acceptable with warning)
+            # 6. Hash value (SHA-512)
             hash_status = self._check_component_hash(component)
-            if hash_status == "none":
+            if hash_status == "none" and not may_omit:
                 hash_failures.append(component_name)
             elif hash_status == "other":
-                hash_warnings.append(component_name)
+                hash_failures.append(f"{component_name} {self.OTHER_HASH_NOTE}")
 
             # 7. Executable property
             executable = self._get_bsi_property(component, "executable")
-            if executable not in ("executable", "non-executable"):
+            if executable not in ("executable", "non-executable") and (executable or not may_omit):
                 executable_failures.append(component_name)
 
             # 8. Archive property
             archive = self._get_bsi_property(component, "archive")
-            if archive not in ("archive", "no archive"):
+            if archive not in ("archive", "no archive") and (archive or not may_omit):
                 archive_failures.append(component_name)
 
             # 9. Structured property
             structured = self._get_bsi_property(component, "structured")
-            if structured not in ("structured", "unstructured"):
+            if structured not in ("structured", "unstructured") and (structured or not may_omit):
                 structured_failures.append(component_name)
 
             # Additional: Unique identifiers (MUST if exists)
@@ -681,6 +731,7 @@ class BSICompliancePlugin(AssessmentPlugin):
                 original_licences_warnings.append(component_name)
 
         # Create findings for component-level fields
+        exempt = self._exempt_details(logical, concealed)
 
         findings.append(
             self._create_finding(
@@ -713,7 +764,7 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "filename",
                 status="fail" if filename_failures else "pass",
-                details=self._format_failure_details(filename_failures) if filename_failures else None,
+                details=self._file_level_details(filename_failures, exempt),
                 remediation=(
                     f'Add property with name="{BSI_PROPERTY_PREFIX}filename" and the actual filename '
                     "to each component's properties array."
@@ -733,28 +784,14 @@ class BSICompliancePlugin(AssessmentPlugin):
             )
         )
 
-        # Determine hash status: fail if no hash, warning if non-SHA-512, pass if SHA-512
-        if hash_failures:
-            hash_status = "fail"
-            hash_details = f"No hash found for: {', '.join(hash_failures)}"
-        elif hash_warnings:
-            hash_status = "warning"
-            hash_details = (
-                f"Non-SHA-512 hash found (acceptable but not ideal) for: {', '.join(hash_warnings)}. "
-                "BSI TR-03183-2 recommends SHA-512."
-            )
-        else:
-            hash_status = "pass"
-            hash_details = None
-
         findings.append(
             self._create_finding(
                 "hash_value",
-                status=hash_status,
-                details=hash_details,
+                status="fail" if hash_failures else "pass",
+                details=self._file_level_details(hash_failures, exempt),
                 remediation=(
-                    "Add hashes with alg='SHA-512' for each component. "
-                    "Other algorithms (SHA-256, etc.) are acceptable but SHA-512 is recommended."
+                    "Add the SHA-512 hash of each component to its externalReferences entry of type distribution. "
+                    "The guideline requires SHA-512; no other algorithm meets it."
                 ),
             )
         )
@@ -763,7 +800,7 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "executable_property",
                 status="fail" if executable_failures else "pass",
-                details=self._format_failure_details(executable_failures) if executable_failures else None,
+                details=self._file_level_details(executable_failures, exempt),
                 remediation=(
                     f'Add property with name="{BSI_PROPERTY_PREFIX}executable" and value '
                     '"executable" or "non-executable" to each component.'
@@ -775,7 +812,7 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "archive_property",
                 status="fail" if archive_failures else "pass",
-                details=self._format_failure_details(archive_failures) if archive_failures else None,
+                details=self._file_level_details(archive_failures, exempt),
                 remediation=(
                     f'Add property with name="{BSI_PROPERTY_PREFIX}archive" and value '
                     '"archive" or "no archive" to each component.'
@@ -787,7 +824,7 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "structured_property",
                 status="fail" if structured_failures else "pass",
-                details=self._format_failure_details(structured_failures) if structured_failures else None,
+                details=self._file_level_details(structured_failures, exempt),
                 remediation=(
                     f'Add property with name="{BSI_PROPERTY_PREFIX}structured" and value '
                     '"structured" or "unstructured" to each component.'
@@ -909,7 +946,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         # Note: Attestation check is added in assess() method after validation
         # because it requires the sbom_id parameter
 
-        return findings
+        return fail_when_nothing_is_listed(findings, components, self.COMPONENT_ELEMENTS)
 
     def _validate_spdx(self, data: dict[str, Any], format_version: str) -> list[Finding]:
         """Validate SPDX format SBOM against BSI requirements.
@@ -959,16 +996,10 @@ class BSICompliancePlugin(AssessmentPlugin):
         # in BSI than everywhere else. Files are BSI-specific, so that pass
         # stays local.
         creation_info, packages, relationships, persons_orgs, _ = extract_spdx3_elements({"@graph": elements})
-        licenses = extract_spdx3_licenses({"@graph": elements})
-        # Same normalization as the shared extractor: the bare tail of a
-        # compact or IRI type, matched exactly, so a type merely containing
-        # the word File cannot classify as one.
-        files: list[dict[str, Any]] = [
-            e
-            for e in elements
-            if isinstance(e, dict)
-            and str(e.get("type", e.get("@type", ""))).rsplit("/", 1)[-1] in ("software_File", "File")
-        ]
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses({"@graph": elements}))
+        file_gaps = self._get_spdx3_file_gaps(elements, relationships)
+        combining = self._spdx3_combining_ids(packages, relationships)
+        concealed_ids = self._spdx3_concealed_ids(relationships, file_gaps)
 
         # === SBOM-level required fields ===
 
@@ -1007,11 +1038,12 @@ class BSICompliancePlugin(AssessmentPlugin):
         creator_failures: list[str] = []
         filename_failures: list[str] = []
         licence_failures: list[str] = []
-        hash_failures: list[str] = []  # No hash at all
-        hash_warnings: list[str] = []  # Has hash but not SHA-512
+        hash_failures: list[str] = []
         executable_failures: list[str] = []
         archive_failures: list[str] = []
         structured_failures: list[str] = []
+        logical: list[str] = []
+        concealed: list[str] = []
         identifier_warnings: list[str] = []
         source_code_uri_warnings: list[str] = []
         uri_deployable_form_warnings: list[str] = []
@@ -1036,40 +1068,31 @@ class BSICompliancePlugin(AssessmentPlugin):
             # 4-9. Filename, hash, executable, archive, structured
             # These require checking related File elements via relationships
             pkg_id = package.get("spdxId", package.get("@id", ""))
-            related_files = self._get_spdx3_related_files(pkg_id, relationships, files)
-
-            if not related_files:
-                filename_failures.append(pkg_name)
+            pkg_id = pkg_id if isinstance(pkg_id, str) else ""
+            gaps = file_gaps.get(pkg_id)
+            if gaps is None and pkg_id in combining and self._is_logical_type(package.get("software_primaryPurpose")):
+                logical.append(pkg_name)
+                gaps = set()
+            if gaps is None and pkg_id in concealed_ids:
+                concealed.append(pkg_name)
+                gaps = set()
+            if gaps is None:
+                gaps = {"filename", "no_hash", "executable", "archive", "structured"}
+            for gap, failures in (
+                ("filename", filename_failures),
+                ("executable", executable_failures),
+                ("archive", archive_failures),
+                ("structured", structured_failures),
+            ):
+                if gap in gaps:
+                    failures.append(pkg_name)
+            if "no_hash" in gaps:
                 hash_failures.append(pkg_name)
-                executable_failures.append(pkg_name)
-                archive_failures.append(pkg_name)
-                structured_failures.append(pkg_name)
-            else:
-                for file_elem in related_files:
-                    if not file_elem.get("name"):
-                        filename_failures.append(pkg_name)
-
-                    # Check hash (SHA-512 preferred, other hashes acceptable with warning)
-                    hash_status = self._check_spdx3_file_hash(file_elem)
-                    if hash_status == "none":
-                        hash_failures.append(pkg_name)
-                    elif hash_status == "other":
-                        hash_warnings.append(pkg_name)
-
-                    # Check additionalPurpose for BSI properties
-                    purposes = file_elem.get("software_additionalPurpose", [])
-                    non_exec_types = ["source", "documentation", "data"]
-                    is_exec = "executable" in purposes
-                    is_non_exec = any(p in purposes for p in non_exec_types)
-                    if not is_exec and not is_non_exec:
-                        executable_failures.append(pkg_name)
-                    if "archive" not in purposes and "container" not in purposes:
-                        archive_failures.append(pkg_name)
-                    if "container" not in purposes and "firmware" not in purposes:
-                        structured_failures.append(pkg_name)
+            elif "other_hash" in gaps:
+                hash_failures.append(f"{pkg_name} {self.OTHER_HASH_NOTE}")
 
             # Licence
-            has_licence = self._has_spdx3_licence(package, relationships, licenses)
+            has_licence = self._has_spdx3_licence(package, licensed)
             if not has_licence:
                 licence_failures.append(pkg_name)
 
@@ -1083,10 +1106,12 @@ class BSICompliancePlugin(AssessmentPlugin):
                 source_code_uri_warnings.append(pkg_name)
             if not self._spdx3_has_deployable_uri(package):
                 uri_deployable_form_warnings.append(pkg_name)
-            if not self._spdx3_has_original_licence(package, relationships, licenses):
+            if not self._spdx3_has_original_licence(package, licensed):
                 original_licences_warnings.append(pkg_name)
 
         # Create findings (same pattern as CycloneDX)
+        exempt = self._exempt_details(logical, concealed)
+
         findings.append(
             self._create_finding(
                 "component_name",
@@ -1118,7 +1143,7 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "filename",
                 status="fail" if filename_failures else "pass",
-                details=self._format_failure_details(filename_failures) if filename_failures else None,
+                details=self._file_level_details(filename_failures, exempt),
                 remediation="Add software_File elements with name field via hasDistributionArtifact relationship.",
             )
         )
@@ -1132,28 +1157,14 @@ class BSICompliancePlugin(AssessmentPlugin):
             )
         )
 
-        # Determine hash status: fail if no hash, warning if non-SHA-512, pass if SHA-512
-        if hash_failures:
-            hash_status = "fail"
-            hash_details = f"No hash found for: {', '.join(hash_failures)}"
-        elif hash_warnings:
-            hash_status = "warning"
-            hash_details = (
-                f"Non-SHA-512 hash found (acceptable but not ideal) for: {', '.join(hash_warnings)}. "
-                "BSI TR-03183-2 recommends SHA-512."
-            )
-        else:
-            hash_status = "pass"
-            hash_details = None
-
         findings.append(
             self._create_finding(
                 "hash_value",
-                status=hash_status,
-                details=hash_details,
+                status="fail" if hash_failures else "pass",
+                details=self._file_level_details(hash_failures, exempt),
                 remediation=(
                     "Add verifiedUsing with algorithm sha512 to software_File elements. "
-                    "Other algorithms (sha256, etc.) are acceptable but SHA-512 is recommended."
+                    "The guideline requires SHA-512; no other algorithm meets it."
                 ),
             )
         )
@@ -1162,8 +1173,11 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "executable_property",
                 status="fail" if executable_failures else "pass",
-                details=self._format_failure_details(executable_failures) if executable_failures else None,
-                remediation='Add "executable" to software_additionalPurpose array if component is executable.',
+                details=self._file_level_details(executable_failures, exempt),
+                remediation=(
+                    "Link each package to its software_File with hasDistributionArtifact, and add "
+                    '"executable" to the software_additionalPurpose of the file if it is executable.'
+                ),
             )
         )
 
@@ -1171,8 +1185,11 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "archive_property",
                 status="fail" if archive_failures else "pass",
-                details=self._format_failure_details(archive_failures) if archive_failures else None,
-                remediation='Add "archive" to software_additionalPurpose array if component is an archive.',
+                details=self._file_level_details(archive_failures, exempt),
+                remediation=(
+                    "Link each package to its software_File with hasDistributionArtifact, and add "
+                    '"archive" to the software_additionalPurpose of the file if it is an archive.'
+                ),
             )
         )
 
@@ -1180,8 +1197,11 @@ class BSICompliancePlugin(AssessmentPlugin):
             self._create_finding(
                 "structured_property",
                 status="fail" if structured_failures else "pass",
-                details=self._format_failure_details(structured_failures) if structured_failures else None,
-                remediation='Add "container" or "firmware" to software_additionalPurpose to indicate structure.',
+                details=self._file_level_details(structured_failures, exempt),
+                remediation=(
+                    'Add "container" to the software_additionalPurpose of each distribution file that is '
+                    'structured, or "firmware" to one that is not. A file is one or the other, never both.'
+                ),
             )
         )
 
@@ -1270,7 +1290,7 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # Note: Attestation check is added in assess() method after validation
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_spdx2_legacy(self, data: dict[str, Any]) -> list[Finding]:
         """Validate SPDX 2.x format SBOM (legacy, non-compliant with BSI 2.1.0).
@@ -1329,19 +1349,14 @@ class BSICompliancePlugin(AssessmentPlugin):
         # Component-level - mark most as fail with note about SPDX 2.x limitations.
         # Skip file-type entries (SPDXID contains "-File-") since BSI §5.2.2 applies
         # to software packages, not to file entries generators emit for their inputs.
-        def _is_file_pkg(p: dict[str, Any]) -> bool:
-            return "-File-" in str(p.get("SPDXID") or "")
+        files = files_beside_components(data, packages)
 
         name_failures = [p.get("name", f"Package {i}") for i, p in enumerate(packages) if not p.get("name")]
         version_failures = [
-            p.get("name", f"Package {i}")
-            for i, p in enumerate(packages)
-            if not _is_file_pkg(p) and not p.get("versionInfo")
+            p.get("name", f"Package {i}") for i, p in enumerate(packages) if i not in files and not p.get("versionInfo")
         ]
         supplier_failures = [
-            p.get("name", f"Package {i}")
-            for i, p in enumerate(packages)
-            if not _is_file_pkg(p) and not p.get("supplier")
+            p.get("name", f"Package {i}") for i, p in enumerate(packages) if i not in files and not p.get("supplier")
         ]
 
         findings.append(
@@ -1412,7 +1427,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         identifier_warnings = []
         source_downloads = spdx2_yocto_source_downloads(data)
         for i, pkg in enumerate(packages):
-            if _is_file_pkg(pkg) or str(pkg.get("SPDXID") or "") in source_downloads:
+            if i in files or str(pkg.get("SPDXID") or "") in source_downloads:
                 continue
             purl = pkg.get("purl")
             external_refs = pkg.get("externalRefs")
@@ -1449,7 +1464,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         deployable_warnings: list[str] = []
         original_licence_warnings: list[str] = []
         for i, pkg in enumerate(packages):
-            if _is_file_pkg(pkg):
+            if i in files:
                 continue
             pkg_name = pkg.get("name", f"Package {i}")
             if not self._spdx2_has_source_code_uri(pkg):
@@ -1499,7 +1514,7 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # Note: Attestation check is added in assess() method after validation
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     # === Helper methods ===
 
@@ -1699,31 +1714,48 @@ class BSICompliancePlugin(AssessmentPlugin):
     def _check_component_hash(self, component: dict[str, Any]) -> str:
         """Check CycloneDX component hash status.
 
-        BSI TR-03183-2 requires SHA-512, but we accept other hashes with a warning.
+        BSI TR-03183-2 maps the hash to the distribution external reference.
+        The component's own hashes are read too, being the field most tools fill.
 
         Returns:
             "sha512" if SHA-512 hash found, "other" if other hash found, "none" if no hash.
         """
-        has_other_hash = False
-
-        for ext_ref in component.get("externalReferences", []):
+        hashes = _dict_entries(component.get("hashes"))
+        for ext_ref in _dict_entries(component.get("externalReferences")):
             if ext_ref.get("type") == "distribution":
-                for hash_obj in ext_ref.get("hashes", []):
-                    alg = hash_obj.get("alg", "").upper()
-                    if alg == "SHA-512":
-                        return "sha512"
-                    if alg:
-                        has_other_hash = True
+                hashes += _dict_entries(ext_ref.get("hashes"))
+        if any(str(h.get("alg")).upper() == "SHA-512" and _is_sha512(h.get("content")) for h in hashes):
+            return "sha512"
+        return "other" if hashes else "none"
 
-        # Also check component-level hashes
-        for hash_obj in component.get("hashes", []):
-            alg = hash_obj.get("alg", "").upper()
-            if alg == "SHA-512":
-                return "sha512"
-            if alg:
-                has_other_hash = True
+    def _is_logical_type(self, value: Any) -> bool:
+        """Whether a CycloneDX type or an SPDX 3 primary purpose can name a logical component."""
+        return isinstance(value, str) and value.lower().replace("-", "") in self.LOGICAL_TYPES
 
-        return "other" if has_other_hash else "none"
+    def _is_logical_cyclonedx(self, component: dict[str, Any], combines: bool) -> bool:
+        """Whether this is a logical component, which has no file of its own (section 3.2.2).
+
+        It "combines multiple components", the ones nested in it or, for the
+        primary, the ones listed. One that states any property of a file is a
+        file, and has to state them all.
+        """
+        return (
+            (combines or not lists_only_files(_dict_entries(component.get("components"))))
+            and self._is_logical_type(component.get("type"))
+            and self._check_component_hash(component) == "none"
+            and not any(
+                self._get_bsi_property(component, name) for name in ("filename", "executable", "archive", "structured")
+            )
+        )
+
+    def _conceals_parts(self, component: dict[str, Any], concealed: bool) -> bool:
+        """Whether what was assembled into this component can no longer be told apart (section 3.2.1).
+
+        That is what "unstructured" states. One that states neither has the
+        answer of the component around it.
+        """
+        structured = self._get_bsi_property(component, "structured")
+        return structured == "unstructured" or (concealed and structured != "structured")
 
     def _check_cyclonedx_dependencies(
         self,
@@ -1781,46 +1813,113 @@ class BSICompliancePlugin(AssessmentPlugin):
                     return identifier
         return None
 
-    def _get_spdx3_related_files(
-        self,
-        pkg_id: str,
-        relationships: list[dict[str, Any]],
-        files: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Get files related to a package via hasDistributionArtifact relationship."""
-        related_file_ids: set[str] = set()
-        for rel in relationships:
-            if rel.get("from") == pkg_id and rel.get("relationshipType") == "hasDistributionArtifact":
-                for to_ref in rel.get("to", []):
-                    related_file_ids.add(to_ref)
+    def _get_spdx3_file_gaps(self, elements: list[Any], relationships: list[dict[str, Any]]) -> dict[str, set[str]]:
+        """What the files of each package lack, by package id, a file being one it names via hasDistributionArtifact.
 
-        return [f for f in files if f.get("spdxId", f.get("@id")) in related_file_ids]
+        "has_structure" is among them where a file does have a structure.
+
+        A package without files is absent. Each file and each reference to one
+        is read once: packages can share files, and nothing stops a document
+        from repeating an id, so looking the files up per package multiplies
+        the two.
+        """
+        by_file: dict[str, set[str]] = {}
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            # Same normalization as the shared extractor: the bare tail of a
+            # compact or IRI type, matched exactly, so a type merely containing
+            # the word File cannot classify as one.
+            elem_type = str(element.get("type", element.get("@type", ""))).rsplit("/", 1)[-1]
+            file_id = element.get("spdxId", element.get("@id"))
+            if elem_type in ("software_File", "File") and isinstance(file_id, str):
+                by_file.setdefault(file_id, set()).update(self._spdx3_file_gaps(element))
+
+        by_package: dict[str, set[str]] = {}
+        for rel in relationships:
+            source = rel.get("from")
+            if rel.get("relationshipType") != "hasDistributionArtifact" or not isinstance(source, str):
+                continue
+            for ref in spdx3_refs(rel.get("to")):
+                if isinstance(ref, str) and ref in by_file:
+                    by_package.setdefault(source, set()).update(by_file[ref])
+        return by_package
+
+    def _spdx3_combining_ids(self, packages: list[dict[str, Any]], relationships: list[dict[str, Any]]) -> set[str]:
+        """Ids of the packages that contain another package."""
+        package_ids = {i for p in packages if isinstance(i := p.get("spdxId", p.get("@id")), str)}
+        return {
+            source
+            for rel in relationships
+            if rel.get("relationshipType") == "contains"
+            and isinstance(source := rel.get("from"), str)
+            and any(isinstance(ref, str) and ref != source and ref in package_ids for ref in spdx3_refs(rel.get("to")))
+        }
+
+    def _spdx3_concealed_ids(self, relationships: list[dict[str, Any]], file_gaps: dict[str, set[str]]) -> set[str]:
+        """Ids of the packages that only an unstructured package contains, as ``_conceals_parts`` has it for CycloneDX.
+
+        A package counts once everything that contains it does, so each
+        "contains" is followed once and packages that contain each other never
+        count.
+        """
+        parts: dict[str, list[str]] = {}
+        holders: dict[str, int] = {}
+        for rel in relationships:
+            source = rel.get("from")
+            if rel.get("relationshipType") != "contains" or not isinstance(source, str):
+                continue
+            for ref in spdx3_refs(rel.get("to")):
+                if isinstance(ref, str) and ref:
+                    parts.setdefault(source, []).append(ref)
+                    holders[ref] = holders.get(ref, 0) + 1
+
+        concealed: set[str] = set()
+        ready = [package for package, gaps in file_gaps.items() if not gaps & {"structured", "has_structure"}]
+        while ready:
+            for part in parts.pop(ready.pop(), ()):
+                holders[part] -= 1
+                if not holders[part]:
+                    concealed.add(part)
+                    if "has_structure" not in file_gaps.get(part, ()):
+                        ready.append(part)
+        return concealed
+
+    def _spdx3_file_gaps(self, file_elem: dict[str, Any]) -> set[str]:
+        gaps: set[str] = set()
+        if not file_elem.get("name"):
+            gaps.add("filename")
+
+        # Check hash (SHA-512)
+        hash_status = self._check_spdx3_file_hash(file_elem)
+        if hash_status != "sha512":
+            gaps.add("no_hash" if hash_status == "none" else "other_hash")
+
+        # Section 8.2 maps the three properties to software_additionalPurpose. A file
+        # that does not list "executable" or "archive" states that it is neither, so
+        # those two are always answered. Structure has a word for each answer.
+        purposes = spdx3_refs(file_elem.get("software_additionalPurpose"))
+        structure = [p for p in ("container", "firmware") if p in purposes]
+        if not structure:
+            structure = [p for p in ("container", "firmware") if p == file_elem.get("software_primaryPurpose")]
+        if len(structure) != 1:
+            gaps.add("structured")
+        elif structure == ["container"]:
+            gaps.add("has_structure")
+        return gaps
 
     def _check_spdx3_file_hash(self, file_elem: dict[str, Any]) -> str:
         """Check SPDX 3.x file element hash status.
 
-        BSI TR-03183-2 requires SHA-512, but we accept other hashes with a warning.
-
         Returns:
             "sha512" if SHA-512 hash found, "other" if other hash found, "none" if no hash.
         """
-        has_other_hash = False
+        hashes = [verified for verified in spdx3_refs(file_elem.get("verifiedUsing")) if isinstance(verified, dict)]
+        if any(h.get("algorithm") == "sha512" and _is_sha512(h.get("hashValue")) for h in hashes):
+            return "sha512"
+        return "other" if hashes else "none"
 
-        for verified in file_elem.get("verifiedUsing", []):
-            alg = verified.get("algorithm", "")
-            if alg == "sha512":
-                return "sha512"
-            if alg:
-                has_other_hash = True
-
-        return "other" if has_other_hash else "none"
-
-    def _has_spdx3_licence(
-        self,
-        package: dict[str, Any],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> bool:
+    def _has_spdx3_licence(self, package: dict[str, Any], licensed: set[tuple[str, str]]) -> bool:
         """A concluded licence the document can actually resolve.
 
         Existence of the relationship alone is not enough: a
@@ -1828,7 +1927,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         information, and scoring it as one would grade a dangling reference
         the same as a real expression.
         """
-        return get_spdx3_package_license(package, relationships, licenses, "hasConcludedLicense") is not None
+        return has_spdx3_package_license(package, licensed, "hasConcludedLicense")
 
     def _has_spdx3_identifier(self, package: dict[str, Any]) -> bool:
         """Check if SPDX 3.x package has unique identifier."""
@@ -1886,17 +1985,12 @@ class BSICompliancePlugin(AssessmentPlugin):
         value = package.get("software_downloadLocation")
         return isinstance(value, str) and bool(value.strip())
 
-    def _spdx3_has_original_licence(
-        self,
-        package: dict[str, Any],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> bool:
+    def _spdx3_has_original_licence(self, package: dict[str, Any], licensed: set[tuple[str, str]]) -> bool:
         """Per BSI §5.2.4, recognise an original/declared licence via the
         hasDeclaredLicense relationship — resolved to an actual licensing
         element, for the same reason as the concluded check.
         """
-        return get_spdx3_package_license(package, relationships, licenses, "hasDeclaredLicense") is not None
+        return has_spdx3_package_license(package, licensed, "hasDeclaredLicense")
 
     def _check_spdx3_dependencies(self, relationships: list[dict[str, Any]]) -> tuple[bool, bool]:
         """Check SPDX 3.x dependencies and completeness indicator.
@@ -1939,6 +2033,21 @@ class BSICompliancePlugin(AssessmentPlugin):
             return f"Missing for: {', '.join(failures)}"
         shown = ", ".join(failures[:max_shown])
         return f"Missing for: {shown} ({total} total; {total - max_shown} more)"
+
+    def _exempt_details(self, logical: list[str], concealed: list[str]) -> list[str]:
+        """Who may leave out the fields of a file, and the section that says so."""
+        return [
+            f"{reason}: {', '.join(names[:5])}{f' and {len(names) - 5} more' if len(names) > 5 else ''}"
+            for reason, names in (
+                ("Not required of logical components (§3.2.2)", logical),
+                ("Not required of the parts of an unstructured component (§3.2.1)", concealed),
+            )
+            if names
+        ]
+
+    def _file_level_details(self, failures: list[str], exempt: list[str]) -> str | None:
+        """Who was not asked, then what is missing: the artifact page takes all that follows "Missing for:" as names."""
+        return ". ".join([*exempt, *([self._format_failure_details(failures)] if failures else [])]) or None
 
     def _check_cyclonedx_vulnerabilities(self, data: dict[str, Any]) -> Finding:
         """Check that CycloneDX SBOM does not contain embedded vulnerabilities.

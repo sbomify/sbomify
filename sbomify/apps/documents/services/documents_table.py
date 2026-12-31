@@ -5,7 +5,7 @@ from typing import Any
 
 from django.http import HttpRequest
 
-from sbomify.apps.core.apis import get_component, list_component_documents
+from sbomify.apps.core.apis import EVERY_ROW, get_component, list_component_documents
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Component
 from sbomify.apps.core.services.results import ServiceResult
@@ -24,7 +24,7 @@ def build_documents_table_context(
     if status_code != 200:
         return ServiceResult.failure(component.get("detail", "Unknown error"))
 
-    status_code, documents = list_component_documents(request, component_id, page=1, page_size=-1)
+    status_code, documents = list_component_documents(request, component_id, page=1, page_size=EVERY_ROW)
     if status_code != 200:
         return ServiceResult.failure(documents.get("detail", "Failed to load documents"))
 

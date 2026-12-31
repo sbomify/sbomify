@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from django import template
@@ -22,8 +23,13 @@ VISIBLE_PACKAGE_COUNT = 5
 # a bang in front of it. Code spans are not here at all: they are lifted out
 # before any of this runs and put back afterwards, so nothing below can read
 # their contents as markup.
-_MARKDOWN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"^\s*(?:```|~~~).*$", re.MULTILINE), ""),  # code fences
+#
+# Every pattern here has to be linear on any input, because the text comes from
+# whoever wrote the scan result. A fence, an image or a link that turns out not
+# to be one is therefore matched as far as it goes and put back unchanged:
+# where that attempt failed, each start inside it would fail at the same place.
+_MARKDOWN_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
+    (re.compile(r"^\s*+((?:```|~~~).*$)?", re.MULTILINE), lambda m: "" if m[1] else m[0]),  # code fences
     (re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE), ""),  # ATX headings
     (re.compile(r"^\s{0,3}>\s?", re.MULTILINE), ""),  # block quotes
     # GitHub's alert syntax, which rides inside a block quote and so is left
@@ -31,22 +37,38 @@ _MARKDOWN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", re.IGNORECASE), ""),
     (re.compile(r"^\s{0,3}(?:[-*_]\s*){3,}$", re.MULTILINE), ""),  # thematic breaks
     (re.compile(r"^\s{0,3}(?:[-*+]|\d+[.)])\s+", re.MULTILINE), ""),  # list markers
-    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),  # images, kept as their alt text
-    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),  # links, kept as their text
+    # images, kept as their alt text
+    (re.compile(r"!\[([^\]]*)(?:\](?:\([^)]*(\))?)?)?"), lambda m: m[1] if m[2] else m[0]),
+    # links, kept as their text
+    (re.compile(r"\[([^\]]+)(?:\](?:\([^)]*(\))?)?)?"), lambda m: m[1] if m[2] else m[0]),
     (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"),  # bold
+)
+
+# Emphasis as what opens it and, per marker, what closes it. Run after the
+# patterns above, in this order.
+_EMPHASIS: tuple[tuple[re.Pattern[str], dict[str, re.Pattern[str]]], ...] = (
     # Underscore bold is guarded where asterisk bold is not: __init__ and
     # __reduce__ are the shape of a dunder, and an advisory about pickle or
     # prototype pollution is full of them. CommonMark would read those as
     # emphasis; a reader would not, and the identifier is what they came for.
-    (re.compile(r"(?<![\w_])__(?!\s)(?![a-z]+__(?![\w_]))(.+?)(?<!\s)__(?![\w_])", re.DOTALL), r"\1"),
+    (
+        re.compile(r"(?<![\w_])(__)(?!\s)(?![a-z]+__(?![\w_]))"),
+        {"__": re.compile(r"(?<!\s)__(?![\w_])")},
+    ),
     # Italic, guarded against a doubled marker on either side so __proto__ does
     # not come out as _proto_ once the bold rule above has declined it.
-    (re.compile(r"(?<![\w*_])(\*|_)(?![\s*_])(.+?)(?<![\s*_])\1(?![\w*_])", re.DOTALL), r"\2"),
+    (
+        re.compile(r"(?<![\w*_])(\*|_)(?![\s*_])"),
+        {
+            "*": re.compile(r"(?<![\s*_])\*(?![\w*_])"),
+            "_": re.compile(r"(?<![\s*_])_(?![\w*_])"),
+        },
+    ),
 )
 
 #: Lifted out before the patterns above run, and restored after.
 #: One line only, so a fenced block stays the fence pattern's business.
-_CODE_SPAN_RE = re.compile(r"`+([^`\n]+)`+")
+_CODE_SPAN_RE = re.compile(r"`++(?:([^`\n]++)(`++)?)?")
 
 # Same ceiling as format_finding_description: a pathological advisory body must
 # not be handed to a dozen regexes.
@@ -115,6 +137,31 @@ def _build_package_span_args(packages: list[str]) -> list[tuple[str, str, str]]:
     return args
 
 
+def _strip_emphasis(text: str, opener: re.Pattern[str], closers: dict[str, re.Pattern[str]]) -> str:
+    """Drop each opening marker and the first one after it that closes it.
+
+    Left to right in one pass. A marker with no closer left has none for any
+    later opening either, so it is not searched for again: as one regex, every
+    opening marker read on to the end of the text for a closer.
+    """
+    closers = dict(closers)
+    kept: list[str] = []
+    done = pos = 0
+    while closers and (start := opener.search(text, pos)):
+        pos = start.end()
+        closer = closers.get(start[1])
+        if closer is None:
+            continue
+        # At least one character between the two.
+        end = closer.search(text, pos + 1)
+        if end is None:
+            del closers[start[1]]
+            continue
+        kept += text[done : start.start()], text[pos : end.start()]
+        done = pos = end.end()
+    return "".join(kept) + text[done:]
+
+
 @register.filter
 def advisory_prose(text: object) -> str:
     """An advisory body as one line of plain prose.
@@ -141,12 +188,16 @@ def advisory_prose(text: object) -> str:
     spans: list[str] = []
 
     def _stash(match: re.Match[str]) -> str:
-        spans.append(match.group(1))
+        if not match[2]:
+            return match[0]
+        spans.append(match[1])
         return f"\x00{len(spans) - 1}\x00"
 
     text = _CODE_SPAN_RE.sub(_stash, text)
     for pattern, replacement in _MARKDOWN_PATTERNS:
         text = pattern.sub(replacement, text)
+    for opener, closers in _EMPHASIS:
+        text = _strip_emphasis(text, opener, closers)
     text = re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], text)
     return " ".join(text.split())
 

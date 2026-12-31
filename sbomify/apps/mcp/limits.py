@@ -52,8 +52,8 @@ _INPUT_VALUE = re.compile(r"input_value=.*, input_type=")
 # Defined unconditionally in settings.py, so no fallback defaults here — a
 # second copy of each default would drift from the one settings actually uses.
 MAX_UPLOAD_BYTES: int = settings.MCP_MAX_UPLOAD_BYTES
-"""Largest artifact an MCP tool will accept. Defaults to Django's
-``DATA_UPLOAD_MAX_MEMORY_SIZE`` so MCP is never the laxer of the two doors."""
+"""Largest artifact an MCP tool will accept. Defaults to the REST upload ceiling,
+``ARTIFACT_MAX_UPLOAD_SIZE``, so MCP is never the laxer of the two doors."""
 
 MAX_ARTIFACT_PARSE_BYTES: int = settings.MCP_MAX_ARTIFACT_PARSE_BYTES
 """Largest stored artifact ``get_artifact_packages`` will pull into memory to parse.

@@ -488,7 +488,7 @@ class TestSPDX30OutputIntegration:
             doc_elements = [e for e in graph if e["type"] == "SpdxDocument"]
             assert len(doc_elements) == 1
             doc = doc_elements[0]
-            assert doc["dataLicense"] == "CC0-1.0"
+            assert doc["dataLicense"] == "https://spdx.org/licenses/CC0-1.0"
             assert "element" in doc
             assert "rootElement" in doc
             assert doc["profileConformance"] == ["core", "software"]

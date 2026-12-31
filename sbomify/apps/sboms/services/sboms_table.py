@@ -4,7 +4,7 @@ from typing import Any
 
 from django.http import HttpRequest
 
-from sbomify.apps.core.apis import get_component, list_component_sboms
+from sbomify.apps.core.apis import EVERY_ROW, get_component, list_component_sboms
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.plugins.latest import latest_run_ids
@@ -177,7 +177,9 @@ def build_sboms_table_context(
     if status_code != 200:
         return ServiceResult.failure(component.get("detail", "Unknown error"))
 
-    status_code, sboms = list_component_sboms(request, component_id, page=1, page_size=-1, include_all_types=True)
+    status_code, sboms = list_component_sboms(
+        request, component_id, page=1, page_size=EVERY_ROW, include_all_types=True
+    )
     if status_code != 200:
         return ServiceResult.failure(sboms.get("detail", "Failed to load SBOMs"))
 

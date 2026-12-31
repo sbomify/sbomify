@@ -1,4 +1,3 @@
-import hashlib
 import json
 from unittest.mock import patch
 
@@ -154,13 +153,8 @@ def test_get_component_metadata_creates_correct_external_reference_type(
     # The type enum should always be CycloneDX 1.6 now
     assert external_ref.type == cdx16.Type3.other
 
-    # Verify hashes are present
-    assert external_ref.hashes is not None
-    assert len(external_ref.hashes) == 1
-    assert external_ref.hashes[0].alg == "SHA-256"
-    # Calculate expected hash of the filename
-    expected_hash = hashlib.sha256("test.json".encode("utf-8")).hexdigest()
-    assert external_ref.hashes[0].content.root == expected_hash
+    # No such SBOM, so there is no digest to vouch for
+    assert external_ref.hashes is None
 
 
 def test_get_component_metadata_unsupported_version():

@@ -69,6 +69,115 @@ def test_aes_128_is_review():
     assert classify_crypto_asset(_algo("AES-128-CBC")).status is PqcStatus.REVIEW
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TLS_AES_128_GCM_SHA256",
+        "AES-128-CBC-HMAC-SHA256",
+        "AES128-GCM-SHA256",
+        "PBEWithHmacSHA256AndAES_128",
+        "PBEWITHSHA256AND128BITAES-CBC-BC",
+        "AES-GCM-128",
+        "AES-128/AES-256",
+    ],
+)
+def test_aes_128_is_review_whatever_else_the_name_counts(name):
+    verdict = classify_crypto_asset(_algo(name))
+    assert verdict.status is PqcStatus.REVIEW
+    assert verdict.family == "AES-128"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AES256",
+        "aes-256-gcm",
+        "aes256-gcm@openssh.com",
+        "id-aes192-CBC",
+        "AES/256/CBC",
+        "AES (256-bit)",
+        "256-bit AES",
+        "AES-GCM-256",
+        "AES-GCM-SIV-256",
+        "AES/CBC/PKCS5Padding-256",
+        "AES-CBC-PKCS7-256",
+        "AES-KeyWrap-256",
+        "AES Key Wrap 256",
+        "AES with 256-bit key",
+        "AES in GCM mode, 256-bit key, 128-bit tag",
+        "AES key size: 256 bits",
+        "AES-CFB128-256",
+        "AES-256-GCM-128",
+        "TLS_AES_256_GCM_SHA384",
+        "PBEWithHmacSHA512AndAES_256",
+        "PBEWITHSHA256AND256BITAES-CBC-BC",
+    ],
+)
+def test_aes_192_and_256_are_safe_however_the_size_is_spelled(name):
+    assert classify_crypto_asset(_algo(name)).status is PqcStatus.SAFE
+
+
+@pytest.mark.parametrize(
+    ("name", "parameter_set"),
+    [
+        ("AES-CBC-HMAC-SHA256", None),
+        ("AES-CBC-HMAC-SHA256", "256"),
+        ("AEAD_AES_SIV_CMAC_256", None),
+        ("AES-XTS", "256"),
+        ("AES-XTS with 256-bit key", None),
+        ("AES-CBC-HMACSHA256", "256"),
+        ("AES-CBC-HS256 with 256-bit key", None),
+        ("AES with 256-bit digest", None),
+    ],
+)
+def test_a_number_that_is_not_the_aes_key_size_leaves_it_unspecified(name, parameter_set):
+    verdict = classify_crypto_asset(_algo(name, algorithm_family="AES", parameter_set=parameter_set))
+    assert verdict.status is PqcStatus.REVIEW
+    assert verdict.family == "AES"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("A128CBC-HS256", PqcStatus.REVIEW), ("A256GCM", PqcStatus.SAFE), ("A256CBC-HS512", PqcStatus.SAFE)],
+)
+def test_a_jose_name_states_the_aes_key_size(name, expected):
+    assert classify_crypto_asset(_algo(name, algorithm_family="AES")).status is expected
+
+
+@pytest.mark.parametrize("name", ["AES", "AES-GCM", "AES-GCM-SIV"])
+def test_the_parameter_set_gives_the_key_size_the_name_leaves_out(name):
+    assert classify_crypto_asset(_algo(name, parameter_set="256")).status is PqcStatus.SAFE
+
+
+def test_a_name_and_parameter_set_that_disagree_count_as_the_smaller_key():
+    assert classify_crypto_asset(_algo("AES-128-GCM", parameter_set="256")).status is PqcStatus.REVIEW
+
+
+@pytest.mark.parametrize("name", ["Universal Hash", "UniversalHash", "Adversarial KDF", "Sector Cipher"])
+def test_a_word_that_contains_an_algorithm_name_is_not_that_algorithm(name):
+    assert classify_crypto_asset(_algo(name)).status is PqcStatus.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SHA256withRSA",
+        "RSASSA-PSS",
+        "RSAES-OAEP",
+        "sha256WithRSAEncryption",
+        "rsa2048",
+        "NaiveRSA",
+        "ssh-rsa",
+        "SHA256withDSA",
+        "SHA512withECDSA",
+        "sect233k1",
+        "ECDHE-RSA-AES256-GCM-SHA384",
+    ],
+)
+def test_a_vulnerable_member_of_a_joined_name_is_still_found(name):
+    assert classify_crypto_asset(_algo(name)).status is PqcStatus.VULNERABLE
+
+
 def test_aes_without_key_size_is_review():
     assert classify_crypto_asset(_algo("AES")).status is PqcStatus.REVIEW
 
@@ -175,6 +284,11 @@ def test_summary_not_assessed_when_no_classifiable_assets():
 def test_aes_with_parameter_set_256_is_safe():
     verdict = classify_crypto_asset(_algo("AES", parameter_set="256"))
     assert verdict.status is PqcStatus.SAFE
+
+
+@pytest.mark.parametrize("name", ["Shared AES key", "Shard AES"])
+def test_a_word_that_starts_like_a_digest_is_not_one(name):
+    assert classify_crypto_asset(_algo(name, parameter_set="256")).status is PqcStatus.SAFE
 
 
 def test_aes_with_parameter_set_128_stays_review():

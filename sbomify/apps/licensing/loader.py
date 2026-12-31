@@ -117,6 +117,6 @@ def validate_expression(expr: str) -> dict[str, Any]:
     return {
         "status": 200,
         "normalized": str(tree),
-        "tokens": [{"key": t, "known": t not in unknown} for t in unique_tokens],
+        "tokens": [{"key": t, "known": t in ALL_LICENSES} for t in unique_tokens],
         "unknown_tokens": unknown,
     }
