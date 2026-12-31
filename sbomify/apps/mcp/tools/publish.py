@@ -21,9 +21,14 @@ ADR-004 holds throughout: artifacts are stored byte-for-byte as supplied.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from mcp.server.fastmcp.exceptions import ToolError
+
+from sbomify.apps.core.upload_work import BUSY, upload_work
 
 from ..auth import Principal
 from ..limits import enforce_upload_size
@@ -61,6 +66,18 @@ def _upload_bytes(content: str, *, label: str) -> bytes:
     raw = content.encode("utf-8")
     enforce_upload_size(raw, label=label)
     return raw
+
+
+@contextmanager
+def _upload_turn(principal: Principal, raw: bytes) -> Iterator[None]:
+    """Work on ``raw`` when its turn comes, the same turns uploads over REST take (``LargeUploadMiddleware``)."""
+    if len(raw) <= settings.FILE_UPLOAD_MAX_MEMORY_SIZE:
+        yield
+        return
+    with upload_work.turn(str(principal.request.user.pk), len(raw)) as started:
+        if not started:
+            raise ToolError(BUSY)
+        yield
 
 
 def register_tools(mcp: FastMCP) -> None:
@@ -123,7 +140,8 @@ def register_tools(mcp: FastMCP) -> None:
             # restriction, so an id from a sibling workspace would be writable
             # even though every read tool reports it as not found.
             _lookup_component(principal, component_id)
-            request = _with_body(principal, _upload_bytes(content, label="Artifact"))
+            raw = _upload_bytes(content, label="Artifact")
+            request = _with_body(principal, raw)
             if wanted is not None:
                 # The view distinguishes "caller said sbom" from "caller said
                 # nothing" by looking for bom_type in the query string, and
@@ -136,10 +154,11 @@ def register_tools(mcp: FastMCP) -> None:
                 # reason auth.py assigns token_team this way.
                 setattr(request, "GET", query)
             view = apis.sbom_upload_cyclonedx if normalised == "cyclonedx" else apis.sbom_upload_spdx
-            return unwrap_view(
-                view(request, component_id, bom_type=wanted) if wanted is not None else view(request, component_id),
-                action="Artifact upload",
-            )
+            with _upload_turn(principal, raw):
+                return unwrap_view(
+                    view(request, component_id, bom_type=wanted) if wanted is not None else view(request, component_id),
+                    action="Artifact upload",
+                )
 
         return await run_db(call)
 
@@ -168,8 +187,10 @@ def register_tools(mcp: FastMCP) -> None:
             from sbomify.apps.sboms import apis
 
             _lookup_component(principal, component_id)
-            request = _with_body(principal, _upload_bytes(content, label="VEX document"))
-            return unwrap_view(apis.vex_artifact_upload(request, component_id), action="VEX upload")
+            raw = _upload_bytes(content, label="VEX document")
+            request = _with_body(principal, raw)
+            with _upload_turn(principal, raw):
+                return unwrap_view(apis.vex_artifact_upload(request, component_id), action="VEX upload")
 
         return await run_db(call)
 

@@ -173,6 +173,10 @@ body was not read. A client that speaks MCP OAuth starts its sign-in from this 4
 caller that may upload. A request holds one of the worker's slots while its body arrives, so the
 server stops waiting.
 
+**"The server is busy with other large uploads"**: a worker process works on uploads of
+`DATA_UPLOAD_MAX_MEMORY_SIZE_MB` together at a time, whether they came over MCP or REST. One that
+found no room within 10 seconds is refused before anything is stored. Send it again.
+
 **"Extra inputs are not permitted" from a tool**: the call passed an argument the tool does not take,
 such as `query` where `search_licenses` takes `search`. Each tool's input schema sets
 `additionalProperties: false` and lists the arguments it accepts.

@@ -379,6 +379,9 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.ApiVersionDeprecationMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Inside authentication, so turns are shared out between people, and inside
+    # the gzip middleware, so a body is measured inflated.
+    "sbomify.apps.core.upload_work.LargeUploadMiddleware",
     # Inside authentication, so the audit context can name who is acting.
     "sbomify.apps.audit.middleware.AuditMiddleware",
     "sbomify.apps.core.middleware.TrustCenterSessionScopeMiddleware",

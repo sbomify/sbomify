@@ -33,6 +33,7 @@ django_application = get_asgi_application()
 from channels.routing import ProtocolTypeRouter, URLRouter  # noqa: E402
 
 from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
+from sbomify.apps.core.upload_work import BUSY, DOOR_WAIT_SCOPE_KEY, RETRY_AFTER_SECONDS  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
 from sbomify.apps.mcp import oauth  # noqa: E402
 from sbomify.apps.mcp.auth import (  # noqa: E402
@@ -109,26 +110,11 @@ def _states_large_body(scope: Scope) -> bool:
         return True
 
 
-def _carries_signed_token(scope: Scope) -> bool:
-    """Whether the request's bearer token is one this site signed.
+def _signed_caller(scope: Scope) -> str | None:
+    """The user whose token, one this site signed, the request carries. See ``signed_token_subject``."""
+    from sbomify.apps.access_tokens.utils import signed_token_subject
 
-    The signature and required claims only. No database row is read, so a
-    revoked token still passes: this tells a caller who has held an account
-    from a stranger, and nothing more.
-    """
-    from jwt.exceptions import DecodeError
-
-    from sbomify.apps.access_tokens.utils import decode_personal_access_token
-
-    header = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
-    scheme, _, token = header.partition(" ")
-    if scheme.casefold() != "bearer" or not token.strip():
-        return False
-    try:
-        decode_personal_access_token(token.strip())
-    except DecodeError:
-        return False
-    return True
+    return signed_token_subject(dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1"))
 
 
 def _may_carry_large_body(scope: Scope) -> bool:
@@ -474,6 +460,9 @@ class MCPRouter:
         is no half to keep back, uploads from a browser session count as a
         stranger's, and anyone who has held an account has a signed token.
 
+        A slot bounds what is on disk. What is in memory once Django reads it
+        is bounded further in, by ``LargeUploadMiddleware``.
+
         The slot is kept until Django returns, because that is when it lets
         go of the temporary files the slot stands for. So the answer may not
         take long to hand over either: while a slot is held, the app may spend
@@ -489,7 +478,9 @@ class MCPRouter:
         held: list[asyncio.Semaphore] = []
 
         async def admit() -> bool:
-            wanted = [self.body_slots] if _carries_signed_token(scope) else [self.stranger_body_slots, self.body_slots]
+            wanted = [self.body_slots] if _signed_caller(scope) else [self.stranger_body_slots, self.body_slots]
+            loop = asyncio.get_running_loop()
+            began = loop.time()
             try:
                 async with asyncio.timeout(BODY_SLOT_WAIT_SECONDS):
                     for slot in wanted:
@@ -499,6 +490,7 @@ class MCPRouter:
                 while held:
                     held.pop().release()
                 return False
+            scope[DOOR_WAIT_SCOPE_KEY] = loop.time() - began
             return True
 
         waited = 0.0
@@ -549,7 +541,7 @@ class MCPRouter:
             elif body.exceeded:
                 refusal = (413, f"Request body over {cap} bytes.", None)
             elif body.unadmitted:
-                refusal = (503, "The server is busy with other large uploads. Retry in a moment.", 5)
+                refusal = (503, BUSY, RETRY_AFTER_SECONDS)
         finally:
             while held:
                 held.pop().release()
