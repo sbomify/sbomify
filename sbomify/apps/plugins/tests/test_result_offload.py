@@ -54,6 +54,7 @@ class FakeBucket:
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.reads: list[str] = []
         self.puts = 0
         self.batch_deletes = 0
 
@@ -62,6 +63,7 @@ class FakeBucket:
         self.objects[key] = data
 
     def get_file_data(self, bucket: str, key: str) -> bytes | None:
+        self.reads.append(key)
         return self.objects.get(key)
 
     def object_exists(self, bucket: str, key: str) -> bool:
@@ -792,6 +794,30 @@ class TestTheApiDegradesRatherThanFailing:
         assert served.result is not None
         assert served.result.summary.total_findings == 2
         assert served.result.findings == []
+
+    def test_a_history_row_reads_its_own_object_once_and_no_findings(self, sbom, bucket):
+        """The findings are nearly all of a payload, and a history row leaves them
+        out: fetching them cost a second request and a second parse per row."""
+        from sbomify.apps.plugins.apis import get_sbom_assessments
+        from sbomify.apps.plugins.result_store import put_result
+
+        _run(sbom, days_ago=400)
+        split = [_run(sbom, days_ago=800 + n, result=_result(total=n + 1)) for n in range(3)]
+        assert offload_assessment_results() == 3
+        # Moved before the findings were shared, so its own object still holds them.
+        whole = _run(sbom, days_ago=900, result=_result(total=4))
+        AssessmentRun.objects.filter(pk=whole.pk).update(
+            result=None, result_object_key=put_result(whole.id, whole.result)
+        )
+        moved = [*split, whole]
+        keys = AssessmentRun.objects.filter(pk__in=[run.pk for run in moved]).values_list("result_object_key", flat=True)
+
+        response = get_sbom_assessments(owner_request(sbom.component.team), sbom.id)
+
+        served = {run.id: run.result for run in response.all_runs}
+        assert [served[str(run.id)].summary.total_findings for run in moved] == [1, 2, 3, 4]
+        assert all(served[str(run.id)].findings == [] for run in moved)
+        assert sorted(bucket.reads) == sorted(keys)
 
 
 @pytest.mark.django_db
