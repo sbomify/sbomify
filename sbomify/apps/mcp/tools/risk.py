@@ -225,9 +225,9 @@ def _keep_listing(key: str, rows: list[dict[str, Any]], unavailable: int) -> Non
 def _kept_page(key: str, team: Any, start: int, size: int) -> tuple[list[dict[str, Any]], int, int] | None:
     """The rows from ``start`` of the listing kept under ``key``, its total and its unavailable SBOMs.
 
-    ``None`` when any of it is gone, or when a component on the page has left the workspace since.
+    ``None`` when any of it is gone, or when an SBOM on the page has left the workspace since.
     """
-    from sbomify.apps.core.models import Component
+    from sbomify.apps.sboms.models import SBOM
 
     kept = cache.get(key)
     if kept is None:
@@ -241,8 +241,8 @@ def _kept_page(key: str, team: Any, start: int, size: int) -> tuple[list[dict[st
         return None
     offset = start % MAX_PAGE_SIZE
     rows = [row for block in blocks for row in block][offset : offset + size]
-    component_ids = {row["component_id"] for row in rows}
-    if Component.objects.filter(team=team, id__in=component_ids).count() != len(component_ids):
+    sbom_ids = {row["sbom_id"] for row in rows}
+    if SBOM.objects.filter(component__team=team, id__in=sbom_ids).count() != len(sbom_ids):
         return None
     return rows, total, unavailable
 
