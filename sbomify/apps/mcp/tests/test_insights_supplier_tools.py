@@ -126,7 +126,7 @@ async def test_component_triage_pages_the_recorded_decisions(make_token, compone
         ("cve-1", "pkg:pypi/a@1"): {"id": "CVE-1", "state": "exploitable", "detail": "patched in 2"},
     }
     monkeypatch.setattr(triage, "current_triage_index", lambda component: index)
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         first = structured(
@@ -153,7 +153,7 @@ async def test_component_triage_pages_the_recorded_decisions(make_token, compone
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_component_triage_refuses_a_component_from_another_workspace(make_token, component_in_other_workspace):
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         response = await call_tool(
@@ -169,7 +169,7 @@ async def test_preview_vex_counts_what_it_would_suppress_and_stores_nothing(make
     from sbomify.apps.sboms.models import SBOM
 
     await sync_to_async(_scanned_sbom)(component_in_bound_workspace)
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         preview = structured(
@@ -200,7 +200,7 @@ async def test_preview_vex_refuses_a_document_too_costly_to_parse(make_token, co
     monkeypatch.setattr(limits, "MAX_ARTIFACT_PARSE_BYTES", 4096)
     many_small_values = json.dumps({"bomFormat": "CycloneDX", "vulnerabilities": [0] * 1000})
     assert len(many_small_values) < 4096
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         refused = await call_tool(
@@ -221,7 +221,7 @@ async def test_preview_vex_counts_xml_tags_against_the_budget(make_token, compon
     many_tags += "</vulnerabilities></bom>"
     assert len(many_tags) < 20_000
     assert limits.within_parse_budget(many_tags.encode(), 20_000)
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         refused = await call_tool(
@@ -303,7 +303,7 @@ async def test_preview_vex_cuts_the_scanner_text_it_samples(make_token, componen
         "preview_vex",
         lambda request, component_id: (200, {"would_suppress": 100, "matched": sample, "format": "cyclonedx"}),
     )
-    token = await sync_to_async(make_token)(["component:access"])
+    token = await sync_to_async(make_token)(["component:read_internal"])
 
     async with mcp_http() as client:
         preview = structured(
