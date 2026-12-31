@@ -603,7 +603,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
                 error_code="signature_field_too_long",
             )
 
-    # Prefix, strict base64, then the PNG header, read by Pillow. The size in
+    # Prefix, strict base64, then the PNG itself, read by Pillow. The size in
     # pixels has its own limit, because a small file can hold a huge image.
     image = payload.image
     if not image.startswith(_SIGNATURE_DATA_URL_PREFIX):
@@ -628,6 +628,8 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
     try:
         with Image.open(io.BytesIO(decoded), formats=["PNG"]) as png:
             pixels = png.width * png.height
+            if pixels <= MAX_IMAGE_PIXELS:
+                png.load()  # open() reads the header only, so a cut off file passes it
     except Exception:  # Pillow has no common base for what a damaged file raises
         return 400, ErrorResponse(
             error="Signature image must be a valid PNG.",

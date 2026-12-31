@@ -315,6 +315,15 @@ class TestSignaturePut:
         )
         assert (status, body.get("error_code")) == (400 if expected else 200, expected)
 
+    def test_rejects_a_png_that_is_cut_off(self, assessment, web_client):
+        png = io.BytesIO()
+        Image.effect_noise((300, 100), 50).save(png, "PNG")
+        image = "data:image/png;base64," + base64.b64encode(png.getvalue()[:-2000]).decode("ascii")
+        status, body = _put(
+            web_client, assessment.id, {"place": "Berlin", "name": "Rana", "function": "Maintainer", "image": image}
+        )
+        assert (status, body["error_code"]) == (400, "signature_invalid_image")
+
     def test_rejects_non_png_bytes(self, assessment, web_client):
         """Valid base64 of arbitrary bytes (e.g. JPEG, HTML, plain
         text) must be rejected. Without the PNG-magic check the DoC
