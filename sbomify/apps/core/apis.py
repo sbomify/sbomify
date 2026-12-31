@@ -3027,7 +3027,12 @@ def download_product_sbom(
         with tempfile.TemporaryDirectory() as temp_dir:
             # Pass the user to the SBOM builder for signed URL generation
             sbom_path = get_product_sbom_package(
-                product, Path(temp_dir), user=request.user, output_format=format_lower, version=version
+                product,
+                Path(temp_dir),
+                user=request.user,
+                output_format=format_lower,
+                version=version,
+                **aggregate_audience(request, Release.get_or_create_latest_release(product)),
             )
 
             # Determine file extension based on format
@@ -4112,6 +4117,24 @@ def _readable_linked_product_ids(request: HttpRequest, release: Release) -> set[
     return {str(product.id) for product in products if _can_read_release(request, product)}
 
 
+def aggregate_audience(request: HttpRequest, release: Release) -> dict[str, Any]:
+    """Who the release's aggregate SBOM is built for, as ``get_release_sbom_package`` takes it.
+
+    A workspace member downloading a public product's release gets the full
+    aggregate, gated and private members included; everyone else gets the
+    public view. The authorized build bypasses the public aggregate cache.
+    """
+    include_non_public = bool(
+        getattr(request, "user", None) and request.user.is_authenticated and _can_read_release(request, release.product)
+    )
+    return {
+        "include_non_public": include_non_public,
+        # Linked releases reach that full view only on products this reader may read in
+        # full: an OIDC bot gets the rest of them as the public does.
+        "readable_product_ids": _readable_linked_product_ids(request, release) if include_non_public else None,
+    }
+
+
 def _download_filename(product_name: str, release_name: str, extension: str) -> str:
     """Build a safe download filename from user-controlled product/release names.
 
@@ -4167,15 +4190,7 @@ def download_release(
     # Normalize format early
     format_lower = output_format.lower()
 
-    # A workspace member downloading a public product's release gets the full
-    # aggregate, gated and private members included; everyone else gets the
-    # public view. The authorized build bypasses the public aggregate cache.
-    include_non_public = bool(
-        getattr(request, "user", None) and request.user.is_authenticated and _can_read_release(request, release.product)
-    )
-    # Linked releases reach that full view only on products this reader may read in
-    # full: an OIDC bot gets the rest of them as the public does.
-    readable_product_ids = _readable_linked_product_ids(request, release) if include_non_public else None
+    audience = aggregate_audience(request, release)
 
     from sbomify.apps.core.services.release_links import aggregate_sbom_artifacts
     from sbomify.apps.sboms.models import SBOM
@@ -4183,9 +4198,7 @@ def download_release(
     # Preserve downloads for releases with their own SBOMs. A release
     # without any can still download the linked members its reader sees.
     has_own_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-    if not has_own_sboms and not aggregate_sbom_artifacts(
-        release, include_non_public=include_non_public, readable_product_ids=readable_product_ids
-    ):
+    if not has_own_sboms and not aggregate_sbom_artifacts(release, **audience):
         return 404, {"detail": "This release has no SBOMs to download", "error_code": ErrorCode.NOT_FOUND}
 
     try:
@@ -4198,8 +4211,7 @@ def download_release(
                 user=request.user,
                 output_format=format_lower,
                 version=version,
-                include_non_public=include_non_public,
-                readable_product_ids=readable_product_ids,
+                **audience,
             )
 
             # Read the generated SBOM file

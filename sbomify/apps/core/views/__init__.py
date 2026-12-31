@@ -32,7 +32,7 @@ from django.views.decorators.http import require_http_methods
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.core.adapters import OIDC_ID_TOKEN_SESSION_KEY
-from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock
+from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock, aggregate_audience
 from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
@@ -97,7 +97,7 @@ from sbomify.apps.sboms.utils import get_product_sbom_package
 
 from ..errors import error_response
 from ..forms import SupportContactForm
-from ..models import Component, Product, User
+from ..models import Component, Product, Release, User
 
 logger = logging.getLogger(__name__)
 
@@ -603,7 +603,12 @@ def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponse
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
             sbom_path = get_product_sbom_package(
-                product, Path(temp_dir), user=request.user, output_format=output_format, version=version
+                product,
+                Path(temp_dir),
+                user=request.user,
+                output_format=output_format,
+                version=version,
+                **aggregate_audience(request, Release.get_or_create_latest_release(product)),
             )
 
             # Determine file extension based on format

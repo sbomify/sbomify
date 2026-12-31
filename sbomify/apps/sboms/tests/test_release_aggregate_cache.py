@@ -3,10 +3,12 @@
 import json
 
 import pytest
+from django.test import Client
+from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.s3_fixtures import s3_sboms_mock  # noqa: F401
-from sbomify.apps.core.tests.shared_fixtures import team_with_business_plan  # noqa: F401
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers, team_with_business_plan  # noqa: F401
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import get_release_sbom_package
 
@@ -40,6 +42,41 @@ def _public_release(team, s3_mock, *, member_names=("alpha", "beta")) -> Release
     for nm in member_names:
         ReleaseArtifact.objects.create(release=release, sbom=_make_member_sbom(team, s3_mock, nm))
     return release
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("output_format", ["cyclonedx", "spdx"])
+def test_a_products_sbom_is_the_one_of_its_latest_release_for_every_reader(
+    team_with_business_plan, s3_sboms_mock, authenticated_api_client, guest_user, output_format  # noqa: F811
+):
+    """Whoever may read the workspace's releases gets every member, everyone else the public ones."""
+    product = Product.objects.create(name="Gateway", team=team_with_business_plan, is_public=True)
+    for name, visibility in (("alpha", "public"), ("beta", "gated"), ("gamma", "private")):
+        component = _make_member_sbom(team_with_business_plan, s3_sboms_mock, name).component
+        component.visibility = visibility
+        component.save()
+        product.components.add(component)
+    latest = Release.get_or_create_latest_release(product)
+    owner, token = authenticated_api_client
+    owner.force_login(token.user)
+    outsider = Client()
+    outsider.force_login(guest_user)
+
+    def _members(client: Client, url: str, **headers: str) -> set[str]:
+        response = client.get(url, {"format": output_format}, **headers)
+        assert response.status_code == 200, response.content
+        return {name for name in ("alpha", "beta", "gamma") if name in response.content.decode()}
+
+    urls = (
+        reverse("api-1:download_release", args=[latest.id]),
+        reverse("api-1:download_product_sbom", args=[product.id]),
+        reverse("core:sbom_download_product", args=[product.id]),
+    )
+    for url in urls:
+        assert _members(owner, url) == {"alpha", "beta", "gamma"}, url
+        assert _members(Client(), url) == {"alpha"}, url
+        assert _members(outsider, url) == {"alpha"}, url
+    assert _members(Client(), urls[1], **get_api_headers(token)) == {"alpha", "beta", "gamma"}
 
 
 @pytest.mark.django_db

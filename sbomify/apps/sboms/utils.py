@@ -1736,6 +1736,8 @@ def get_product_sbom_package(
     user: Any = None,
     output_format: str = "cyclonedx",
     version: str | None = None,
+    include_non_public: bool = False,
+    readable_product_ids: Collection[str] | None = None,
 ) -> Path:
     """
     Generates the aggregated product SBOM file using the latest release.
@@ -1755,6 +1757,8 @@ def get_product_sbom_package(
         output_format: Output format - "cyclonedx" or "spdx" (default: "cyclonedx")
         version: Format version - e.g., "1.6", "1.7" for CDX, "2.3" for SPDX
                  If None, uses default version for the format
+        include_non_public: See ``get_release_sbom_package``
+        readable_product_ids: See ``get_release_sbom_package``
 
     Returns:
         Path to the generated SBOM file
@@ -1772,6 +1776,8 @@ def get_product_sbom_package(
         user=user,
         output_format=output_format,
         version=version,
+        include_non_public=include_non_public,
+        readable_product_ids=readable_product_ids,
     )
 
     # Rename file to use product name instead of release name
