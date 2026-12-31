@@ -15,7 +15,8 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/sbomify/sbomify
   # Empty resolves to v<appVersion> from Chart.yaml: a real release rather than
-  # a floating tag. Set `digest` instead to pin immutably.
+  # a floating tag. Set `digest` instead to pin immutably. The probes need
+  # v26.11.1 or newer.
   tag: ""
   pullPolicy: IfNotPresent
   # digest: sha256:...

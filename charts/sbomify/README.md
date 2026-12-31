@@ -535,6 +535,10 @@ database is the migration Job, which runs before any pod is replaced. To be told
 that the database is down, point your monitoring at `caddy.healthPath` itself,
 which writes to it.
 
+The app answers that path since v26.11.1, so this chart needs that image or a
+newer one: with an older `image.tag` no web pod becomes Ready. To go back
+further, use `helm rollback`, which brings back the chart that fits the image.
+
 **The scheduler is a singleton with a `Recreate` strategy.** `dramatiq-crontab`
 takes a Redis lock and a second instance exits immediately. A rolling update
 would surge a second pod that CrashLoops until the old one finally exited.
@@ -585,7 +589,7 @@ See [`values.yaml`](values.yaml). Every key is commented. The most important:
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `app.baseUrl` | `https://sbomify.example.com` | Public URL; validated against the `Host` header |
-| `image.tag` / `image.digest` | `v<appVersion>` | Defaults to a real release, not `latest`; pin a digest in production |
+| `image.tag` / `image.digest` | `v<appVersion>` | Defaults to a real release, not `latest`; v26.11.1 or newer; pin a digest in production |
 | `web.replicaCount` / `web.autoscaling` | `2` / off | Web tier sizing |
 | `worker.replicaCount` / `worker.autoscaling` | `2` / off | Worker pool sizing |
 | `caddy.acme.email` | `admin@example.com` | Must be a real address; the chart refuses the placeholder |
