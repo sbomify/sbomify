@@ -288,6 +288,26 @@ def test_a_check_given_up_on_before_its_message_came_still_runs_once(sbom, queue
     assert latest != queued.id
 
 
+@pytest.mark.parametrize("run_reason", ["on_upload", "dependency_changed"])
+@pytest.mark.parametrize(("deaths", "then"), [(1, "completed"), (2, "skipped")])
+def test_a_check_given_up_on_after_its_worker_died_gets_one_more_run(sbom, queued, run_reason, deaths, then) -> None:
+    """Every worker went down for hours, and the sweep came up before the message was handed out again."""
+    AssessmentRun.objects.update(run_reason=run_reason)
+
+    def die() -> None:
+        raise WorkerKilled
+
+    for _ in range(deaths):
+        with working(die), pytest.raises(WorkerKilled):
+            deliver(sbom, queued)
+        AssessmentRun.objects.filter(status="running").update(retry_at=timezone.now() - timedelta(hours=2))
+        assert sweep_stranded_runs() == 1
+
+    assert deliver(sbom, queued)["status"] == then
+    assert deliver(sbom, queued)["status"] == "skipped"
+    assert WatchedPlugin.attempts == 2
+
+
 @pytest.mark.parametrize("is_gone", [True, False], ids=["gone", "given-up-on"])
 def test_a_scan_whose_message_came_late_shows_what_it_found(sbom, queued, is_gone) -> None:
     from sbomify.apps.vulnerability_scanning.models import Finding as FindingRow

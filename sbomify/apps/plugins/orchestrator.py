@@ -32,6 +32,7 @@ from .public_assessment_utils import _is_run_passing
 from .sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from .sdk.enums import AssessmentCategory, RunReason, RunStatus, ScanMode
 from .sdk.results import PluginMetadata
+from .stranded import STRANDED_MESSAGE
 from .utils import compute_config_hash, compute_content_digest
 
 if TYPE_CHECKING:
@@ -577,10 +578,11 @@ class PluginOrchestrator:
                     f"AssessmentRun '{run_id}' belongs to plugin '{run.plugin_name}', not '{metadata.name}'"
                 )
             if run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
-                if run.started_at is None:
-                    # The sweep gave up on it while its message was still in the queue. What it
-                    # was closed with stays, and the work gets a run of its own, the same one
-                    # for every copy of the message.
+                if run.error_message == STRANDED_MESSAGE and run.id.version != 5:
+                    # The sweep gave up on it while its message was still in the queue, or on its
+                    # way back there from a worker that died. What it was closed with stays, and
+                    # the work gets a run of its own, the same one for every copy of the message.
+                    # Only once: a document that brings its workers down would never end.
                     return self._claim(
                         str(uuid5(run.id, "late")),
                         metadata,

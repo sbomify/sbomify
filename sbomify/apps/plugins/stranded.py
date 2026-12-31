@@ -57,7 +57,8 @@ _UNSETTLED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
 #: an hour after they were due.
 _SINCE = Coalesce("retry_at", "started_at", "created_at")
 
-_STRANDED_MESSAGE = (
+#: What a run the sweep gave up on says, by which a worker tells it from one that has its outcome.
+STRANDED_MESSAGE = (
     "This assessment never finished, so its result is unknown rather than failed. Re-run the plugin to try again."
 )
 
@@ -158,11 +159,11 @@ def sweep_stranded_runs() -> int:
                     announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, "skipped")
                 continue
             if renews:
-                orchestrator._mark_failed(waiting, _STRANDED_MESSAGE)
+                orchestrator._mark_failed(waiting, STRANDED_MESSAGE)
                 settled += 1
                 announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, waiting.status)
                 continue
-            run = orchestrator.finalize_stranded(str(run_id), _STRANDED_MESSAGE)
+            run = orchestrator.finalize_stranded(str(run_id), STRANDED_MESSAGE)
             # It hands back the row even when a worker finished the run between
             # the query above and the update, so count only this sweep's marker.
             if run is not None and ((run.result or {}).get("metadata") or {}).get("stranded"):
