@@ -83,6 +83,12 @@ else
   fi
 fi
 
+# The app reads who is disabled or deleted here, and removes users who delete
+# their account there. It does both as the client's own service account, which
+# needs this one role.
+/opt/keycloak/bin/kcadm.sh add-roles -r "$REALM" --uusername "service-account-$CLIENT_ID" \
+  --cclientid realm-management --rolename manage-users
+
 # Always enable user registration after all other steps.
 # resetPasswordAllowed matches what create_realm sets in core/keycloak_utils.py;
 # without it the "Forgot password?" link never renders and the reset flow is

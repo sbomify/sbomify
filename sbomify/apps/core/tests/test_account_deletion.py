@@ -270,8 +270,10 @@ class TestSoftDeleteUserAccount:
         assert not Workspace.objects.filter(pk=team_id).exists()
 
     @pytest.mark.django_db
-    def test_soft_delete_cancels_stripe_for_orphaned_workspace(self, deletable_user_with_team):
-        """Soft delete cancels Stripe subscription for orphaned workspaces."""
+    def test_soft_delete_queues_the_stripe_cleanup_for_an_orphaned_workspace(
+        self, deletable_user_with_team, mocker, django_capture_on_commit_callbacks
+    ):
+        """The worker talks to Stripe, so a failed call is tried again after the request is over."""
         from sbomify.apps.core.services.account_deletion import soft_delete_user_account
 
         team, user = deletable_user_with_team
@@ -281,15 +283,19 @@ class TestSoftDeleteUserAccount:
         }
         team.save()
 
-        with patch("sbomify.apps.core.services.account_deletion._disable_keycloak_user", return_value=True):
-            with patch("sbomify.apps.billing.config.is_billing_enabled", return_value=True):
-                with patch("sbomify.apps.billing.stripe_client.StripeClient") as MockStripeClient:
-                    mock_client = MagicMock()
-                    MockStripeClient.return_value = mock_client
-                    soft_delete_user_account(user)
+        mocker.patch("sbomify.apps.core.services.account_deletion._disable_keycloak_user", return_value=True)
+        mocker.patch("sbomify.apps.billing.config.is_billing_enabled", return_value=True)
+        stripe = mocker.patch("sbomify.apps.billing.stripe_client.StripeClient")
+        queued = mocker.patch("sbomify.apps.billing.tasks.cleanup_stripe_for_deleted_workspace.send")
 
-                    mock_client.cancel_subscription.assert_called_once_with("sub_test123", prorate=True)
-                    mock_client.delete_customer.assert_called_once_with("cus_test123")
+        with django_capture_on_commit_callbacks() as callbacks:
+            assert soft_delete_user_account(user).ok
+        queued.assert_not_called()
+        for callback in callbacks:
+            callback()
+
+        queued.assert_called_once_with("sub_test123", "cus_test123", team.key)
+        stripe.assert_not_called()
 
     @pytest.mark.django_db
     def test_soft_delete_succeeds_despite_keycloak_failure(self, user_no_team):

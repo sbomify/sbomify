@@ -5,15 +5,37 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http import HTTPStatus
 from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 
-from keycloak import KeycloakAdmin, KeycloakOpenID
+from keycloak import KeycloakAdmin, KeycloakError, KeycloakOpenID
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
+
+
+def is_missing_user(error: KeycloakError) -> bool:
+    """Whether Keycloak says that the user does not exist.
+
+    The status alone does not say it. A realm that does not exist answers 404 too,
+    even to the token request made inside the same call, and so does a proxy that
+    does not serve the Admin API.
+    """
+    return error.response_code == HTTPStatus.NOT_FOUND and b"User not found" in (error.response_body or b"")
+
+
+@contextmanager
+def _missing_user_is_done() -> Iterator[None]:
+    try:
+        yield
+    except KeycloakError as e:
+        if not is_missing_user(e):
+            raise
 
 
 class KeycloakManager:
@@ -30,24 +52,36 @@ class KeycloakManager:
 
         logger.debug(f"Initializing KeycloakManager with target realm: {self.realm}")
 
-        # Initialize master realm admin client
-        self.master_admin = KeycloakAdmin(
-            server_url=self.server_url,
-            username=self.admin_username,
-            password=self.admin_password,
-            realm_name="master",  # Admin accounts are in the master realm
-            verify=True,
-        )
+        if self.admin_username and self.admin_password:
+            # Initialize master realm admin client
+            self.master_admin = KeycloakAdmin(
+                server_url=self.server_url,
+                username=self.admin_username,
+                password=self.admin_password,
+                realm_name="master",  # Admin accounts are in the master realm
+                verify=True,
+            )
 
-        # Realm admin client: signs in to the master realm, operates on the target realm
-        self.admin_client = KeycloakAdmin(
-            server_url=self.server_url,
-            username=self.admin_username,
-            password=self.admin_password,
-            realm_name=self.realm,
-            user_realm_name="master",
-            verify=True,
-        )
+            # Realm admin client: signs in to the master realm, operates on the target realm
+            self.admin_client = KeycloakAdmin(
+                server_url=self.server_url,
+                username=self.admin_username,
+                password=self.admin_password,
+                realm_name=self.realm,
+                user_realm_name="master",
+                verify=True,
+            )
+        else:
+            # The sign-in client's own service account. It lives in the realm and
+            # holds only the realm-management roles an administrator granted it.
+            self.admin_client = KeycloakAdmin(
+                server_url=self.server_url,
+                client_id=self.client_id,
+                client_secret_key=self.client_secret,
+                realm_name=self.realm,
+                verify=True,
+            )
+            self.master_admin = self.admin_client
         logger.info("Configured KeycloakAdmin for realm: %s", self.realm)
 
         # Initialize OpenID client
@@ -64,14 +98,17 @@ class KeycloakManager:
 
     def create_user(
         self, username: str, email: str, first_name: str = "", last_name: str = "", enabled: bool = True
-    ) -> str:
-        """Create a user in Keycloak."""
+    ) -> tuple[str, bool]:
+        """Create a user in Keycloak, unless the address already has one.
+
+        Returns the Keycloak user ID, and whether this call created the user.
+        """
         try:
             # Check if user already exists by email
             existing_user = self.find_user_by_email(email)
             if existing_user:
                 logger.info(f"User with email {email} already exists in Keycloak")
-                return existing_user[0]["id"]  # type: ignore[no-any-return]
+                return existing_user[0]["id"], False
 
             # Create user
             user_data = {
@@ -90,7 +127,7 @@ class KeycloakManager:
             user_id = self.admin_client.create_user(user_data)
             logger.info(f"Created user {username} ({email}) in Keycloak with ID {user_id}")
 
-            return user_id
+            return user_id, True
         except Exception as e:
             logger.error(f"Failed to create user {username} in Keycloak: {str(e)}")
             raise
@@ -98,7 +135,7 @@ class KeycloakManager:
     def find_user_by_email(self, email: str) -> list[dict[str, Any]]:
         """Find a user in Keycloak by email."""
         try:
-            users = self.admin_client.get_users({"email": email})
+            users = self.admin_client.get_users({"email": email, "exact": True})
             return users
         except Exception as e:
             logger.error(f"Failed to find user with email {email} in Keycloak: {str(e)}")
@@ -254,42 +291,34 @@ class KeycloakManager:
             },
         }
 
-    def disable_user(self, user_id: str) -> bool:
+    def disable_user(self, user_id: str) -> None:
         """Disable a user in Keycloak (sets enabled=False).
 
         Used during soft-delete to prevent login while preserving the account
-        for the grace period.
+        for the grace period. A user who is not there any more counts as done.
 
         Args:
             user_id: The Keycloak user ID (from SocialAccount.uid)
 
-        Returns:
-            True if disable successful, False otherwise
+        Raises:
+            KeycloakError: Keycloak could not be reached, or refused
         """
-        try:
+        with _missing_user_is_done():
             self.admin_client.update_user(user_id, {"enabled": False})
-            logger.info("Disabled user %s in Keycloak", user_id)
-            return True
-        except Exception as e:
-            logger.error("Failed to disable user %s in Keycloak: %s", user_id, e)
-            return False
+        logger.info("Disabled user %s in Keycloak", user_id)
 
-    def delete_user(self, user_id: str) -> bool:
+    def delete_user(self, user_id: str) -> None:
         """Delete a user from Keycloak.
 
         Used during hard-delete (after grace period) to permanently remove
-        the Keycloak account.
+        the Keycloak account. A user who is not there any more counts as done.
 
         Args:
             user_id: The Keycloak user ID (from SocialAccount.uid)
 
-        Returns:
-            True if deletion successful, False otherwise
+        Raises:
+            KeycloakError: Keycloak could not be reached, or refused
         """
-        try:
+        with _missing_user_is_done():
             self.admin_client.delete_user(user_id)
-            logger.info("Deleted user %s from Keycloak", user_id)
-            return True
-        except Exception as e:
-            logger.error("Failed to delete user %s from Keycloak: %s", user_id, e)
-            return False
+        logger.info("Deleted user %s from Keycloak", user_id)

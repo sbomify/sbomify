@@ -77,11 +77,13 @@ def _dismiss_access_request_notification_if_no_pending(request: HttpRequest, tea
 
     if requires_nda:
         signed_request_ids = NDASignature.objects.live().values_list("access_request_id", flat=True).distinct()
-        pending_count = AccessRequest.objects.filter(
-            team=team, status=AccessRequest.Status.PENDING, id__in=signed_request_ids
-        ).count()
+        pending_count = (
+            AccessRequest.objects.asked_for()
+            .filter(team=team, status=AccessRequest.Status.PENDING, id__in=signed_request_ids)
+            .count()
+        )
     else:
-        pending_count = AccessRequest.objects.filter(team=team, status=AccessRequest.Status.PENDING).count()
+        pending_count = AccessRequest.objects.asked_for().filter(team=team, status=AccessRequest.Status.PENDING).count()
 
     # If no pending requests, dismiss the notification
     if pending_count == 0:
@@ -147,9 +149,9 @@ def create_access_request(
         requires_nda = company_nda is not None
 
         # Check if there's a pending request
-        pending_request = AccessRequest.objects.filter(
-            team=team, user=user, status=AccessRequest.Status.PENDING
-        ).first()
+        pending_request = (
+            AccessRequest.objects.asked_for().filter(team=team, user=user, status=AccessRequest.Status.PENDING).first()
+        )
         if pending_request:
             # Check if NDA is required and not signed yet
             if requires_nda:
@@ -180,6 +182,9 @@ def create_access_request(
                 elif existing_request.status == AccessRequest.Status.PENDING:
                     # Request already exists and is pending
                     access_request = existing_request
+                    if existing_request.decided_by_id:
+                        existing_request.claim()
+                        request_state_changed = True
                 else:
                     # Request is APPROVED - user already has access
                     access_request = existing_request
@@ -500,7 +505,8 @@ def list_pending_access_requests(request: HttpRequest) -> Any:
         base_query = base_query & (nda_required_filter | nda_not_required_filter)
 
     pending_requests = (
-        AccessRequest.objects.filter(base_query)
+        AccessRequest.objects.asked_for()
+        .filter(base_query)
         .select_related("team", "user", "decided_by")
         .prefetch_related("nda_signatures__nda_document")
         .order_by("-requested_at")
@@ -544,7 +550,9 @@ def approve_access_request(request: HttpRequest, request_id: str) -> Any:
     with transaction.atomic():
         # Lock the access request row to prevent race conditions
         try:
-            access_request = AccessRequest.objects.select_for_update().select_related("team", "user").get(id=request_id)
+            access_request = (
+                AccessRequest.objects.asked_for().select_for_update().select_related("team", "user").get(id=request_id)
+            )
         except AccessRequest.DoesNotExist:
             return 404, {"detail": "Access request not found"}
 
@@ -611,7 +619,9 @@ def reject_access_request(request: HttpRequest, request_id: str) -> Any:
     with transaction.atomic():
         # Lock the access request row to prevent race conditions
         try:
-            access_request = AccessRequest.objects.select_for_update().select_related("team", "user").get(id=request_id)
+            access_request = (
+                AccessRequest.objects.asked_for().select_for_update().select_related("team", "user").get(id=request_id)
+            )
         except AccessRequest.DoesNotExist:
             return 404, {"detail": "Access request not found"}
 

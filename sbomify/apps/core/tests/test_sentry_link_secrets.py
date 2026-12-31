@@ -89,13 +89,8 @@ def outbox():
             "sbomify.apps.sboms.apis.SBOM.objects.select_related",
             SIGNED,
         ),
-        (
-            "/accounts/password/reset/key/1-cxyz12-0123456789abcdef/",
-            "allauth.account.forms.UserTokenForm._get_user",
-            "cxyz12-0123456789abcdef",
-        ),
     ],
-    ids=["invitation", "unsubscribe", "signed download", "password reset"],
+    ids=["invitation", "unsubscribe", "signed download"],
 )
 def test_a_failing_page_reports_without_its_secret(outbox: _Outbox, path: str, breaks: str, secret: str) -> None:
     address, _, query = path.partition("?")

@@ -15,7 +15,6 @@ PRICE_VALIDATION_TOLERANCE = Decimal(
     getattr(settings, "BILLING_PRICE_VALIDATION_TOLERANCE", "0.01")
 )  # Allow 1 cent difference for floating point precision
 STRIPE_API_LIMIT = getattr(settings, "BILLING_STRIPE_API_LIMIT", 100)  # Default limit for Stripe API pagination
-CACHE_TTL_HOURS = getattr(settings, "BILLING_CACHE_TTL_HOURS", 1)  # Default cache TTL in hours
 
 
 def is_test_environment() -> bool:
