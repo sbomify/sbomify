@@ -37,6 +37,7 @@ from collections import defaultdict
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
@@ -74,6 +75,12 @@ def run_scanned(run: Any) -> bool:
     return True
 
 
+def scanned_runs(completed: QuerySet[Any]) -> QuerySet[Any]:
+    """The ``completed`` runs that carry evidence, told as :func:`run_scanned` does but from the summary columns."""
+    no_errors = Q(result_summary__error_count__isnull=True) | Q(result_summary__error_count=0)
+    return completed.exclude(result_skipped=True).filter(no_errors)
+
+
 def _advisories(result: dict[str, Any]) -> dict[str, str]:
     """Advisory id to severity for the real vulnerabilities in a result."""
     from sbomify.apps.vulnerability_scanning.utils import is_vulnerability
@@ -95,7 +102,8 @@ def record_run(run: Any) -> dict[str, int]:
     Returns counts of what changed, which is what the tests assert against and
     what makes a no-op run visible in logs.
     """
-    from sbomify.apps.plugins.models import VulnerabilityLifecycle
+    from sbomify.apps.plugins.latest import newer_than
+    from sbomify.apps.plugins.models import AssessmentRun, VulnerabilityLifecycle
 
     if not run_scanned(run):
         logger.debug(f"[LIFECYCLE] run {getattr(run, 'id', '?')} carries no evidence; leaving lifecycle untouched")
@@ -119,6 +127,18 @@ def record_run(run: Any) -> dict[str, int]:
     # NO KEY: folds still queue behind each other, but a new SBOM of the
     # component, whose foreign key only needs the row to keep its id, does not.
     component = Component.objects.select_for_update(no_key=True).filter(pk=component_id).first()
+
+    # Two scans of one SBOM can overlap. Every reader goes by the one that began later, so once
+    # that one is in, what the other did not find yet is not resolved. Asked under the lock.
+    completed = AssessmentRun.objects.filter(
+        newer_than(run),
+        sbom_id=run.sbom_id,
+        plugin_name=run.plugin_name,
+        category=AssessmentCategory.SECURITY.value,
+        status=RunStatus.COMPLETED.value,
+    )
+    if scanned_runs(completed).exists():
+        return {"opened": 0, "seen": 0, "resolved": 0}
 
     now = timezone.now()
     present = _advisories(run.result)
