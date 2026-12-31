@@ -158,7 +158,7 @@ async def test_save_cra_step_saves_step_four_and_leaves_the_public_steps_to_a_pe
 
 @pytest.mark.asyncio
 async def test_saving_step_one_keeps_a_third_party_procedure(make_token, assessment):
-    """Step 1 resets an unsent procedure to the category default, which for Class I is self-assessment."""
+    """A save of another field does not move the product to self-assessment, the default of Class I."""
     from sbomify.apps.compliance.models import CRAAssessment
     from sbomify.apps.teams.models import ContactEntity, ContactProfile
 
