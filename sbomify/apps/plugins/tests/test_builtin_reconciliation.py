@@ -1,6 +1,7 @@
 """Tests for builtin plugin lifecycle reconciliation."""
 
 import pytest
+from django.apps import apps
 
 from sbomify.apps.plugins.models import RegisteredPlugin
 
@@ -86,3 +87,40 @@ class TestBuiltinReconciliation:
 
         for plugin in builtins:
             assert plugin.is_enabled is True
+
+    def test_what_the_operator_changed_survives_a_migrate(self) -> None:
+        """The admin offers all three, and every deploy runs migrate."""
+        changed = {"is_enabled": False, "is_beta": False, "default_config": {"timeout": 60, "scanner_path": "/opt/osv"}}
+        RegisteredPlugin.objects.filter(name="osv").update(**changed)
+
+        self._register_again()
+
+        assert RegisteredPlugin.objects.filter(name="osv").values(*changed).get() == changed
+
+    def test_what_the_code_owns_is_still_refreshed(self) -> None:
+        stale = {"version": "0.0.1", "description": "Old", "config_schema": [], "plugin_class_path": "gone.Plugin"}
+        RegisteredPlugin.objects.filter(name="dependency-track").update(**stale)
+
+        self._register_again()
+
+        row = RegisteredPlugin.objects.filter(name="dependency-track").values(*stale).get()
+        assert [field for field in stale if row[field] == stale[field]] == []
+
+    @pytest.mark.parametrize("disabled_by_operator", [False, True])
+    def test_a_plugin_that_left_the_code_and_came_back(self, disabled_by_operator: bool) -> None:
+        """A rollback runs migrate from code that lacks the plugin, and the next deploy brings it back."""
+        RegisteredPlugin.objects.filter(name="osv").update(is_enabled=not disabled_by_operator)
+        # Under a name the code does not register, the row is what the older code sees.
+        RegisteredPlugin.objects.filter(name="osv").update(name="left-the-code")
+        self._register_again()
+        RegisteredPlugin.objects.filter(name="osv").delete()
+        RegisteredPlugin.objects.filter(name="left-the-code").update(name="osv")
+        assert RegisteredPlugin.objects.get(name="osv").is_enabled is False
+
+        self._register_again()
+
+        assert RegisteredPlugin.objects.get(name="osv").is_enabled is not disabled_by_operator
+
+    @staticmethod
+    def _register_again() -> None:
+        apps.get_app_config("plugins")._register_builtin_plugins()

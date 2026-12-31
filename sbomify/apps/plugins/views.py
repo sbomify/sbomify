@@ -109,6 +109,19 @@ class TeamPluginSettingsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequ
                         plugin_configs[plugin_name] = {}
                     plugin_configs[plugin_name][config_key] = value
 
+        # The save replaces what is stored, so the settings this page does not show go back with it.
+        if plugin_configs:
+            status_code, current = get_team_plugin_settings(request, workspace_key)
+            if status_code != 200:
+                return htmx_error_response(current.get("detail", "Failed to update settings"))
+            shown = {
+                p["name"]: {field.get("key") for field in p["config_schema"]} for p in current["available_plugins"]
+            }
+            for name, stored in current["plugin_configs"].items():
+                if isinstance(stored, dict):
+                    unseen = {key: value for key, value in stored.items() if key not in shown.get(name, ())}
+                    plugin_configs[name] = {**plugin_configs.get(name, {}), **unseen}
+
         payload = UpdateTeamPluginSettingsRequest(
             enabled_plugins=enabled_plugins,
             plugin_configs=plugin_configs if plugin_configs else None,
@@ -196,8 +209,8 @@ class AssessmentRunFindingsView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
     and fetches this when a reader opens it, so a scan with thousands of
     findings costs the page nothing until someone looks.
 
-    Authorized by the same ``component:access`` check the assessments API runs,
-    so this adds no reachable data beyond what that endpoint already answers.
+    Authorized by the checks the assessments API runs before it answers with
+    findings, so this adds no reachable data beyond what that endpoint answers.
     Guests are blocked on top of that, the way the page this belongs to is.
     ``component:access`` is the attribute path a guest legitimately reaches
     gated trust-center content through, so without the mixin a guest redirected

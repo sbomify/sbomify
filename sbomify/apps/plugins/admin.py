@@ -57,7 +57,7 @@ class RegisteredPluginAdmin(_RegisteredPluginAdminBase):
         (
             "Plugin Configuration",
             {
-                "fields": ["category", "version", "plugin_class_path", "default_config"],
+                "fields": ["category", "version", "plugin_class_path", "default_config", "config_schema"],
             },
         ),
         (

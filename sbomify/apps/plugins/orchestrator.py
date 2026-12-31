@@ -152,7 +152,7 @@ class PluginOrchestrator:
             triggered_by_user: Optional user who triggered a manual run.
             triggered_by_token: Optional API token used to trigger the run.
             existing_run_id: Optional ID of an existing AssessmentRun to reuse
-                (for retries after RetryLaterError).
+                (for retries after RetryLaterError). A new one is created if it is gone.
             release_id: Optional ID of the triggering Release. Passed to
                 plugins as an informational hint via ``SBOMContext.release_id``
                 (not persisted on AssessmentRun — releases are tracked via
@@ -180,13 +180,10 @@ class PluginOrchestrator:
             return None
         config_hash = compute_config_hash(plugin.config)
 
-        # Reuse existing run if provided (for retries), otherwise create new
-        if existing_run_id:
-            try:
-                assessment_run = AssessmentRun.objects.get(id=existing_run_id)
-            except AssessmentRun.DoesNotExist:
-                raise PluginOrchestratorError(f"AssessmentRun '{existing_run_id}' not found")
-
+        # Reuse existing run if provided (for retries), otherwise create new. The row can be
+        # gone: the stranded sweep removes a re-run whose message took over an hour to arrive.
+        assessment_run = AssessmentRun.objects.filter(id=existing_run_id).first() if existing_run_id else None
+        if assessment_run is not None:
             # Validate that the existing run matches the current parameters
             if assessment_run.sbom_id != sbom_id:
                 raise PluginOrchestratorError(
@@ -247,7 +244,8 @@ class PluginOrchestrator:
             # Update status to RUNNING
             assessment_run.status = RunStatus.RUNNING.value
             # Only set started_at on first attempt (not on retries)
-            if not assessment_run.started_at:
+            first_attempt = assessment_run.started_at is None
+            if first_attempt:
                 assessment_run.started_at = timezone.now()
                 assessment_run.save(update_fields=["status", "started_at"])
             else:
@@ -276,7 +274,7 @@ class PluginOrchestrator:
                 signature_blob_key=sbom_instance.signature_blob_key,
                 signature_type=sbom_instance.signature_type,
                 provenance_blob_key=sbom_instance.provenance_blob_key,
-                rerun_requested=run_reason is RunReason.MANUAL and existing_run_id is None,
+                rerun_requested=run_reason is RunReason.MANUAL and first_attempt,
             )
 
             # Write to temporary file and execute plugin
@@ -962,8 +960,9 @@ class PluginOrchestrator:
         if not registered.is_enabled:
             raise PluginOrchestratorError(f"Plugin '{plugin_name}' is disabled")
 
-        # Merge default config with provided config
-        merged_config = {**registered.default_config, **(config or {})}
+        # Filtered here as well as on save: a workspace can hold keys stored before the
+        # save checked them, and a message can carry them.
+        merged_config = {**registered.default_config, **registered.workspace_config(config)}
 
         # Import and instantiate the plugin class
         try:

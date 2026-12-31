@@ -16,7 +16,11 @@ from ninja.throttling import BaseThrottle
 from pydantic import BaseModel, Field
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
-from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
+from sbomify.apps.access_tokens.throttling import (
+    AccessTokenHeavyRateThrottle,
+    AccessTokenRateThrottle,
+    AnonymousIPRateThrottle,
+)
 from sbomify.apps.core.apis import _get_user_team_id, _is_guest_member, schedule_broadcast
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.domain.exceptions import DomainError
@@ -30,8 +34,8 @@ from sbomify.apps.tea.tasks import check_tea_subscription
 from sbomify.apps.teams.models import Workspace
 
 router = Router(tags=["TEA subscriptions"], auth=(PersonalAccessTokenAuth(), django_auth))
-# A per-operation throttle replaces the global one, so it is listed again.
-OUTBOUND: list[BaseThrottle] = [AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle()]
+# A per-operation throttle replaces the global ones, so both are listed again.
+OUTBOUND: list[BaseThrottle] = [AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle(), AnonymousIPRateThrottle()]
 ERRORS: dict[int, Any] = {
     400: ErrorResponse,
     403: ErrorResponse,

@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from sbomify.apps.plugins.announce import announce_assessment_settled
 from sbomify.apps.plugins.models import AssessmentRun
-from sbomify.apps.plugins.sdk.enums import RunStatus
+from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -39,9 +39,26 @@ logger = getLogger(__name__)
 #: since rate limits can legitimately ask the worker to wait longer than an hour.
 STRANDED_AFTER = timedelta(hours=1)
 
+_UNSETTLED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
+
+#: When a run was last known to be on its way. A scheduled attempt has priority over the first
+#: start: its wait may be longer than the normal retry ladder. Lost retry messages still expire
+#: an hour after they were due.
+_SINCE = Coalesce("retry_at", "started_at", "created_at")
+
 _STRANDED_MESSAGE = (
     "This assessment never finished, so its result is unknown rather than failed. Re-run the plugin to try again."
 )
+
+
+def is_run_in_progress(sbom_id: str, plugin_name: str) -> bool:
+    """Whether a run of the plugin on the SBOM is queued or running. A stranded one is neither."""
+    return (
+        AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=plugin_name, status__in=_UNSETTLED)
+        .annotate(since=_SINCE)
+        .filter(since__gte=timezone.now() - STRANDED_AFTER)
+        .exists()
+    )
 
 
 def sweep_stranded_runs() -> int:
@@ -51,26 +68,32 @@ def sweep_stranded_runs() -> int:
     it is idempotent and settles the row through a conditional update, so a
     worker that wakes up and completes the run honestly at the same moment wins
     rather than being clobbered.
+
+    A re-run that never started is removed instead. It has no outcome, and as the
+    latest completed run it would replace the result it was meant to renew.
     """
     from sbomify.apps.plugins.orchestrator import PluginOrchestrator
+    from sbomify.apps.plugins.tasks import _drop_pending_run
 
     cutoff = timezone.now() - STRANDED_AFTER
     stale = (
-        AssessmentRun.objects.filter(status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value))
-        # A scheduled attempt has priority over the first start: its wait may
-        # be longer than the normal retry ladder. Lost retry messages still
-        # expire an hour after they were due.
-        .annotate(since=Coalesce("retry_at", "started_at", "created_at"))
+        AssessmentRun.objects.filter(status__in=_UNSETTLED)
+        .annotate(since=_SINCE)
         .filter(since__lt=cutoff)
         # The sweep takes rows in any order; the model's default would sort them.
         .order_by()
-        .values_list("id", flat=True)
+        .values_list("id", "sbom_id", "plugin_name", "run_reason", "started_at")
     )
 
     orchestrator = PluginOrchestrator()
     settled = 0
-    for run_id in stale.iterator():
+    for run_id, sbom_id, plugin_name, run_reason, started_at in stale.iterator():
         try:
+            if run_reason == RunReason.MANUAL.value and started_at is None:
+                if _drop_pending_run(str(run_id), sbom_id, plugin_name):
+                    settled += 1
+                    announce_assessment_settled(sbom_id, plugin_name, "skipped")
+                continue
             run = orchestrator.finalize_stranded(str(run_id), _STRANDED_MESSAGE)
             # It hands back the row even when a worker finished the run between
             # the query above and the update, so count only this sweep's marker.

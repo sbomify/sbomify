@@ -590,18 +590,8 @@ def run_assessment_task(
         # reads "Pending" forever on the artifact page. Guard on status so a
         # row a concurrent retry already progressed is never deleted.
         if assessment_run is None:
-            if _existing_run_id:
-                from .. import models as plugin_models
-
-                deleted, _ = plugin_models.AssessmentRun.objects.filter(
-                    id=_existing_run_id, status=RunStatus.PENDING.value
-                ).delete()
-                if deleted:
-                    logger.info(
-                        f"[TASK_run_assessment] Removed eager pending run {_existing_run_id} "
-                        f"for skipped plugin '{plugin_name}' on SBOM {sbom_id}"
-                    )
-                    announce_assessment_settled(sbom_id, plugin_name, "skipped")
+            if _drop_pending_run(_existing_run_id, sbom_id, plugin_name):
+                announce_assessment_settled(sbom_id, plugin_name, "skipped")
             _capture_scan_completed(sbom_id, plugin_name, "skipped", run_reason)
             return {
                 "status": "skipped",
@@ -663,6 +653,8 @@ def run_assessment_task(
 
     except PluginOrchestratorError as e:
         logger.error(f"[TASK_run_assessment] Orchestrator error: {e}")
+        # The run never began, so nothing else will settle the row it was given.
+        _drop_pending_run(_existing_run_id, sbom_id, plugin_name)
         announce_assessment_settled(sbom_id, plugin_name, RunStatus.FAILED.value)
         _capture_scan_completed(sbom_id, plugin_name, RunStatus.FAILED.value, run_reason)
         return format_task_error("run_assessment", sbom_id, str(e))
@@ -670,6 +662,27 @@ def run_assessment_task(
     except Exception as e:
         logger.exception(f"[TASK_run_assessment] Unexpected error: {e}")
         raise  # Re-raise for Dramatiq retry
+
+
+def _drop_pending_run(run_id: str | None, sbom_id: str, plugin_name: str) -> bool:
+    """Remove the row a queued run was given, unless the run got further than pending. Returns whether it did."""
+    from ..models import AssessmentRun
+
+    if run_id is None:
+        return False
+    with transaction.atomic():
+        # delete() picks the rows first and then removes them by id, whatever became of them since.
+        # A row that is locked belongs to a worker whose transaction has not ended.
+        run = (
+            AssessmentRun.objects.select_for_update(skip_locked=True)
+            .filter(id=run_id, sbom_id=sbom_id, plugin_name=plugin_name, status=RunStatus.PENDING.value)
+            .first()
+        )
+        if run is None:
+            return False
+        run.delete()
+    logger.info(f"[PLUGIN] Removed pending run {run_id} of '{plugin_name}' on SBOM {sbom_id}")
+    return True
 
 
 def announce_assessment_started(
@@ -753,7 +766,8 @@ def _create_pending_assessment_run(
 ) -> str | None:
     """Eagerly create an ``AssessmentRun`` in PENDING state.
 
-    Called by ``enqueue_assessment`` when a delay is configured (e.g.
+    Called for a re-run, so that the next request finds it in progress, and by
+    ``enqueue_assessment`` when a delay is configured (e.g.
     attestation plugins are deferred by ``ATTESTATION_DELAY_MS`` to give
     GitHub time to publish attestations). Without this eager row, the
     SBOM page lists every other plugin's card immediately while the
