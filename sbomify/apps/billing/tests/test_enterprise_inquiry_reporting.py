@@ -95,15 +95,11 @@ def _run_until_done(broker: StubBroker) -> None:
 
 
 @pytest.mark.parametrize(
-    ("failure", "is_lost"),
-    [
-        (ConnectionRefusedError("refused"), True),
-        (TimeLimitExceeded(), True),
-        (ValueError("bad header: Typedcompany"), False),
-    ],
+    "failure",
+    [ConnectionRefusedError("refused"), TimeLimitExceeded(), ValueError("bad header: Typedcompany")],
     ids=["mail server down", "time limit", "permanent"],
 )
-def test_no_log_line_or_report_holds_the_form(mocker, broker, reports: list[str], log: Any, failure, is_lost) -> None:
+def test_a_lost_inquiry_is_reported_without_the_form(mocker, broker, reports: list[str], log: Any, failure) -> None:
     mocker.patch("sbomify.apps.billing.tasks.EmailMessage.send", side_effect=failure)
 
     actor = broker.get_actor(send_enterprise_inquiry_email.actor_name)
@@ -117,6 +113,7 @@ def test_no_log_line_or_report_holds_the_form(mocker, broker, reports: list[str]
         assert "192.0.2.77" not in text
 
     lost = [record.getMessage() for record in log.records if record.levelno == logging.CRITICAL]
-    assert len(lost) == int(is_lost)
-    assert all(message.message_id in line for line in lost)
-    assert (report_unsent_enterprise_inquiry.actor_name in json.dumps(reports)) is is_lost
+    assert len(lost) == 1
+    assert message.message_id in lost[0]
+    assert report_unsent_enterprise_inquiry.actor_name in json.dumps(reports)
+    assert [dead.message_id for dead in broker.dead_letters] == [message.message_id]

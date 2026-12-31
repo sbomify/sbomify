@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from smtplib import SMTPException
 from typing import Any
 
 import dramatiq
@@ -97,7 +96,8 @@ def send_enterprise_inquiry_email(
 
     try:
         record_task_breadcrumb("send_enterprise_inquiry_email", "start", data={"is_public": is_public})
-        company_name = form_data.get("company_name")
+        # On one line, because it goes into the subject and a mail with a line break there is refused.
+        company_name = " ".join(str(form_data.get("company_name")).split())
 
         # Construct subject
         if is_public:
@@ -221,17 +221,13 @@ You can reply to this email and we'll receive your message at {settings.ENTERPRI
         logger.info("Successfully processed enterprise inquiry from %s", mask_email(str(email)))
         record_task_breadcrumb("send_enterprise_inquiry_email", "sent", data={"email": mask_email(str(email))})
 
-    except (SMTPException, ConnectionError, TimeoutError, OSError, Interrupt) as e:
-        # Transient network/SMTP errors - let Dramatiq retry. For anything but a Retry
-        # its worker logs the whole message, and Sentry gets the variables above.
-        logger.warning("Transient error sending enterprise inquiry email: %s", type(e).__name__)
+    except (Exception, Interrupt) as e:
+        # Every error, also one that a retry cannot fix: only a message that runs out of retries
+        # is kept in the dead letter queue and reported. For anything but a Retry the worker logs
+        # the whole message, and Sentry gets the variables above.
+        logger.warning("Error sending enterprise inquiry email: %s", type(e).__name__)
         record_task_breadcrumb("send_enterprise_inquiry_email", "retryable_error", level="warning")
         raise Retry("The enterprise inquiry could not be sent") from e
-    except Exception as e:
-        # Permanent errors (e.g., invalid email format, configuration issues)
-        # Log and don't retry to avoid infinite loops
-        logger.error("Permanent error processing enterprise inquiry email: %s", type(e).__name__)
-        record_task_breadcrumb("send_enterprise_inquiry_email", "error", level="error")
 
 
 @dramatiq.actor(queue_name="default", max_retries=3)

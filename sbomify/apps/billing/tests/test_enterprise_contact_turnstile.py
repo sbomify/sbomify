@@ -168,6 +168,12 @@ def test_an_address_gets_one_confirmation_a_day_and_sales_every_inquiry(settings
     ]
 
 
+def test_a_line_break_in_the_company_name_does_not_lose_the_inquiry():
+    send_enterprise_inquiry_email(_inquiry(company_name="Acme\r\nInc"))
+
+    assert mail.outbox[0].subject == "Enterprise Inquiry from Acme Inc"
+
+
 @pytest.mark.django_db
 def test_enterprise_inquiry_replies_to_submitter(settings):
     """The sales-team notification must reply to the inquirer, not to ourselves,
