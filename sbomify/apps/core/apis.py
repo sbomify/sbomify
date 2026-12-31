@@ -522,8 +522,10 @@ def _build_component_response(
     allowed: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Build the API response for a single Component. A list passes one ``_workspace_can`` for all its rows."""
+    from sbomify.apps.core.services.access_control import check_component_access
     from sbomify.apps.sboms.models import SBOM
 
+    allowed = allowed or _workspace_can(request)
     response = _build_item_base(request, component, has_crud_permissions)
     response["visibility"] = component.visibility
     response["gating_mode"] = component.gating_mode
@@ -536,7 +538,14 @@ def _build_component_response(
     response["document_count"] = (
         component.document_count if hasattr(component, "document_count") else component.document_set.count()
     )
-    response["metadata"] = component.metadata
+    # Supplier and author contacts can be in here, and a gated component keeps those for the
+    # readers its ``/metadata`` endpoint answers.
+    readable = (
+        component.visibility != Component.Visibility.GATED
+        or allowed("component:read_internal", component)
+        or check_component_access(request, component).has_access
+    )
+    response["metadata"] = component.metadata if readable else {}
     response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal", allowed)
     response["component_type"] = component.component_type
     response["component_type_display"] = component.get_component_type_display()
