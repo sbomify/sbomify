@@ -13,7 +13,7 @@ from typing import Any
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import Error, IntegrityError, InterfaceError, OperationalError
-from django.db.models import F, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.utils import timezone
 
@@ -819,6 +819,8 @@ class OnboardingEmailService:
         """
         from django.contrib.auth import get_user_model
 
+        from sbomify.apps.core.models import Component
+        from sbomify.apps.sboms.models import SBOM
         from sbomify.apps.teams.models import Member
 
         User = get_user_model()
@@ -829,11 +831,20 @@ class OnboardingEmailService:
             OnboardingEmail.EmailType.COLLABORATION: [],
         }
 
-        # Get all primary workspace owners with their onboarding status
-        primary_owners = Member.objects.filter(
-            role="owner",
-            is_default_team=True,
-        ).select_related("user", "team")
+        # Get all primary workspace owners with their onboarding status. What rules most
+        # of them out is read here as well, so that only an owner who may still get an
+        # email costs the queries of the checks below.
+        primary_owners = (
+            Member.objects.filter(role="owner", is_default_team=True)
+            .select_related("user__onboarding_status", "team")
+            .annotate(
+                has_component=Exists(
+                    Component.objects.filter(team=OuterRef("team"), component_type=Component.ComponentType.BOM)
+                ),
+                has_sbom=Exists(SBOM.objects.filter(component__team=OuterRef("team"))),
+                has_colleague=Exists(Member.objects.filter(team=OuterRef("team")).exclude(pk=OuterRef("pk"))),
+            )
+        )
 
         sequence_types = [
             OnboardingEmail.EmailType.QUICK_START,
@@ -879,7 +890,10 @@ class OnboardingEmailService:
                 # so a fresh row would show "0 days since signup" on the admin
                 # screen for someone who joined years ago, and would restart the
                 # drip at day 0 if welcome_email_sent were ever set.
-                status, created = OnboardingStatus.objects.get_or_create(user=member.user)
+                status = getattr(member.user, "onboarding_status", None)
+                created = False
+                if status is None:
+                    status, created = OnboardingStatus.objects.get_or_create(user=member.user)
                 if created:
                     joined = getattr(member.user, "date_joined", None)
                     if joined:
@@ -903,23 +917,26 @@ class OnboardingEmailService:
 
                 # First Component (day 3, no component)
                 if (
-                    user_id,
-                    OnboardingEmail.EmailType.FIRST_COMPONENT,
-                ) not in settled_emails and status.should_receive_component_reminder(days_threshold=3):
+                    not member.has_component
+                    and (user_id, OnboardingEmail.EmailType.FIRST_COMPONENT) not in settled_emails
+                    and status.should_receive_component_reminder(days_threshold=3)
+                ):
                     results[OnboardingEmail.EmailType.FIRST_COMPONENT].append(user_id)
 
                 # First SBOM (day 7, component but no SBOM)
                 if (
-                    user_id,
-                    OnboardingEmail.EmailType.FIRST_SBOM,
-                ) not in settled_emails and status.should_receive_sbom_reminder(days_threshold=7):
+                    not member.has_sbom
+                    and (user_id, OnboardingEmail.EmailType.FIRST_SBOM) not in settled_emails
+                    and status.should_receive_sbom_reminder(days_threshold=7)
+                ):
                     results[OnboardingEmail.EmailType.FIRST_SBOM].append(user_id)
 
                 # Collaboration (day 10, solo workspace)
                 if (
-                    user_id,
-                    OnboardingEmail.EmailType.COLLABORATION,
-                ) not in settled_emails and status.should_receive_collaboration(days_threshold=10):
+                    not member.has_colleague
+                    and (user_id, OnboardingEmail.EmailType.COLLABORATION) not in settled_emails
+                    and status.should_receive_collaboration(days_threshold=10)
+                ):
                     results[OnboardingEmail.EmailType.COLLABORATION].append(user_id)
             except Exception as e:
                 skipped_errors += 1

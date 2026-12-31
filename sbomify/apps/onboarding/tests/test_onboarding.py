@@ -9,7 +9,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from django.contrib.auth import get_user_model
 from django.core import mail
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
@@ -932,6 +933,36 @@ class TestOnboardingSequenceService:
         results = OnboardingEmailService.get_users_for_onboarding_sequence()
         qs_ids = list(results[OnboardingEmail.EmailType.QUICK_START].values_list("id", flat=True))
         assert user.id not in qs_ids
+
+    def test_owners_past_the_sequence_cost_no_queries_of_their_own(self, ensure_billing_plans) -> None:
+        """The batch runs over every owner there is, and most of them finished long ago."""
+        colleague = User.objects.create_user(username="colleague", email="colleague@example.com")
+
+        def add_established_owner(name: str) -> None:
+            user = User.objects.create_user(username=name, email=f"{name}@example.com")
+            team = Workspace.objects.create(name=name, key=name)
+            Member.objects.create(user=user, team=team, role="owner", is_default_team=True)
+            Member.objects.create(user=colleague, team=team, role="member")
+            component = Component.objects.create(name=name, team=team)
+            SBOM.objects.create(name=name, component=component)
+            OnboardingEmail.create_email(user, OnboardingEmail.EmailType.QUICK_START, "Quick Start").mark_sent()
+            long_ago = timezone.now() - timedelta(days=400)
+            OnboardingStatus.objects.filter(user=user).update(
+                welcome_email_sent=True, created_at=long_ago, first_component_created_at=long_ago
+            )
+
+        def count_queries() -> int:
+            with CaptureQueriesContext(connection) as queries:
+                results = OnboardingEmailService.get_users_for_onboarding_sequence()
+            assert not any(users.exists() for users in results.values())
+            return len(queries)
+
+        add_established_owner("established-1")
+        with_one = count_queries()
+        add_established_owner("established-2")
+        add_established_owner("established-3")
+
+        assert count_queries() == with_one
 
 
 @pytest.mark.django_db
