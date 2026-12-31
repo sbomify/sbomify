@@ -168,3 +168,26 @@ def test_a_revocation_takes_back_the_open_guest_invitation(
     closed_request.refresh_from_db()
     assert closed_request.status == Status.REVOKED
     assert list(Invitation.objects.filter(team=team)) == [other]
+
+
+def test_an_invitation_that_ran_out_before_the_signature_leaves_the_decision_to_the_admins(
+    team_with_business_plan: Workspace, nda: Document, reader: Any, django_capture_on_commit_callbacks: Any
+) -> None:
+    team = team_with_business_plan
+    invitation = _invite(team, reader.email)
+    client = _accept(invitation, reader, "link")
+    Invitation.objects.update(expires_at=timezone.now() - timedelta(minutes=1))
+    access_request = AccessRequest.objects.get(team=team, user=reader)
+    page = reverse("documents:sign_nda", kwargs={"workspace_key": team.key, "request_id": access_request.id})
+
+    with (
+        patch("sbomify.apps.documents.views.access_requests.notify_admins_of_access_request") as notify,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        client.post(page, {"signed_name": "Reader", "consent": "on"})
+
+    assert not Member.objects.filter(team=team, user=reader).exists()
+    access_request.refresh_from_db()
+    assert access_request.status == Status.PENDING
+    assert NDASignature.objects.live().filter(access_request=access_request).exists()
+    notify.assert_called_once()

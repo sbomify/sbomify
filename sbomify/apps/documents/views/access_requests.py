@@ -565,7 +565,11 @@ class NDASigningView(View):
             if pending_invitation_token:
                 current_user = cast(User, request.user)
                 invitation = find_invitation_by_token(pending_invitation_token, team=team)
-                if invitation and invitation_email(current_user).lower() == invitation.email.lower():
+                if (
+                    invitation
+                    and not invitation.has_expired
+                    and invitation_email(current_user).lower() == invitation.email.lower()
+                ):
                     # Get inviter from cache if available
                     cache_key = f"invitation_inviter:{invitation.token}"
                     inviter_id = cache.get(cache_key)
