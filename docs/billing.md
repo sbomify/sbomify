@@ -244,6 +244,7 @@ Configure Stripe to send the following events:
 
 - Confirms successful recurring payments
 - Reactivates subscriptions that were `past_due`
+- Leaves the status alone for an invoice of zero, such as the one that opens a trial, and sends no confirmation
 
 **`invoice.payment_failed`**
 
