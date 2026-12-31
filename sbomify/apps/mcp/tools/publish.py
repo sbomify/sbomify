@@ -29,6 +29,7 @@ from ..auth import Principal
 from ..limits import enforce_upload_size
 from ._base import mcp_tool, not_found, run_db, unwrap_view
 from .catalog import _lookup_component, _lookup_product, _lookup_release
+from .catalog_writes import _schema
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -198,7 +199,9 @@ def register_tools(mcp: FastMCP) -> None:
             # but-always-denied for exactly the token it exists to serve. The
             # view's own can(request, "release:create", product) authorizes.
             _lookup_product(principal, product_id)
-            payload = ReleaseCreateSchema(
+            payload = _schema(
+                ReleaseCreateSchema,
+                "release",
                 name=name,
                 version=version,
                 description=description,

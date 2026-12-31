@@ -36,6 +36,7 @@ from ._base import (
     workspace_key,
 )
 from .catalog import _lookup_component
+from .catalog_writes import _schema
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -246,7 +247,9 @@ def register_tools(mcp: FastMCP) -> None:
             # An entity with no contacts is rejected by the view, and a contact
             # requires an email — hence email being a required argument rather
             # than an optional one silently producing a 400.
-            entity = ContactEntityCreateSchema(
+            entity = _schema(
+                ContactEntityCreateSchema,
+                "contact profile",
                 name=organisation,
                 email=email,
                 phone=phone,
@@ -262,7 +265,9 @@ def register_tools(mcp: FastMCP) -> None:
                     )
                 ],
             )
-            payload = ContactProfileCreateSchema(name=name, entities=[entity], is_default=is_default)
+            payload = _schema(
+                ContactProfileCreateSchema, "contact profile", name=name, entities=[entity], is_default=is_default
+            )
             created = unwrap_view(
                 view(principal.request, workspace_key(team), payload), action="Contact profile creation"
             )
@@ -301,7 +306,7 @@ def register_tools(mcp: FastMCP) -> None:
             if not fields:
                 raise ToolError("Nothing to update: pass name and/or is_default.")
 
-            payload = ContactProfileUpdateSchema(**fields)
+            payload = _schema(ContactProfileUpdateSchema, "contact profile", **fields)
             updated = unwrap_view(
                 view(principal.request, workspace_key(team), profile_id, payload), action="Contact profile update"
             )

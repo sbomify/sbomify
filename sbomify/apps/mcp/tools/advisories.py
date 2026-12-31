@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import serializers
 from ..auth import Principal, require
 from ._base import DETAIL_COLLECTION_LIMIT, clamp_page, mcp_tool, not_found, resolve_workspace, run_db, unwrap_view
+from .catalog_writes import _schema
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -192,7 +193,9 @@ def register_tools(mcp: FastMCP) -> None:
             # so this is here to fail a workspace-less token the way every read
             # does rather than through the view's 403.
             team = resolve_workspace(principal)
-            payload = CreateAdvisorySchema(
+            payload = _schema(
+                CreateAdvisorySchema,
+                "advisory",
                 title=title,
                 severity=severity,
                 description=description,
@@ -299,7 +302,9 @@ def register_tools(mcp: FastMCP) -> None:
             fields = change.model_dump(exclude_unset=True) if change else {}
             if applies_to is not None:
                 fields["applies_to"] = applies_to
-            payload = AddAdvisoryProductSchema(
+            payload = _schema(
+                AddAdvisoryProductSchema,
+                "advisory product",
                 product_id=product_id,
                 affected_release_ids=list(affected_release_ids or []),
                 context=context,
