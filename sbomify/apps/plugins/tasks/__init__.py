@@ -1659,13 +1659,8 @@ def enqueue_assessments_for_existing_sboms_task(
 
     except Exception as e:
         logger.exception(f"[TASK_bulk_enqueue] Unexpected error for team {team_id}: {e}")
-        return {
-            "team_id": team_id,
-            "error": str(e),
-            "sboms_found": 0,
-            "assessments_enqueued": 0,
-            "plugins_processed": [],
-        }
+        # Raised so that it is retried: an SBOM that already has a run is skipped.
+        raise
 
 
 # --- Scheduled security plugin scanning tasks ---
@@ -1888,7 +1883,8 @@ def _queue_scheduled_scans(
 
     except Exception as e:
         logger.exception(f"[TASK_{task_name}] Failed: {e}")
-        return {**stats, "status": "failed", "error": str(e)}
+        # Raised so that it is retried: a scan that is already queued is not queued again.
+        raise
 
 
 @cron("0 2 * * Sun")  # type: ignore[untyped-decorator]  # Weekly on Sundays at 2 AM

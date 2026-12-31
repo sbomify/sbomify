@@ -13,7 +13,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
@@ -24,6 +24,7 @@ from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_run
 from sbomify.apps.plugins.tasks import (
     daily_osv_scan_task,
     enqueue_assessment,
+    enqueue_assessments_for_existing_sboms_task,
     hourly_dt_scan_task,
     run_assessment_task,
     run_scheduled_assessment_task,
@@ -219,9 +220,28 @@ def test_a_broker_that_fails_stops_the_scheduled_scan(workspace, send) -> None:
     TeamPluginSettings.objects.update(enabled_plugins=[DT])
     send.side_effect = ConnectionError("broker down")
 
-    assert hourly_dt_scan_task.fn()["status"] == "failed"
+    with pytest.raises(ConnectionError):
+        hourly_dt_scan_task.fn()
 
     assert send.call_count == 1
+
+
+@pytest.mark.parametrize("task", ["scheduled scan", "backfill"])
+def test_a_lost_database_connection_does_not_cost_the_whole_run(workspace, send, mocker, task) -> None:
+    """The weekly scan would not come again for a week, and the backfill never."""
+    sbom = upload(workspace)
+    enable(workspace, DT, NTIA)
+    mocker.patch("tenacity.nap.time.sleep")
+    enqueue = mocker.patch(
+        "sbomify.apps.plugins.tasks.enqueue_assessment", side_effect=[OperationalError("gone"), True]
+    )
+
+    if task == "scheduled scan":
+        hourly_dt_scan_task.fn()
+    else:
+        enqueue_assessments_for_existing_sboms_task.fn(workspace.id, [NTIA])
+
+    assert [call.kwargs["sbom_id"] for call in enqueue.call_args_list] == [str(sbom.id)] * 2
 
 
 @pytest.mark.parametrize(("status", "started"), [("pending", False), ("running", True), ("pending", True)])
