@@ -259,11 +259,14 @@ def update_team_branding_field(
             except Exception as e:
                 logger.warning(f"Failed to delete old {field} file {old_filename}: {e}")
         update_data[field] = ""
-    elif field in ["brand_color", "accent_color"] and data.value and not sanitize_hex_color(str(data.value), ""):
-        return 400, {
-            "detail": f"Send {field} as a hex color such as #4263EB.",
-            "error_code": ErrorCode.VALIDATION_ERROR,
-        }
+    elif field in ["brand_color", "accent_color"] and data.value:
+        # The check ignores spaces around the color, so they are not stored either.
+        update_data[field] = str(data.value).strip()
+        if not sanitize_hex_color(update_data[field], ""):
+            return 400, {
+                "detail": f"Send {field} as a hex color such as #4263EB.",
+                "error_code": ErrorCode.VALIDATION_ERROR,
+            }
     else:
         update_data[field] = data.value
 

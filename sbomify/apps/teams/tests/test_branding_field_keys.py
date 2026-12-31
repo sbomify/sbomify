@@ -179,6 +179,7 @@ def test_patch_refuses_a_value_the_branding_cannot_hold(sample_team_with_owner_m
     ("field", "value", "answer"),
     [
         ("brand_color", "#abc", "#abc"),
+        ("brand_color", " #abc" + " " * 5000, "#abc"),
         ("brand_color", None, DEFAULT_BRAND_COLOR),
         ("accent_color", "", DEFAULT_ACCENT_COLOR),
         ("prefer_logo_over_icon", True, True),
