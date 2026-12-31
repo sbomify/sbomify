@@ -1,7 +1,5 @@
 """Tests for public assessment utilities."""
 
-from datetime import timedelta
-
 import pytest
 from django.contrib.auth import get_user_model
 
@@ -10,10 +8,9 @@ from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.public_assessment_utils import (
     PassingAssessment,
     get_component_assessment_status,
-    get_component_latest_sbom_assessment_status,
-    get_latest_sbom_for_component,
+    get_components_latest_sbom_assessments_batch,
     get_product_assessment_status,
-    get_product_latest_sbom_assessment_status,
+    get_products_latest_sbom_assessments_batch,
     get_sbom_passing_assessments,
     passing_assessments_to_dict,
 )
@@ -469,51 +466,8 @@ class TestPassingAssessmentsToDictHelper:
         assert result == []
 
 
-class TestGetLatestSbomForComponent:
-    """Tests for get_latest_sbom_for_component function."""
-
-    def test_returns_none_for_component_without_sboms(self, public_component):
-        """Returns None when component has no SBOMs."""
-        SBOM.objects.filter(component=public_component).delete()
-        result = get_latest_sbom_for_component(public_component)
-        assert result is None
-
-    def test_returns_latest_sbom(self, public_component, sbom):
-        """Returns the most recent SBOM by created_at."""
-        # Create an older SBOM
-        older_sbom = SBOM.objects.create(
-            name="Older SBOM",
-            version="0.8.0",
-            component=public_component,
-            format="cyclonedx",
-            format_version="1.5",
-        )
-        # Force older timestamp
-        SBOM.objects.filter(pk=older_sbom.pk).update(created_at=sbom.created_at - timedelta(days=1))
-
-        # Create a newer SBOM
-        newer_sbom = SBOM.objects.create(
-            name="Newer SBOM",
-            version="2.0.0",
-            component=public_component,
-            format="cyclonedx",
-            format_version="1.6",
-        )
-
-        result = get_latest_sbom_for_component(public_component)
-        assert result.id == newer_sbom.id
-
-
-class TestGetComponentLatestSbomAssessmentStatus:
-    """Tests for get_component_latest_sbom_assessment_status function."""
-
-    def test_component_without_sboms_has_no_assessments(self, public_component):
-        """Component with no SBOMs has no assessments."""
-        SBOM.objects.filter(component=public_component).delete()
-        result = get_component_latest_sbom_assessment_status(public_component)
-        assert result.has_assessments is False
-        assert result.all_pass is False
-        assert result.passing_assessments == []
+class TestComponentIsJudgedOnItsLatestSbom:
+    """Tests for get_components_latest_sbom_assessments_batch function."""
 
     def test_uses_only_latest_sbom(self, public_component, ntia_plugin):
         """Only the latest SBOM's assessments are considered."""
@@ -555,14 +509,9 @@ class TestGetComponentLatestSbomAssessmentStatus:
             result={"summary": {"fail_count": 2, "error_count": 0}},
         )
 
-        result = get_component_latest_sbom_assessment_status(public_component)
+        result = get_components_latest_sbom_assessments_batch([public_component])
         # Only latest (failing) SBOM should be considered
-        # has_assessments is True because assessments were run
-        # all_pass is False because the assessment failed
-        # passing_assessments is empty because no assessments passed
-        assert result.has_assessments is True
-        assert result.all_pass is False
-        assert len(result.passing_assessments) == 0
+        assert result == {str(public_component.id): []}
 
     def test_latest_sbom_passing_returns_assessments(self, public_component, ntia_plugin):
         """When latest SBOM passes, assessments are returned."""
@@ -604,27 +553,13 @@ class TestGetComponentLatestSbomAssessmentStatus:
             result={"summary": {"pass_count": 7, "fail_count": 0, "error_count": 0}},
         )
 
-        result = get_component_latest_sbom_assessment_status(public_component)
+        result = get_components_latest_sbom_assessments_batch([public_component])
         # Only latest (passing) SBOM should be considered
-        assert result.has_assessments is True
-        assert result.all_pass is True
-        assert len(result.passing_assessments) == 1
+        assert [a.plugin_name for a in result[str(public_component.id)]] == [ntia_plugin.name]
 
 
-class TestGetProductLatestSbomAssessmentStatus:
-    """Tests for get_product_latest_sbom_assessment_status function."""
-
-    def test_product_without_public_components_has_no_assessments(self, team):
-        """Product without public components has no assessments."""
-        product = Product.objects.create(
-            name="Empty Product",
-            team=team,
-            is_public=True,
-        )
-        result = get_product_latest_sbom_assessment_status(product)
-        assert result.has_assessments is False
-        assert result.all_pass is False
-        assert result.passing_assessments == []
+class TestProductIsJudgedOnItsLatestSboms:
+    """Tests for get_products_latest_sbom_assessments_batch function."""
 
     def test_uses_only_latest_sbom_per_component(self, team, public_component, ntia_plugin):
         """Only the latest SBOM of each component is considered."""
@@ -673,11 +608,9 @@ class TestGetProductLatestSbomAssessmentStatus:
             result={"summary": {"pass_count": 7, "fail_count": 0, "error_count": 0}},
         )
 
-        result = get_product_latest_sbom_assessment_status(product)
+        result = get_products_latest_sbom_assessments_batch([product])
         # Only latest (passing) SBOM should be considered
-        assert result.has_assessments is True
-        assert result.all_pass is True
-        assert len(result.passing_assessments) == 1
+        assert [a.plugin_name for a in result[str(product.id)]] == [ntia_plugin.name]
 
     def test_all_components_latest_sbom_must_pass(self, team, ntia_plugin):
         """All components' latest SBOMs must pass for product to pass."""
@@ -737,11 +670,9 @@ class TestGetProductLatestSbomAssessmentStatus:
             result={"summary": {"fail_count": 2, "error_count": 0}},
         )
 
-        result = get_product_latest_sbom_assessment_status(product)
+        result = get_products_latest_sbom_assessments_batch([product])
         # One component passes, one fails - no common passing assessments
-        assert result.has_assessments is True
-        assert result.all_pass is False
-        assert len(result.passing_assessments) == 0
+        assert result == {str(product.id): []}
 
     def test_multiple_plugins_all_must_pass(self, team, ntia_plugin, cisa_plugin):
         """All plugins must pass on all components' latest SBOMs."""
@@ -787,10 +718,8 @@ class TestGetProductLatestSbomAssessmentStatus:
             result={"summary": {"pass_count": 7, "fail_count": 0, "error_count": 0}},
         )
 
-        result = get_product_latest_sbom_assessment_status(product)
-        assert result.has_assessments is True
-        assert result.all_pass is True
-        assert len(result.passing_assessments) == 2
+        result = get_products_latest_sbom_assessments_batch([product])
+        assert [a.plugin_name for a in result[str(product.id)]] == [cisa_plugin.name, ntia_plugin.name]
 
 
 @pytest.mark.django_db
@@ -804,13 +733,8 @@ class TestGetProductsLatestSbomAssessmentsBatch:
         result = get_products_latest_sbom_assessments_batch([])
         assert result == {}
 
-    def test_batch_matches_individual_results(self, team, ntia_plugin):
-        """Batch function returns same results as individual calls."""
-        from sbomify.apps.plugins.public_assessment_utils import (
-            get_product_latest_sbom_assessment_status,
-            get_products_latest_sbom_assessments_batch,
-        )
-
+    def test_each_product_is_judged_on_its_own_components(self, team, ntia_plugin):
+        """One product passes and the other fails in the same call."""
         # Create two products with components and SBOMs
         product1 = Product.objects.create(name="Product 1", team=team, is_public=True)
         product2 = Product.objects.create(name="Product 2", team=team, is_public=True)
@@ -852,24 +776,10 @@ class TestGetProductsLatestSbomAssessmentsBatch:
             result={"summary": {"fail_count": 3, "error_count": 0}},
         )
 
-        # Get individual results
-        individual_1 = get_product_latest_sbom_assessment_status(product1)
-        individual_2 = get_product_latest_sbom_assessment_status(product2)
+        result = get_products_latest_sbom_assessments_batch([product1, product2])
 
-        # Get batch results
-        batch_result = get_products_latest_sbom_assessments_batch([product1, product2])
-
-        # Verify batch matches individual
-        assert str(product1.id) in batch_result
-        assert str(product2.id) in batch_result
-
-        batch_1_plugins = {a.plugin_name for a in batch_result[str(product1.id)]}
-        individual_1_plugins = {a.plugin_name for a in individual_1.passing_assessments}
-        assert batch_1_plugins == individual_1_plugins
-
-        batch_2_plugins = {a.plugin_name for a in batch_result[str(product2.id)]}
-        individual_2_plugins = {a.plugin_name for a in individual_2.passing_assessments}
-        assert batch_2_plugins == individual_2_plugins
+        assert [a.plugin_name for a in result[str(product1.id)]] == [ntia_plugin.name]
+        assert result[str(product2.id)] == []
 
     def test_product_without_components_returns_empty_list(self, team):
         """Product with no public components returns empty list of assessments."""
@@ -893,13 +803,8 @@ class TestGetComponentsLatestSbomAssessmentsBatch:
         result = get_components_latest_sbom_assessments_batch([])
         assert result == {}
 
-    def test_batch_matches_individual_results(self, team, ntia_plugin):
-        """Batch function returns same results as individual calls."""
-        from sbomify.apps.plugins.public_assessment_utils import (
-            get_component_latest_sbom_assessment_status,
-            get_components_latest_sbom_assessments_batch,
-        )
-
+    def test_each_component_is_judged_on_its_own_sbom(self, team, ntia_plugin):
+        """One component passes and the other fails in the same call."""
         # Create two components with SBOMs
         comp1 = Component.objects.create(
             name="Comp 1", team=team, visibility=Component.Visibility.PUBLIC, component_type="bom"
@@ -935,24 +840,10 @@ class TestGetComponentsLatestSbomAssessmentsBatch:
             result={"summary": {"fail_count": 3, "error_count": 0}},
         )
 
-        # Get individual results
-        individual_1 = get_component_latest_sbom_assessment_status(comp1)
-        individual_2 = get_component_latest_sbom_assessment_status(comp2)
+        result = get_components_latest_sbom_assessments_batch([comp1, comp2])
 
-        # Get batch results
-        batch_result = get_components_latest_sbom_assessments_batch([comp1, comp2])
-
-        # Verify batch matches individual
-        assert str(comp1.id) in batch_result
-        assert str(comp2.id) in batch_result
-
-        batch_1_plugins = {a.plugin_name for a in batch_result[str(comp1.id)]}
-        individual_1_plugins = {a.plugin_name for a in individual_1.passing_assessments}
-        assert batch_1_plugins == individual_1_plugins
-
-        batch_2_plugins = {a.plugin_name for a in batch_result[str(comp2.id)]}
-        individual_2_plugins = {a.plugin_name for a in individual_2.passing_assessments}
-        assert batch_2_plugins == individual_2_plugins
+        assert [a.plugin_name for a in result[str(comp1.id)]] == [ntia_plugin.name]
+        assert result[str(comp2.id)] == []
 
     def test_component_without_sboms_returns_empty_list(self, team):
         """Component with no SBOMs returns empty list of assessments."""
@@ -967,45 +858,6 @@ class TestGetComponentsLatestSbomAssessmentsBatch:
 
 
 @pytest.mark.django_db
-class TestGetLatestAssessmentRunsForSbom:
-    """Tests for _get_latest_assessment_runs_for_sbom under the scan-once-per-SBOM model.
-
-    Each plugin produces one run per SBOM regardless of how many releases the
-    SBOM is linked to. The per-release breakdown lives on AssessmentRun.releases
-    M2M and surfaces in the UI as badges on the single plugin card.
-    """
-
-    def test_sbom_level_plugin_returns_one_run(self, sbom, ntia_plugin):
-        """The latest run per plugin is returned (duplicates filtered out)."""
-        from sbomify.apps.plugins.public_assessment_utils import _get_latest_assessment_runs_for_sbom
-
-        AssessmentRun.objects.create(
-            sbom=sbom,
-            plugin_name="ntia-minimum-elements-2021",
-            plugin_version="1.0.0",
-            plugin_config_hash="abc123",
-            category=AssessmentCategory.COMPLIANCE.value,
-            run_reason=RunReason.ON_UPLOAD.value,
-            status=RunStatus.COMPLETED.value,
-            result={"summary": {"fail_count": 5, "error_count": 0}},
-        )
-        AssessmentRun.objects.create(
-            sbom=sbom,
-            plugin_name="ntia-minimum-elements-2021",
-            plugin_version="1.0.0",
-            plugin_config_hash="abc123",
-            category=AssessmentCategory.COMPLIANCE.value,
-            run_reason=RunReason.MANUAL.value,
-            status=RunStatus.COMPLETED.value,
-            result={"summary": {"pass_count": 7, "fail_count": 0, "error_count": 0}},
-        )
-
-        runs = _get_latest_assessment_runs_for_sbom(str(sbom.id))
-        ntia_runs = [r for r in runs if r.plugin_name == "ntia-minimum-elements-2021"]
-        assert len(ntia_runs) == 1, "Expected exactly one NTIA run (latest only)"
-
-
-@pytest.mark.django_db
 def test_a_rerun_in_progress_takes_no_badge_off_the_page(team, public_component, sbom, ntia_plugin):
     """It has no outcome yet, so the last one still stands."""
     from sbomify.apps.plugins import public_assessment_utils as public
@@ -1013,12 +865,11 @@ def test_a_rerun_in_progress_takes_no_badge_off_the_page(team, public_component,
     product = Product.objects.create(name="Rerun", team=team, is_public=True)
     product.components.add(public_component)
     run = {"sbom": sbom, "plugin_name": ntia_plugin.name, "plugin_version": "1.0.0", "category": "compliance"}
-    passed = AssessmentRun.objects.create(
+    AssessmentRun.objects.create(
         **run, run_reason="on_upload", status="completed", result={"summary": {"pass_count": 7, "fail_count": 0}}
     )
     AssessmentRun.objects.create(**run, run_reason="manual", status="pending")
 
-    assert public._get_latest_assessment_runs_for_sbom(str(sbom.id)) == [passed]
     for passing in (
         public.get_sbom_passing_assessments(str(sbom.id)),
         public.get_products_latest_sbom_assessments_batch([product])[str(product.id)],

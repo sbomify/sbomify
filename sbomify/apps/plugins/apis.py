@@ -270,8 +270,7 @@ def _run_to_schema(
     # Populate release_ids from the M2M. Callers that want to avoid an N+1
     # per-run lookup should prefetch ``releases`` on the queryset before
     # calling this function — both batch serialization sites in this module
-    # do that via _get_latest_assessment_runs_for_sbom and the API endpoint
-    # querysets.
+    # do that on their querysets.
     # Sort in Python (not .order_by) to preserve the prefetch cache
     releases = sorted(run.releases.all(), key=lambda r: r.name)
     release_ids = [str(rel.id) for rel in releases]

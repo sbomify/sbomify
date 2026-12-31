@@ -141,27 +141,6 @@ def passing_public_runs(sbom_ids: list[str]) -> list[AssessmentRun]:
     return [run for run in runs if _is_run_passing(run)]
 
 
-def _get_latest_assessment_runs_for_sbom(sbom_id: str) -> list[AssessmentRun]:
-    """Get the latest assessment run per plugin for an SBOM.
-
-    Scan-once-per-SBOM model (sbomify/sbomify#881): one run per plugin,
-    regardless of how many releases the SBOM is linked to. The per-release
-    breakdown lives on ``AssessmentRun.releases`` M2M and is surfaced in the
-    UI as badges on the single plugin card.
-
-    Fetches only the newest row per plugin_name, picked with one probe per
-    plugin. Prefetches ``releases`` so the card template can render the
-    release badges without N+1 lookups.
-    """
-    latest_ids = latest_run_ids(_settled_runs(), [sbom_id])
-    if not latest_ids:
-        return []
-    return sorted(
-        AssessmentRun.objects.filter(id__in=latest_ids).prefetch_related("releases"),
-        key=lambda r: r.plugin_name,
-    )
-
-
 def _is_run_skipped(run: AssessmentRun) -> bool:
     """Check if an assessment run was skipped by the plugin (not actually scanned).
 
@@ -439,124 +418,14 @@ def get_product_assessment_status(product: "Product") -> ProductAssessmentStatus
     )
 
 
-def get_latest_sbom_for_component(component: "Component") -> Any:
-    """Get the most recent SBOM for a component.
-
-    Returns None if the component has no SBOMs.
-    """
-    from sbomify.apps.sboms.models import SBOM
-
-    return _assessed_artifacts(SBOM.objects.filter(component=component)).order_by("-created_at").first()
-
-
-def get_component_latest_sbom_assessment_status(component: "Component") -> ComponentAssessmentStatus:
-    """Get assessment status based on ONLY the latest SBOM for a component.
-
-    Unlike get_component_assessment_status which checks ALL SBOMs,
-    this only looks at the most recent SBOM.
-    """
-    latest_sbom = get_latest_sbom_for_component(component)
-
-    if not latest_sbom:
-        return ComponentAssessmentStatus(
-            component_id=str(component.id),
-            component_name=component.name,
-            all_pass=False,
-            has_assessments=False,
-            passing_assessments=[],
-        )
-
-    # Check if any assessments were run (even failing ones)
-    latest_runs = _public_runs(_get_latest_assessment_runs_for_sbom(str(latest_sbom.id)))
-    has_assessments = len(latest_runs) > 0
-
-    # Get only passing assessments for display
-    passing = get_sbom_passing_assessments(str(latest_sbom.id))
-    all_pass = len(passing) > 0 and len(passing) == len(latest_runs)
-
-    return ComponentAssessmentStatus(
-        component_id=str(component.id),
-        component_name=component.name,
-        all_pass=all_pass,
-        has_assessments=has_assessments,
-        passing_assessments=passing,
-    )
-
-
-def get_product_latest_sbom_assessment_status(product: "Product") -> ProductAssessmentStatus:
-    """Get assessment status based on ONLY the latest SBOM per component in a product.
-
-    A product passes an assessment if the latest SBOM of every public component
-    in the product passes that assessment. Visibility includes both PUBLIC and
-    GATED so this matches the listing surface (workspace_public + product_details).
-
-    This differs from get_product_assessment_status which checks ALL SBOMs.
-    """
-    from sbomify.apps.core.models import Component
-
-    public_visibilities = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
-    components = (
-        Component.objects.filter(
-            products=product,
-            visibility__in=public_visibilities,
-        )
-        .distinct()
-        .order_by("name")
-    )
-
-    if not components.exists():
-        return ProductAssessmentStatus(
-            product_id=str(product.id),
-            product_name=product.name,
-            all_pass=False,
-            has_assessments=False,
-            passing_assessments=[],
-            component_statuses=[],
-        )
-
-    # Get latest SBOM assessment status for each component
-    component_passing: list[set[str]] = []
-    details_by_plugin: dict[str, PassingAssessment] = {}
-    has_any_assessments = False
-
-    for component in components:
-        status = get_component_latest_sbom_assessment_status(component)
-        if status.has_assessments:
-            has_any_assessments = True
-            # Always add the set of passing plugin names (even if empty)
-            # This ensures intersection works correctly: if one component fails,
-            # its empty set will result in empty intersection
-            component_passing.append({p.plugin_name for p in status.passing_assessments})
-            _collect_details(details_by_plugin, status.passing_assessments)
-
-    # Find assessments that pass for ALL components' latest SBOMs
-    if not component_passing:
-        common_passing: set[str] = set()
-    else:
-        common_passing = set.intersection(*component_passing)
-
-    plugin_info = _get_plugin_display_names()
-    passing_assessments = _aggregate_passing(common_passing, details_by_plugin, plugin_info)
-
-    all_pass = len(common_passing) > 0 if has_any_assessments else False
-
-    return ProductAssessmentStatus(
-        product_id=str(product.id),
-        product_name=product.name,
-        all_pass=all_pass,
-        has_assessments=has_any_assessments,
-        passing_assessments=passing_assessments,
-        component_statuses=[],
-    )
-
-
 def get_products_latest_sbom_assessments_batch(
     products: list["Product"],
 ) -> dict[str, list[PassingAssessment]]:
-    """Get latest SBOM assessments for multiple products in a single batch.
+    """Get the assessments each product passes, judged on the latest SBOM of its components.
 
-    This is an optimized version of get_product_latest_sbom_assessment_status
-    for use when processing multiple products (e.g., workspace listing).
+    A product passes an assessment if the latest SBOM of each of its public and
+    gated components passes it. A component with no assessments does not count. The
+    number of queries does not depend on how many products or components there are.
 
     Returns a dict mapping product_id -> list of PassingAssessment.
     """
@@ -614,8 +483,8 @@ def get_products_latest_sbom_assessments_batch(
                 seen_components.add(str(sbom.component_id))
                 latest_sbom_list.append(sbom)
 
-    sbom_to_component = {str(sbom.id): str(sbom.component_id) for sbom in latest_sbom_list}
-    sbom_ids = list(sbom_to_component.keys())
+    component_to_sbom = {str(sbom.component_id): str(sbom.id) for sbom in latest_sbom_list}
+    sbom_ids = list(component_to_sbom.values())
 
     if not sbom_ids:
         return {str(p.id): [] for p in products}
@@ -655,13 +524,7 @@ def get_products_latest_sbom_assessments_batch(
         component_passing_sets: list[set[str]] = []
 
         for component_id in product_component_ids:
-            # Find the latest SBOM for this component
-            comp_sbom_id: str | None = None
-            for sid, cid in sbom_to_component.items():
-                if cid == component_id:
-                    comp_sbom_id = sid
-                    break
-
+            comp_sbom_id = component_to_sbom.get(component_id)
             if comp_sbom_id and sbom_has_assessments.get(comp_sbom_id, False):
                 passing_plugins = {a.plugin_name for a in sbom_passing.get(comp_sbom_id, [])}
                 component_passing_sets.append(passing_plugins)
@@ -681,10 +544,10 @@ def get_products_latest_sbom_assessments_batch(
 def get_components_latest_sbom_assessments_batch(
     components: list["Component"],
 ) -> dict[str, list[PassingAssessment]]:
-    """Get latest SBOM assessments for multiple components in a single batch.
+    """Get the assessments the latest SBOM of each component passes, in a single batch.
 
-    This is an optimized version of get_component_latest_sbom_assessment_status
-    for use when processing multiple components (e.g., product component listing).
+    Unlike get_component_assessment_status, which checks all SBOMs of a component,
+    this only looks at the most recent one.
 
     Returns a dict mapping component_id -> list of PassingAssessment.
     """
