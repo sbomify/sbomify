@@ -3163,9 +3163,7 @@ def list_all_releases(
             query = Release.objects.filter(product__team_id=int(team_id)).select_related("product")
 
             # Ensure latest releases exist for all team products when listing all releases
-            team_products = Product.objects.filter(team__id=team_id)
-            for product in team_products:
-                _ensure_latest_release_exists(product)
+            _ensure_latest_releases_exist(Product.objects.filter(team__id=team_id))
 
         # Apply version filter if provided (check isinstance to handle direct function calls)
         if version and isinstance(version, str):

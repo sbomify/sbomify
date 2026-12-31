@@ -85,7 +85,7 @@ def team(team_with_business_plan) -> Workspace:
     return team_with_business_plan
 
 
-@pytest.mark.parametrize("name", ["list_products", "list_components"])
+@pytest.mark.parametrize("name", ["list_products", "list_components", "list_all_releases"])
 def test_more_rows_take_no_more_queries(team, authenticated_web_client, name):
     url = reverse(f"api-1:{name}") + "?page_size=-1"
     before = _queries(authenticated_web_client, url)
@@ -139,11 +139,12 @@ def test_one_workspace_does_not_answer_for_another(team, sample_user):
     assert allowed("component:read_internal", Component.objects.filter(team=team).last()) is True
 
 
-def test_listing_products_still_creates_the_missing_latest_releases(team, authenticated_web_client):
+@pytest.mark.parametrize("name", ["list_products", "list_all_releases"])
+def test_a_list_still_creates_the_missing_latest_releases(team, authenticated_web_client, name):
     products = list(Product.objects.filter(team=team))
     Release.objects.filter(product=products[0], name="latest").delete()
 
-    authenticated_web_client.get(reverse("api-1:list_products"))
+    authenticated_web_client.get(reverse(f"api-1:{name}"))
 
     latest = Release.objects.filter(product__in=products, name="latest", is_latest=True)
     assert set(latest.values_list("product_id", flat=True)) == {product.id for product in products}
