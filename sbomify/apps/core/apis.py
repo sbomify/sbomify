@@ -3096,7 +3096,23 @@ def list_all_releases(
     page_size: int = Query(15),  # type: ignore[type-arg]
 ) -> Any:
     """List all releases across all products for the current user's team, optionally filtered by product and version."""
+    return releases_page(request, product_id, version, page, page_size)
 
+
+def releases_page(
+    request: HttpRequest,
+    product_id: str | None,
+    version: str | None,
+    page: int,
+    page_size: int,
+    *,
+    only: Q | None = None,
+) -> Any:
+    """What ``list_all_releases`` answers, for our own pages too.
+
+    ``only`` narrows it to the rows a page shows. It is not a parameter of the
+    endpoint, where it would become part of the API.
+    """
     try:
         # Special handling for public product access
         if product_id:
@@ -3170,6 +3186,9 @@ def list_all_releases(
             query = query.filter(version=version)
 
         releases_queryset = query.order_by("-released_at", "-created_at")
+        if only is not None:
+            # Ends on the id, so releases of the same moment cannot fall between two pages.
+            releases_queryset = query.filter(only).order_by("-released_at", "-created_at", "id")
 
         # Apply pagination
         paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
