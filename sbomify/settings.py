@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 import asyncio
 import logging
 import os
+import socket
 import sys
 import warnings
 from collections.abc import Mapping
@@ -827,6 +828,21 @@ DJANGO_REDIS_LOGGER = "sbomify.cache"
 # mid-command "Connection reset by peer" on every consumer thread at once.
 _redis_resilience: dict[str, Any] = {
     "socket_keepalive": True,
+    # A Redis host that vanishes sends no reset, and a command sent to it waited
+    # for TCP to give up, about 15 minutes. With these the connection is given
+    # up after half a minute, and the retries below take over. A socket_timeout
+    # would also cut off a Redis that is only slow, and the messages of a fetch
+    # cut off that way are filed under a worker that never saw them.
+    "socket_keepalive_options": {
+        getattr(socket, name): value
+        for name, value in {
+            "TCP_KEEPIDLE": 30,
+            "TCP_KEEPINTVL": 10,
+            "TCP_KEEPCNT": 3,
+            "TCP_USER_TIMEOUT": 30_000,  # milliseconds
+        }.items()
+        if hasattr(socket, name)  # Linux has all four, macOS does not
+    },
     "health_check_interval": 30,
     "socket_connect_timeout": 5,
 }
