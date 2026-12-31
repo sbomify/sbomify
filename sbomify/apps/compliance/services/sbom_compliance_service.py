@@ -385,24 +385,10 @@ def components_with_latest_sbom(product: Product) -> QuerySet[Any]:
     )
 
 
-def sbom_evidence(product: Product) -> str:
-    """What the declaration can say about the SBOMs of its package.
-
-    ``"cyclonedx"`` when every component has an SBOM and each one uploaded was
-    CycloneDX, ``"listed"`` when the package has to say which component has
-    what, and an empty string when there is no SBOM at all.
-    """
-    components = list(components_with_latest_sbom(product))
-    if not any(component.latest_sbom_id for component in components):
-        return ""
-    missing = any(
-        component.component_type == Component.ComponentType.BOM and not component.latest_sbom_id
-        for component in components
-    )
-    # Any SBOM and not only the newest: a component that is uploaded in both
-    # formats must not change the declaration with each upload.
-    other_format = SBOM.objects.filter(component__in=components, bom_type=SBOM.BomType.SBOM).exclude(format="cyclonedx")
-    return "listed" if missing or other_format.exists() else "cyclonedx"
+def package_holds_cyclonedx(product: Product) -> bool:
+    """Whether a package made now has a CycloneDX SBOM in it."""
+    packed = components_with_latest_sbom(product).values("latest_sbom_id")
+    return SBOM.objects.filter(pk__in=packed, format="cyclonedx").exists()
 
 
 def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, object]]:

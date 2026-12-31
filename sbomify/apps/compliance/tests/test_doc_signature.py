@@ -38,8 +38,9 @@ from sbomify.apps.compliance.services.document_generation_service import (
     declaration_is_signed,
     generate_document,
 )
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.sboms.models import SBOM
 
 pytestmark = pytest.mark.django_db
 
@@ -97,6 +98,12 @@ def _put(client: Client, assessment_id: str, payload: dict) -> tuple[int, dict]:
     )
     body = resp.json() if resp["Content-Type"].startswith("application/json") else {}
     return resp.status_code, body
+
+
+def _add_component(product: Product, name: str, component_type: str = Component.ComponentType.BOM) -> Component:
+    component = Component.objects.create(name=name, team=product.team, component_type=component_type)
+    product.components.add(component)
+    return component
 
 
 def _sign(client: Client, assessment: CRAAssessment) -> None:
@@ -419,8 +426,44 @@ class TestSignatureBelongsToWhatWasSigned:
         assert "Other product" in text
         assert "![Signature]" in text
 
-    def test_a_signature_from_before_the_text_was_recorded(self, assessment, documents):
-        """It stays on the declaration on file, and does not move to one that says something else."""
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(lambda p, c: c.sbom_set.all().delete(), id="its only SBOM is deleted"),
+            pytest.param(lambda p, c: c.delete(), id="its only component is deleted"),
+            pytest.param(lambda p, c: SBOM.objects.create(name="new", component=c, format="spdx"), id="SPDX upload"),
+            pytest.param(lambda p, c: _add_component(p, "Bootloader"), id="a component without an SBOM"),
+            pytest.param(
+                lambda p, c: _add_component(p, "Radio", Component.ComponentType.TEA_SUBSCRIPTION),
+                id="a component followed on another server",
+            ),
+        ],
+    )
+    def test_the_products_sboms_do_not_end_a_signature(self, assessment, web_client, documents, change):
+        """The declaration points to the package's SBOM list, so it reads the same whatever the list says."""
+        component = _add_component(assessment.product, "Firmware")
+        SBOM.objects.create(name="fw", component=component, format="cyclonedx")
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+
+        change(assessment.product, component)
+
+        assert declaration_is_signed(CRAAssessment.objects.get(pk=assessment.pk))
+        document, text = self._generate(assessment, documents)
+        assert (document.version, text) == (1, signed)
+        assert "![Signature]" in text
+
+
+class TestSignatureFromBeforeTheTextWasRecorded:
+    """It stays on the declaration on file, and does not move to one that says something else."""
+
+    DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
+
+    @pytest.fixture
+    def on_file(self, assessment) -> str:
+        """A declaration as the previous release wrote it: in its words, and dated the day it was generated."""
+        component = _add_component(assessment.product, "Firmware")
+        SBOM.objects.create(name="fw", component=component, format="cyclonedx")
         CRAAssessment.objects.update(
             signature_place="Berlin",
             signature_name="Ada Signer",
@@ -429,26 +472,51 @@ class TestSignatureBelongsToWhatWasSigned:
             signed_at=datetime(2026, 3, 1, tzinfo=UTC),
         )
         assessment.refresh_from_db()
-        # As the previous release wrote it: signed whatever it says, and dated the day it was generated.
         context = _build_document_context(assessment, self.DECLARATION)
-        on_file = _render_template(self.DECLARATION, {**context, "is_signed": True, "signature_date": "2026-03-09"})
+        text = _render_template(self.DECLARATION, {**context, "is_signed": True, "signature_date": "2026-03-09"})
+        now = (
+            "- `sboms/`: the Software Bills of Materials in this package. "
+            "`sboms/README.md` names each component that has one and each that lacks one ("
+        )
+        assert text.count(now) == 1
+        text = text.replace(now, "- `sboms/*.cdx.json` \N{EM DASH} Software Bill of Materials in CycloneDX format (")
         with freeze_time("2026-03-09 10:00"):
             CRAGeneratedDocument.objects.create(
                 assessment=assessment,
                 document_kind=self.DECLARATION,
                 storage_key=f"compliance/{assessment.pk}/declaration_of_conformity.md",
-                content_hash=hashlib.sha256(on_file.encode()).hexdigest(),
+                content_hash=hashlib.sha256(text.encode()).hexdigest(),
             )
+        return text
 
-        document, text = self._generate(assessment, documents)
-        assert (document.version, text) == (1, on_file)
-        assert declaration_is_signed(assessment)
+    def _generate(self, assessment, documents) -> tuple[int, str, bool]:
+        """Generate the declaration in a new request: its version, its stored text, and whether it is signed."""
+        assessment = CRAAssessment.objects.get(pk=assessment.pk)
+        result = generate_document(assessment, self.DECLARATION)
+        assert result.ok, result.error
+        return result.value.version, documents[result.value.storage_key].decode(), declaration_is_signed(assessment)
 
-        Product.objects.update(name="Other product")
-        document, text = self._generate(assessment, documents)
-        assert document.version == 2
+    def test_it_stands_while_the_declaration_reads_the_same(self, assessment, documents, on_file):
+        assert self._generate(assessment, documents) == (1, on_file, True)
+
+        _add_component(assessment.product, "Bootloader")
+        assert self._generate(assessment, documents) == (1, on_file, True)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(lambda: Product.objects.update(name="Other product"), id="another name"),
+            pytest.param(lambda: SBOM.objects.all().delete(), id="no CycloneDX SBOM for the package"),
+        ],
+    )
+    def test_it_ends_when_the_declaration_no_longer_holds(self, assessment, documents, on_file, change):
+        change()
+
+        version, text, is_signed = self._generate(assessment, documents)
+
+        assert (version, is_signed) == (2, False)
         assert "![Signature]" not in text
-        assert not declaration_is_signed(CRAAssessment.objects.get(pk=assessment.pk))
+        assert "sboms/*.cdx.json" not in text
 
 
 class TestImageRendering:

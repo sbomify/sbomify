@@ -25,7 +25,7 @@ from sbomify.apps.compliance.services._reference_data import (
 from sbomify.apps.compliance.services._reference_data import (
     load_harmonised_standards as _load_harmonised_standards,
 )
-from sbomify.apps.compliance.services.sbom_compliance_service import sbom_evidence
+from sbomify.apps.compliance.services.sbom_compliance_service import package_holds_cyclonedx
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.services.contacts import get_manufacturer, get_security_contact
@@ -494,7 +494,6 @@ def _build_declaration_context(assessment: CRAAssessment, base: dict[str, Any]) 
     # Annex V item 7 — support period is part of the declaration scope
     # and must be visible on the DoC, not only in the risk assessment.
     base["support_period_end"] = assessment.support_period_end.isoformat() if assessment.support_period_end else None
-    base["sbom_evidence"] = sbom_evidence(assessment.product)
     # Annex V item 8 — signature block. Pass through the captured
     # values so the template can render filled fields (in which case
     # the underscore placeholders are dropped). Text fields are
@@ -608,6 +607,25 @@ class _CurrentDocument(NamedTuple):
     filed: CRAGeneratedDocument | None
 
 
+def _signed_before_texts_were_recorded(
+    assessment: CRAAssessment, context: dict[str, Any], filed: CRAGeneratedDocument
+) -> str | None:
+    """The declaration on file, if it is signed and its signature has no record of the text it was given for.
+
+    That signature stands for as long as the declaration would read the same in
+    the words of its time. Those name CycloneDX SBOMs, so the package must hold one.
+    """
+    if not assessment.is_signed or assessment.signed_content_hash:
+        return None
+    filed_on = filed.generated_at.date().isoformat()
+    text = _render_template(
+        _DECLARATION, {**context, "names_cyclonedx": True, "is_signed": True, "signature_date": filed_on}
+    )
+    if _sha256(text) != filed.content_hash or not package_holds_cyclonedx(assessment.product):
+        return None
+    return text
+
+
 def _current_document(assessment: CRAAssessment, kind: str) -> _CurrentDocument:
     """What a document says now.
 
@@ -615,18 +633,15 @@ def _current_document(assessment: CRAAssessment, kind: str) -> _CurrentDocument:
     changed since then is given as it was filed, under the date it was filed.
     """
     context = _build_document_context(assessment, kind)
+    is_signed = context.get("is_signed", False)
     filed = CRAGeneratedDocument.objects.filter(assessment=assessment, document_kind=kind).first()
     if filed:
-        filed_on = filed.generated_at.date().isoformat()
-        as_filed = {**context, "date": filed_on}
-        if kind == _DECLARATION and assessment.is_signed and not assessment.signed_content_hash:
-            # Signed before a signature recorded its text. It stands on the
-            # declaration on file for as long as that would read the same.
-            as_filed |= {"signature_date": filed_on, "is_signed": True}
-        text = _render_template(kind, as_filed)
+        if kind == _DECLARATION and (signed := _signed_before_texts_were_recorded(assessment, context, filed)):
+            return _CurrentDocument(signed, True, filed)
+        text = _render_template(kind, {**context, "date": filed.generated_at.date().isoformat()})
         if _sha256(text) == filed.content_hash:
-            return _CurrentDocument(text, as_filed.get("is_signed", False), filed)
-    return _CurrentDocument(_render_template(kind, context), context.get("is_signed", False), None)
+            return _CurrentDocument(text, is_signed, filed)
+    return _CurrentDocument(_render_template(kind, context), is_signed, None)
 
 
 def unsigned_declaration_hash(assessment: CRAAssessment) -> str:
