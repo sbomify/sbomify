@@ -35,6 +35,7 @@ from sbomify.apps.security_advisories.models import (
     AdvisoryReference,
     AdvisoryVersionRange,
     AdvisoryVulnerability,
+    DeletedTrackingId,
     ReferenceType,
     SecurityAdvisory,
     Severity,
@@ -2005,6 +2006,15 @@ def edit_message(
     return ServiceResult.success(advisory.id)
 
 
+def _keep_tracking_ids(team: Any, advisories: list[SecurityAdvisory]) -> None:
+    """Record the ids of deleted advisories, for a caller holding the workspace row ``publish_advisory`` locks."""
+    DeletedTrackingId.objects.bulk_create(
+        [DeletedTrackingId(team=team, tracking_id=each.tracking_id) for each in advisories if each.tracking_id],
+        ignore_conflicts=True,
+    )
+
+
+@transaction.atomic
 def delete_advisory(team: Any, advisory_id: str) -> ServiceResult[str]:
     """Delete an advisory and everything hanging off it.
 
@@ -2015,6 +2025,8 @@ def delete_advisory(team: Any, advisory_id: str) -> ServiceResult[str]:
     runs. Scoped to the workspace like every other lookup, so another
     workspace's advisory reads as absent rather than forbidden.
     """
+    # Before the read, so an id a publish is giving out right now is seen.
+    Workspace.objects.select_for_update(no_key=True).filter(pk=team.pk).first()
     advisory = SecurityAdvisory.objects.filter(team=team).filter(Q(id=advisory_id) | Q(tracking_id=advisory_id)).first()
     if advisory is None:
         return ServiceResult.failure("Advisory not found", status_code=404)
@@ -2026,6 +2038,7 @@ def delete_advisory(team: Any, advisory_id: str) -> ServiceResult[str]:
     )
     if not deleted.ok:
         return ServiceResult.failure(deleted.error or "Advisory not deleted.", status_code=deleted.status_code)
+    _keep_tracking_ids(team, [advisory])
     _announce(team, deleted_id, "deleted")
     return ServiceResult.success(advisory_id)
 
@@ -2051,6 +2064,8 @@ def delete_advisories(team: Any, advisory_ids: list[str]) -> ServiceResult[int]:
         return ServiceResult.failure("Select at least one advisory", status_code=400)
     if len(ids) > BULK_DELETE_LIMIT:
         return ServiceResult.failure(f"Delete at most {BULK_DELETE_LIMIT} advisories at once", status_code=400)
+    # Before the read, as in delete_advisory.
+    Workspace.objects.select_for_update(no_key=True).filter(pk=team.pk).first()
     advisories = list(SecurityAdvisory.objects.filter(team=team).filter(Q(id__in=ids) | Q(tracking_id__in=ids)))
     if not advisories:
         return ServiceResult.failure("Advisories not found", status_code=404)
@@ -2064,6 +2079,7 @@ def delete_advisories(team: Any, advisory_ids: list[str]) -> ServiceResult[int]:
     )
     if not deleted.ok:
         return ServiceResult.failure(deleted.error or "Advisories not deleted.", status_code=deleted.status_code)
+    _keep_tracking_ids(team, advisories)
     for deleted_id in deleted_ids:
         _announce(team, deleted_id, "deleted")
     return ServiceResult.success(len(advisories))

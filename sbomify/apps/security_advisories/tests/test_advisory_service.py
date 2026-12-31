@@ -19,6 +19,7 @@ from sbomify.apps.security_advisories.models import (
 )
 from sbomify.apps.security_advisories.services.advisories import (
     advisory_counts,
+    delete_advisories,
     delete_advisory,
     get_advisory,
     list_advisories,
@@ -612,6 +613,26 @@ class TestPublishAdvisory:
         assert first.tracking_id.endswith("-0001")
         assert second.tracking_id.endswith("-0002")
         assert first.tracking_id[:-4] == second.tracking_id[:-4]
+
+    @pytest.mark.parametrize("bulk", [False, True])
+    def test_the_id_of_a_deleted_advisory_is_never_given_out_again(self, sample_team, sample_user, bulk):
+        """Two documents under one id and one URL: a reader who has the first drops the second."""
+
+        def published() -> SecurityAdvisory:
+            advisory = self._publishable(sample_team)
+            assert publish_advisory(sample_team, sample_user, advisory.id, visibility="public").ok
+            advisory.refresh_from_db()
+            return advisory
+
+        first, second, third = published(), published(), published()
+        doomed = [third.id, second.id]
+        if bulk:
+            assert delete_advisories(sample_team, doomed).ok
+        else:
+            assert all(delete_advisory(sample_team, each).ok for each in doomed)
+
+        assert first.tracking_id.endswith("-0001")
+        assert published().tracking_id.endswith("-0004")
 
     def test_the_id_follows_numbering_saved_after_the_caller_loaded_the_workspace(self, sample_team, sample_user):
         """A prefix or floor saved while a publish is under way governs the id it
