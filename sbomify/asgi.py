@@ -18,6 +18,7 @@ from asgiref.sync import ThreadSensitiveContext, sync_to_async
 from django.conf import settings
 from django.core.asgi import get_asgi_application
 from django.db import connections
+from django.http import HttpRequest
 from starlette.types import Receive, Scope, Send
 
 # The apps composed below come from three libraries (Django, channels, starlette)
@@ -37,6 +38,7 @@ from channels.routing import ProtocolTypeRouter, URLRouter  # noqa: E402
 from sbomify.apps.core.backend_unavailable import NO_DATABASE  # noqa: E402
 from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
 from sbomify.apps.core.statement_timeout import limit_statements_of_this_process  # noqa: E402
+from sbomify.apps.core.utils import _is_trusted_proxy, get_client_ip  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
 from sbomify.apps.mcp import oauth  # noqa: E402
 from sbomify.apps.mcp.auth import (  # noqa: E402
@@ -129,12 +131,13 @@ def _states_large_body(scope: Scope) -> bool:
         return True
 
 
-def _carries_signed_token(scope: Scope) -> bool:
-    """Whether the request's bearer token is one this site signed.
+def _signed_token(scope: Scope) -> str | None:
+    """The request's bearer token without its signature, or None unless this site signed it.
 
     The signature and required claims only. No database row is read, so a
     revoked token still passes: this tells a caller who has held an account
-    from a stranger, and nothing more.
+    from a stranger, and nothing more. The signature is left off because it can
+    be written in more than one way, and what is returned names the token.
     """
     from jwt.exceptions import DecodeError
 
@@ -143,12 +146,29 @@ def _carries_signed_token(scope: Scope) -> bool:
     header = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
     scheme, _, token = header.partition(" ")
     if scheme.casefold() != "bearer" or not token.strip():
-        return False
+        return None
     try:
         decode_personal_access_token(token.strip())
     except DecodeError:
-        return False
-    return True
+        return None
+    return token.strip().rpartition(".")[0]
+
+
+def _caller_of(scope: Scope) -> str | None:
+    """Whose share of the turns a request takes: its token's, or without one of ours its address's.
+
+    None for an address in ``TRUSTED_PROXIES``: behind a proxy that does not say
+    who is calling, everyone would have to make do with one caller's share.
+    """
+    if (token := _signed_token(scope)) is not None:
+        return token
+    request = HttpRequest()
+    if client := scope.get("client"):
+        request.META["REMOTE_ADDR"] = client[0]
+    if real_ip := dict(scope.get("headers") or []).get(b"x-real-ip"):
+        request.META["HTTP_X_REAL_IP"] = real_ip.decode("latin-1")
+    address = get_client_ip(request)
+    return None if _is_trusted_proxy(address) else address
 
 
 def _may_carry_large_body(scope: Scope) -> bool:
@@ -419,6 +439,8 @@ class MCPRouter:
         # Each credential's share of those two, kept only while one of its calls holds or awaits it.
         self.own_slots: WeakValueDictionary[tuple[str, bool], asyncio.Semaphore] = WeakValueDictionary()
         self.request_slots = asyncio.Semaphore(settings.WEB_MAX_CONCURRENT_REQUESTS)
+        # Each caller's share of those, kept as long as the shares above.
+        self.own_request_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
         self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
         # How many of those bodies with no token of ours may hold at once. See _to_django.
         self.stranger_body_slots = asyncio.Semaphore(max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2))
@@ -430,6 +452,13 @@ class MCPRouter:
             self.own_slots.setdefault((credential, kind), asyncio.Semaphore(max(1, limits[kind] // 2)))
             for kind in ([True, False] if large else [False])
         ]
+
+    def _turn(self, scope: Scope) -> list[asyncio.Semaphore]:
+        """What a web request takes for its turn: a place in its caller's share, then one of all."""
+        if (caller := _caller_of(scope)) is None:
+            return [self.request_slots]
+        share = asyncio.Semaphore(max(1, settings.WEB_MAX_CONCURRENT_REQUESTS // 2))
+        return [self.own_request_slots.setdefault(caller, share), self.request_slots]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
@@ -551,6 +580,10 @@ class MCPRouter:
         copy of a Trust Center page if the database is down, else with a 503.
         So is a static file, with no wait, since it takes none.
 
+        One caller, a token or an address, has at most half of the turns, and
+        waits for its own requests once it has them (``_caller_of``). What that
+        leaves: two callers can take them all, and one person can be two.
+
         A turn starts once the whole body is in and ends when
         the answer starts, so a slow upload, a long download and a streamed
         export take none, however long they run. The connection is closed with
@@ -576,13 +609,13 @@ class MCPRouter:
             message = await body.receive()
             if needs_turn and body.body_done:
                 needs_turn = False
-                if not await _take([self.request_slots], turn, REQUEST_WAIT_SECONDS):
+                if not await _take(self._turn(scope), turn, REQUEST_WAIT_SECONDS):
                     # Django builds its request from this scope once it has the whole body.
                     scope[NO_DATABASE] = True
             return message
 
         async def admit() -> bool:
-            wanted = [self.body_slots] if _carries_signed_token(scope) else [self.stranger_body_slots, self.body_slots]
+            wanted = [self.body_slots] if _signed_token(scope) else [self.stranger_body_slots, self.body_slots]
             if await _take(wanted, held, BODY_SLOT_WAIT_SECONDS):
                 return True
             while held:

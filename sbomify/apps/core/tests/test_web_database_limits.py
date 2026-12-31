@@ -7,6 +7,7 @@ import json
 import threading
 from contextlib import asynccontextmanager
 
+import jwt
 import psycopg2
 import pytest
 from django.core.cache import cache
@@ -21,7 +22,7 @@ from sbomify.apps.audit.services import AuditFilters, export_csv
 from sbomify.apps.core import backend_unavailable, stale_cache, statement_timeout
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
 from sbomify.apps.core.tests.test_request_body_limits import _Answer, _chunks, _scope
-from sbomify.asgi import MCPRouter
+from sbomify.asgi import MCPRouter, _caller_of
 
 # --------------------------------------------------------------------------
 # Requests at once
@@ -84,15 +85,15 @@ def limit(settings, monkeypatch):
     return _limit
 
 
-async def _ask(router: MCPRouter, path: str, receive=None) -> _Answer:
+async def _ask(router: MCPRouter, path: str, receive=None, **caller) -> _Answer:
     answer = _Answer()
-    await router(_scope(target=path), receive or _chunks(b"x"), answer)
+    await router({**_scope(target=path), **caller}, receive or _chunks(b"x"), answer)
     return answer
 
 
-async def _begin(router: MCPRouter, path: str, receive=None) -> asyncio.Task:
+async def _begin(router: MCPRouter, path: str, receive=None, **caller) -> asyncio.Task:
     """A request that has got as far as it will."""
-    request = asyncio.create_task(_ask(router, path, receive))
+    request = asyncio.create_task(_ask(router, path, receive, **caller))
     await asyncio.sleep(0.02)
     return request
 
@@ -158,6 +159,64 @@ async def test_the_turn_is_given_back_however_the_request_ends(anyio_backend, li
     await asyncio.gather(waiting, running, return_exceptions=True)
 
     assert router.request_slots._value == 1
+
+
+def _token(user: str = "1") -> str:
+    from django.conf import settings
+
+    return jwt.encode({"sub": user}, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def _from(address: str, *, behind: str | None = None, token: str | None = None) -> dict:
+    """What a scope says of its caller: the address, or the proxy ``behind`` which it comes, and a token."""
+    headers = [] if behind is None else [(b"x-real-ip", address.encode())]
+    if token is not None:
+        headers.append((b"authorization", f"Bearer {token}".encode()))
+    return {"client": (behind or address, 1), "headers": headers}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "greedy",
+    [
+        pytest.param([_from("203.0.113.7")] * 5, id="address"),
+        pytest.param([_from("203.0.113.7", behind="10.0.0.1")] * 5, id="address-behind-our-proxy"),
+        pytest.param([_from(f"203.0.113.{n}", token=_token()) for n in range(5)], id="token-from-many-addresses"),
+        pytest.param(
+            [_from("203.0.113.7", token=token) for token in ("no token", *"abcd")], id="tokens-that-are-not-ours"
+        ),
+    ],
+)
+async def test_one_caller_leaves_half_of_the_turns_to_others(anyio_backend, limit, greedy) -> None:
+    views, router = limit(4, wait=10)
+    slow = [await _begin(router, "/slow", **caller) for caller in greedy]
+
+    assert views.running == 2
+    assert (await _ask(router, "/quick", **_from("203.0.113.99", behind="10.0.0.1"))).status == 200
+    assert (await _ask(router, "/quick", **_from("203.0.113.7", token=_token("2")))).status == 200
+
+    views.finish.set()
+    assert [answer.status for answer in await asyncio.gather(*slow)] == [200] * 5
+    assert views.peak == 3
+    assert router.request_slots._value == 4
+
+
+@pytest.mark.anyio
+async def test_callers_a_proxy_does_not_tell_apart_have_every_turn(anyio_backend, limit) -> None:
+    views, router = limit(4)
+    slow = [await _begin(router, "/slow", **_from("10.0.0.1")) for _ in range(4)]
+
+    assert views.running == 4
+
+    views.finish.set()
+    assert [answer.status for answer in await asyncio.gather(*slow)] == [200] * 4
+
+
+def test_a_token_is_one_caller_however_it_is_written() -> None:
+    signed, _, signature = _token().rpartition(".")
+    spellings = [f"{signed}.{signature}", f"{signed}.{signature}=", f" {signed}.{signature}"]
+
+    assert {_caller_of({"type": "http", **_from("203.0.113.7", token=token)}) for token in spellings} == {signed}
 
 
 # --------------------------------------------------------------------------
