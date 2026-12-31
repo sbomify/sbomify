@@ -138,6 +138,9 @@ admin could otherwise erase the history of their own actions. Changing retention
 is itself recorded as `workspace.updated`, and a refused attempt is recorded too,
 with the outcome `denied`.
 
+An event holds the email address, IP address and user agent of the person who
+acted. It cannot be edited, so they stay in it until its retention ends.
+
 `purge_expired_audit_events` runs daily at 03:30 UTC and deletes exactly what
 the delete trigger allows. Events of a deleted workspace are kept for the
 default 365 days.
