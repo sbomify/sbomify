@@ -1,8 +1,11 @@
 import logging
 
-from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, HttpResponseNotFound
+from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden, HttpResponseNotFound
+from django.utils.decorators import method_decorator
 from django.views import View
 
+from sbomify.apps.access_tokens.throttling import limit_by_address
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.access_control import check_component_access
@@ -12,8 +15,9 @@ from sbomify.apps.documents.models import Document
 logger = logging.getLogger(__name__)
 
 
+@method_decorator(limit_by_address, name="dispatch")
 class DocumentDownloadView(View):
-    def get(self, request: HttpRequest, document_id: str) -> HttpResponse:
+    def get(self, request: HttpRequest, document_id: str) -> HttpResponseBase:
         try:
             document: Document = Document.objects.get(pk=document_id)
         except Document.DoesNotExist:
@@ -26,13 +30,13 @@ class DocumentDownloadView(View):
         if access_result.has_access:
             try:
                 s3 = StorageClient("DOCUMENTS")
-                document_data = s3.get_document_data(document.document_filename)
+                document_data = s3.get_download(document.document_filename)
 
                 if document_data:
                     # Use original filename if available, otherwise use document name
                     filename = document.name if document.name else f"document_{document.id}"
 
-                    response = HttpResponse(document_data)
+                    response = download_response(request, document_data)
                     apply_safe_download_headers(
                         response,
                         content_type=document.content_type,

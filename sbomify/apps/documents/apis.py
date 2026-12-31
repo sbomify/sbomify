@@ -5,12 +5,13 @@ from typing import Any
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest
 from ninja import File, Query, Router, UploadedFile
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_workspace, get_by_uuid_or_pk
@@ -18,6 +19,7 @@ from sbomify.apps.oidc.permissions import is_authorised_for_component
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.sboms.utils import verify_download_token
 
+from .content_safety import apply_safe_download_headers
 from .models import Document
 from .schemas import DocumentResponseSchema, DocumentUpdateRequest, DocumentUploadRequest
 from .services.documents import delete_document_record, get_document_detail, update_document_metadata
@@ -268,13 +270,15 @@ def download_document(request: HttpRequest, document_id: str) -> Any:
     if access_result.has_access:
         try:
             s3 = StorageClient("DOCUMENTS")
-            document_data = s3.get_document_data(document.document_filename)
+            document_data = s3.get_download(document.document_filename)
 
             if document_data:
-                response = HttpResponse(document_data, content_type=document.content_type or "application/octet-stream")
+                response = download_response(request, document_data)
                 # Use original filename if available, otherwise use document name
                 filename = document.name if document.name else f"document_{document.id}"
-                response["Content-Disposition"] = f'attachment; filename="{filename}"'
+                apply_safe_download_headers(
+                    response, content_type=document.content_type, filename=filename, inline=False
+                )
                 return response
             else:
                 return 404, {"detail": "Document file not found"}
@@ -390,13 +394,13 @@ def download_document_signed(request: HttpRequest, document_id: str, token: str 
 
     try:
         s3 = StorageClient("DOCUMENTS")
-        document_data = s3.get_document_data(document.document_filename)
+        document_data = s3.get_download(document.document_filename)
 
         if document_data:
-            response = HttpResponse(document_data, content_type=document.content_type or "application/octet-stream")
+            response = download_response(request, document_data)
             # Use original filename if available, otherwise use document name
             filename = document.name if document.name else f"document_{document.id}"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            apply_safe_download_headers(response, content_type=document.content_type, filename=filename, inline=False)
             return response
         else:
             return 404, {"detail": "Document file not found"}

@@ -64,7 +64,7 @@ def asked_for_access(request, gated_sbom, sample_user) -> None:
 @pytest.fixture(autouse=True)
 def storage():
     with patch("sbomify.apps.sboms.apis.StorageClient") as storage:
-        storage.return_value.get_sbom_data.return_value = b'{"bomFormat": "CycloneDX"}'
+        storage.return_value.get_download.return_value = b'{"bomFormat": "CycloneDX"}'
         yield storage
 
 

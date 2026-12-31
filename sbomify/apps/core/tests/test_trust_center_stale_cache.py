@@ -4,11 +4,15 @@ import pytest
 from django.core.cache import cache
 from django.db import OperationalError
 from django.test import Client
+from django.urls import reverse
 
 from django.http import HttpResponse
 
 from sbomify.apps.core import stale_cache
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
+from sbomify.apps.core.tests.s3_fixtures import create_documents_api_mock
+from sbomify.apps.documents.models import Document
+from sbomify.apps.sboms.models import Component
 from sbomify.apps.teams.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -141,6 +145,37 @@ def test_htmx_requests_are_not_served_a_full_page(client, trust_center, database
     database_down()
 
     assert client.get("/", HTTP_HOST=HOST, HTTP_HX_REQUEST="true").status_code == 500
+
+
+def test_a_stored_download_is_replayed_as_a_download(client, trust_center, database_down, mocker):
+    """The stored copy of a public document keeps what stops a browser from rendering it."""
+    create_documents_api_mock(mocker, scenario="success")
+    component = Component.objects.create(
+        name="Public documents",
+        team=trust_center,
+        component_type=Component.ComponentType.DOCUMENT,
+        visibility=Component.Visibility.PUBLIC,
+    )
+    document = Document.objects.create(
+        name="€.html",
+        version="1.0",
+        document_filename="stored.bin",
+        component=component,
+        source="manual_upload",
+        content_type="text/html",
+        file_size=64,
+    )
+    url = reverse("api-1:download_document", kwargs={"document_id": document.id})
+    assert client.get(url, HTTP_HOST=HOST).status_code == 200
+
+    database_down()
+    stale = client.get(url, HTTP_HOST=HOST)
+
+    assert stale["X-Cache"] == "STALE"
+    assert stale["Content-Disposition"] == "attachment; filename*=utf-8''%E2%82%AC.html"
+    assert stale["Content-Type"] == "application/octet-stream"
+    assert stale["Content-Security-Policy"] == "sandbox"
+    assert stale["X-Content-Type-Options"] == "nosniff"
 
 
 def test_main_app_pages_are_not_stored(client):

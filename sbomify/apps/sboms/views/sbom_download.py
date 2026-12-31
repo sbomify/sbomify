@@ -1,9 +1,19 @@
 import logging
 import re
 
-from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, HttpResponseNotFound
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseBase,
+    HttpResponseForbidden,
+    HttpResponseNotFound,
+)
+from django.utils.decorators import method_decorator
 from django.views import View
 
+from sbomify.apps.access_tokens.throttling import limit_by_address
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.services.access_control import check_component_access
@@ -12,8 +22,9 @@ from sbomify.apps.sboms.models import SBOM
 logger = logging.getLogger(__name__)
 
 
+@method_decorator(limit_by_address, name="dispatch")
 class SbomDownloadView(View):
-    def get(self, request: HttpRequest, sbom_id: str) -> HttpResponse:
+    def get(self, request: HttpRequest, sbom_id: str) -> HttpResponseBase:
         try:
             sbom = SBOM.objects.get(pk=sbom_id)
         except SBOM.DoesNotExist:
@@ -84,13 +95,13 @@ class SbomDownloadView(View):
 
         try:
             s3 = StorageClient("SBOMS")
-            sbom_data = s3.get_sbom_data(sbom.sbom_filename)
+            sbom_data = s3.get_download(sbom.sbom_filename)
 
             if not sbom_data:
                 logger.warning(f"SBOM file {sbom.sbom_filename} returned empty data from S3")
                 return error_response(request, HttpResponseNotFound("SBOM file not found in storage"))
 
-            response = HttpResponse(sbom_data, content_type="application/json")
+            response = download_response(request, sbom_data, content_type="application/json")
             # sbom.name is user-controlled: reduce it to an ASCII-safe slug and
             # quote it so a name with CR/LF/quotes can't break or inject the
             # header (same approach as the release download filename).

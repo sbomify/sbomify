@@ -19,6 +19,7 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseBadRequest,
+    HttpResponseBase,
     HttpResponseForbidden,
     HttpResponseNotFound,
     HttpResponseServerError,
@@ -26,14 +27,16 @@ from django.http import (
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import content_disposition_header, url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.throttling import limit_by_address
 from sbomify.apps.core.adapters import OIDC_ID_TOKEN_SESSION_KEY
 from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock
 from sbomify.apps.core.authz import ADMINISTER, can
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
 from sbomify.apps.core.utils import token_to_number
@@ -577,7 +580,8 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
     return redirect("core:components_dashboard")
 
 
-def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponse:
+@limit_by_address
+def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponseBase:
     """Download the aggregated SBOM file for a product.
 
     Aggregates over the product's components (``Product → Component`` direct
@@ -614,8 +618,8 @@ def sbom_download_product(request: HttpRequest, product_id: str) -> HttpResponse
             with open(sbom_path, "rb") as f:
                 sbom_content = f.read()
 
-            response = HttpResponse(sbom_content, content_type="application/json")
-            response["Content-Disposition"] = f"attachment; filename={filename}"
+            response = download_response(request, sbom_content, content_type="application/json")
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
 
             return response
     except ValueError:

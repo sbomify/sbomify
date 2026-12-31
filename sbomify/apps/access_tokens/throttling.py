@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from collections.abc import Callable
 from math import ceil
+from typing import Any
 
 from django.conf import settings
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django_redis.exceptions import ConnectionInterrupted
 from ninja.throttling import SimpleRateThrottle
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -275,3 +277,23 @@ class RateLimitHeadersMiddleware:
             response["X-RateLimit-Remaining"] = str(remaining)
             response["X-RateLimit-Reset"] = str(reset)
         return response
+
+
+def limit_by_address(view: Callable[..., HttpResponseBase]) -> Callable[..., HttpResponseBase]:
+    """Hold a Django view to ``AnonymousIPRateThrottle``, which ninja applies to its own routes only.
+
+    Both count in the same window, so a file is no cheaper to fetch from its page than from the API.
+    """
+
+    @functools.wraps(view)
+    def limited(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
+        throttle = AnonymousIPRateThrottle()
+        if throttle.allow_request(request):
+            return view(request, *args, **kwargs)
+        response = HttpResponse(
+            "Too many requests. Please try again in a moment.", status=429, content_type="text/plain"
+        )
+        response["Retry-After"] = str(max(1, ceil(throttle.wait() or 1)))
+        return response
+
+    return limited

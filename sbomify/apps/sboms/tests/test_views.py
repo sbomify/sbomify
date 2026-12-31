@@ -249,7 +249,7 @@ def test_sbom_download(sample_sbom: SBOM, mocker: MockerFixture):  # noqa: F811
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"name": "com.github.test/test", "a": 1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"name": "com.github.test/test", "a": 1}')
 
     client = Client()
 
@@ -273,7 +273,7 @@ def test_public_sbom_download(sample_sbom: SBOM, mocker: MockerFixture):  # noqa
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"name": "com.github.test/test", "a": 1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"name": "com.github.test/test", "a": 1}')
 
     sample_sbom.component.visibility = Component.Visibility.PUBLIC
     sample_sbom.component.save()
@@ -418,7 +418,24 @@ def test_sbom_download_product_public_success(client, sample_product, mocker):  
 
     assert response.status_code == 200
     assert response["Content-Type"] == "application/json"
-    assert response["Content-Disposition"] == f"attachment; filename={sample_product.name}.cdx.json"
+    assert response["Content-Disposition"] == f'attachment; filename="{sample_product.name}.cdx.json"'
+
+
+@pytest.mark.django_db
+def test_sbom_download_product_name_outside_latin_1_stays_an_attachment(client, sample_product, mocker):  # noqa: F811
+    """A name the header cannot carry as written is percent-encoded, not MIME-encoded."""
+    sample_product.name = "€ product"
+    sample_product.is_public = True
+    sample_product.save()
+
+    mocker.patch("sbomify.apps.core.views.get_product_sbom_package", return_value="/tmp/mock/path.json")  # nosec B108
+    mock_open = mocker.patch("builtins.open")
+    mock_open.return_value.__enter__.return_value.read.return_value = b"{}"
+
+    response = client.get(reverse("core:sbom_download_product", kwargs={"product_id": sample_product.id}))
+
+    assert response.status_code == 200
+    assert response["Content-Disposition"] == "attachment; filename*=utf-8''%E2%82%AC%20product.cdx.json"
 
 
 @pytest.mark.django_db
@@ -457,7 +474,7 @@ def test_sbom_download_product_private_authorized(
 
     assert response.status_code == 200
     assert response["Content-Type"] == "application/json"
-    assert response["Content-Disposition"] == f"attachment; filename={sample_product.name}.cdx.json"
+    assert response["Content-Disposition"] == f'attachment; filename="{sample_product.name}.cdx.json"'
 
 
 # --- PostHog analytics behavior tests for SbomDownloadView ---
@@ -469,7 +486,7 @@ def test_sbom_download_capture_called_for_authenticated_user(sample_sbom: SBOM, 
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=True)
 
@@ -493,7 +510,7 @@ def test_sbom_download_capture_skipped_when_anonymous(sample_sbom: SBOM, mocker:
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=True)
     mocker.patch("sbomify.apps.core.posthog_service.get_distinct_id", return_value="anonymous")
@@ -518,7 +535,7 @@ def test_sbom_download_capture_skipped_when_disabled(sample_sbom: SBOM, mocker: 
     from sbomify.apps.core.tests.s3_fixtures import create_s3_method_mock
 
     mocker.patch("boto3.resource")
-    create_s3_method_mock(mocker, "get_file_data", return_value=b'{"a":1}')
+    create_s3_method_mock(mocker, "get_download", return_value=b'{"a":1}')
     mock_capture = mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.is_enabled", return_value=False)
 

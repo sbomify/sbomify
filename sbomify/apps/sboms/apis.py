@@ -7,8 +7,9 @@ from typing import Any
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.shortcuts import get_object_or_404
+from django.utils.http import content_disposition_header
 from ninja import File, Query, Router, UploadedFile
 from ninja.decorators import decorate_view
 from ninja.security import django_auth
@@ -18,6 +19,7 @@ from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_au
 from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
 from sbomify.apps.core.apis import get_component_metadata, patch_component_metadata
 from sbomify.apps.core.authz import can
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
 from sbomify.apps.core.purl import extract_purl_qualifiers
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
@@ -1173,7 +1175,7 @@ def download_cipher_suite_inventory_csv(request: HttpRequest, sbom_id: str) -> A
                     "; ".join(suite.get("weaknesses") or []),
                 ]
             )
-    response = HttpResponse(buffer.getvalue(), content_type="text/csv")
+    response = download_response(request, buffer.getvalue().encode(), content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="cipher-suite-inventory-{sbom_id}.csv"'
     # This route answers for public SBOMs and refuses the rest, so the same URL
     # serves an authorised body to one caller and a 403 to the next. Without an
@@ -1190,7 +1192,7 @@ def download_cipher_suite_inventory_csv(request: HttpRequest, sbom_id: str) -> A
     auth=None,  # Allow unauthenticated access for public SBOMs
 )
 @decorate_view(optional_auth)
-def download_sbom(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponse:
+def download_sbom(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponseBase:
     """Download an SBOM file.
 
     This endpoint allows direct download of SBOM files. For public SBOMs,
@@ -1232,13 +1234,13 @@ def download_sbom(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, An
 
     try:
         s3 = StorageClient("SBOMS")
-        sbom_data = s3.get_sbom_data(sbom.sbom_filename)
+        sbom_data = s3.get_download(sbom.sbom_filename)
 
         if sbom_data:
-            response = HttpResponse(sbom_data, content_type="application/json")
+            response = download_response(request, sbom_data, content_type="application/json")
             # Use SBOM name for filename
             filename = f"{sbom.name}.json" if sbom.name else f"sbom_{sbom.uuid}.json"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
             return response
         else:
             return 404, {"detail": "SBOM file not found"}
@@ -1257,7 +1259,7 @@ def download_sbom_signed(
     request: HttpRequest,
     sbom_id: str,
     token: str = Query(...),  # type: ignore[type-arg]
-) -> tuple[int, dict[str, Any]] | HttpResponse:
+) -> tuple[int, dict[str, Any]] | HttpResponseBase:
     """Download an SBOM file using a signed token.
 
     This endpoint allows secure, time-limited access to private SBOMs without
@@ -1341,13 +1343,13 @@ def download_sbom_signed(
 
     try:
         s3 = StorageClient("SBOMS")
-        sbom_data = s3.get_sbom_data(sbom.sbom_filename)
+        sbom_data = s3.get_download(sbom.sbom_filename)
 
         if sbom_data:
-            response = HttpResponse(sbom_data, content_type="application/json")
+            response = download_response(request, sbom_data, content_type="application/json")
             # Use SBOM name for filename
             filename = f"{sbom.name}.json" if sbom.name else f"sbom_{sbom.id}.json"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
             return response
         else:
             return 404, {"detail": "SBOM file not found"}
@@ -1768,15 +1770,16 @@ def _trigger_verification(sbom_id: str) -> None:
 
 
 def _download_blob(
-    sbom: SBOM, blob_key: str, content_type: str, filename: str
-) -> tuple[int, dict[str, Any]] | HttpResponse:
-    """Download a blob from S3 and return as HttpResponse."""
+    request: HttpRequest, sbom: SBOM, blob_key: str, content_type: str, filename: str
+) -> tuple[int, dict[str, Any]] | HttpResponseBase:
+    """Answer with a blob from object storage."""
     try:
         s3 = StorageClient("SBOMS")
+        # Its key is not a hash of its content: a new upload replaces it, so all of it is read at once.
         data = s3.get_sbom_data(blob_key)
         if data is None:
             return 404, {"detail": "File not found in storage", "error_code": ErrorCode.NOT_FOUND}
-        response = HttpResponse(data, content_type=content_type)
+        response = download_response(request, data, content_type=content_type)
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
     except Exception as e:
@@ -1856,7 +1859,7 @@ def upload_signature(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str,
     auth=None,
 )
 @decorate_view(optional_auth)
-def download_signature(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponse:
+def download_signature(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponseBase:
     """Download the detached cryptographic signature for an SBOM."""
     result = _get_sbom_or_error(request, sbom_id, write=False)
     if not isinstance(result, SBOM):
@@ -1867,8 +1870,8 @@ def download_signature(request: HttpRequest, sbom_id: str) -> tuple[int, dict[st
         return 404, {"detail": "No signature attached to this SBOM", "error_code": ErrorCode.NOT_FOUND}
 
     filename = f"{sbom.sha256_hash or sbom.id}.sig"
-    resp = _download_blob(sbom, sbom.signature_blob_key, "application/octet-stream", filename)
-    if isinstance(resp, HttpResponse) and sbom.signature_type:
+    resp = _download_blob(request, sbom, sbom.signature_blob_key, "application/octet-stream", filename)
+    if isinstance(resp, HttpResponseBase) and sbom.signature_type:
         resp["X-Signature-Type"] = sbom.signature_type
     return resp
 
@@ -1948,7 +1951,7 @@ def upload_provenance(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str
     auth=None,
 )
 @decorate_view(optional_auth)
-def download_provenance(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponse:
+def download_provenance(request: HttpRequest, sbom_id: str) -> tuple[int, dict[str, Any]] | HttpResponseBase:
     """Download the in-toto provenance attestation for an SBOM."""
     result = _get_sbom_or_error(request, sbom_id, write=False)
     if not isinstance(result, SBOM):
@@ -1959,5 +1962,5 @@ def download_provenance(request: HttpRequest, sbom_id: str) -> tuple[int, dict[s
         return 404, {"detail": "No provenance attached to this SBOM", "error_code": ErrorCode.NOT_FOUND}
 
     return _download_blob(
-        sbom, sbom.provenance_blob_key, "application/json", f"{sbom.sha256_hash or sbom.id}.provenance.json"
+        request, sbom, sbom.provenance_blob_key, "application/json", f"{sbom.sha256_hash or sbom.id}.provenance.json"
     )

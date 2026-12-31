@@ -77,7 +77,7 @@ def reader():
 
 def _download(client: Client, document: Document):
     with patch("sbomify.apps.documents.views.document_download.StorageClient") as storage:
-        storage.return_value = MagicMock(get_document_data=MagicMock(return_value=b"gated bytes"))
+        storage.return_value = MagicMock(get_download=MagicMock(return_value=b"gated bytes"))
         return client.get(reverse("documents:document_download", kwargs={"document_id": document.id}))
 
 

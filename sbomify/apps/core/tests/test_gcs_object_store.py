@@ -108,6 +108,12 @@ class TestDataOperations:
         kwargs = _blob(client).download_as_bytes.call_args.kwargs
         assert (kwargs["start"], kwargs["end"]) == (0, 2)
 
+    def test_get_object_range_reads_from_the_start_given(self, gcs):
+        store, client, _ = gcs
+        store.get_object_range("bucket", "key", 6, 3)
+        kwargs = _blob(client).download_as_bytes.call_args.kwargs
+        assert (kwargs["start"], kwargs["end"]) == (6, 8)
+
     def test_get_object_prefix_of_missing_object_is_none(self, gcs):
         store, client, _ = gcs
         _blob(client).download_as_bytes.side_effect = gexc.NotFound("No such object: bucket/key")

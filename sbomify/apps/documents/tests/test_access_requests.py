@@ -959,7 +959,7 @@ class TestGatedComponentAccess:
         # Mock S3 to return document content
         mock_s3 = MagicMock()
         mock_s3_client.return_value = mock_s3
-        mock_s3.get_document_data.return_value = b"test document content"
+        mock_s3.get_download.return_value = b"test document content"
         
         # Create document for gated component
         document = Document.objects.create(

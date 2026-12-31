@@ -5,13 +5,14 @@ from typing import Any, cast
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest
 from django.utils import timezone
 from ninja import Router
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import ADMINISTER, READ_INTERNAL, ROLE_GUEST, can
+from sbomify.apps.core.downloads import download_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_workspace
@@ -316,10 +317,10 @@ def get_nda_for_signing(request: HttpRequest, team_key: str, request_id: str) ->
         # Return NDA document for download
         try:
             s3 = StorageClient("DOCUMENTS")
-            document_data = s3.get_document_data(company_nda.document_filename)
+            document_data = s3.get_download(company_nda.document_filename)
 
             if document_data:
-                response = HttpResponse(document_data)
+                response = download_response(request, document_data)
                 apply_safe_download_headers(
                     response,
                     # NDA content_type may be blank for legacy records; fall back

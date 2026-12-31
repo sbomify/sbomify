@@ -250,13 +250,13 @@ def create_documents_api_mock(mocker: MockerFixture, scenario: str = "success") 
 
     if scenario == "success":
         mock_instance.upload_document.return_value = "mocked_filename.pdf"
-        mock_instance.get_document_data.return_value = b"test document content"
+        mock_instance.get_download.return_value = b"test document content"
     elif scenario == "upload_error":
         mock_instance.upload_document.side_effect = Exception("S3 upload failed")
     elif scenario == "download_error":
-        mock_instance.get_document_data.side_effect = Exception("S3 download failed")
+        mock_instance.get_download.side_effect = Exception("S3 download failed")
     elif scenario == "not_found":
-        mock_instance.get_document_data.return_value = None
+        mock_instance.get_download.return_value = None
     else:
         raise ValueError(f"Unknown scenario: {scenario}")
 
@@ -280,13 +280,13 @@ def create_documents_views_mock(mocker: MockerFixture, scenario: str = "success"
 
     if scenario == "success":
         mock_instance.upload_document.return_value = "mocked_filename.pdf"
-        mock_instance.get_document_data.return_value = b"test document content"
+        mock_instance.get_download.return_value = b"test document content"
     elif scenario == "upload_error":
         mock_instance.upload_document.side_effect = Exception("S3 upload failed")
     elif scenario == "download_error":
-        mock_instance.get_document_data.side_effect = Exception("S3 download failed")
+        mock_instance.get_download.side_effect = Exception("S3 download failed")
     elif scenario == "not_found":
-        mock_instance.get_document_data.return_value = None
+        mock_instance.get_download.return_value = None
     else:
         raise ValueError(f"Unknown scenario: {scenario}")
 

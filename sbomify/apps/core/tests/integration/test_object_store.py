@@ -321,6 +321,11 @@ class TestS3ObjectStoreClient:
         assert store.get_object_prefix("my-bucket", "path/to/key", 3) == b"hel"
         mock_s3.Bucket.return_value.Object.return_value.get.assert_called_once_with(Range="bytes=0-2")
 
+    def test_get_object_range_asks_for_the_bytes_from_the_start_given(self, s3_store):
+        store, mock_s3 = s3_store
+        store.get_object_range("my-bucket", "path/to/key", 6, 3)
+        mock_s3.Bucket.return_value.Object.return_value.get.assert_called_once_with(Range="bytes=6-8")
+
     @pytest.mark.parametrize(
         ("code", "expected"), [("NoSuchKey", None), ("404", None), ("InvalidRange", b""), ("416", b"")]
     )

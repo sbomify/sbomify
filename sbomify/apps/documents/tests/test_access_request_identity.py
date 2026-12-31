@@ -60,6 +60,7 @@ def nda_storage():
     with patch("sbomify.apps.documents.access_apis.StorageClient") as storage:
         client = MagicMock()
         client.get_document_data.return_value = NDA_CONTENT
+        client.get_download.return_value = NDA_CONTENT
         storage.return_value = client
         yield client
 
@@ -146,6 +147,22 @@ def test_requester_can_fetch_their_nda(team_with_business_plan, company_nda, pen
 
     assert response.status_code == 200
     assert response.content == NDA_CONTENT
+
+
+def test_the_nda_is_served_to_read_in_the_page(
+    team_with_business_plan, company_nda, pending_request, nda_storage, guest_user
+):
+    """The signing page shows the NDA in a frame, so it is not a download, whatever it is called."""
+    company_nda.name = "€ NDA"
+    company_nda.save(update_fields=["name"])
+
+    response = _browser(guest_user).get(_nda_url(team_with_business_plan, pending_request))
+
+    assert response["Content-Disposition"] == "inline; filename*=utf-8''%E2%82%AC%20NDA.pdf"
+    assert response["Content-Type"] == "application/pdf"
+    assert response["X-Frame-Options"] == "SAMEORIGIN"
+    # A sandboxed document cannot load the browser's PDF viewer.
+    assert response.get("Content-Security-Policy") != "sandbox"
 
 
 @pytest.mark.parametrize(("role", "status"), [("owner", 200), ("admin", 200), ("member", 403), (None, 403)])

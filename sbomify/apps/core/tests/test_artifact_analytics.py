@@ -68,7 +68,7 @@ class TestDownloadEvents:
 
         row = _store_row(component, "vex", "manual_upload", "1.0.0")
         mocker.patch(
-            "sbomify.apps.core.object_store.StorageClient.get_sbom_data",
+            "sbomify.apps.core.object_store.StorageClient.get_download",
             return_value=json.dumps({"bomFormat": "CycloneDX"}).encode(),
         )
         # The owner's session already grants access via check_component_access;
@@ -97,7 +97,7 @@ class TestDownloadEvents:
         row.name = "evil\r\nSet-Cookie: x=y.json"
         row.save(update_fields=["name"])
         mocker.patch(
-            "sbomify.apps.core.object_store.StorageClient.get_sbom_data",
+            "sbomify.apps.core.object_store.StorageClient.get_download",
             return_value=json.dumps({"bomFormat": "CycloneDX"}).encode(),
         )
 
