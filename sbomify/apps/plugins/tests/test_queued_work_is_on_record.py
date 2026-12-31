@@ -17,6 +17,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
+from sbomify.apps.plugins.latest import latest_run_ids, shown_runs
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.sdk.enums import RunReason
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
@@ -210,6 +211,20 @@ def test_a_refresh_does_not_refuse_a_rerun(workspace, send, status, started) -> 
 
     AssessmentRun.objects.update(run_reason="manual")
     assert is_run_in_progress(sbom.id, DT)
+
+
+def test_a_rerun_that_a_later_scan_overtook_does_not_refuse_another(workspace, send) -> None:
+    """The page shows what the scan found, and nothing that still waits."""
+    sbom = upload(workspace)
+    enqueue_assessment(sbom.id, DT, RunReason.MANUAL)
+    assert is_run_in_progress(sbom.id, DT)
+
+    enqueue_assessment(sbom.id, DT, RunReason.SCHEDULED_REFRESH)
+    AssessmentRun.objects.filter(run_reason="scheduled_refresh").update(status="completed", completed_at=timezone.now())
+    [shown] = latest_run_ids(shown_runs(), [sbom.id])
+    assert AssessmentRun.objects.get(pk=shown).status == "completed"
+
+    assert not is_run_in_progress(sbom.id, DT)
 
 
 def test_an_upload_reads_its_sbom_once_for_all_its_checks(workspace, send) -> None:
