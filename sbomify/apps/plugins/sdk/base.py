@@ -181,6 +181,14 @@ class AssessmentPlugin(ABC):
             PluginMetadata with name, version, and category.
         """
 
+    def needs_document(self, context: SBOMContext) -> bool:
+        """Whether ``assess`` reads the document. When it does not, it gets the path of an empty file.
+
+        A plugin that asks an outside service about an SBOM it already holds can answer
+        from the context, and is spared the download on every scheduled run.
+        """
+        return True
+
     @abstractmethod
     def assess(
         self,

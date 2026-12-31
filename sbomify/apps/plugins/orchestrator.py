@@ -198,16 +198,15 @@ class PluginOrchestrator:
                 other orchestration errors occur.
             RunTakenError: If another worker has the run, or settled it first.
         """
-        # Verify SBOM exists and fetch bom_type in a single query (reused later via sbom_id)
-        sbom_instance_check = SBOM.objects.filter(id=sbom_id).only("id", "bom_type", "has_crypto_assets").first()
-        if sbom_instance_check is None:
+        sbom_instance = SBOM.objects.select_related("component").filter(id=sbom_id).first()
+        if sbom_instance is None:
             raise SBOMGoneError(f"SBOM '{sbom_id}' not found - it may have been deleted")
 
         metadata = plugin.get_metadata()
-        if not plugin_applies_to(metadata, sbom_instance_check.bom_type, sbom_instance_check.has_crypto_assets):
+        if not plugin_applies_to(metadata, sbom_instance.bom_type, sbom_instance.has_crypto_assets):
             logger.info(
                 f"[PLUGIN] Skipping plugin '{metadata.name}' for SBOM {sbom_id}: does not apply to "
-                f"bom_type '{sbom_instance_check.bom_type}' (has_crypto_assets={sbom_instance_check.has_crypto_assets})"
+                f"bom_type '{sbom_instance.bom_type}' (has_crypto_assets={sbom_instance.has_crypto_assets})"
             )
             return None
         config_hash = compute_config_hash(plugin.config)
@@ -247,14 +246,6 @@ class PluginOrchestrator:
             )
 
         try:
-            # Fetch SBOM from storage
-            sbom_instance, sbom_bytes = get_sbom_data_bytes(sbom_id)
-
-            # Compute content digest for auditability
-            content_digest = compute_content_digest(sbom_bytes)
-            assessment_run.input_content_digest = content_digest
-            assessment_run.save(update_fields=["input_content_digest"])
-
             # Build SBOMContext with pre-computed metadata from database
             # This allows plugins to skip redundant computations (e.g., sha256_hash)
             sbom_context = SBOMContext(
@@ -272,6 +263,15 @@ class PluginOrchestrator:
                 provenance_blob_key=sbom_instance.provenance_blob_key,
                 rerun_requested=run_reason is RunReason.MANUAL and first_attempt,
             )
+
+            # Fetch SBOM from storage, unless the plugin does without and its digest is on record
+            if sbom_instance.sha256_hash and not plugin.needs_document(sbom_context):
+                sbom_bytes = b""
+                assessment_run.input_content_digest = sbom_instance.sha256_hash
+            else:
+                _, sbom_bytes = get_sbom_data_bytes(sbom_id)
+                assessment_run.input_content_digest = compute_content_digest(sbom_bytes)
+            assessment_run.save(update_fields=["input_content_digest"])
 
             # Write to temporary file and execute plugin
             with tempfile.NamedTemporaryFile(
