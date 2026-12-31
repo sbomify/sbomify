@@ -19,6 +19,7 @@ from sbomify.apps.compliance.services.oscal_service import (
     get_annex_url,
     import_catalog_to_db,
     load_cra_catalog,
+    oscal_to_json,
     serialize_assessment_results,
     update_finding,
 )
@@ -195,7 +196,8 @@ class TestEnsureCraCatalog:
         )
         bad_catalog = SimpleNamespace(
             groups=[bad_group],
-            oscal_serialize_json=lambda: '{"groups": []}',
+            oscal_dict=lambda: {"groups": []},
+            **{"__json_encoder__": str},
         )
 
         # Patch trestle-JSON round-trip so the OSCALCatalog row save
@@ -640,7 +642,7 @@ class TestBuildTrestleAssessmentResults:
         ar = create_assessment_result(catalog, team, product, sample_user)
 
         trestle_ar = build_trestle_assessment_results(ar)
-        json_str = trestle_ar.oscal_serialize_json()
+        json_str = oscal_to_json(trestle_ar)
 
         # Parse back — trestle serializes with an "assessment-results" wrapper key
         data = json.loads(json_str)
@@ -653,6 +655,35 @@ class TestBuildTrestleAssessmentResults:
 
 @pytest.mark.django_db
 class TestSerializeAssessmentResults:
+    def test_does_not_use_orjson(self, sample_team_with_owner_member, sample_user, product):
+        """User-written notes must not reach orjson.dumps (CVE-2026-111186, CVE-2026-120506)."""
+        from unittest.mock import patch
+
+        catalog = ensure_cra_catalog()
+        team = sample_team_with_owner_member.team
+        ar = create_assessment_result(catalog, team, product, sample_user)
+        update_finding(
+            OSCALFinding.objects.filter(assessment_result=ar).first(),
+            "not-satisfied",
+            'Notes with "quotes", \\ and \u00e9 ' + "x" * 5000,
+        )
+        expected = json.loads(build_trestle_assessment_results(ar).oscal_serialize_json())
+
+        with patch("trestle.core.base_model.orjson.dumps", side_effect=AssertionError("orjson.dumps called")):
+            json_str = serialize_assessment_results(ar)
+
+        actual = json.loads(json_str)
+        # uuids and timestamps are regenerated per build; compare the rest
+        for doc in (expected, actual):
+            data = doc["assessment-results"]
+            data.pop("uuid")
+            data["metadata"].pop("last-modified")
+            for result in data["results"]:
+                result.pop("uuid")
+                for finding in result.get("findings", []):
+                    finding.pop("uuid")
+        assert actual == expected
+
     def test_returns_json_string(self, sample_team_with_owner_member, sample_user, product):
         catalog = ensure_cra_catalog()
         team = sample_team_with_owner_member.team
