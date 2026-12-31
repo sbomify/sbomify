@@ -22,14 +22,12 @@ Usage:
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from datetime import timezone as python_tz
 from typing import Any, Sequence
 
 from django.core.management.base import BaseCommand, CommandParser
 from django.utils import timezone
 
-from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription
+from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription, store_subscription_status
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.stripe_client import TERMINAL_SUBSCRIPTION_STATUSES, StripeClient, StripeError
 from sbomify.apps.teams.models import Workspace
@@ -169,14 +167,6 @@ class Command(BaseCommand):
             stripe_status = subscription.status
             stripe_is_trial = stripe_status == "trialing"
 
-            # Check if trial has expired
-            trial_end = subscription.trial_end
-            trial_expired = False
-            if trial_end:
-                trial_end_dt = datetime.fromtimestamp(trial_end, tz=python_tz.utc)
-                if trial_end_dt < timezone.now():
-                    trial_expired = True
-
             # Determine if update is needed
             needs_update = False
             update_reasons: list[str] = []
@@ -202,21 +192,12 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f"    Would update {team.name}"))
                 return "synced"
 
-            # Apply updates
-            updated_limits: dict[str, Any] = (team.billing_plan_limits or {}).copy()
-            updated_limits["subscription_status"] = stripe_status
-            updated_limits["is_trial"] = stripe_is_trial
-            updated_limits["last_updated"] = timezone.now().isoformat()
-            updated_limits["last_synced_from_stripe"] = timezone.now().isoformat()
-
-            # If trial expired, clear trial fields
-            if trial_expired and not stripe_is_trial:
-                updated_limits["trial_days_remaining"] = 0
-
-            team.billing_plan_limits = updated_limits
-            team.save()
+            stored = store_subscription_status(team, stripe_status)
             if stripe_status in TERMINAL_SUBSCRIPTION_STATUSES:
                 downgrade_ended_subscription(team.pk, subscription_id)
+            if not stored:
+                self.stdout.write(f"    {team.name} changed while Stripe was queried, left alone")
+                return "in_sync"
 
             self.stdout.write(self.style.SUCCESS(f"    Updated {team.name}"))
             logger.info(f"Synced subscription status for team {team.key}: {reasons_str}")

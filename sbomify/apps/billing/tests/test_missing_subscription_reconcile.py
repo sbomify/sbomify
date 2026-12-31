@@ -25,11 +25,13 @@ has to remember why it was skipped.
 
 from __future__ import annotations
 
+from io import StringIO
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import stripe
+from django.core.management import call_command
 from django.utils import timezone
 
 from sbomify.apps.billing.stripe_client import (
@@ -67,6 +69,15 @@ def _run_sweep(get_subscription: Any) -> None:
         patch("sbomify.apps.billing.stripe_client.StripeClient", return_value=client),
     ):
         check_stale_trials_task()
+
+
+def _run_command(get_subscription: Any) -> None:
+    command = "sbomify.apps.billing.management.commands.sync_stripe_subscriptions"
+    with (
+        patch(f"{command}.is_billing_enabled", return_value=True),
+        patch(f"{command}.StripeClient", return_value=MagicMock(get_subscription=get_subscription)),
+    ):
+        call_command("sync_stripe_subscriptions", stdout=StringIO())
 
 
 class TestTheClientTellsTheCasesApart:
@@ -272,6 +283,35 @@ class TestEverythingElseKeepsRetrying:
         assert team.billing_plan_limits["subscription_status"] == "active"
         assert team.billing_plan_limits["is_trial"] is False
         assert team.billing_plan_limits["stripe_subscription_id"] == "sub_gone"
+
+    @pytest.mark.parametrize("run", ["sweep", "command"])
+    @pytest.mark.parametrize(
+        "landed",
+        [
+            {"stripe_subscription_id": "sub_new", "stripe_customer_id": "cus_new", "subscription_status": "active"},
+            {"subscription_status": "past_due"},
+        ],
+        ids=["checkout", "event"],
+    )
+    def test_what_lands_during_the_stripe_call_is_kept(self, run: str, landed: dict[str, Any]) -> None:
+        """The copy loaded before the call would put back the old subscription and plan."""
+        team = _expired_trial_team()
+
+        def answer(_subscription_id: str) -> Any:
+            fresh = Workspace.objects.get(pk=team.pk)
+            fresh.name = "Renamed"
+            fresh.billing_plan_limits |= {**landed, "is_trial": False}
+            fresh.save()
+            return MagicMock(status="active", trial_end=None)
+
+        if run == "sweep":
+            _run_sweep(MagicMock(side_effect=answer))
+        else:
+            _run_command(MagicMock(side_effect=answer))
+
+        team.refresh_from_db()
+        assert team.name == "Renamed"
+        assert landed.items() <= team.billing_plan_limits.items()
 
 
 @pytest.mark.django_db

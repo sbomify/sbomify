@@ -283,7 +283,7 @@ def check_stale_trials_task() -> None:
     This is a defensive measure - normally trial expiration is handled by
     Stripe webhooks, but this catches cases where webhooks were missed.
     """
-    from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription
+    from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription, store_subscription_status
     from sbomify.apps.billing.stripe_client import (
         TERMINAL_SUBSCRIPTION_STATUSES,
         StripeClient,
@@ -344,18 +344,9 @@ def check_stale_trials_task() -> None:
             local_is_trial = limits.get("is_trial", False)
 
             # Check if update needed
-            if local_status != stripe_status or local_is_trial != stripe_is_trial:
-                limits["subscription_status"] = stripe_status
-                limits["is_trial"] = stripe_is_trial
-                limits["last_updated"] = timezone.now().isoformat()
-                limits["last_synced_from_stripe"] = timezone.now().isoformat()
-
-                if not stripe_is_trial:
-                    limits["trial_days_remaining"] = 0
-
-                team.billing_plan_limits = limits
-                team.save()
-
+            if (local_status != stripe_status or local_is_trial != stripe_is_trial) and store_subscription_status(
+                team, stripe_status
+            ):
                 logger.info(
                     "Synced stale trial for team %s: status changed, is_trial=%s",
                     team.key,
