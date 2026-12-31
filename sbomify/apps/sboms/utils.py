@@ -2297,15 +2297,18 @@ _SBOM_UNIQUE_CONSTRAINT = "sboms_sbom_unique_component_version_format_qualifiers
 
 def _contains_crypto_assets(sbom_data: dict[str, Any]) -> bool:
     """True when the document carries ANY crypto asset (components or
-    metadata.component), whatever its bom_type. Feeds ``has_crypto_assets`` so
-    crypto-gated assessments skip dispatch for the (majority) crypto-free rows."""
-    from sbomify.apps.sboms.crypto_inventory import is_crypto_asset
+    metadata.component, or nested in them), whatever its bom_type. Feeds
+    ``has_crypto_assets`` so crypto-gated assessments skip dispatch for the
+    (majority) crypto-free rows."""
+    from sbomify.apps.sboms.crypto_inventory import every_component, is_crypto_asset
 
-    components = sbom_data.get("components")
-    if isinstance(components, list) and any(is_crypto_asset(c) for c in components):
-        return True
     metadata = sbom_data.get("metadata")
-    return isinstance(metadata, dict) and is_crypto_asset(metadata.get("component"))
+    subject = metadata.get("component") if isinstance(metadata, dict) else None
+    return any(
+        is_crypto_asset(component)
+        for components in ([subject], sbom_data.get("components"))
+        for component in every_component(components)
+    )
 
 
 def _states_vulnerabilities(sbom_data: dict[str, Any]) -> bool:
