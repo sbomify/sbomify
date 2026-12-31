@@ -56,6 +56,7 @@ interface LiveRegionScope {
     timer: ReturnType<typeof setTimeout> | null;
     due: boolean;
     options: Required<LiveRegionOptions>;
+    onMessage: ((event: Event) => void) | null;
     fire: () => void;
     receive: (message: LiveMessage) => void;
 }
@@ -67,6 +68,7 @@ export function liveRegion(options: LiveRegionOptions) {
         timer: null as ReturnType<typeof setTimeout> | null,
         due: false,
         options: { remove: [], refreshAny: [], leaveTo: '', wait: DEFAULT_WAIT_MS, ...options } as Required<LiveRegionOptions>,
+        onMessage: null as ((event: Event) => void) | null,
 
         init(this: LiveRegionScope) {
             // A refresh held back during an edit runs once focus leaves.
@@ -76,9 +78,16 @@ export function liveRegion(options: LiveRegionOptions) {
                 }, 0);
             });
             this.$el.addEventListener('live-region:resync', () => this.receive({ type: 'resync' }));
-            window.addEventListener('ws:message', (event: Event) => {
+            this.onMessage = (event: Event) => {
                 this.receive((event as CustomEvent<LiveMessage>).detail ?? {});
-            });
+            };
+            window.addEventListener('ws:message', this.onMessage);
+        },
+
+        // Alpine calls this when a swap removes the region. The window outlives it.
+        destroy(this: LiveRegionScope) {
+            if (this.onMessage) window.removeEventListener('ws:message', this.onMessage);
+            if (this.timer) clearTimeout(this.timer);
         },
 
         receive(this: LiveRegionScope, message: LiveMessage) {
