@@ -18,7 +18,8 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
-from django.db.models import F, OrderBy, QuerySet, prefetch_related_objects
+from django.db.models import F, OrderBy, QuerySet, Value, prefetch_related_objects
+from django.db.models.functions import Coalesce, NullIf
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from libtea.models import ArtifactType as TEAArtifactType
 from libtea.models import ChecksumAlgorithm, CollectionBelongsTo, CollectionUpdateReasonType, ErrorType
@@ -303,7 +304,7 @@ def _build_product_release_responses(releases: list[Release]) -> list[TEAProduct
             uuid=str(release.uuid),
             product=str(release.product.uuid),
             product_name=release.product.name,
-            version=release.name,
+            version=release.version or release.name,
             created_date=release.created_at,
             release_date=release.released_at,
             pre_release=release.is_prerelease,
@@ -584,13 +585,13 @@ def _page_key(name: str) -> Callable[..., tuple[str, ...] | None]:
     return key
 
 
-def _ordered(queryset: QuerySet[Any], fields: Sequence[str], sort_order: SortOrder) -> QuerySet[Any]:
+def _ordered(queryset: QuerySet[Any], fields: Sequence[str | Coalesce], sort_order: SortOrder) -> QuerySet[Any]:
     """Order by ``fields``, then ``uuid``, all in ``sort_order``.
 
     A missing value sorts after the others ascending and before them descending,
     as TEA 1.0.0 asks of ``releaseDate``.
     """
-    expressions = [F(field) for field in (*fields, "uuid")]
+    expressions = [F(field) if isinstance(field, str) else field for field in (*fields, "uuid")]
     ordering: list[OrderBy] = [
         e.desc(nulls_first=True) if sort_order == "desc" else e.asc(nulls_last=True) for e in expressions
     ]
@@ -651,7 +652,12 @@ def _public_releases(product: Product) -> QuerySet[Release]:
     return non_latest if non_latest.exists() else releases
 
 
-_RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "released_at", "version": "name"}
+_RELEASE_SORT: dict[ReleaseSortField, str | Coalesce] = {
+    "createdDate": "created_at",
+    "releaseDate": "released_at",
+    # The version as published: the name of a release that has none.
+    "version": Coalesce(NullIf(F("version"), Value("")), F("name")),
+}
 # A component release records no separate release date, and reports its creation date as one.
 _COMPONENT_RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "created_at", "version": "version"}
 

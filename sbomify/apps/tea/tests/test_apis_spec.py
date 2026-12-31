@@ -131,6 +131,25 @@ class TestPaging:
         assert [r["version"] for r in ascending["results"]] == ["2.0.0", "v1.0.0-conformance"]
         assert [r["version"] for r in descending["results"]] == ["v1.0.0-conformance", "2.0.0"]
 
+    @pytest.mark.parametrize("filters", [{}, {"idType": "PURL", "idValue": "pkg:pypi/x"}], ids=["all", "by-purl"])
+    def test_a_release_is_published_and_sorted_by_its_version_not_its_name(self, tea_conformance_data, filters):
+        """The version is what discovery matches first. A release that has none is known by its name."""
+        team, product = tea_conformance_data[:2]
+        ProductIdentifier.objects.create(
+            product=product, team=team, identifier_type=ProductIdentifier.IdentifierType.PURL, value="pkg:pypi/x"
+        )
+        spring = Release.objects.create(product=product, name="Spring LTS", version="4.2.0")
+        Release.objects.create(product=product, name="Autumn", version="5.0.0")
+
+        _, ascending = get(f"{BASE}/productReleases", team, sortField="version", **filters)
+        _, descending = get(f"{BASE}/productReleases", team, sortField="version", sortOrder="desc", **filters)
+        _, single = get(f"{BASE}/productRelease/{spring.uuid}", team)
+
+        versions = ["4.2.0", "5.0.0", "v1.0.0-conformance"]
+        assert [r["version"] for r in ascending["results"]] == versions
+        assert [r["version"] for r in descending["results"]] == versions[::-1]
+        assert single["version"] == "4.2.0"
+
     def test_component_releases_are_paged(self, tea_conformance_data):
         team, component = tea_conformance_data[0], tea_conformance_data[3]
         ComponentRelease.objects.create(component=component, version="9.9.9")
