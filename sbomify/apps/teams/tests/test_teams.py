@@ -1155,6 +1155,18 @@ def test_is_payment_restricted_returns_false_when_billing_disabled():
     assert team.is_in_grace_period is False
 
 
+@override_settings(BILLING=True, PAYMENT_GRACE_PERIOD_DAYS=3)
+@pytest.mark.parametrize(("hours", "restricted"), [(71, False), (73, True)])
+def test_the_grace_period_ends_after_the_days_the_notice_names(hours, restricted):
+    failed_at = timezone.now() - timedelta(hours=hours)
+    team = Workspace(
+        billing_plan_limits={"subscription_status": "past_due", "payment_failed_at": failed_at.isoformat()}
+    )
+
+    assert team.is_payment_restricted is restricted
+    assert team.is_in_grace_period is not restricted
+
+
 @pytest.mark.django_db
 @override_settings(BILLING=False)
 def test_team_save_does_not_force_public_when_billing_disabled():

@@ -415,7 +415,7 @@ class Workspace(models.Model):
 
             failed_at = datetime.datetime.fromisoformat(failed_at_str)
             grace_days = getattr(settings, "PAYMENT_GRACE_PERIOD_DAYS", 3)
-            return (timezone.now() - failed_at).days <= grace_days
+            return timezone.now() - failed_at <= timedelta(days=grace_days)
         except (ValueError, TypeError):
             return True
 
