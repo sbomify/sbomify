@@ -34,6 +34,7 @@ django_application = get_asgi_application()
 # Import channels after Django is initialized
 from channels.routing import ProtocolTypeRouter, URLRouter  # noqa: E402
 
+from sbomify.apps.core.backend_unavailable import NO_DATABASE  # noqa: E402
 from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
 from sbomify.apps.core.statement_timeout import limit_statements_of_this_process  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
@@ -544,8 +545,13 @@ class MCPRouter:
 
         Each request Django works on has a thread and a database connection of
         its own, so ``WEB_MAX_CONCURRENT_REQUESTS`` of them run at once in this
-        process. The rest wait for a turn, ``REQUEST_WAIT_SECONDS`` at most,
-        then get a 503. A turn starts once the whole body is in and ends when
+        process. The rest wait for a turn, ``REQUEST_WAIT_SECONDS`` at most.
+        One that gets none goes on to Django marked ``NO_DATABASE``, and is
+        answered before anything there opens a connection: with the stored
+        copy of a Trust Center page if the database is down, else with a 503.
+        So is a static file, with no wait, since it takes none.
+
+        A turn starts once the whole body is in and ends when
         the answer starts, so a slow upload, a long download and a streamed
         export take none, however long they run. The connection is closed with
         it, or a client that is slow to read would keep it. An answer that
@@ -560,17 +566,19 @@ class MCPRouter:
             return
         held: list[asyncio.Semaphore] = []
         turn: list[asyncio.Semaphore] = []
-        needs_turn = scope.get("path") != f"{settings.HEALTH_CHECK_PATH}live/"
-        no_turn = False
+        path = scope.get("path", "")
+        if path.startswith(settings.STATIC_URL):
+            scope[NO_DATABASE] = True
+        needs_turn = NO_DATABASE not in scope and path != f"{settings.HEALTH_CHECK_PATH}live/"
 
         async def receive_then_take_turn() -> Any:
-            nonlocal needs_turn, no_turn
+            nonlocal needs_turn
             message = await body.receive()
             if needs_turn and body.body_done:
                 needs_turn = False
                 if not await _take([self.request_slots], turn, REQUEST_WAIT_SECONDS):
-                    no_turn = True
-                    return {"type": "http.disconnect"}
+                    # Django builds its request from this scope once it has the whole body.
+                    scope[NO_DATABASE] = True
             return message
 
         async def admit() -> bool:
@@ -635,8 +643,6 @@ class MCPRouter:
                 refusal = (413, f"Request body over {cap} bytes.", None)
             elif body.unadmitted:
                 refusal = (503, "The server is busy with other large uploads. Retry in a moment.", 5)
-            elif no_turn:
-                refusal = (503, "The server is busy. Retry in a moment.", 5)
         finally:
             while held:
                 held.pop().release()

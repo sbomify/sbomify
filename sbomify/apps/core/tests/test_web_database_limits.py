@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from contextlib import asynccontextmanager
 
+import psycopg2
 import pytest
+from django.core.cache import cache
 from django.core.handlers.asgi import ASGIHandler
 from django.db import OperationalError, connection, transaction
 from django.http import HttpRequest, HttpResponse
@@ -15,7 +18,8 @@ from django.urls import path
 
 import sbomify.asgi  # noqa: F401  importing it is what sets the statement timeout
 from sbomify.apps.audit.services import AuditFilters, export_csv
-from sbomify.apps.core import statement_timeout
+from sbomify.apps.core import backend_unavailable, stale_cache, statement_timeout
+from sbomify.apps.core.middleware import CustomDomainContextMiddleware
 from sbomify.apps.core.tests.test_request_body_limits import _Answer, _chunks, _scope
 from sbomify.asgi import MCPRouter
 
@@ -38,6 +42,10 @@ class _Views:
                 return
             if not message.get("more_body"):
                 break
+        if scope.get(backend_unavailable.NO_DATABASE):
+            await send({"type": "http.response.start", "status": 503, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
         self.running += 1
         self.peak = max(self.peak, self.running)
         try:
@@ -100,15 +108,14 @@ async def test_a_burst_runs_a_few_at_a_time_and_is_answered_in_full(anyio_backen
 
 
 @pytest.mark.anyio
-async def test_a_request_that_gets_no_turn_is_told_to_retry(anyio_backend, limit) -> None:
+async def test_a_request_that_gets_no_turn_reaches_no_view(anyio_backend, limit) -> None:
     views, router = limit(1)
     slow = await _begin(router, "/slow")
 
     refused = await asyncio.wait_for(_ask(router, "/quick"), timeout=2)
     views.finish.set()
 
-    assert (refused.status, json.loads(refused.body)) == (503, {"detail": "The server is busy. Retry in a moment."})
-    assert (b"retry-after", b"5") in refused.headers
+    assert refused.status == 503
     assert (await slow).status == 200
     assert (await _ask(router, "/quick")).status == 200
 
@@ -153,10 +160,11 @@ async def test_the_turn_is_given_back_however_the_request_ends(anyio_backend, li
     assert router.request_slots._value == 1
 
 
-
 # --------------------------------------------------------------------------
 # With the real Django in place of the stand-in
 # --------------------------------------------------------------------------
+
+NO_DATABASE_MIDDLEWARE = "sbomify.apps.core.backend_unavailable.NoDatabaseMiddleware"
 
 held = threading.Event()
 opened: list[object] = []
@@ -167,11 +175,11 @@ def _uses_the_database(request: HttpRequest) -> HttpResponse:
     connection.ensure_connection()
     opened.append(connection.connection)
     if request.path == "/held":
-        held.wait(5)
+        held.wait(30)
     return HttpResponse("ok")
 
 
-urlpatterns = [path("held", _uses_the_database), path("page", _uses_the_database)]
+urlpatterns = [path("held", _uses_the_database), path("page", _uses_the_database), path("api/page", _uses_the_database)]
 
 
 @pytest.fixture
@@ -180,9 +188,23 @@ def django_router(db, settings, monkeypatch):
     monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", 0.1)
     held.clear()
     opened.clear()
-    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[], ALLOWED_HOSTS=["*"]):
+    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[NO_DATABASE_MIDDLEWARE], ALLOWED_HOSTS=["*"]):
         yield MCPRouter(ASGIHandler(), None)
     held.set()
+
+
+@asynccontextmanager
+async def _waits_for_the_database(request, began: list):
+    """``request`` has the turn until the block ends, also when it fails: a request left behind would hang the run."""
+    before = len(began)
+    task = asyncio.create_task(request)
+    while len(began) == before and not task.done():
+        await asyncio.sleep(0.01)
+    try:
+        yield task
+    finally:
+        held.set()
+        await task
 
 
 @pytest.mark.anyio
@@ -199,13 +221,12 @@ async def test_a_client_that_hangs_up_keeps_its_turn_until_its_query_ends(anyio_
         hung_up.set()
         return {"type": "http.disconnect"}
 
-    gone = asyncio.create_task(_ask(django_router, "/held", hangs_up))
-    await asyncio.wait_for(hung_up.wait(), timeout=5)
-    await asyncio.sleep(0.1)
+    async with _waits_for_the_database(_ask(django_router, "/held", hangs_up), opened):
+        await asyncio.wait_for(hung_up.wait(), timeout=5)
+        await asyncio.sleep(0.1)
 
-    assert (await _ask(django_router, "/page")).status == 503
-    held.set()
-    await gone
+        assert (await _ask(django_router, "/page")).status == 503
+
     assert (await _ask(django_router, "/page")).status == 200
 
 
@@ -225,6 +246,102 @@ async def test_a_client_that_does_not_read_its_answer_keeps_no_connection(anyio_
     assert (await _ask(django_router, "/page")).status == 200
     reads.set()
     await reading
+
+
+@pytest.mark.anyio
+async def test_a_request_that_gets_no_turn_is_told_to_retry(anyio_backend, django_router) -> None:
+    async with _waits_for_the_database(_ask(django_router, "/held"), opened) as running:
+        refused = await _ask(django_router, "/api/page")
+
+    assert (refused.status, list(json.loads(refused.body))) == (503, ["detail"])
+    assert (b"Retry-After", b"5") in refused.headers
+    assert running.result().status == 200
+    assert len(opened) == 1
+
+
+# --------------------------------------------------------------------------
+# What needs no database is answered while every turn is taken
+# --------------------------------------------------------------------------
+
+HOST = "acme.trustcenters.test"
+
+
+async def _get(router: MCPRouter, target: str = "/") -> _Answer:
+    answer = _Answer()
+    scope = {**_scope(target=target), "method": "GET", "headers": [(b"host", HOST.encode())]}
+    await router(scope, _chunks(b""), answer)
+    return answer
+
+
+@pytest.fixture
+def full_house(settings, monkeypatch):
+    """All of the middleware, one turn, and a database that says nothing until ``held`` is set, then fails."""
+    settings.WEB_MAX_CONCURRENT_REQUESTS = 1
+    settings.TRUST_CENTER_DOMAIN = "trustcenters.test"
+    monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(backend_unavailable, "_postgres_failed_at", float("-inf"))
+    lookups: list[str] = []
+
+    def connects(self, slug: str) -> None:
+        lookups.append(slug)
+        held.wait(30)
+        raise OperationalError("timeout expired") from psycopg2.OperationalError("timeout expired")
+
+    monkeypatch.setattr(CustomDomainContextMiddleware, "_get_team_for_slug", connects)
+    cache.clear()
+    stored = {"content": b"the stored page", "headers": [("Content-Type", "text/html")], "stored_at": 0.0}
+    cache.set(stale_cache._cache_key(stale_cache._KEY_PREFIX, HOST, "/"), stored)
+    held.clear()
+    yield MCPRouter(ASGIHandler(), None), lookups
+    held.set()
+    cache.clear()
+
+
+@pytest.mark.anyio
+async def test_every_visitor_gets_the_stored_page_while_the_database_does_not_answer(anyio_backend, full_house) -> None:
+    router, lookups = full_house
+    held.set()
+    first = await _get(router)
+    held.clear()
+    async with _waits_for_the_database(_get(router), lookups) as waiting:
+        others = await asyncio.gather(*(_get(router) for _ in range(20)))
+
+    answers = [first, *others, waiting.result()]
+    assert {(answer.status, answer.body) for answer in answers} == {(200, b"the stored page")}
+    assert all((b"X-Cache", b"STALE") in answer.headers for answer in answers)
+    assert len(lookups) == 2
+
+
+@pytest.mark.anyio
+async def test_a_busy_process_with_a_database_that_answers_shows_no_stored_page(anyio_backend, full_house) -> None:
+    """The copy may be a day old. Whoever keeps the process busy must not read a page taken down since."""
+    router, lookups = full_house
+    async with _waits_for_the_database(_get(router), lookups):
+        assert (await _get(router)).status == 503
+
+
+@pytest.mark.anyio
+async def test_static_files_need_no_turn_and_no_database(anyio_backend, full_house) -> None:
+    router, lookups = full_house
+    async with _waits_for_the_database(_get(router), lookups):
+        found = await _get(router, "/static/admin/css/base.css")
+        missing = [await _get(router, target) for target in ("/static/none.css", "/static/admin/css/../css/base.css")]
+
+    assert found.status == 200 and found.body
+    assert [answer.status for answer in missing] == [404, 404]
+    assert len(lookups) == 1
+
+
+def test_nothing_that_may_use_the_database_runs_before_the_middleware_that_holds_it_back() -> None:
+    from sbomify import settings as production_settings
+
+    order = production_settings.MIDDLEWARE
+    assert order[: order.index(NO_DATABASE_MIDDLEWARE)] == [
+        "django.middleware.security.SecurityMiddleware",
+        "whitenoise.middleware.WhiteNoiseMiddleware",
+        "sbomify.apps.core.backend_unavailable.BackendUnavailableMiddleware",
+        "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
+    ]
 
 
 # --------------------------------------------------------------------------

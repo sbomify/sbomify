@@ -363,6 +363,8 @@ API_V1_SUNSET = _sunset_date("API_V1_SUNSET", "none")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Before anything that reads the database: static files load while it is down.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     # Turns a 500 caused by an unreachable Postgres or Redis into a 503 with
     # Retry-After. Outside the stale cache so a Trust Center page is replayed
     # first, and only what that cannot answer becomes a 503.
@@ -370,6 +372,8 @@ MIDDLEWARE = [
     # Outermost of the rest: the database errors it answers for are raised in the
     # middleware below as well as in views.
     "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
+    # Everything below may use the database, and a request without a turn may not.
+    "sbomify.apps.core.backend_unavailable.NoDatabaseMiddleware",
     # Outer enough to see the final API response; copies the per-token throttle budget
     # stashed on the request onto X-RateLimit-* headers.
     "sbomify.apps.access_tokens.throttling.RateLimitHeadersMiddleware",
@@ -377,7 +381,6 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "sbomify.apps.core.middleware.RenamedSessionKeysMiddleware",
     "django_htmx.middleware.HtmxMiddleware",

@@ -247,7 +247,7 @@ connection left:
 
 | Variable | Default | What it limits |
 | --- | --- | --- |
-| `WEB_MAX_CONCURRENT_REQUESTS` | 12 | Requests one web process works on at once. The rest wait up to 10 seconds for a turn, then get a 503 with `Retry-After`. A request counts from when its body is in until its answer starts, so slow uploads and long downloads do not count, nor do websockets and the liveness path. `/mcp` has its own limit, `MCP_MAX_CONCURRENT_REQUESTS` (8). |
+| `WEB_MAX_CONCURRENT_REQUESTS` | 12 | Requests one web process works on at once. The rest wait up to 10 seconds for a turn, then get a 503 with `Retry-After`, or the stored copy of a Trust Center page while the database is down. A request counts from when its body is in until its answer starts, so slow uploads and long downloads do not count, nor do static files, websockets and the liveness path. `/mcp` has its own limit, `MCP_MAX_CONCURRENT_REQUESTS` (8). |
 | `WEB_STATEMENT_TIMEOUT_SECONDS` | 120 | How long one SQL statement of a web request may run before PostgreSQL cancels it. `0` turns it off. Workers, the scheduler, migrations, management commands and the audit log export have no limit. |
 
 A `statement_timeout` you set yourself, on the database role or in
