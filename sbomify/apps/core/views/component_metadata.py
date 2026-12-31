@@ -10,6 +10,8 @@ import logging
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.views import View
@@ -71,12 +73,16 @@ class ComponentMetadataFormView(HtmxFragmentMixin, LoginRequiredMixin, View):
             return htmx_error_response("Permission denied")
 
         try:
-            self._save_component_profile(request, component)
+            # All or nothing: the save deletes the old entities before it writes the new ones.
+            with transaction.atomic():
+                self._save_component_profile(request, component)
         except ValidationError as e:
             return htmx_error_response(e.message)
-        except Exception as e:
-            logger.exception(f"Error saving component metadata: {e}")
-            return htmx_error_response(f"Error saving: {str(e)}")
+        except DjangoValidationError as e:
+            return htmx_error_response(" ".join(e.messages))
+        except Exception:
+            logger.exception("Error saving component metadata for %s", component_id)
+            return htmx_error_response("Could not save the contact information. Please try again.")
 
         # Return success with trigger to refresh the metadata display
         return htmx_success_response(

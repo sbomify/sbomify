@@ -9,6 +9,7 @@ from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.core.models import Component
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, Member, Workspace
 
@@ -60,6 +61,40 @@ def test_api_rejects_empty_profile_without_changing_default(
     assert not ContactProfile.objects.filter(team=workspace, name="Empty").exists()
     previous_default.refresh_from_db()
     assert previous_default.is_default
+
+
+@pytest.mark.django_db
+def test_a_refused_component_contact_form_keeps_the_saved_contacts(
+    authenticated_web_client: Client, team_with_business_plan: Workspace
+) -> None:
+    component = Component.objects.create(name="Component", team=team_with_business_plan)
+    url = reverse("core:component_metadata_form", args=[component.pk])
+    data = profile_form_data()
+    authenticated_web_client.post(url, data)
+    component.refresh_from_db()
+    saved = component.contact_profile.entities.get()
+
+    data |= {
+        "entities-TOTAL_FORMS": "2",
+        "entities-INITIAL_FORMS": "1",
+        "entities-0-id": saved.pk,
+        "entities-0-contacts-INITIAL_FORMS": "1",
+        "entities-0-contacts-0-id": saved.contacts.get().pk,
+        "entities-0-contacts-0-is_security_contact": "on",
+        "entities-1-name": "Second Corp",
+        "entities-1-email": "second@example.com",
+        "entities-1-is_supplier": "on",
+        "entities-1-contacts-TOTAL_FORMS": "1",
+        "entities-1-contacts-INITIAL_FORMS": "0",
+        "entities-1-contacts-0-name": "Bob",
+        "entities-1-contacts-0-email": "bob@example.com",
+        "entities-1-contacts-0-is_security_contact": "on",
+    }
+    response = authenticated_web_client.post(url, data)
+
+    message = json.loads(response["HX-Trigger"])["messages"][0]["message"]
+    assert message.startswith("A security contact already exists in this profile. Each profile")
+    assert component.contact_profile.entities.get() == saved
 
 
 @pytest.mark.django_db
