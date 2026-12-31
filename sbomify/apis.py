@@ -1,6 +1,5 @@
 import json
 import math
-from copy import deepcopy
 from datetime import datetime, timedelta
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
@@ -109,9 +108,9 @@ class CachedSchemaNinjaAPI(NinjaAPI):
     document that cannot change once the routers are mounted.
 
     Keyed on ``path_prefix`` because the same API object renders a different
-    document for each prefix it is mounted under. Callers get a deep copy, so
-    one that edits the dict it was handed cannot corrupt what the next request
-    serves; copying costs milliseconds, generating costs the second.
+    document for each prefix it is mounted under. Every caller gets the cached
+    dict itself and must not edit it: a copy took nine times as long as
+    writing the JSON.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -165,7 +164,7 @@ class CachedSchemaNinjaAPI(NinjaAPI):
             # the last write winning is harmless and no lock is needed.
             schema = super().get_openapi_schema(path_prefix=path_prefix)
             self._openapi_schema_cache[path_prefix] = schema
-        return deepcopy(schema)
+        return schema
 
 
 api = CachedSchemaNinjaAPI(
