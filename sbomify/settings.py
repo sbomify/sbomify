@@ -1564,9 +1564,9 @@ else:
     SECURE_REDIRECT_EXEMPT = [f"^{HEALTH_CHECK_PATH.lstrip('/')}", r"^api/v1/internal/"]
 
     # HSTS (Caddy sets it at the edge too; harmless to assert at the app for direct hits).
+    # Without includeSubDomains and preload: a trust center can be on a customer's own
+    # domain, and either would bind the rest of that domain.
     SECURE_HSTS_SECONDS = 31536000  # 1 year
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
 
 STRIPE_API_KEY = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_SECRET_KEY = STRIPE_API_KEY

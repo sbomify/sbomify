@@ -209,7 +209,8 @@ https:// {
 		X-Content-Type-Options "nosniff"
 		X-XSS-Protection "1; mode=block"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		# Not includeSubDomains or preload: customers point domains of their own here.
+		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 
@@ -253,7 +254,7 @@ https:// {
 			X-Content-Type-Options "nosniff"
 			X-XSS-Protection "1; mode=block"
 			Referrer-Policy "strict-origin-when-cross-origin"
-			Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+			Strict-Transport-Security "max-age=31536000"
 			-Server
 		}
 
