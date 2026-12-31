@@ -6,6 +6,7 @@ This module provides WebSocket consumers for broadcasting updates to workspace m
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from channels.db import database_sync_to_async
@@ -28,6 +29,10 @@ _SOCKET_GONE = (ConnectionError, OSError)
 # something temporary.
 WS_CLOSE_POLICY_VIOLATION = 1008  # this client may not connect — do not retry
 WS_CLOSE_SERVICE_RESTART = 1012  # the server is unavailable — please retry
+
+# The channel layer drops a group member a day after it joined (channels_redis'
+# ``group_expiry``). Past that a socket stays open and hears nothing.
+MAX_SOCKET_SECONDS = 12 * 60 * 60
 
 
 def _is_socket_closed(exc: RuntimeError) -> bool:
@@ -57,6 +62,22 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
 
     URL pattern: ws/workspace/<workspace_key>/
     """
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Run the socket, and end it while its group still delivers to it.
+
+        The client opens a new one and refetches what it shows, and its right
+        to be here is checked again.
+        """
+        age = asyncio.timeout(MAX_SOCKET_SECONDS)
+        try:
+            async with age:
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            if not age.expired():
+                raise
+            await self.disconnect(WS_CLOSE_SERVICE_RESTART)
+            await self.close(code=WS_CLOSE_SERVICE_RESTART)
 
     async def _reject(self, code: int) -> None:
         """Close a socket that never joined the workspace group.

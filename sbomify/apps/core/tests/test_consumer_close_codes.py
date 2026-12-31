@@ -24,15 +24,19 @@ test that mocks them both passes just as happily with the close first.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from channels.layers import get_channel_layer
 
+from sbomify.apps.core import consumers
 from sbomify.apps.core.consumers import (
     WS_CLOSE_POLICY_VIOLATION,
     WS_CLOSE_SERVICE_RESTART,
     WorkspaceConsumer,
 )
+from sbomify.apps.core.user_consumer import UserConsumer
 
 
 class _User:
@@ -66,8 +70,6 @@ async def _drive(user, *, group_add_error=None, monkeypatch=None) -> list[dict]:
         # requirement rather than left to fail on None, so a caller that forgets
         # the fixture gets told why instead of an AttributeError.
         assert monkeypatch is not None, "group_add_error requires the monkeypatch fixture to undo the patch"
-
-        from channels.layers import get_channel_layer
 
         monkeypatch.setattr(get_channel_layer(), "group_add", AsyncMock(side_effect=group_add_error))
 
@@ -119,6 +121,42 @@ class TestARejectionCarriesItsCode:
         sent = await _drive(_User(), group_add_error=ConnectionError("reset by peer"), monkeypatch=monkeypatch)
 
         assert _close(sent).get("code") == WS_CLOSE_SERVICE_RESTART
+
+
+class TestASocketEndsBeforeItsGroupForgetsIt:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("consumer", [WorkspaceConsumer, UserConsumer])
+    async def test_an_old_socket_leaves_its_group_and_is_told_to_retry(self, consumer, monkeypatch) -> None:
+        monkeypatch.setattr(WorkspaceConsumer, "_check_workspace_membership", AsyncMock(return_value=True))
+        monkeypatch.setattr(consumers, "MAX_SOCKET_SECONDS", 0.2)
+        layer = get_channel_layer()
+        monkeypatch.setattr(layer, "group_add", AsyncMock())
+        monkeypatch.setattr(layer, "group_discard", AsyncMock())
+        sent: list[dict] = []
+        inbox = [{"type": "websocket.connect"}]
+
+        async def send(message: dict) -> None:
+            sent.append(message)
+
+        async def receive() -> dict:
+            return inbox.pop() if inbox else await asyncio.Event().wait()
+
+        scope = {
+            "type": "websocket",
+            "path": "/ws/",
+            "url_route": {"kwargs": {"workspace_key": "ws-key"}},
+            "user": _User(),
+            "headers": [],
+        }
+        async with asyncio.timeout(20):
+            await consumer.as_asgi()(scope, receive, send)
+
+        assert _types(sent) == ["websocket.accept", "websocket.close"]
+        assert _close(sent)["code"] == WS_CLOSE_SERVICE_RESTART
+        assert layer.group_discard.await_args == layer.group_add.await_args
+
+    def test_the_limit_is_under_the_life_of_a_group_member(self) -> None:
+        assert consumers.MAX_SOCKET_SECONDS < get_channel_layer().group_expiry
 
 
 class TestTheCodesMatchWhatTheClientActsOn:
