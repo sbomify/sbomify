@@ -861,19 +861,26 @@ def list_public_advisories(
     scope = resolve_viewer_scope(request, team)
 
     queryset = _readable_queryset(team)
+    matches: set[str] | None = None
     if search := (search or "").strip():
-        queryset = queryset.filter(
-            Q(title__icontains=search) | Q(tracking_id__icontains=search) | Q(vulnerabilities__cve_id__icontains=search)
-        ).distinct()
+        matches = set(
+            queryset.filter(
+                Q(title__icontains=search)
+                | Q(tracking_id__icontains=search)
+                | Q(vulnerabilities__cve_id__icontains=search)
+            ).values_list("id", flat=True)
+        )
 
     visible: list[dict[str, Any]] = []
     hidden = 0
     for advisory in queryset:
         product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
-        if scope.may_read(advisory.visibility, product_ids):
-            visible.append(_public_projection(advisory, scope))
-        else:
+        if not scope.may_read(advisory.visibility, product_ids):
+            # Counted whatever was searched for: a count that followed the
+            # search would say whether a withheld advisory matches it.
             hidden += 1
+        elif matches is None or advisory.id in matches:
+            visible.append(_public_projection(advisory, scope))
 
     total = len(visible)
     if limit is not None:

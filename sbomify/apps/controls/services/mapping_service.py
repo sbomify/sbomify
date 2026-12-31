@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from django.db import IntegrityError
 from django.db.models import Q
 
+from sbomify.apps.audit.recorder import record
 from sbomify.apps.controls.models import Control, ControlMapping
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.logging import getLogger
@@ -151,6 +152,7 @@ def import_mappings_bulk(mappings: list[dict[str, str]], team: Workspace) -> Ser
     created = ControlMapping.objects.bulk_create(objects_to_create, ignore_conflicts=True)
     count = len(created)
 
+    record("control_mapping.imported", workspace=team, metadata={"count": count})
     logger.info("Bulk imported %d control mappings for team %s", count, team.key)
 
     if errors:

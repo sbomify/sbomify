@@ -105,6 +105,10 @@ _OAUTH_CALLBACK_QUERY = re.compile(
 _OAUTH_CALLBACK_PARAM = re.compile(r"((?:^|&)(?:code|state)=)[^&]*")
 
 
+# The password of a cache, database or proxy address: ``redis://user:password@host``.
+_URL_PASSWORD = re.compile(r"(://[^/?#\s\"'@:]*:)[^/?#\s\"'@]+(?=@)")
+
+
 def redact_url_secrets(value: str, found: set[str] | None = None) -> str:
     """Replace credentials carried in a URL with ``[redacted]``.
 
@@ -120,6 +124,7 @@ def redact_url_secrets(value: str, found: set[str] | None = None) -> str:
     def hide_oauth_callback(match: re.Match[str]) -> str:
         return match.group(1) + _OAUTH_CALLBACK_PARAM.sub(hide, match.group(2))
 
+    value = _URL_PASSWORD.sub(hide, value)
     value = _TOKEN_QUERY_VALUE.sub(hide, value)
     value = _OAUTH_CALLBACK_QUERY.sub(hide_oauth_callback, value)
     return _SECRET_PATH_SEGMENT.sub(hide, value)

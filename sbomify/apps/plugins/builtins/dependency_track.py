@@ -493,17 +493,24 @@ class DependencyTrackPlugin(AssessmentPlugin):
         Returns:
             DependencyTrackServer instance.
         """
-        from sbomify.apps.vulnerability_scanning.services import VulnerabilityScanningService, dt_servers_open_to
+        from sbomify.apps.vulnerability_scanning.services import VulnerabilityScanningService
 
-        dt_server_id = self.config.get("dt_server_id")
-        if dt_server_id:
-            server = dt_servers_open_to(team).filter(id=dt_server_id).first()
-            if server is not None:
-                return server
-            logger.warning(f"[DT] Configured server {dt_server_id} is not available to this workspace, using the pool")
-
+        if (server := self._configured_dt_server(team)) is not None:
+            return server
         service = VulnerabilityScanningService()
         return service.select_dependency_track_server(team)
+
+    def _configured_dt_server(self, team: Any) -> Any:
+        """The server the plugin config names, or None when it names none this workspace may use."""
+        from sbomify.apps.vulnerability_scanning.services import dt_servers_open_to
+
+        dt_server_id = self.config.get("dt_server_id")
+        if not dt_server_id:
+            return None
+        server = dt_servers_open_to(team).filter(id=dt_server_id).first()
+        if server is None:
+            logger.warning(f"[DT] Configured server {dt_server_id} is not available to this workspace, using the pool")
+        return server
 
     def _poll_results(
         self,
