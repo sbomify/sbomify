@@ -212,6 +212,7 @@ def _vex_submission_demos() -> list[dict[str, object]]:
             "context": "example-parser is only imported by the release script, which never ships.\n\nNo code change.",
             "fix_reference": "https://github.com/example/api-gateway/pull/42",
             "fix_url": "https://github.com/example/api-gateway/pull/42",
+            "left_open": [{"vuln_id": "CVE-2026-10001", "state": "Exploitable"}],
             "rulings": [
                 {
                     "vuln_id": "CVE-2026-10001",

@@ -8,6 +8,11 @@ vulnerability arrive merged, so a verdict and its reason read once, above the
 packages it covers, however many versions it was sent for. Approve and Reject
 stay on the row so a reviewer never has to open one to decide it.
 
+A warning stays in view on the closed row when someone decided in the app,
+after the submission was sent, to leave open what it hides: the newest decision
+counts, so approving would undo theirs. A file is stored beside the app's
+decisions and never overrules them, and there the warning says so.
+
 item is a row from services/vex_review.submission_row. decide_url is the
 review panel's decision endpoint; the row posts its own id to it. open starts
 the row expanded. can_decide renders the two actions; without it the row is
@@ -64,6 +69,21 @@ first, so the parent list needs no styling of its own.
             </div>
         {% endif %}
     </div>
+    {% if item.left_open %}
+        <div class="pb-4 pl-[3.25rem] pr-5 max-sm:pl-5">
+            <c-feedback.alert variant="warning" standing>
+            Someone decided otherwise in the app after this was sent:
+            {% for found in item.left_open %}
+                {{ found.vuln_id }} ({{ found.state }}){% if not forloop.last %},{% else %}.{% endif %}
+            {% endfor %}
+            {% if item.is_file %}
+                That still counts if you approve.
+            {% else %}
+                Approving overrules that.
+            {% endif %}
+            </c-feedback.alert>
+        </div>
+    {% endif %}
     <div id="vex-submission-{{ item.id }}"
          x-show="open"
          {% if not open %}x-cloak{% endif %}
