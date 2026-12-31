@@ -588,6 +588,13 @@ class AdvisoryProduct(models.Model):
         editable=False,
         help_text="The retained name was typed in, or its product was public when it was deleted.",
     )
+    # The same record for a gated advisory, whose readers are not everyone. NULL
+    # means nobody recorded it, and is treated as no.
+    gated_access_snapshot = models.BooleanField(
+        null=True,
+        editable=False,
+        help_text="Readers with gated access could see the product when it was deleted.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

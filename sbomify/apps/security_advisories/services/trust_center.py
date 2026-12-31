@@ -161,18 +161,23 @@ class ViewerScope:
     is_authenticated: bool
     is_insider: bool
 
-    def may_read(self, visibility: str, advisory_product_ids: frozenset[str]) -> bool:
-        if visibility == SecurityAdvisory.Visibility.PUBLIC:
+    def may_read(self, advisory: SecurityAdvisory) -> bool:
+        if advisory.visibility == SecurityAdvisory.Visibility.PUBLIC:
             return True
-        if visibility != SecurityAdvisory.Visibility.GATED:
+        if advisory.visibility != SecurityAdvisory.Visibility.GATED:
             return False
         if not self.has_gated_grant:
             return False
         # A notice names no products, so the workspace grant is the whole test:
         # there is nothing narrower to check it against.
-        if not advisory_product_ids:
+        if advisory.advisory_type == SecurityAdvisory.AdvisoryType.WORKSPACE_NOTICE:
             return True
-        return bool(advisory_product_ids & self.product_ids)
+        links = advisory.products.all()
+        if product_ids := {str(link.product_id) for link in links if link.product_id is not None}:
+            return bool(product_ids & self.product_ids)
+        # Its products were deleted or only ever typed in. Each row kept whether
+        # a reader with the grant could see its product.
+        return self.is_insider or any(link.public_name_snapshot or link.gated_access_snapshot for link in links)
 
 
 def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
@@ -874,8 +879,7 @@ def list_public_advisories(
     visible: list[dict[str, Any]] = []
     hidden = 0
     for advisory in queryset:
-        product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
-        if not scope.may_read(advisory.visibility, product_ids):
+        if not scope.may_read(advisory):
             # Counted whatever was searched for: a count that followed the
             # search would say whether a withheld advisory matches it.
             hidden += 1
@@ -1109,8 +1113,7 @@ def get_public_advisory(request: Any, team: Any, advisory_id: str) -> ServiceRes
     if advisory is None:
         return ServiceResult.failure("Advisory not found", status_code=404)
 
-    product_ids = frozenset(str(p.product_id) for p in advisory.products.all() if p.product_id is not None)
-    if not scope.may_read(advisory.visibility, product_ids):
+    if not scope.may_read(advisory):
         return ServiceResult.failure("Advisory not found", status_code=404)
 
     return ServiceResult.success(_public_projection(advisory, scope, detail=True))

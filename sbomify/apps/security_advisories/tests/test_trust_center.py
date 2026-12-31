@@ -216,6 +216,51 @@ def test_a_workspace_notice_needs_only_the_grant(team, guest_user):
     assert listed_ids(make_request(guest_user), team) == [advisory.id]
 
 
+def test_deleting_its_product_does_not_open_a_gated_advisory(team, unlisted_product, guest_user, sample_user):
+    """With no product left to check it is still about one, not a notice for every NDA holder."""
+    advisory = advisory_for(team, unlisted_product, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    unlisted_product.delete()
+
+    payload = list_public_advisories(make_request(guest_user), team).value or {}
+    assert (payload["advisories"], payload["hidden_count"]) == ([], 1)
+    assert get_public_advisory(make_request(guest_user), team, advisory.id).status_code == 404
+    assert listed_ids(make_request(sample_user), team) == [advisory.id]
+
+
+@pytest.mark.parametrize("retired", ["public_product", "gated_product"])
+def test_a_gated_advisory_outlives_a_product_its_readers_could_see(team, guest_user, request, retired):
+    """Retiring a product takes nothing from the NDA holder who could already read about it."""
+    product = request.getfixturevalue(retired)
+    advisory = advisory_for(team, product, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
+    assert listed_ids(make_request(), team) == []
+
+
+def test_a_gated_advisory_on_a_typed_in_product_needs_only_the_grant(team, guest_user):
+    advisory = SecurityAdvisory.objects.create(team=team, title="OEM appliance")
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    publish(advisory, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
+
+
+def test_a_typed_in_name_does_not_open_an_advisory_on_an_unlisted_product(team, unlisted_product, guest_user):
+    advisory = SecurityAdvisory.objects.create(team=team, title="Embargoed")
+    AdvisoryProduct.objects.create(advisory=advisory, product=unlisted_product)
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    publish(advisory, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    assert listed_ids(make_request(guest_user), team) == []
+
+
 # --- the detail page ---------------------------------------------------------
 
 

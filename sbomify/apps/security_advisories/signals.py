@@ -351,6 +351,7 @@ def _after_product_write(sender: Any, instance: Any, **kwargs: Any) -> None:
 
 
 def _before_product_delete(sender: Any, instance: Any, **kwargs: Any) -> None:
+    from sbomify.apps.sboms.models import Component
     from sbomify.apps.security_advisories.services.trust_center import anonymous_viewer_scope
 
     _before_product_write(sender, instance, **kwargs)
@@ -366,6 +367,17 @@ def _before_product_delete(sender: Any, instance: Any, **kwargs: Any) -> None:
             links.filter(advisory__team_id=instance.team_id).update(
                 public_name_snapshot=True, product_name=instance.name
             )
+        # Who may still read a gated advisory about it: the products
+        # ``resolve_viewer_scope`` gives a reader who holds the grant.
+        links.filter(advisory__team_id=instance.team_id).update(
+            gated_access_snapshot=type(instance)
+            .objects.filter(
+                pk=instance.pk,
+                is_public=True,
+                components__visibility__in=(Component.Visibility.PUBLIC, Component.Visibility.GATED),
+            )
+            .exists()
+        )
     _after_product_write(sender, instance, **kwargs)
 
 
