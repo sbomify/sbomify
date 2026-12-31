@@ -1230,6 +1230,8 @@ def _save_step_3(
             saved.append(finding)
         # Mirrored as one batch, inside the same transaction as the answers.
         sync_cra_findings(saved, user)
+        # An answer taken back reopens steps on the row, and the save below writes them.
+        assessment.refresh_from_db(fields=["status", "completed_steps"])
 
         # Update vulnerability handling fields. Reject wrong-type
         # inputs with a controlled 400 — Step 1 already behaves this

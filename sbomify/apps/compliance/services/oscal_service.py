@@ -176,6 +176,22 @@ def create_assessment_result(
     return ar
 
 
+def _withdraw_completion(assessment_result_id: str) -> None:
+    """Reopen the security assessment and the finish: neither holds while a control is unanswered."""
+    assessment = (
+        CRAAssessment.objects.select_for_update().filter(oscal_assessment_result_id=assessment_result_id).first()
+    )
+    if assessment is None or not {3, 5} & set(assessment.completed_steps):
+        return
+    assessment.completed_steps = [step for step in assessment.completed_steps if step not in (3, 5)]
+    if assessment.status == CRAAssessment.WizardStatus.COMPLETE:
+        assessment.status = CRAAssessment.WizardStatus.IN_PROGRESS
+    assessment.save(update_fields=["completed_steps", "status", "updated_at"])
+    OSCALAssessmentResult.objects.filter(pk=assessment_result_id).update(
+        status=OSCALAssessmentResult.AssessmentStatus.IN_PROGRESS, completed_at=None
+    )
+
+
 def update_finding(
     finding: OSCALFinding,
     status: str,
@@ -246,6 +262,8 @@ def update_finding(
         finding.save(update_fields=["status", "notes", "justification", "updated_at"])
         if mirror:
             sync_cra_finding(finding, actor)
+        if status == OSCALFinding.FindingStatus.UNANSWERED:
+            _withdraw_completion(finding.assessment_result_id)
 
     from sbomify.apps.compliance.audit import log_finding_update
 

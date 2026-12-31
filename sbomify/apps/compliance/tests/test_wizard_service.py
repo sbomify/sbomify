@@ -11,6 +11,7 @@ from sbomify.apps.compliance.models import (
     OSCALAssessmentResult,
     OSCALFinding,
 )
+from sbomify.apps.compliance.services.oscal_service import update_finding
 from sbomify.apps.compliance.services.wizard_service import (
     get_assessment_by_id,
     get_assessment_list_for_team,
@@ -829,6 +830,32 @@ class TestGetComplianceSummary:
         save_step_data(assessment, 3, {}, sample_user)
         save_step_data(assessment, 4, {}, sample_user)
         assessment.refresh_from_db()
+
+    @pytest.mark.parametrize("through_step_3", [True, False])
+    def test_an_answer_taken_back_reopens_the_assessment(self, assessment, sample_user, through_step_3):
+        self._complete_steps_1_to_4(assessment, sample_user)
+        assert save_step_data(assessment, 5, {}, sample_user).ok
+        finding = OSCALFinding.objects.filter(assessment_result=assessment.oscal_assessment_result).first()
+
+        def answer(status):
+            if through_step_3:
+                data = {"findings": [{"finding_id": finding.pk, "status": status}]}
+                assert save_step_data(assessment, 3, data, sample_user).ok
+            else:
+                update_finding(finding, status)
+            assessment.refresh_from_db()
+
+        answer("satisfied")
+        assert (assessment.status, sorted(assessment.completed_steps)) == ("complete", [1, 2, 3, 4, 5])
+
+        answer("unanswered")
+        assert (assessment.status, sorted(assessment.completed_steps)) == ("in_progress", [1, 2, 4])
+        assert assessment.oscal_assessment_result.completed_at is None
+
+        answer("satisfied")
+        assert save_step_data(assessment, 3, {}, sample_user).ok
+        assert save_step_data(assessment, 5, {}, sample_user).ok
+        assert assessment.status == "complete"
 
     def test_overall_ready_when_all_steps_complete(self, assessment, sample_user):
         """The establishment determination is part of "complete" now, so this
