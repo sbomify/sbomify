@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from django.core.management.base import BaseCommand, CommandParser
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
 from django.http import HttpRequest
 from django.utils import timezone
@@ -632,8 +633,15 @@ class Command(BaseCommand):
             default="",
             help="Workspace key to seed. Defaults to every non-test workspace.",
         )
+        parser.add_argument("--force", action="store_true", help="Run without DEBUG. Needs --workspace.")
 
     def handle(self, *args: Any, **options: Any) -> None:
+        if not settings.DEBUG and not (options["force"] and options["workspace"].strip()):
+            raise CommandError(
+                "This fills workspaces with demo products and published advisories, for development. "
+                "Without DEBUG, name one workspace with --workspace and add --force."
+            )
+
         all_workspaces = self._non_test_workspaces()
         if not all_workspaces:
             self.stdout.write(self.style.ERROR("No workspace found. Create one first."))
