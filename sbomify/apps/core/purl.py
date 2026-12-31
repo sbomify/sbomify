@@ -110,7 +110,7 @@ def extract_purl_qualifiers(purl: str) -> dict[str, str]:
 def strip_purl_version(purl: str) -> str:
     """Strip the version component from a PURL, preserving all other parts.
 
-    Uses regex on the original string to preserve URL encoding.
+    Cuts it out of the original string to preserve URL encoding.
 
     Args:
         purl: The PURL string (e.g., "pkg:npm/@scope/package@1.0.0?q=v#sub")
@@ -121,9 +121,9 @@ def strip_purl_version(purl: str) -> str:
     Raises:
         PURLParseError: If the PURL format is invalid
     """
-    # Validate the PURL is parseable
-    parse_purl(purl)
-
-    # Strip version using regex on the original string to preserve encoding.
-    # Negative lookbehind for '/' avoids matching scoped package '@' (e.g., @scope/name).
-    return re.sub(r"(?<!/)@[^?#/]+", "", purl, count=1)
+    match = PURL_PATTERN.match(purl)
+    if not match:
+        raise PURLParseError("Invalid PURL format")
+    if match["version"] is None:
+        return purl
+    return purl[: match.start("version") - 1] + purl[match.end("version") :]
