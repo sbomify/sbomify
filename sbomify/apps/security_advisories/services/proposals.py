@@ -478,7 +478,8 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
 
 
 def _locked_pending(team: Any, advisory_id: str, proposal_id: str) -> AdvisoryProposal | ServiceResult[Any]:
-    advisory = find_advisory(team, advisory_id)
+    # The advisory first, as every write that touches both does, so a decision and a withdrawal cannot deadlock.
+    advisory = advisory_service._locked_advisory(team, advisory_id)
     proposal = (
         locked(
             AdvisoryProposal.objects.filter(team=team, advisory=advisory).select_related(
