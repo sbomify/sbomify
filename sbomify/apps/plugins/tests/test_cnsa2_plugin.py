@@ -71,6 +71,15 @@ def test_undersized_parameters_fail(tmp_path: Path):
         # The suite has SHA-384 and SHA-512, not SHA-512 cut to 256 bits.
         ("SHA2-512/256", "fail"),
         ("SHA-512/256", "fail"),
+        ("SHA512-256", "fail"),
+        ("SHA512_256", "fail"),
+        ("HMAC-SHA-512/256", "fail"),
+        ("hmacWithSHA512-256", "fail"),
+        # The number after the hash of an HMAC is the length of its tag.
+        ("HMAC-SHA-512-256", "pass"),
+        ("HMAC-SHA2-512-256", "pass"),
+        ("AUTH_HMAC_SHA2_512_256", "pass"),
+        ("HMAC-SHA-256-128", "fail"),
         ("SHA512withRSA-3072", "warning"),
         ("SHAwithRSA-3072", "fail"),
     ],

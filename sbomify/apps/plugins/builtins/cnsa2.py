@@ -50,6 +50,9 @@ _TRANSITIONAL = "CNSA 1.0 transitional"
 
 # The digits are the output size, which is the second number of SHA-512/256.
 _SHA_DIGITS_RE = re.compile(r"sha3?[-_ ]?(?:512[/_-](?=(?:224|256)(?!\d)))?(\d{3})")
+# In HMAC-SHA-512-256 the last number is the tag length, and the hash is SHA-512 (RFC 4868).
+# HMAC-SHA-512/256 and hmacWithSHA512-256 (RFC 8018) do use the truncated hash.
+_HMAC_TAG_RE = re.compile(r"(hmac[-_ ]?sha3?[-_ ]?512)[-_](?:224|256)(?!\d)")
 # A hash, and not the start of a word such as "shared".
 _SHA_RE = re.compile(r"sha(?![a-z])|shake|shawith")
 _LEGACY = ("md5", "md4", "md2", "rc4", "rc2", "arcfour", "skipjack")
@@ -61,7 +64,7 @@ def _classify_cnsa_facets(asset: CryptoAsset) -> list[Verdict]:
     # Digits attached to non-hash parts of the name; a SHA-256 suffix must not
     # satisfy an AES-256 or ML-KEM-1024 parameter check.
     digits = {int(n) for n in re.findall(r"\d{2,5}", strip_hash_names(hay))}
-    sha_digits = {int(n) for n in _SHA_DIGITS_RE.findall(hay)}
+    sha_digits = {int(n) for n in _SHA_DIGITS_RE.findall(_HMAC_TAG_RE.sub(r"\1", hay))}
 
     if any(s in hay for s in STATEFUL_HASH_SIGS):
         return [Verdict("pass", "CNSA 2.0", "SP 800-208 stateful hash-based signatures are CNSA 2.0 approved")]
