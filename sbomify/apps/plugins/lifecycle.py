@@ -37,6 +37,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
@@ -72,6 +73,12 @@ def run_scanned(run: Any) -> bool:
     if isinstance(summary, dict) and summary.get("error_count"):
         return False
     return True
+
+
+def scanned_runs(completed: QuerySet[Any]) -> QuerySet[Any]:
+    """The ``completed`` runs that carry evidence, told as :func:`run_scanned` does but from the summary columns."""
+    no_errors = Q(result_summary__error_count__isnull=True) | Q(result_summary__error_count=0)
+    return completed.exclude(result_skipped=True).filter(no_errors)
 
 
 def _advisories(result: dict[str, Any]) -> dict[str, str]:
@@ -189,10 +196,9 @@ def _still_reported_by_peers(component_id: str, plugin_name: str) -> set[str] | 
     scanner no longer sees it.
 
     Only each peer's newest scanned run counts. Skipped and failed runs are
-    excluded rather than treated as clean, by the test :func:`run_scanned`
-    applies to the run being folded, so a peer handed an SPDX SBOM or cut off
-    from its server falls back to its last real evidence instead of silently
-    releasing the finding.
+    excluded rather than treated as clean (:func:`scanned_runs`), so a peer
+    handed an SPDX SBOM or cut off from its server falls back to its last real
+    evidence instead of silently releasing the finding.
 
     That last real scan is superseded by the failure, so its payload may have
     moved to object storage. ``None`` means it could not be read, which is not
@@ -205,21 +211,20 @@ def _still_reported_by_peers(component_id: str, plugin_name: str) -> set[str] | 
     from sbomify.apps.plugins.models import AssessmentRun
     from sbomify.apps.plugins.result_store import ResultObjectMissing, load_result
 
+    completed = AssessmentRun.objects.filter(
+        sbom__component_id=component_id,
+        category=AssessmentCategory.SECURITY.value,
+        status=RunStatus.COMPLETED.value,
+    )
     candidates = (
-        AssessmentRun.objects.filter(
-            sbom__component_id=component_id,
-            category=AssessmentCategory.SECURITY.value,
-            status=RunStatus.COMPLETED.value,
-        )
+        scanned_runs(completed)
         .exclude(plugin_name=plugin_name)
-        .exclude(result_skipped=True)
         .order_by("plugin_name", "-created_at", "-id")
-        .values_list("id", "plugin_name", "result_summary__error_count")
+        .values_list("id", "plugin_name")
     )
     newest_per_peer: dict[str, Any] = {}
-    for run_id, peer, error_count in candidates:
-        if not error_count:
-            newest_per_peer.setdefault(peer, run_id)
+    for run_id, peer in candidates:
+        newest_per_peer.setdefault(peer, run_id)
     if not newest_per_peer:
         return set()
 
