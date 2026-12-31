@@ -66,10 +66,10 @@ def anyio_backend():
 
 @pytest.fixture
 def limit(settings, monkeypatch):
-    monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", 0.1)
-
-    def _limit(requests: int) -> tuple[_Views, MCPRouter]:
+    def _limit(requests: int, wait: float = 0.1) -> tuple[_Views, MCPRouter]:
+        """The short wait is for a request that is to get no turn. One that is to get one needs time for it."""
         settings.WEB_MAX_CONCURRENT_REQUESTS = requests
+        monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", wait)
         views = _Views()
         return views, MCPRouter(views, None)
 
@@ -91,7 +91,7 @@ async def _begin(router: MCPRouter, path: str, receive=None) -> asyncio.Task:
 
 @pytest.mark.anyio
 async def test_a_burst_runs_a_few_at_a_time_and_is_answered_in_full(anyio_backend, limit) -> None:
-    views, router = limit(2)
+    views, router = limit(2, wait=10)
 
     answers = await asyncio.gather(*(_ask(router, "/quick") for _ in range(10)))
 
@@ -211,14 +211,15 @@ async def test_a_client_that_hangs_up_keeps_its_turn_until_its_query_ends(anyio_
 
 @pytest.mark.anyio
 async def test_a_client_that_does_not_read_its_answer_keeps_no_connection(anyio_backend, django_router) -> None:
-    reads = asyncio.Event()
+    answered, reads = asyncio.Event(), asyncio.Event()
 
     async def slow_reader(message) -> None:
         if message["type"] == "http.response.body":
+            answered.set()
             await reads.wait()
 
     reading = asyncio.create_task(django_router(_scope(target="/page"), _chunks(b"x"), slow_reader))
-    await asyncio.sleep(0.2)
+    await asyncio.wait_for(answered.wait(), timeout=5)
 
     assert [connection.closed for connection in opened] == [1]
     assert (await _ask(django_router, "/page")).status == 200
