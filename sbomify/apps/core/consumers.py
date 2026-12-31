@@ -193,16 +193,8 @@ class WorkspaceConsumer(AsyncJsonWebsocketConsumer):
         user_id = user.id if user and user.is_authenticated else "anonymous"  # type: ignore[attr-defined]
         logger.debug(f"WebSocket disconnected: user={user_id}, code={close_code}")
 
-    async def receive_json(self, content: Any) -> None:  # type: ignore[override]
-        """
-        Handle incoming WebSocket messages.
-
-        Currently, this is a receive-only consumer. Clients don't send messages,
-        they only receive broadcasts from the server.
-        """
-        # For now, we don't expect clients to send messages
-        # This could be extended for client-to-server communication if needed
-        logger.debug(f"Received unexpected client message: {content}")
+    async def receive(self, text_data: Any = None, bytes_data: Any = None, **kwargs: Any) -> None:
+        """Drop whatever a client sends, without decoding it. This socket only sends."""
 
     async def workspace_message(self, event: Any):  # type: ignore[no-untyped-def]
         """
