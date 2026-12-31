@@ -33,7 +33,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
-from sbomify.apps.core.integrations.http import request_with_retry
+from sbomify.apps.core.integrations.http import DEFAULT_ATTEMPTS, request_with_retry
 from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderScopeRefused, ProviderUnavailable
 from sbomify.apps.integrations.providers.base import ProviderSpec
 from sbomify.logging import getLogger
@@ -201,16 +201,27 @@ def _token_request(
         **payload,
     }
 
+    # A code works once. Sent again after a timeout it is refused, although the
+    # first request may have been granted.
+    attempts = 1 if payload.get("grant_type") == "authorization_code" else DEFAULT_ATTEMPTS
+
     try:
         # The encoding is the provider's choice: Vanta's token endpoint rejects
         # ``application/x-www-form-urlencoded`` outright, and Slack's accepts
         # nothing else.
         if provider.exchange_encoding == "form":
-            response = request_with_retry("POST", provider.token_url, data=body, headers={"Accept": "application/json"})
+            response = request_with_retry(
+                "POST",
+                provider.token_url,
+                attempts=attempts,
+                data=body,
+                headers={"Accept": "application/json"},
+            )
         else:
             response = request_with_retry(
                 "POST",
                 provider.token_url,
+                attempts=attempts,
                 json=body,
                 headers={"Accept": "application/json", "Content-Type": "application/json"},
             )
