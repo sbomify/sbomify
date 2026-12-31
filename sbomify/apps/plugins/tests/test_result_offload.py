@@ -1044,9 +1044,9 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert list(bucket.objects) == [f"{RESULT_PREFIX}{live.id}/a.json"]
 
-    def test_the_daily_task_collects_orphans_before_it_prunes(self, mocker):
-        """First, so the retry of a run that failed mid-delete collects what
-        that attempt left behind."""
+    def test_the_daily_task_collects_orphans_after_it_prunes(self, mocker):
+        """An object store that cannot be listed does not stop the prune, and a
+        retry still collects what a failed delete left behind."""
         from sbomify.apps.plugins.tasks import prune_assessment_runs_task
 
         calls = mocker.Mock()
@@ -1057,7 +1057,7 @@ class TestRetentionReclaimsTheStoredPayload:
 
         prune_assessment_runs_task.fn()
 
-        assert [name for name, *_ in calls.mock_calls] == ["orphans", "shared", "prune"]
+        assert [name for name, *_ in calls.mock_calls] == ["prune", "orphans", "shared"]
 
 
 @pytest.mark.django_db

@@ -2039,13 +2039,14 @@ def prune_assessment_runs_task() -> None:
         logger.warning("[TASK_prune_assessment_runs] Skipping retention while the legacy finding table is locked")
         return
 
-    # Before the prune, so a retry collects what a failed delete left behind.
+    removed = retention.prune_assessment_runs()
+    # A pruned run's finding rows go with it, and the records they shared with no
+    # other run are left behind.
+    records = delete_orphaned_records()
+    # Last: an object store that cannot be listed must not let the table grow. A
+    # delete that failed in the prune is collected here once a retry gets past it.
     orphans = result_store.delete_orphaned_result_objects()
     shared = result_store.delete_unreferenced_findings_objects()
-    removed = retention.prune_assessment_runs()
-    # After it: a pruned run's finding rows go with it, and the records they
-    # shared with no other run are left behind.
-    records = delete_orphaned_records()
     logger.info(
         f"[TASK_prune_assessment_runs] removed {removed} runs, {orphans} orphaned result objects, "
         f"{shared} unreferenced shared findings objects, {records} unreferenced finding records"
