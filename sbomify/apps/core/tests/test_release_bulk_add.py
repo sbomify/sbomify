@@ -12,6 +12,7 @@ from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AnonymousIPRateThrottle
 from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
@@ -201,3 +202,29 @@ def test_an_unknown_release_is_not_found(authenticated_web_client, team_with_bus
 )
 def test_a_request_names_some_artifacts_and_not_too_many(release, authenticated_web_client, payload):
     assert _add(authenticated_web_client, release.id, **payload).status_code == 422
+
+
+@pytest.mark.parametrize("version", ["api-1", "api-2"])
+def test_a_token_adds_many_at_the_rate_of_an_upload(release, authenticated_web_client, version, monkeypatch):
+    """One request does the work of a hundred, so it spends the budget for expensive calls. A browser has no token."""
+    from sbomify import apis
+
+    api = {"api-1": apis.api, "api-2": apis.api_v2}[version]
+    (operation,) = (
+        operation
+        for _, router in api._routers
+        for path, view in router.path_operations.items()
+        if path.endswith("/artifacts/bulk")
+        for operation in view.operations
+    )
+    kinds = {type(throttle): throttle for throttle in operation.throttle_objects}
+    assert AnonymousIPRateThrottle in kinds
+    monkeypatch.setattr(kinds[AccessTokenHeavyRateThrottle], "num_requests", 1)
+    url = reverse(f"{version}:add_many_artifacts_to_release", args=[release.id])
+    client = _token("publish")(release.product.team)
+
+    def add(by: Client) -> int:
+        return by.post(url, {"sbom_ids": ["nosuchsbom"]}, content_type="application/json").status_code
+
+    assert [add(client), add(client)] == [200, 429]
+    assert [add(authenticated_web_client) for _ in range(3)] == [200] * 3

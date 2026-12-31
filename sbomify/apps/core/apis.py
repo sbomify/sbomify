@@ -21,6 +21,11 @@ from ninja.security import django_auth
 from pydantic import BaseModel, ValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth, optional_token_auth
+from sbomify.apps.access_tokens.throttling import (
+    AccessTokenHeavyRateThrottle,
+    AccessTokenRateThrottle,
+    AnonymousIPRateThrottle,
+)
 from sbomify.apps.billing.billing_processing import RESOURCE_TYPE_TO_LIMIT_FIELD, get_resource_limit
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
@@ -4857,6 +4862,8 @@ def _release_to_tag(request: HttpRequest, release_id: str) -> Release | tuple[in
         404: ErrorResponse,
     },
     auth=None,
+    # Replaces the global list, so both of its throttles are named again.
+    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle(), AnonymousIPRateThrottle()],
     tags=["Releases"],
 )
 @decorate_view(optional_token_auth)
