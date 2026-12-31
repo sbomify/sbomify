@@ -304,7 +304,7 @@ class BaseSBOMBuilder(ABC):
         # Callers use this to avoid caching an incomplete aggregate (#998).
         self.had_member_fetch_error: bool = False
         # Outlines of members read before, by cache key. See _member_documents.
-        self._outlines: dict[str, dict[str, Any]] = {}
+        self._outlines: dict[str, str] = {}
 
     @property
     @abstractmethod
@@ -433,10 +433,11 @@ class BaseSBOMBuilder(ABC):
         held at a time, and a member read before costs no download and no parse.
         """
         members, fetched = self._members_with_files(release)
+        read: dict[str, str] = {}
         for artifact in members:
             sbom_instance = artifact.sbom
-            if (outline := self._outlines.get(_outline_key(sbom_instance))) is not None:
-                yield artifact, outline
+            if (kept := self._outlines.get(_outline_key(sbom_instance))) is not None:
+                yield artifact, json.loads(kept)
                 continue
 
             sbom_result = fetched.get(str(sbom_instance.id))
@@ -456,12 +457,14 @@ class BaseSBOMBuilder(ABC):
                 yield artifact, document
                 continue
             del document
-            if (
-                _CONTENT_NAME_RE.fullmatch(sbom_instance.sbom_filename)
-                and len(json.dumps(outline)) <= _OUTLINE_CACHE_MAX_BYTES
-            ):
-                cache.set(_outline_key(sbom_instance), outline, _OUTLINE_CACHE_SECONDS)
+            if _CONTENT_NAME_RE.fullmatch(sbom_instance.sbom_filename):
+                text = json.dumps(outline)
+                if len(text) <= _OUTLINE_CACHE_MAX_BYTES:
+                    read[_outline_key(sbom_instance)] = text
             yield artifact, outline
+        # All at once: with the cache away each call waits for its own timeout.
+        if read:
+            cache.set_many(read, _OUTLINE_CACHE_SECONDS)
 
     def select_best_sbom(self, sboms: list[Any]) -> Any:
         """

@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from django.core.cache import cache
@@ -262,6 +263,24 @@ def test_a_build_asks_the_database_the_same_for_two_members_as_for_ten(
         return len(captured)
 
     assert queries(2) == queries(10)
+
+
+@pytest.mark.django_db
+def test_a_build_makes_two_calls_to_the_cache_however_many_members_it_reads(
+    tmp_path,
+    team_with_business_plan,  # noqa: F811
+    s3_sboms_mock,  # noqa: F811
+    monkeypatch,
+):
+    """Each one waits for its own timeout while the cache cannot be reached."""
+    release = _release(team_with_business_plan, s3_sboms_mock, [{**CDX, "version": number} for number in range(5)])
+    calls = Mock(wraps=cache)
+    monkeypatch.setattr(builders, "cache", calls)
+
+    _build(release, tmp_path, ("cyclonedx", "1.6"))
+
+    assert [name for name, *_ in calls.method_calls] == ["get_many", "set_many"]
+    assert len(calls.set_many.call_args.args[0]) == 5
 
 
 @pytest.mark.django_db
