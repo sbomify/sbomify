@@ -6,10 +6,13 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
-from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.core.tests.shared_fixtures import register_plugin
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.services.version_rows import VERSION_LIMIT, build_version_rows
@@ -61,6 +64,7 @@ def artifact(
         bom_type=bom_type,
     )
     for plugin_name, result in (scans or {}).items():
+        register_plugin(plugin_name)
         AssessmentRun.objects.create(
             sbom=sbom,
             plugin_name=plugin_name,
@@ -241,3 +245,35 @@ def test_a_version_with_no_sbom_is_not_called_unscanned(component: Component) ->
 
     assert row["vulnerabilities"] == {"state": "not_applicable"}
     assert row["files"] == "VEX"
+
+
+def test_only_the_newest_run_of_a_scanner_that_still_runs_counts(component: Component) -> None:
+    item = artifact(
+        component,
+        "1.0",
+        age=1,
+        scans={"osv": scan(finding("CVE-1", "high")), "retired": scan(finding("CVE-2", "critical"))},
+    )
+    RegisteredPlugin.objects.filter(name="retired").delete()
+    newest = AssessmentRun.objects.get(plugin_name="osv")
+    for hours in range(1, 4):
+        older = AssessmentRun.objects.create(
+            sbom=newest.sbom,
+            plugin_name="osv",
+            plugin_version="1",
+            plugin_config_hash="h",
+            run_reason=RunReason.ON_UPLOAD,
+            category="security",
+            status=RunStatus.COMPLETED.value,
+            result=scan(finding(f"CVE-1{hours}", "critical")),
+        )
+        AssessmentRun.objects.filter(pk=older.pk).update(created_at=newest.created_at - timedelta(hours=hours))
+
+    with CaptureQueriesContext(connection) as queries:
+        (row,) = build_version_rows(component.id, [item])
+
+    assert (row["vulnerabilities"]["critical"], row["vulnerabilities"]["high"]) == (0, 1)
+    history_reads = [
+        query["sql"] for query in queries if f'DISTINCT ON ("{AssessmentRun._meta.db_table}"' in query["sql"]
+    ]
+    assert history_reads == []

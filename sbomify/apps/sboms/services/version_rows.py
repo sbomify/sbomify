@@ -13,6 +13,7 @@ from typing import Any
 
 from django.urls import reverse
 
+from sbomify.apps.plugins.latest import latest_run_ids
 from sbomify.apps.plugins.models import AssessmentRun
 
 #: How many versions the card shows.
@@ -65,10 +66,10 @@ def _open_findings(component_id: str, versions: list[tuple[str, list[dict[str, A
     sbom_ids = [item["sbom"]["id"] for _, items in versions for item in items if _bom_type(item) == "sbom"]
     results: dict[str, list[dict[str, Any] | None]] = {}
     if sbom_ids:
+        runs = AssessmentRun.objects.filter(category=_SECURITY, status="completed")
         latest = (
-            AssessmentRun.objects.filter(sbom_id__in=sbom_ids, category=_SECURITY, status="completed")
-            .order_by("sbom_id", "plugin_name", "-created_at", "-id")
-            .distinct("sbom_id", "plugin_name")
+            AssessmentRun.objects.filter(id__in=latest_run_ids(runs, sbom_ids))
+            .order_by("sbom_id", "plugin_name")
             .values("sbom_id", "result")
         )
         for run in latest:
