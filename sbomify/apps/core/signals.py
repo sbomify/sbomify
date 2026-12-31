@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from allauth.account.signals import user_signed_up
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
 from django.dispatch import receiver
@@ -708,6 +708,49 @@ def tell_releases_shipping_the_new_newest(sender: Any, instance: Any, **kwargs: 
     )
     if newest and newest[1] <= instance.created_at:
         _tell_releases_shipping([newest[0]])
+
+
+@receiver(post_save, sender="sboms.Product")
+@receiver(post_save, sender="core.Product")
+@receiver(post_save, sender="sboms.Component")
+@receiver(post_save, sender="core.Component")
+def forget_outage_copies_of_hidden_item(sender: Any, instance: Any, created: bool, **kwargs: Any) -> None:
+    """Drop the kept copies of a Trust Center's pages when an item on them is not public any more.
+
+    All of its pages: lists and parent pages name the item too. An edit to a
+    public item keeps them, because an older copy still beats an error page.
+    """
+    is_public = instance.is_public if hasattr(instance, "is_public") else instance.visibility == "public"
+    if not created and not is_public:
+        _forget_outage_copies_of(instance.team)
+
+
+@receiver(post_delete, sender="sboms.Product")
+@receiver(post_delete, sender="core.Product")
+@receiver(post_delete, sender="sboms.Component")
+@receiver(post_delete, sender="core.Component")
+@receiver(post_delete, sender="core.Release")
+@receiver(post_delete, sender="sboms.SBOM")
+@receiver(post_delete, sender="documents.Document")
+def forget_outage_copies_of_deleted_item(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """Drop them as well when the item is gone."""
+    try:
+        if hasattr(instance, "component_id"):
+            _forget_outage_copies_of(instance.component.team)
+        elif hasattr(instance, "product_id"):
+            _forget_outage_copies_of(instance.product.team)
+        else:
+            _forget_outage_copies_of(instance.team)
+    except ObjectDoesNotExist:
+        # Deleted along with its workspace, which drops them itself.
+        return
+
+
+def _forget_outage_copies_of(workspace: Any) -> None:
+    from sbomify.apps.core.stale_cache import forget_outage_copies
+    from sbomify.apps.teams.utils import trust_center_hosts
+
+    transaction.on_commit(lambda: forget_outage_copies(*trust_center_hosts(workspace)))
 
 
 @receiver(post_save, sender="core.User")

@@ -333,6 +333,161 @@ class TestAddresses:
         assert not stored_copies()
 
 
+def _change(item, **values):
+    """Save new values on one of the items the pages show."""
+
+    def change(items):
+        for field, value in values.items():
+            setattr(items[item], field, value)
+        items[item].save()
+
+    return change
+
+
+def _delete(item):
+    return lambda items: items[item].delete()
+
+
+def _move_domain(items):
+    workspace = items["workspace"]
+    workspace.custom_domain = None
+    workspace.save()
+    Workspace.objects.create(name="Other Company", custom_domain=HOST, custom_domain_validated=True)
+
+
+class TestHiddenItems:
+    """A copy is checked when it is kept, so it goes when something on the pages stops being public."""
+
+    @pytest.fixture
+    def items(self, pages, trust_center):
+        product, release = pages["release"][1]
+        return {
+            "workspace": trust_center,
+            "product": product,
+            "release": release,
+            "component": pages["component"][1][0],
+            "sbom": SBOM.objects.get(),
+        }
+
+    @pytest.fixture
+    def visit(self, client, pages):
+        """Open every page once and say how each was answered."""
+        urls = {"home": "/"} | {
+            page: path.format(*(obj.slug for obj in named))
+            for page, (path, named) in pages.items()
+            if page != "sbom download"
+        }
+        return lambda: {page: client.get(url, HTTP_HOST=HOST) for page, url in urls.items()}
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(_change("component", visibility=Component.Visibility.PRIVATE), id="component private"),
+            pytest.param(_change("component", visibility=Component.Visibility.GATED), id="component gated"),
+            pytest.param(_change("product", is_public=False), id="product private"),
+            pytest.param(_change("workspace", is_public=False), id="workspace private"),
+            pytest.param(_delete("component"), id="component deleted"),
+            pytest.param(_delete("product"), id="product deleted"),
+            pytest.param(_delete("release"), id="release deleted"),
+            pytest.param(_delete("sbom"), id="sbom deleted"),
+            pytest.param(_delete("workspace"), id="workspace deleted"),
+            pytest.param(_move_domain, id="domain moved to another workspace"),
+        ],
+    )
+    def test_no_copy_from_before_is_replayed(
+        self, visit, items, change, database_down, django_capture_on_commit_callbacks
+    ):
+        assert {response.status_code for response in visit().values()} == {200}
+
+        with django_capture_on_commit_callbacks(execute=True):
+            change(items)
+        database_down()
+
+        assert {page: response.status_code for page, response in visit().items() if response.status_code != 500} == {}
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(_change("product", description="Edited"), id="product edited"),
+            pytest.param(_change("component", name="Core Library"), id="component edited"),
+            pytest.param(
+                lambda items: Component.objects.create(team=items["workspace"], name="Secret"), id="private item added"
+            ),
+        ],
+    )
+    def test_any_other_change_keeps_them(self, visit, items, change, database_down, django_capture_on_commit_callbacks):
+        visit()
+
+        with django_capture_on_commit_callbacks(execute=True):
+            change(items)
+        database_down()
+
+        assert {response.get("X-Cache") for response in visit().values()} == {"STALE"}
+
+    def test_the_pages_are_kept_again_from_the_next_visit(
+        self, visit, items, database_down, django_capture_on_commit_callbacks
+    ):
+        visit()
+        with django_capture_on_commit_callbacks(execute=True):
+            _change("component", visibility=Component.Visibility.GATED)(items)
+        now = visit()
+        database_down()
+        replayed = visit()
+
+        assert replayed["product"]["X-Cache"] == "STALE"
+        assert replayed["product"].content == now["product"].content
+        assert replayed["component"].status_code == 500
+
+    @pytest.mark.parametrize("visited_before", [True, False])
+    def test_a_page_rendered_while_its_item_is_hidden_is_not_kept(
+        self, client, visit, items, visited_before, database_down, mocker, django_capture_on_commit_callbacks
+    ):
+        if visited_before:
+            client.get("/", HTTP_HOST=HOST)
+
+        def hide_meanwhile(assessments):
+            with django_capture_on_commit_callbacks(execute=True):
+                _change("component", visibility=Component.Visibility.PRIVATE)(items)
+            return []
+
+        mocker.patch(
+            "sbomify.apps.core.views.component_details_public.passing_assessments_to_dict", side_effect=hide_meanwhile
+        )
+        assert client.get("/component/core-lib/", HTTP_HOST=HOST).status_code == 200
+        database_down()
+
+        assert client.get("/component/core-lib/", HTTP_HOST=HOST).status_code == 500
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(_change("product", is_public=False), id="product private"),
+            pytest.param(_change("workspace", slug="renamed"), id="subdomain renamed"),
+        ],
+    )
+    def test_nor_on_a_trust_center_subdomain(self, items, change, settings, mocker, django_capture_on_commit_callbacks):
+        settings.TRUST_CENTER_DOMAIN = "trustcenters.test:8443"
+        _change("workspace", slug="acme", custom_domain=None)(items)
+        # A new client, so the middleware reads the overridden domain.
+        client, host = Client(raise_request_exception=False), "acme.trustcenters.test:8443"
+        assert client.get("/", HTTP_HOST=host).status_code == 200
+        assert len(stored_copies()) == 1
+
+        with django_capture_on_commit_callbacks(execute=True):
+            change(items)
+        mocker.patch.object(CustomDomainContextMiddleware, "_get_team_for_slug", side_effect=OperationalError)
+
+        assert client.get("/", HTTP_HOST=host).status_code == 500
+
+    def test_a_copy_whose_generation_is_lost_is_not_replayed(self, client, trust_center, database_down):
+        """The cache may evict any key, and an unknown generation must not bring a dropped copy back."""
+        client.get("/", HTTP_HOST=HOST)
+        assert cache.delete(stale_cache._generation_key(HOST))
+        database_down()
+
+        assert client.get("/", HTTP_HOST=HOST).status_code == 500
+
+
 class TestAnonymousVisits:
     """Crawlers and uptime checks read these pages, so a visit leaves nothing behind."""
 
@@ -395,9 +550,12 @@ def test_without_a_working_cache_the_page_is_served_quietly(client, trust_center
     assert not warning.called
 
 
-def test_liveness_answers_without_the_database(client, django_assert_num_queries):
+def test_liveness_answers_without_the_database_or_the_cache(client, mocker, django_assert_num_queries):
+    get = mocker.spy(cache, "get")
+
     with django_assert_num_queries(0):
         response = client.get("/UuPha8mu/live/", HTTP_HOST="sbomify-backend:8000")
 
     assert response.status_code == 200
     assert response.content == b"OK"
+    assert not get.called
