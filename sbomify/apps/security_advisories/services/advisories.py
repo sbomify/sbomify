@@ -17,7 +17,7 @@ from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Prefetch, Q, QuerySet, Value
+from django.db.models import Max, Prefetch, Q, QuerySet, Value
 from django.db.models.functions import Coalesce, Lower
 from django.http import HttpRequest
 from django.utils import timezone
@@ -1734,7 +1734,13 @@ PUBLISHABLE_VISIBILITIES: dict[str, dict[str, str]] = {
 
 @transaction.atomic
 def publish_advisory(
-    team: Any, user: Any, advisory_id: str, *, visibility: str, via: dict[str, str] | None = None
+    team: Any,
+    user: Any,
+    advisory_id: str,
+    *,
+    visibility: str,
+    seen: str | None = None,
+    via: dict[str, str] | None = None,
 ) -> ServiceResult[str]:
     """Disclose an advisory: the one write that makes it readable outside the workspace.
 
@@ -1747,6 +1753,10 @@ def publish_advisory(
     allocated now and is immutable afterwards, ``published_at`` records the
     disclosure, and ``made_public_at`` records it separately for a public one
     because a gated disclosure is not public disclosure.
+
+    ``seen`` is the projection's ``updated`` on the page the person read. A
+    draft that changed since is refused, so nobody discloses text they have
+    not seen. None skips the check, for a caller that shows no page.
 
     The team row is locked because ``allocate_tracking_id`` counts by reading
     the highest existing id for the year: two publishes racing would read the
@@ -1767,6 +1777,12 @@ def publish_advisory(
         return ServiceResult.failure("Advisory not found", status_code=404)
     if advisory.status != SecurityAdvisory.Status.DRAFT:
         return ServiceResult.failure("This advisory has already been published.", status_code=409)
+    if seen is not None:
+        updated_at = advisory.events.aggregate(newest=Max("created_at"))["newest"] or advisory.updated_at
+        if seen != updated_at.isoformat():
+            return ServiceResult.failure(
+                "This advisory changed after you opened it. Read it again, then publish.", status_code=409
+            )
 
     # The graph-wide rules: a product advisory needs products, every
     # vulnerability needs a status per product, a fixed status names the fix.

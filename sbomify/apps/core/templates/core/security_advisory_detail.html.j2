@@ -521,6 +521,7 @@
                   action="{% url 'core:security_advisory_detail' advisory.id %}">
                 {% csrf_token %}
                 <input type="hidden" name="intent" value="publish" />
+                <input type="hidden" name="seen" value="{{ advisory.updated }}" />
                 <div class="space-y-4">
                     {# Keep long advisory titles within the dialog. #}
                     <p class="text-sm text-text-muted m-0">
