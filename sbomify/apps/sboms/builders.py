@@ -167,7 +167,7 @@ def member_outline(document: Any) -> dict[str, Any] | None:
 def _cyclonedx_outline(document: dict[str, Any]) -> dict[str, Any]:
     from sbomify.apps.sboms.utils import extract_component_info
 
-    metadata = document.get("metadata", {})
+    metadata = document.get("metadata") or {}  # a document may state it as null
     component, supplier = metadata.get("component"), metadata.get("supplier")
     kept: dict[str, Any] = {}
     if component:

@@ -301,3 +301,26 @@ def test_an_outline_that_is_large_or_not_named_by_its_content_is_not_cached(
         built = _build(release, tmp_path, ("cyclonedx", "1.6"))
         assert len(s3_sboms_mock.get_calls) == 2
         assert b"9" * 20_000 in built and b"board" in built
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("output", OUTPUTS, ids="-".join)
+def test_a_member_whose_metadata_is_null_is_read_as_one_without_any(
+    tmp_path,
+    team_with_business_plan,
+    s3_sboms_mock,
+    same_every_time,
+    output,  # noqa: F811
+):
+    without = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}
+    null = {**without, "metadata": None}
+    assert _accepted(null)
+    release = _release(team_with_business_plan, s3_sboms_mock, [CDX, null])
+
+    built = _build(release, tmp_path, output)
+    member = SBOM.objects.get(sha256_hash=_digest(null))
+    s3_sboms_mock.uploaded_files[member.sbom_filename] = json.dumps(without).encode()
+    cache.clear()
+
+    assert b"board" in built
+    assert built == _build(release, tmp_path, output)
