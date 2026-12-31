@@ -16,6 +16,7 @@ from django.utils import timezone
 from sbomify.apps.core.models import Component
 from sbomify.apps.onboarding.models import OnboardingEmail, OnboardingStatus
 from sbomify.apps.onboarding.services import OnboardingEmailService
+from sbomify.apps.onboarding.signals import track_wizard_completion
 from sbomify.apps.onboarding.tasks import (
     process_onboarding_sequence_batch_task,
     queue_welcome_email,
@@ -482,6 +483,38 @@ class TestOnboardingSignals:
         onboarding_status.refresh_from_db()
         assert onboarding_status.has_uploaded_sbom
         assert onboarding_status.first_sbom_uploaded_at is not None
+
+    def test_only_the_first_component_and_sbom_count_and_none_are_counted(self) -> None:
+        """Both signals run on every upload, so they must not count the whole workspace."""
+        user = User.objects.create_user(username="second", email="second@example.com")
+        team = Workspace.objects.create(name="Second", key="second")
+        component = Component.objects.create(name="first", team=team)
+        SBOM.objects.create(name="first", component=component)
+        # An owner who joins later did not create the first ones.
+        Member.objects.create(user=user, team=team, role="owner", is_default_team=True)
+
+        with CaptureQueriesContext(connection) as queries:
+            Component.objects.create(name="second", team=team)
+            SBOM.objects.create(name="second", component=component, version="2")
+
+        status = OnboardingStatus.objects.get(user=user)
+        assert not status.has_created_component
+        assert not status.has_uploaded_sbom
+        assert not [query["sql"] for query in queries if "COUNT(" in query["sql"]]
+
+    def test_saving_a_set_up_workspace_reads_no_settled_owner(self, django_assert_num_queries) -> None:
+        """Billing and settings save the workspace all the time, long after its setup."""
+        team = Workspace.objects.create(name="Set up", key="set-up", has_completed_wizard=True)
+        owners = [User.objects.create_user(username=f"owner-{n}", email=f"owner-{n}@example.com") for n in range(3)]
+        for owner in owners:
+            Member.objects.create(user=owner, team=team, role="owner")
+        OnboardingStatus.objects.filter(user=owners[0]).delete()
+
+        team.save()
+
+        assert OnboardingStatus.objects.filter(user__in=owners, has_completed_wizard=True).count() == 3
+        with django_assert_num_queries(1):
+            track_wizard_completion(Workspace, team, created=False)
 
 
 @pytest.mark.django_db
