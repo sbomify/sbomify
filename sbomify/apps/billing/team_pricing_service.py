@@ -184,8 +184,10 @@ class TeamPricingService:
 
                 next_billing_date = django_timezone.make_aware(next_billing_date)
 
-        # Use actual paid amount if available
-        if last_payment_amount is not None:
+        # Use actual paid amount if available. A trial opens with an invoice for zero,
+        # which is not what the plan will cost.
+        in_trial = billing_plan_limits.get("subscription_status") == "trialing"
+        if last_payment_amount or (last_payment_amount is not None and not in_trial):
             currency_symbol = "$" if last_payment_currency == "usd" else str(last_payment_currency).upper() + " "
             period_display = "per month" if billing_period == "monthly" else "per year"
 
