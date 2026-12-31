@@ -5198,8 +5198,9 @@ def add_document_to_releases(request: HttpRequest, document_id: str, payload: Do
 
         except Release.DoesNotExist:
             errors.append(f"Release {release_id} not found")
-        except Exception as e:
-            errors.append(f"Error adding to release {release_id}: {str(e)}")
+        except Exception:
+            log.exception("Error adding document %s to release %s", document_id, release_id)
+            errors.append(f"Error adding to release {release_id}")
 
     if not created_artifacts and not replaced_artifacts:
         return 400, {"detail": "No artifacts were created or replaced", "error_code": ErrorCode.BAD_REQUEST}
@@ -5394,8 +5395,9 @@ def add_sbom_to_releases(request: HttpRequest, sbom_id: str, payload: SBOMReleas
 
         except Release.DoesNotExist:
             errors.append(f"Release {release_id} not found")
-        except Exception as e:
-            errors.append(f"Error adding to release {release_id}: {str(e)}")
+        except Exception:
+            log.exception("Error adding SBOM %s to release %s", sbom_id, release_id)
+            errors.append(f"Error adding to release {release_id}")
 
     if not created_artifacts and not replaced_artifacts:
         return 400, {"detail": "No artifacts were created or replaced", "error_code": ErrorCode.BAD_REQUEST}

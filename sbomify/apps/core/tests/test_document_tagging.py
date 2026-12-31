@@ -259,6 +259,31 @@ class TestDocumentTaggingAPI(AuthenticationTestMixin):
         data = json.loads(response.content)
         assert "No artifacts were created or replaced" in data["detail"]
 
+    def test_a_release_that_fails_is_named_without_the_reason(self, authenticated_api_client, mocker):
+        """The reason goes to the log: it is for us, and may name tables, hosts or files."""
+        from sbomify.apps.core import utils
+
+        real = utils.add_artifact_to_release
+
+        def _refuse_the_second(release, **kwargs):
+            if release == self.release2:
+                raise RuntimeError("connection to db-7.internal refused")
+            return real(release, **kwargs)
+
+        mocker.patch("sbomify.apps.core.utils.add_artifact_to_release", _refuse_the_second)
+        client, access_token = authenticated_api_client
+
+        response = client.post(
+            f"/api/v1/documents/{self.doc1_spec.id}/releases",
+            data=json.dumps({"release_ids": [self.release1.id, self.release2.id]}),
+            content_type="application/json",
+            **get_api_headers(access_token),
+        )
+
+        assert response.status_code == 201
+        assert [created["release_id"] for created in response.json()["created_artifacts"]] == [self.release1.id]
+        assert response.json()["errors"] == [f"Error adding to release {self.release2.id}"]
+
     def test_add_document_to_releases_invalid_payload(self, authenticated_api_client):
         """Test adding document with invalid payload."""
         client, access_token = authenticated_api_client

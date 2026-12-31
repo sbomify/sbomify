@@ -442,3 +442,28 @@ class TestSBOMTaggingAPI(AuthenticationTestMixin):
         # Remove from release
         response = client.delete(f"/api/v1/sboms/{self.sbom1_cdx.id}/releases/{fake_id}", **headers)
         assert response.status_code == 404
+
+    def test_a_release_that_fails_is_named_without_the_reason(self, authenticated_api_client, mocker):
+        """The reason goes to the log: it is for us, and may name tables, hosts or files."""
+        from sbomify.apps.core import utils
+
+        real = utils.add_artifact_to_release
+
+        def _refuse_the_second(release, **kwargs):
+            if release == self.release2:
+                raise RuntimeError("connection to db-7.internal refused")
+            return real(release, **kwargs)
+
+        mocker.patch("sbomify.apps.core.utils.add_artifact_to_release", _refuse_the_second)
+        client, access_token = authenticated_api_client
+
+        response = client.post(
+            f"/api/v1/sboms/{self.sbom1_cdx.id}/releases",
+            data=json.dumps({"release_ids": [self.release1.id, self.release2.id]}),
+            content_type="application/json",
+            **get_api_headers(access_token),
+        )
+
+        assert response.status_code == 201
+        assert [created["release_id"] for created in response.json()["created_artifacts"]] == [self.release1.id]
+        assert response.json()["errors"] == [f"Error adding to release {self.release2.id}"]
