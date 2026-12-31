@@ -436,6 +436,12 @@ def audit_invalid_request(scope: Any, reason: str) -> None:
     audit("request", principal, outcome="invalid_request", detail=reason)
 
 
+def credential_of(scope: Any) -> str | None:
+    """Which credential the router authenticated this request with: the id its rate limit counts under."""
+    principal: Principal | None = (scope.get("state") or {}).get(PRINCIPAL_STATE)
+    return None if principal is None else principal.credential_id
+
+
 async def may_send_large_body(scope: Any) -> bool:
     """Whether this request's caller may call a tool whose arguments carry an artifact.
 

@@ -12,6 +12,7 @@ import json
 import os
 from contextlib import AsyncExitStack
 from typing import Any, Awaitable, Callable
+from weakref import WeakValueDictionary
 
 from asgiref.sync import ThreadSensitiveContext
 from django.conf import settings
@@ -40,6 +41,7 @@ from sbomify.apps.mcp.auth import (  # noqa: E402
     audit_invalid_request,
     audit_rejected,
     authenticate_request,
+    credential_of,
     may_send_large_body,
 )
 from sbomify.apps.mcp.server import MCP_PATH_PREFIX, build_app, mcp  # noqa: E402
@@ -52,6 +54,12 @@ mcp_application = build_app()
 
 # How long an MCP request waits for a free slot before it is told to retry.
 MCP_SLOT_WAIT_SECONDS = 5.0
+
+# How long a call waits for earlier calls of its own credential, once that has
+# its share of the slots. Longer than the wait above, because meanwhile it
+# holds nothing another caller needs. With that wait before it, it still ends
+# inside the edge's 30 seconds for an answer.
+MCP_OWN_SLOT_WAIT_SECONDS = 15.0
 
 # How long a request may take to send its whole body while it holds a slot.
 # Nothing upstream bounds this: uvicorn has no body timeout and gunicorn's
@@ -333,6 +341,18 @@ async def _refuse(
     await send({"type": "http.response.body", "body": b""})
 
 
+async def _take(wanted: list[asyncio.Semaphore], held: list[asyncio.Semaphore], seconds: float) -> bool:
+    """Acquire ``wanted`` in order within ``seconds``, adding each to ``held`` as it is taken. False if time ran out."""
+    try:
+        async with asyncio.timeout(seconds):
+            for slot in wanted:
+                await slot.acquire()
+                held.append(slot)
+    except TimeoutError:
+        return False
+    return True
+
+
 class MCPRouter:
     """Routes ``/mcp`` to the MCP server; everything else to Django.
 
@@ -367,7 +387,14 @@ class MCPRouter:
     with a 413 past the same cap, or past the transport's own cap for a token
     that may upload (``_BodyCap``). A request holds its slot while its body
     arrives, so the body also has ``MCP_BODY_SECONDS`` to arrive in, or
-    ``MCP_UPLOAD_BODY_SECONDS`` for a token that may upload, then a 408.
+    ``MCP_UPLOAD_BODY_SECONDS`` for a large one from a token that may upload,
+    then a 408.
+
+    So a caller that sends its bodies slowly holds slots for as long as that
+    allows. One credential therefore holds at most half of each kind. A call
+    past its share gives up the slot it was authenticated in and waits for the
+    credential's own calls, ``MCP_OWN_SLOT_WAIT_SECONDS`` at most, then gets a
+    429: an agent that sends many calls at once has them run a few at a time.
 
     Django's bodies are counted the same way (``_to_django``).
     """
@@ -377,25 +404,31 @@ class MCPRouter:
         self.mcp_app = mcp_app
         self.mcp_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_REQUESTS)
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
+        # Each credential's share of those two, kept only while one of its calls holds or awaits it.
+        self.own_slots: WeakValueDictionary[tuple[str, bool], asyncio.Semaphore] = WeakValueDictionary()
         self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
         # How many of those bodies with no token of ours may hold at once. See _to_django.
         self.stranger_body_slots = asyncio.Semaphore(max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2))
 
+    def _own_slots(self, credential: str, *, large: bool) -> list[asyncio.Semaphore]:
+        """The slots a call of ``credential`` needs of its own, in the order the shared ones are taken."""
+        limits = {True: settings.MCP_MAX_CONCURRENT_UPLOADS, False: settings.MCP_MAX_CONCURRENT_REQUESTS}
+        return [
+            self.own_slots.setdefault((credential, kind), asyncio.Semaphore(max(1, limits[kind] // 2)))
+            for kind in ([True, False] if large else [False])
+        ]
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         if path == MCP_PATH_PREFIX or path.startswith(f"{MCP_PATH_PREFIX}/"):
-            wanted = [self.upload_slots, self.mcp_slots] if _may_carry_large_body(scope) else [self.mcp_slots]
+            large = _may_carry_large_body(scope)
+            wanted = [self.upload_slots, self.mcp_slots] if large else [self.mcp_slots]
             held: list[asyncio.Semaphore] = []
             # One finally gives back whatever was taken however the request
             # ends: a timeout, a client that hangs up mid-wait (a cancellation,
             # not a timeout), or a normal finish.
             try:
-                try:
-                    async with asyncio.timeout(MCP_SLOT_WAIT_SECONDS):
-                        for slot in wanted:
-                            await slot.acquire()
-                            held.append(slot)
-                except TimeoutError:
+                if not await _take(wanted, held, MCP_SLOT_WAIT_SECONDS):
                     await _send_error(send, 503, "The server is busy. Retry in a moment.", retry_after=1)
                     return
                 # Django's ASGIHandler opens a ThreadSensitiveContext per request;
@@ -406,34 +439,50 @@ class MCPRouter:
                 # would then head-of-line-block every other MCP call in the worker.
                 # A per-request context gives each request its own executor, the
                 # same isolation Django requests get.
+                #
+                # One for the door and one for the app, so that a call waiting
+                # for its share between them keeps no thread.
                 async with ThreadSensitiveContext():
-                    if (refused := await authenticate_request(scope)) is not None:
-                        if isinstance(refused, MCPRateLimitedError):
-                            await _send_error(send, 429, str(refused), retry_after=refused.retry_after)
-                        else:
-                            sent_one = any(name == b"authorization" for name, _ in scope.get("headers") or [])
-                            challenge = oauth.www_authenticate(invalid=sent_one)
-                            await _send_error(send, 401, str(refused), www_authenticate=challenge)
+                    refused = await authenticate_request(scope)
+                    may_upload = refused is None and await may_send_large_body(scope)
+                if refused is not None:
+                    if isinstance(refused, MCPRateLimitedError):
+                        await _send_error(send, 429, str(refused), retry_after=refused.retry_after)
+                    else:
+                        sent_one = any(name == b"authorization" for name, _ in scope.get("headers") or [])
+                        challenge = oauth.www_authenticate(invalid=sent_one)
+                        await _send_error(send, 401, str(refused), www_authenticate=challenge)
+                    return
+                cap = mcp.settings.max_request_body_size if may_upload else settings.MCP_MAX_REQUEST_BYTES
+                if _states_large_body(scope) and not may_upload:
+                    await _send_too_large(scope, send, cap, may_upload=False)
+                    return
+                if (credential := credential_of(scope)) is not None:
+                    own = self._own_slots(credential, large=large)
+                    if any(slot.locked() for slot in own):
+                        while held:
+                            held.pop().release()
+                        own += wanted
+                    if not await _take(own, held, MCP_OWN_SLOT_WAIT_SECONDS):
+                        audit_invalid_request(scope, "too_many_at_once")
+                        message = "This credential has too many calls running at once. Retry in a moment."
+                        await _send_error(send, 429, message, retry_after=1)
                         return
-                    may_upload = await may_send_large_body(scope)
-                    cap = mcp.settings.max_request_body_size if may_upload else settings.MCP_MAX_REQUEST_BYTES
-                    if _states_large_body(scope) and not may_upload:
-                        await _send_too_large(scope, send, cap, may_upload=False)
-                        return
-                    seconds = MCP_UPLOAD_BODY_SECONDS if may_upload else MCP_BODY_SECONDS
-                    body = _BodyCap(receive, send, cap, seconds)
+                seconds = MCP_UPLOAD_BODY_SECONDS if may_upload and large else MCP_BODY_SECONDS
+                body = _BodyCap(receive, send, cap, seconds)
+                async with ThreadSensitiveContext():
                     try:
                         await self.mcp_app(scope, body.receive, body.send)
                     except Exception:
                         # The app may raise on the hang-up it was told about.
                         if not body.cut:
                             raise
-                    if body.timed_out and not body.started:
-                        await _send_too_slow(scope, send, seconds)
-                    elif body.exceeded and not body.started:
-                        await _send_too_large(scope, send, cap, may_upload=may_upload)
-                    elif not body.cut:
-                        audit_rejected(scope, body.status, body.whole_answer, body.tail)
+                if body.timed_out and not body.started:
+                    await _send_too_slow(scope, send, seconds)
+                elif body.exceeded and not body.started:
+                    await _send_too_large(scope, send, cap, may_upload=may_upload)
+                elif not body.cut:
+                    audit_rejected(scope, body.status, body.whole_answer, body.tail)
             finally:
                 for slot in held:
                     slot.release()
@@ -490,16 +539,11 @@ class MCPRouter:
 
         async def admit() -> bool:
             wanted = [self.body_slots] if _carries_signed_token(scope) else [self.stranger_body_slots, self.body_slots]
-            try:
-                async with asyncio.timeout(BODY_SLOT_WAIT_SECONDS):
-                    for slot in wanted:
-                        await slot.acquire()
-                        held.append(slot)
-            except TimeoutError:
-                while held:
-                    held.pop().release()
-                return False
-            return True
+            if await _take(wanted, held, BODY_SLOT_WAIT_SECONDS):
+                return True
+            while held:
+                held.pop().release()
+            return False
 
         waited = 0.0
         abandoned = False

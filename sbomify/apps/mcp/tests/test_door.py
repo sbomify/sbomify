@@ -310,13 +310,17 @@ async def test_an_upload_of_no_stated_length_goes_through_up_to_the_upload_cap(m
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_a_body_that_stalls_gets_a_408_and_gives_its_slot_back(make_token, settings, monkeypatch):
-    """A request holds its slot while its body arrives, so the body gets a deadline."""
+@pytest.mark.parametrize("preset", ["agent", "publish"])
+async def test_a_body_that_stalls_gets_a_408_and_gives_its_slot_back(make_token, settings, monkeypatch, preset):
+    """A request holds its slot while its body arrives, so the body gets a deadline.
+
+    A token that may upload gets no longer than others for a body that is small.
+    """
     import sbomify.asgi
 
     settings.MCP_MAX_CONCURRENT_REQUESTS = 1
     monkeypatch.setattr(sbomify.asgi, "MCP_BODY_SECONDS", 0.05)
-    token = await sync_to_async(make_token)(SCOPE_PRESETS["agent"])
+    token = await sync_to_async(make_token)(SCOPE_PRESETS[preset])
     router = _router(_Reader())
 
     first = True
@@ -513,3 +517,108 @@ def test_a_rejection_is_read_from_the_answer_however_long(status, answer, tail, 
     from sbomify.apps.mcp.auth import _rejection
 
     assert _rejection(status, answer, tail) == reason
+
+
+async def _stalls():
+    await asyncio.Event().wait()
+
+
+async def _start(router, token, count: int, receive=_stalls, **scope) -> list[asyncio.Task]:
+    """``count`` calls of one token, let go until each is as far as it gets."""
+    calls = [asyncio.create_task(_drive(router, _scope(token.encoded_token, **scope), receive)) for _ in range(count)]
+    await asyncio.wait(calls, timeout=0.5)
+    return calls
+
+
+async def _hang_up(calls: list[asyncio.Task]) -> None:
+    for call in calls:
+        call.cancel()
+    await asyncio.gather(*calls, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("length", [64, LARGE], ids=["calls", "uploads"])
+async def test_a_token_that_sends_its_bodies_slowly_leaves_slots_for_others(make_token, settings, monkeypatch, length):
+    import sbomify.asgi
+
+    settings.MCP_MAX_CONCURRENT_REQUESTS = 4
+    settings.MCP_MAX_CONCURRENT_UPLOADS = 2
+    monkeypatch.setattr(sbomify.asgi, "MCP_SLOT_WAIT_SECONDS", 0.5)
+    slow, other = [await sync_to_async(make_token)(None) for _ in range(2)]
+    router = _router(_Reader())
+
+    stalled = await _start(router, slow, 5, length=length)
+    answer = await _drive(router, _scope(other.encoded_token, length=length), _body(length))
+
+    assert answer[0]["status"] == 200
+    await _hang_up(stalled)
+    # Everything they held or waited for is back, whichever of the two it was.
+    assert not any(slot.locked() for slot in router.own_slots.values())
+    assert (router.mcp_slots._value, router.upload_slots._value) == (4, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_a_client_that_hangs_up_or_an_app_that_fails_gives_the_tokens_share_back(make_token, settings):
+    settings.MCP_MAX_CONCURRENT_REQUESTS = 2
+    token = await sync_to_async(make_token)(None)
+    router = _router(_Reader())
+
+    async def hangs_up():
+        return {"type": "http.disconnect"}
+
+    async def fails(scope, receive, send):
+        raise RuntimeError
+
+    assert await _drive(router, _scope(token.encoded_token), hangs_up) == []
+    router.mcp_app = fails
+    with pytest.raises(RuntimeError):
+        await _drive(router, _scope(token.encoded_token), _body(64))
+
+    assert not any(slot.locked() for slot in router.own_slots.values())
+    assert router.mcp_slots._value == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_an_agent_that_sends_many_calls_at_once_gets_every_answer(make_token, settings):
+    settings.MCP_MAX_CONCURRENT_REQUESTS = 4
+    token = await sync_to_async(make_token)(None)
+    running = peak = 0
+
+    async def app(scope, receive, send):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        await _Recorder()(scope, receive, send)
+
+    router = _router(app)
+    answers = await asyncio.gather(*(_drive(router, _scope(token.encoded_token)) for _ in range(12)))
+
+    assert [answer[0]["status"] for answer in answers] == [200] * 12
+    assert peak == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_a_call_past_the_tokens_share_is_told_to_retry_and_audited(make_token, settings, monkeypatch):
+    import sbomify.asgi
+
+    settings.MCP_MAX_CONCURRENT_REQUESTS = 2
+    monkeypatch.setattr(sbomify.asgi, "MCP_OWN_SLOT_WAIT_SECONDS", 0.05)
+    token = await sync_to_async(make_token)(None)
+    router = _router(_Reader())
+    stalled = await _start(router, token, 1)
+
+    with patch.object(limits, "log") as spy:
+        refused = await _drive(router, _scope(token.encoded_token))
+
+    assert refused[0]["status"] == 429
+    assert (b"retry-after", b"1") in refused[0]["headers"]
+    assert _tool_call_events(spy) == [("invalid_request", "too_many_at_once")]
+    await _hang_up(stalled)
+    after = await _drive(router, _scope(token.encoded_token), _body(64))
+    assert after[0]["status"] == 200
