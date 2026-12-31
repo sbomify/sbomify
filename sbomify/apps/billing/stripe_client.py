@@ -370,11 +370,6 @@ class StripeClient:
         return stripe.Subscription.list(customer=customer_id, limit=limit, api_key=self._api_key)
 
     @handle_stripe_errors
-    def list_invoices(self, **kwargs: Any) -> Any:
-        """List invoices with optional filters."""
-        return stripe.Invoice.list(api_key=self._api_key, **kwargs)
-
-    @handle_stripe_errors
     def get_product(self, product_id: str) -> Any:
         """Retrieve a product from Stripe."""
         return stripe.Product.retrieve(product_id, api_key=self._api_key)

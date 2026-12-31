@@ -482,7 +482,7 @@ def _update_billing_from_subscription(
 
         from .stripe_sync import get_period_end_from_subscription
 
-        next_billing_date = get_period_end_from_subscription(subscription, subscription.id)
+        next_billing_date = get_period_end_from_subscription(subscription)
         if next_billing_date:
             billing_limits["next_billing_date"] = next_billing_date
 

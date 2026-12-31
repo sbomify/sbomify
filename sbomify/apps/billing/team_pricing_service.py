@@ -219,7 +219,7 @@ class TeamPricingService:
             # This will use cancel_at if subscription is scheduled to cancel, otherwise period_end
             from .stripe_sync import get_period_end_from_subscription
 
-            next_billing_date = get_period_end_from_subscription(subscription, subscription_id)
+            next_billing_date = get_period_end_from_subscription(subscription)
 
             # Get invoice amount (optional, wrap in try/except)
             amount: float | None = None
