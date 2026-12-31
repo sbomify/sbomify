@@ -21,6 +21,7 @@ from dramatiq.middleware import TimeLimitExceeded
 
 from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason
 from sbomify.apps.plugins.sdk.results import AssessmentResult, AssessmentSummary, PluginMetadata
@@ -215,6 +216,23 @@ def test_a_database_fault_puts_the_run_back(sbom, queued) -> None:
 
     assert WatchedPlugin.attempts == 2
     assert seen_by_others() == ["completed"]
+
+
+def test_a_worker_that_lost_its_claim_cannot_fail_the_run(sbom, queued) -> None:
+    """It was stuck for longer than its claim lasts, and another worker has the run by now."""
+    late: list[AssessmentRun] = []
+
+    def first_worker_gives_up() -> None:
+        stuck = AssessmentRun.objects.get(id=queued.id)
+        stuck.retry_at = timezone.now() - timedelta(minutes=1)
+        with pytest.raises(RunTakenError):
+            PluginOrchestrator()._mark_failed(stuck, "too late")
+        late.append(stuck)
+
+    with working(first_worker_gives_up):
+        assert deliver(sbom, queued)["status"] == "completed"
+
+    assert late and seen_by_others() == ["completed"]
 
 
 def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, queued, mocker) -> None:

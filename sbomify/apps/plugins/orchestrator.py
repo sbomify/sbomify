@@ -607,6 +607,9 @@ class PluginOrchestrator:
     def _settling(self, assessment_run: AssessmentRun) -> Iterator[None]:
         """The one short transaction that settles a run. The first to settle it wins, and a result never changes.
 
+        The run has to be as the caller last saw it. A changed ``retry_at`` is the claim of
+        another worker, which took the run over from one that was stuck past its own.
+
         The row is locked first and the report lock taken second, the order every
         settling path uses, so two of them on one run cannot deadlock. Settled
         under the missing-content report lock, so a check that is reading the
@@ -616,7 +619,9 @@ class PluginOrchestrator:
         """
         with transaction.atomic():
             open_run = AssessmentRun.objects.select_for_update(no_key=True).filter(
-                id=assessment_run.id, status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value)
+                id=assessment_run.id,
+                status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value),
+                retry_at=assessment_run.retry_at,
             )
             if open_run.values_list("id", flat=True).first() is None:
                 raise RunTakenError(assessment_run.id)
