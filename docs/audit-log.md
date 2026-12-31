@@ -59,7 +59,8 @@ fails, becomes a `request.*` event. It is filed under the workspace its URL or
 workspace-bound token names, and only when the person is a member of that
 workspace: an outsider cannot write into another workspace's log. A new endpoint is therefore covered before anyone adds it to
 `TRACKED`. Refusals (401 and 403) are recorded with outcome `denied`, other
-errors with `failure`. Request bodies are never recorded.
+errors with `failure`, and so is a form that answers with an error message.
+Request bodies are never recorded.
 
 Reads are not recorded, except through MCP, where every tool call is: an
 agent's reads are part of what it did on someone's behalf.

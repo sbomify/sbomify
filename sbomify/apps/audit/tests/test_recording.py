@@ -108,7 +108,8 @@ def test_unrecognised_write_falls_back_to_a_request_event(owner_client, enterpri
         )
 
     [event] = events(enterprise, action="request.post")
-    assert event.outcome == Outcome.SUCCESS
+    # The page refuses an action it does not know.
+    assert event.outcome == Outcome.FAILURE
     assert event.metadata["route"] == "workspaces:team_settings_tab"
     assert event.metadata["form"] == {"unknown_action": "update"}
     assert "do-not-log" not in json.dumps(event.metadata)
@@ -124,6 +125,26 @@ def test_refused_write_is_recorded_as_denied(client, enterprise, member_user):
     assert event.status_code == 403
     assert event.actor_user_id == member_user.pk
     assert event.actor_role == "member"
+
+
+@pytest.mark.parametrize(
+    ("route", "form", "status", "outcome"),
+    [
+        # An HTMX form answers with a toast, any other with a message on the page it returns to.
+        ("audit:retention", {"retention_days": "soon"}, 200, Outcome.FAILURE),
+        ("controls:status_update", {}, 302, Outcome.FAILURE),
+        ("audit:retention", {"retention_days": "365"}, 200, Outcome.SUCCESS),
+    ],
+)
+def test_a_form_that_shows_an_error_is_recorded_as_failed(
+    owner_client, enterprise, route, form, status, outcome, django_capture_on_commit_callbacks
+):
+    with django_capture_on_commit_callbacks(execute=True):
+        response = owner_client.post(reverse(route, kwargs={"workspace_key": enterprise.key}), form)
+    assert response.status_code == status
+
+    [event] = events(enterprise, action="request.post")
+    assert (event.outcome, event.status_code) == (outcome, status)
 
 
 def test_reads_are_not_recorded(owner_client, enterprise, django_capture_on_commit_callbacks):

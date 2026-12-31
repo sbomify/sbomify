@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 
 from .context import audit_context, from_request
@@ -73,12 +74,24 @@ def _is_member(user: Any, workspace_id: int) -> bool:
     return Member.objects.filter(user=user, team_id=workspace_id).exists()
 
 
-def _outcome(status: int) -> str:
-    if status in (401, 403):
+def _outcome(request: HttpRequest, response: HttpResponse) -> str:
+    if response.status_code in (401, 403):
         return Outcome.DENIED
-    if status >= 400:
+    if response.status_code >= 400 or _shows_error(request, response):
         return Outcome.FAILURE
     return Outcome.SUCCESS
+
+
+def _shows_error(request: HttpRequest, response: HttpResponse) -> bool:
+    """Whether the user is told it failed: a form does that with a message on a 200 or a redirect.
+
+    A quote inside a message is escaped in the header, so its text cannot match.
+    """
+    if '"type": "error"' in response.headers.get("HX-Trigger", ""):
+        return True
+    storage = messages.get_messages(request)
+    # Nothing added: whatever it holds is from an earlier request.
+    return getattr(storage, "added_new", False) and any(message.level >= messages.ERROR for message in storage)
 
 
 def _form_actions(request: HttpRequest) -> dict[str, str]:
@@ -123,7 +136,7 @@ class AuditMiddleware:
             f"request.{(request.method or '').lower()}",
             workspace=workspace_id,
             target=Target("route", "", (match.view_name if match is not None else request.path)[:255]),
-            outcome=_outcome(response.status_code),
+            outcome=_outcome(request, response),
             status_code=response.status_code,
             metadata=metadata,
         )

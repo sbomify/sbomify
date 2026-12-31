@@ -255,8 +255,8 @@ def record_retention_refused(workspace: Any, days: int) -> None:
     """A refused retention change is recorded like an applied one, as denied.
 
     The HTMX form answers a refusal with a 200 toast, so the request event the
-    middleware writes would read as a success. The API answers 403 and the
-    middleware records that one.
+    middleware writes would read as a failed attempt, not a refused one. The
+    API answers 403 and the middleware records that one.
     """
     record(
         "workspace.updated",
