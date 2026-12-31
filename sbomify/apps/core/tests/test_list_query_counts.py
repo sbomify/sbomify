@@ -17,7 +17,7 @@ from django.urls import reverse
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
-from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.documents.models import Document
 from sbomify.apps.teams.models import Member, Workspace
@@ -27,10 +27,10 @@ pytestmark = pytest.mark.django_db
 VISIBILITIES = (Component.Visibility.PUBLIC, Component.Visibility.GATED, Component.Visibility.PRIVATE)
 
 
-def _queries(client: Client, url: str) -> int:
-    client.get(url)  # the first read may create what the later ones only find
+def _queries(client: Client, url: str, **headers: str) -> int:
+    client.get(url, **headers)  # the first read may create what the later ones only find
     with CaptureQueriesContext(connection) as captured:
-        assert client.get(url).status_code == 200
+        assert client.get(url, **headers).status_code == 200
     return len(captured)
 
 
@@ -149,3 +149,21 @@ def test_a_list_still_creates_the_missing_latest_releases(team, authenticated_we
     latest = Release.objects.filter(product__in=products, name="latest", is_latest=True)
     assert set(latest.values_list("product_id", flat=True)) == {product.id for product in products}
     assert latest.get(product=products[0]).artifacts.count() == 3
+
+
+@pytest.mark.parametrize("view", ["documents_table", "documents_table_public"])
+def test_more_documents_take_no_more_queries_for_the_table(team, authenticated_web_client, view):
+    component = Component.objects.filter(team=team, visibility=Component.Visibility.PUBLIC).first()
+    release = Release.objects.create(product=component.products.first(), name="v1")
+    url = reverse(f"documents:{view}", args=[component.id])
+
+    def add_documents(start: int, stop: int) -> None:
+        for i in range(start, stop):
+            document = Document.objects.create(name=f"document {i}", version=str(i), component=component)
+            ReleaseArtifact.objects.create(release=release, document=document)
+
+    add_documents(0, 3)
+    before = _queries(authenticated_web_client, url, HTTP_HX_REQUEST="true")
+    add_documents(3, 12)
+
+    assert _queries(authenticated_web_client, url, HTTP_HX_REQUEST="true") == before
