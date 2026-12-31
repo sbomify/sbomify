@@ -166,10 +166,14 @@ def _candidates(older_than_days: int) -> Any:
     """Inline payloads past the age floor, current or not, oldest first."""
     from sbomify.apps.plugins.models import AssessmentRun
 
-    cutoff = timezone.now() - timedelta(days=max(0, older_than_days))
+    now = timezone.now()
+    cutoff = now - timedelta(days=max(0, older_than_days))
     return (
         AssessmentRun.objects.filter(result_object_key="", created_at__lt=cutoff)
         .exclude(result__isnull=True)
+        # An old run can settle while the sweep is at work, after its pair was
+        # ranked without it. The next pass decides on it.
+        .exclude(completed_at__gte=now)
         # Oldest first: the coldest rows are the least likely to be contended and
         # the most likely to still be here on the next pass if this one stops.
         .order_by("created_at", "id")
@@ -191,10 +195,11 @@ def demotable_batches(
     """The demotable ids, one page of candidates at a time, oldest first.
 
     A first pass covers the whole historical backlog, so the candidates are
-    paged rather than loaded, and each page is ranked against the runs of its
-    own SBOMs and plugins. Paged on ``(created_at, id)`` rather than by offset:
-    a protected run stays a candidate, so an offset would skip rows once the
-    pages before it had been demoted.
+    paged rather than loaded, and each (sbom, plugin) is ranked at the first page
+    it appears on. Ranking reads every run of the pair, so doing it again for each
+    page one of them lands on costs the square of its history. Paged on
+    ``(created_at, id)`` rather than by offset: a protected run stays a candidate,
+    so an offset would skip rows once the pages before it had been demoted.
     """
     for _, demotable in _demotable_pages(older_than_days=older_than_days, batch_size=batch_size, limit=limit):
         yield demotable
@@ -208,6 +213,8 @@ def _demotable_pages(*, older_than_days: int, batch_size: int, limit: int | None
     page_size = max(1, batch_size)
     remaining = limit
     after = Q()
+    ranked: set[tuple[Any, str]] = set()
+    protected: set[Any] = set()
     while remaining is None or remaining > 0:
         size = page_size if remaining is None else min(page_size, remaining)
         page = list(candidates.filter(after).values_list("id", "sbom_id", "plugin_name", "created_at")[:size])
@@ -218,7 +225,9 @@ def _demotable_pages(*, older_than_days: int, batch_size: int, limit: int | None
         last_id, _, _, last_created = page[-1]
         # The leading >= is what the index can start from; the OR alone is a filter.
         after = Q(created_at__gte=last_created) & (Q(created_at__gt=last_created) | Q(id__gt=last_id))
-        protected = current_run_ids({sbom_id for _, sbom_id, _, _ in page}, {plugin for _, _, plugin, _ in page})
+        unranked = {(sbom_id, plugin) for _, sbom_id, plugin, _ in page} - ranked
+        protected |= current_run_ids({sbom_id for sbom_id, _ in unranked}, {plugin for _, plugin in unranked})
+        ranked |= unranked
         yield len(page), [run_id for run_id, _, _, _ in page if run_id not in protected]
 
 

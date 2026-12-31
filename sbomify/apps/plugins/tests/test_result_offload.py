@@ -459,18 +459,41 @@ class TestTheMove:
 
     def test_the_sweep_holds_one_page_of_candidates_at_a_time(self, sbom, bucket, mocker):
         """A first pass over a large table must not load every candidate up
-        front, so each page is ranked on its own SBOMs and plugins."""
+        front, so each page is ranked on its own SBOMs and plugins. A pair whose
+        runs fill many pages is ranked once: ranking reads all of them."""
         from sbomify.apps.plugins import offload
 
         current = _run(sbom, days_ago=400)
         older = [_run(sbom, days_ago=day) for day in (500, 600, 700)]
+        other = [_run(sbom, "dependency-track", days_ago=day) for day in (450, 460)]
         ranked = mocker.spy(offload, "current_run_ids")
 
-        assert offload_assessment_results(batch_size=2) == len(older)
+        assert offload_assessment_results(batch_size=2) == len(older) + 1
 
-        assert ranked.call_count == 2
+        assert [call.args for call in ranked.call_args_list if call.args[0]] == [
+            ({sbom.id}, {"osv"}),
+            ({sbom.id}, {"dependency-track"}),
+        ]
+        assert AssessmentRun.objects.get(pk=other[0].pk).result_object_key == ""
         assert AssessmentRun.objects.get(pk=current.pk).result_object_key == ""
         assert all(AssessmentRun.objects.get(pk=run.pk).result_object_key for run in older)
+
+    def test_an_old_run_that_settles_during_the_sweep_is_left_for_the_next_one(self, sbom, bucket):
+        """It is the newest completed run now, and its pair was ranked before it had a result."""
+        for day in (500, 600, 700):
+            _run(sbom, days_ago=day)
+        settles_late = _run(sbom, days_ago=400, status="running")
+        AssessmentRun.objects.filter(pk=settles_late.pk).update(result=None)
+
+        def settle(progress) -> None:
+            AssessmentRun.objects.filter(pk=settles_late.pk, status="running").update(
+                status="completed", result=_result(), completed_at=timezone.now()
+            )
+
+        offload_assessment_results(batch_size=1, on_progress=settle)
+
+        settles_late.refresh_from_db()
+        assert settles_late.result is not None
 
     def test_a_dry_run_counts_across_pages(self, sbom, bucket):
         _run(sbom, days_ago=400)
