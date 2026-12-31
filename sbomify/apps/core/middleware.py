@@ -18,6 +18,7 @@ from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
 
 from sbomify.apps.core.errors import error_response
+from sbomify.apps.core.parse_budget import WorkingMemory
 from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode
 from sbomify.apps.core.utils import get_client_ip
@@ -778,12 +779,12 @@ class GzipRequestDecompressionMiddleware:
         if compressed is None:
             return HttpResponseBadRequest(f"Compressed request body exceeds the {max_size} byte limit")
 
-        decompressed_size = 0
+        inflated = WorkingMemory()
         try:
             with _InflatedBody(compressed) as body:
                 while chunk := body.read(_GZIP_CHUNK):
-                    decompressed_size += len(chunk)
-                    if decompressed_size > max_size:
+                    inflated.add(chunk)
+                    if inflated.length > max_size:
                         logger.warning("Gzip request body exceeded %d byte limit from %s", max_size, request.path)
                         return HttpResponseBadRequest(f"Decompressed request body exceeds the {max_size} byte limit")
         except _TooManyGzipMembers:
@@ -793,7 +794,7 @@ class GzipRequestDecompressionMiddleware:
             logger.warning("Invalid gzip data in request body for %s", request.path)
             return HttpResponseBadRequest("Invalid gzip data in request body")
 
-        logger.debug("Gzip request body for %s: %d -> %d bytes", request.path, len(compressed), decompressed_size)
+        logger.debug("Gzip request body for %s: %d -> %d bytes", request.path, len(compressed), inflated.length)
         # Handed on as an unread stream of a stated length, not as request.body.
         # Whatever reads it next then holds the inflated size to its own
         # ceiling: DATA_UPLOAD_MAX_MEMORY_SIZE for request.body, the route's own
@@ -801,7 +802,8 @@ class GzipRequestDecompressionMiddleware:
         del request._body  # noqa: SLF001 (intentional Django internal access)
         request._stream = io.BufferedReader(_InflatedBody(compressed))  # noqa: SLF001
         request._read_started = False  # type: ignore[attr-defined]  # noqa: SLF001 (not in django-stubs)
-        request.META["CONTENT_LENGTH"] = str(decompressed_size)
+        request.META["CONTENT_LENGTH"] = str(inflated.length)
+        request.working_memory = inflated  # type: ignore[attr-defined]  # for LargeUploadMiddleware
         del request.META["HTTP_CONTENT_ENCODING"]
 
         return self.get_response(request)

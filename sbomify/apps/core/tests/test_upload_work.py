@@ -1,9 +1,11 @@
-"""One process works on so many bytes of uploads at once, and callers take turns."""
+"""One process gives uploads so much memory at once, and callers take turns."""
 
 import asyncio
 import gzip
+import io
 import json
 import threading
+import tracemalloc
 from collections.abc import Callable
 from types import SimpleNamespace
 
@@ -13,9 +15,18 @@ from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
 
 import sbomify.apps.core.upload_work as upload_work_module
+from sbomify.apps.core.parse_budget import WorkingMemory
 from sbomify.apps.core.tests.shared_fixtures import authenticated_api_client  # noqa: F401
-from sbomify.apps.core.upload_work import DOOR_WAIT_SCOPE_KEY, WORK_WAIT_SECONDS, LargeUploadMiddleware, UploadWork
+from sbomify.apps.core.upload_work import (
+    DOOR_WAIT_SCOPE_KEY,
+    MEMORY_FACTOR,
+    WORK_WAIT_SECONDS,
+    LargeUploadMiddleware,
+    UploadWork,
+    _memory_for,
+)
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.sboms.schemas import validate_cyclonedx_sbom, validate_spdx_sbom
 
 LARGE = settings.FILE_UPLOAD_MAX_MEMORY_SIZE + 1
 
@@ -23,7 +34,7 @@ LARGE = settings.FILE_UPLOAD_MAX_MEMORY_SIZE + 1
 @pytest.fixture
 def work(monkeypatch) -> UploadWork:
     """A budget of this test's own, with nobody waiting long for it."""
-    work = UploadWork(settings.ARTIFACT_MAX_UPLOAD_SIZE)
+    work = UploadWork(MEMORY_FACTOR * settings.ARTIFACT_MAX_UPLOAD_SIZE)
     monkeypatch.setattr(upload_work_module, "upload_work", work)
     monkeypatch.setattr(upload_work_module, "WORK_WAIT_SECONDS", 0.05)
     return work
@@ -93,6 +104,78 @@ def test_small_uploads_do_not_overtake_a_large_one_that_is_next() -> None:
     assert started == [("b", 100), ("c", 10)]
 
 
+_CDX = '{"bomFormat":"CycloneDX","specVersion":"%s","version":1,"%s":[%s]}'
+_SPDX = '{"spdxVersion":"SPDX-2.3","SPDXID":"D","dataLicense":"CC0-1.0","name":"n","creationInfo":{},"packages":[%s]}'
+_SPDX3 = '{"@context":"https://spdx.org/rdf/3.0/","@graph":[{"type":"CreationInfo","specVersion":"3.0"},%s]}'
+_EACH = 40_000
+# Accepted documents that take many times their length, and one refused for each of its values.
+DENSE = {
+    "dependencies": _CDX % ("1.6", "dependencies", ",".join(['{"ref":"a"}'] * _EACH)),
+    "properties": _CDX % ("1.5", "properties", ",".join(['{"name":"a"}'] * _EACH)),
+    "components": _CDX % ("1.6", "components", ",".join(['{"type":"file","name":"a"}'] * _EACH)),
+    "names": _CDX % ("1.3", "x", "{%s}" % ",".join(f'"{number:x}":0' for number in range(_EACH))),
+    "empty objects": _CDX % ("1.3", "x", ",".join(["{}"] * _EACH)),
+    "text with an emoji": _CDX % ("1.3", "x", '"%s\U0001f600"' % ("a" * 20 * _EACH)),
+    "text with an escaped emoji": _CDX % ("1.3", "x", r'"%s\ud83d\ude00"' % ("a" * 20 * _EACH)),
+    "text in Chinese": _CDX % ("1.3", "x", '"%s\u6f22"' % ("a" * 20 * _EACH)),
+    "SPDX packages": _SPDX % ",".join(['{"name":"a"}'] * _EACH),
+    "SPDX 3 packages": _SPDX3 % ",".join(['{"type":"software_Package"}'] * _EACH),
+    "refused components": _CDX % ("1.6", "components", ",".join(["{}"] * _EACH)),
+}
+
+
+@pytest.mark.parametrize("shape", DENSE)
+def test_a_dense_document_is_charged_what_it_takes(shape: str) -> None:
+    """Charged by its length, a document that takes thirty times that shared a turn with nine others like it."""
+    raw = DENSE[shape].encode()
+
+    def accepted() -> bool:
+        document = json.loads(raw)
+        try:
+            (validate_spdx_sbom if "SPDX" in shape else validate_cyclonedx_sbom)(document)
+        except ValueError:
+            return False
+        return True
+
+    assert accepted() == (shape != "refused components")  # and the check itself is built, once for all documents
+    tracemalloc.start()
+    try:
+        accepted()
+        peak = len(raw) + tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak <= WorkingMemory(raw).total
+
+
+def _arrived(body: bytes) -> HttpRequest:
+    """A request as ASGI hands it on, its body whole in a file."""
+    request = RequestFactory().post("/", b"", content_type="application/json")
+    request._stream = io.BytesIO(body)
+    request.user = SimpleNamespace(is_authenticated=False)
+    return request
+
+
+def test_a_body_is_charged_by_what_is_in_it_and_can_still_be_read() -> None:
+    body = json.dumps(
+        {"name": "漢", "values": [{"a": number} for number in range(200_000)]}, ensure_ascii=False
+    ).encode()
+    assert len(body) > upload_work_module._CHUNK
+    request = _arrived(body)
+
+    assert _memory_for(request) == WorkingMemory(body).total > 20 * len(body)
+    assert request._stream.read() == body
+
+
+def test_a_short_body_of_tiny_values_waits_as_a_long_one_does(work) -> None:
+    middleware = LargeUploadMiddleware(lambda request: HttpResponse("ok"))
+
+    with work.turn("someone", work.capacity, 0):
+        plain, dense = middleware(_arrived(b"x" * 200_000)), middleware(_arrived(b"[" * 200_000))
+
+    assert (plain.status_code, dense.status_code) == (200, 503)
+
+
 def _request(size: int, **headers: str) -> HttpRequest:
     request = RequestFactory().post("/", b"x", content_type="application/json", **headers)
     request.META["CONTENT_LENGTH"] = str(size)
@@ -151,7 +234,7 @@ def test_a_compressed_upload_is_measured_by_what_it_inflates_to(
         "specVersion": "1.6",
         "version": 1,
         "metadata": {"component": {"type": "firmware", "name": "Firmware", "version": "1.0"}},
-        "components": [{"type": "library", "name": "lib", "description": "x" * LARGE}],
+        "components": [{"type": "library", "name": "lib", "description": "x" * 4 * LARGE}],
     }
     body = gzip.compress(json.dumps(document).encode())
     assert len(body) < settings.FILE_UPLOAD_MAX_MEMORY_SIZE
@@ -181,7 +264,8 @@ async def test_a_body_that_is_still_arriving_takes_no_turn(work, monkeypatch) ->
     free_while_arriving, sizes, answer = [], [], []
     turn = work.turn
     monkeypatch.setattr(work, "turn", lambda caller, size, patience: sizes.append(size) or turn(caller, size, patience))
-    chunks = [b"x" * LARGE, b"x", b"x"]
+    chunks = [b"[" * LARGE, b"[", b"["]
+    needed = WorkingMemory(b"".join(chunks)).total
 
     async def receive():
         if not chunks:
@@ -203,6 +287,6 @@ async def test_a_body_that_is_still_arriving_takes_no_turn(work, monkeypatch) ->
     await MCPRouter(django_application, None)(scope, receive, send)
 
     assert free_while_arriving == [work.capacity] * 3
-    assert sizes == [LARGE + 2]  # measured, since the headers do not state it
+    assert sizes == [needed]  # measured, since the headers do not state it
     assert answer[0]["status"] == 403  # it carries no credentials
     assert work.free == work.capacity

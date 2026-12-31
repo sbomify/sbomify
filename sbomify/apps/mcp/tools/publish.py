@@ -25,10 +25,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-from django.conf import settings
 from mcp.server.fastmcp.exceptions import ToolError
 
-from sbomify.apps.core.upload_work import BUSY, upload_work
+from sbomify.apps.core.parse_budget import WorkingMemory
+from sbomify.apps.core.upload_work import BUSY, is_small, upload_work
 
 from ..auth import Principal
 from ..limits import enforce_upload_size
@@ -71,10 +71,11 @@ def _upload_bytes(content: str, *, label: str) -> bytes:
 @contextmanager
 def _upload_turn(principal: Principal, raw: bytes) -> Iterator[None]:
     """Work on ``raw`` when its turn comes, the same turns uploads over REST take (``LargeUploadMiddleware``)."""
-    if len(raw) <= settings.FILE_UPLOAD_MAX_MEMORY_SIZE:
+    needed = WorkingMemory(raw).total
+    if is_small(needed):
         yield
         return
-    with upload_work.turn(str(principal.request.user.pk), len(raw)) as started:
+    with upload_work.turn(str(principal.request.user.pk), needed) as started:
         if not started:
             raise ToolError(BUSY)
         yield

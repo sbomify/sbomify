@@ -1,16 +1,16 @@
-"""How much of what people upload one process works on at a time.
+"""How much memory one process gives to what people upload at a time.
 
-An uploaded SBOM is parsed whole, and parsed it takes five to eight times its
-size in memory. The door (``sbomify/asgi.py``) bounds how many large bodies are
-on disk, but not what happens once they are read: a compressed one is small
-when it arrives, and four of the largest at once need more than a pod has.
+An uploaded SBOM is parsed whole. An ordinary one takes four to nine times its
+size that way, and one made of tiny values up to thirty times. The door
+(``sbomify/asgi.py``) bounds how many large bodies are on disk, but not what
+happens once they are read: a compressed one is small when it arrives, and
+four of the largest at once need more than a pod has.
 """
 
 from __future__ import annotations
 
 import itertools
 import logging
-import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
+
+from sbomify.apps.core.parse_budget import WorkingMemory
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,11 @@ logger = logging.getLogger(__name__)
 WORK_WAIT_SECONDS = 10.0
 RETRY_AFTER_SECONDS = 5
 BUSY = "The server is busy with other large uploads. Retry in a moment."
+
+MEMORY_FACTOR = 10
+"""How many times the upload ceiling the uploads at work may take in memory, all together.
+
+Room for one real SBOM at the ceiling, however dense. The chart sizes a pod by this."""
 
 DOOR_WAIT_SCOPE_KEY = "sbomify.body_slot_waited"
 """Where the door notes, on the ASGI scope, how long the body has waited already."""
@@ -39,9 +46,9 @@ class _Waiting:
 
 
 class UploadWork:
-    """``capacity`` bytes of uploads at work at once, given out in turns.
+    """``capacity`` bytes of memory for the uploads at work, given out in turns.
 
-    The largest upload has the process to itself, and smaller ones share it.
+    One that needs all of it has the process to itself, and smaller ones share it.
     Who comes next is the caller served longest ago, so someone who queues
     fifty uploads gets one turn, not fifty, before the next caller has theirs.
     """
@@ -85,20 +92,25 @@ class UploadWork:
                     self._changed.notify_all()
 
 
-upload_work = UploadWork(settings.ARTIFACT_MAX_UPLOAD_SIZE)
+upload_work = UploadWork(MEMORY_FACTOR * settings.ARTIFACT_MAX_UPLOAD_SIZE)
+
+_CHUNK = 1024 * 1024
 
 
-def _body_size(request: HttpRequest) -> int:
-    """The body's size, inflated if it came compressed."""
-    # All of it has arrived by now, in the file Django wrote it to. Measured
-    # there, because what the client states need not be true, or stated at all.
-    body = request._stream
-    if body.seekable():
-        size: int = body.seek(0, os.SEEK_END)
+def _memory_for(request: HttpRequest) -> int:
+    """What working on the body takes, read from its bytes. Its length says little, and the client's word nothing."""
+    # A compressed body was measured as it was inflated, by GzipRequestDecompressionMiddleware.
+    needed: WorkingMemory | None = getattr(request, "working_memory", None)
+    if needed is None:
+        # All of it has arrived by now, in the file Django wrote it to.
+        body = request._stream
+        if not body.seekable():
+            return MEMORY_FACTOR * int(request.META.get("CONTENT_LENGTH") or 0)
+        needed = WorkingMemory()
+        while chunk := body.read(_CHUNK):
+            needed.add(chunk)
         body.seek(0)
-        return size
-    # GzipRequestDecompressionMiddleware measured the body it inflates, and says so here.
-    return int(request.META.get("CONTENT_LENGTH") or 0)
+    return needed.total
 
 
 def _caller(request: HttpRequest) -> str | None:
@@ -110,27 +122,33 @@ def _caller(request: HttpRequest) -> str | None:
     return str(request.user.pk) if request.user.is_authenticated else None
 
 
+def is_small(needed: int) -> bool:
+    """Whether an upload takes so little memory that it need not wait for a turn."""
+    return needed <= MEMORY_FACTOR * settings.FILE_UPLOAD_MAX_MEMORY_SIZE
+
+
 class LargeUploadMiddleware:
-    """Hold a request with a large body until this process has the memory to work on it.
+    """Hold a request whose body takes much memory until this process has that memory to give.
 
     The body has arrived in full by now, so a slow client keeps nobody waiting,
     and the turn ends with the view, before the answer is sent. An upload that
-    finds no room in time gets a 503 with ``Retry-After``. Bodies that Django
-    keeps in memory (``FILE_UPLOAD_MAX_MEMORY_SIZE``) never wait.
+    finds no room in time gets a 503 with ``Retry-After``. One that takes no
+    more than ``MEMORY_FACTOR`` times ``FILE_UPLOAD_MAX_MEMORY_SIZE``, about
+    25 MB, never waits.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        size = _body_size(request)
-        if size <= settings.FILE_UPLOAD_MAX_MEMORY_SIZE:
+        needed = _memory_for(request)
+        if is_small(needed):
             return self.get_response(request)
         waited = getattr(request, "scope", {}).get(DOOR_WAIT_SCOPE_KEY, 0.0)
-        with upload_work.turn(_caller(request), size, WORK_WAIT_SECONDS - waited) as started:
+        with upload_work.turn(_caller(request), needed, WORK_WAIT_SECONDS - waited) as started:
             if started:
                 return self.get_response(request)
-        logger.warning("Refused an upload of %d bytes, no room to work on it in time", size)
+        logger.warning("Refused an upload that takes %d bytes of memory, no room for it in time", needed)
         response = JsonResponse({"detail": BUSY}, status=503, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
         # Django writes every 5xx to ``django.request`` as an error, and this is not one.
         response._has_been_logged = True  # type: ignore[attr-defined]

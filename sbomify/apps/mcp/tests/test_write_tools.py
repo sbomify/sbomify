@@ -191,10 +191,11 @@ async def test_upload_artifact_stores_the_artifact(make_token, component_in_boun
 async def test_a_large_upload_takes_its_turn_with_those_over_rest(
     make_token, component_in_bound_workspace, monkeypatch, settings, tool
 ):
+    from sbomify.apps.core.parse_budget import WorkingMemory
     from sbomify.apps.core.upload_work import BUSY, UploadWork
     from sbomify.apps.sboms.models import SBOM
 
-    work = UploadWork(1_000)
+    work = UploadWork(100_000)
     turn, asked = work.turn, []
     monkeypatch.setattr(work, "turn", lambda caller, size: asked.append((caller, size)) or turn(caller, size, 0))
     monkeypatch.setattr("sbomify.apps.mcp.tools.publish.upload_work", work)
@@ -203,13 +204,13 @@ async def test_a_large_upload_takes_its_turn_with_those_over_rest(
     content = json.dumps(MINIMAL_CYCLONEDX)
     arguments = {"component_id": component_in_bound_workspace.id, "content": content}
 
-    with work.turn("someone", 1_000):
+    with work.turn("someone", 100_000):
         async with mcp_http() as client:
             refused = parse(await call_tool(client, token, tool, arguments))["result"]
 
     assert refused["isError"] is True
     assert BUSY in refused["content"][0]["text"]
-    assert asked == [("someone", 1_000), (str(token.user_id), len(content))]
+    assert asked == [("someone", 100_000), (str(token.user_id), WorkingMemory(content.encode()).total)]
     assert not await SBOM.objects.filter(component=component_in_bound_workspace).aexists()
 
 
