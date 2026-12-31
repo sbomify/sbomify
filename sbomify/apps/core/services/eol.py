@@ -98,13 +98,12 @@ def _final_release(product: Any) -> Any:
     """
     from sbomify.apps.core.models import Release
 
-    # Ordered the way Release itself is ordered: released_at first, created_at
-    # only to break ties. A release row can be created before an earlier-dated
-    # one is published, and sorting on created_at alone would then call the
-    # wrong release final.
+    # In the order Release itself has: released_at first, a release without a date
+    # last, created_at only to break ties. A release row can be created before an
+    # earlier-dated one is published, and sorting on created_at alone would then
+    # call the wrong release final.
     releases = Release.objects.filter(product=product)
-    newest = ("-released_at", "-created_at")
-    return releases.filter(is_latest=False).order_by(*newest).first() or releases.order_by(*newest).first()
+    return releases.filter(is_latest=False).first() or releases.first()
 
 
 def eol_readiness(
