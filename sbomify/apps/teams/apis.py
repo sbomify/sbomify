@@ -970,17 +970,8 @@ def list_contact_profiles(request: HttpRequest, team_key: str) -> tuple[int, Any
     return 200, [serialize_contact_profile(profile) for profile in profiles]
 
 
-@router.get(
-    "/{team_key}/contact-profiles/{profile_id}",
-    response={200: ContactProfileSchema, 403: ErrorResponse, 404: ErrorResponse},
-)
-def get_contact_profile(
-    request: HttpRequest, team_key: str, profile_id: str, return_instance: bool = False
-) -> tuple[int, Any]:
-    """Get a specific contact profile.
-
-    All team members can view contact profiles, but only owners and admins can manage them.
-    """
+def readable_contact_profile(request: HttpRequest, team_key: str, profile_id: str) -> tuple[int, Any]:
+    """The profile itself for a caller who may read it, or the status and error ``get_contact_profile`` answers."""
     team, role, error = _get_team_and_membership_role(request, team_key)
     if error:
         return error
@@ -991,14 +982,24 @@ def get_contact_profile(
 
     # Allow all team members to view contact profiles (for use in component metadata)
     try:
-        profile = ContactProfile.objects.prefetch_related("entities", "entities__contacts").get(
+        return 200, ContactProfile.objects.prefetch_related("entities", "entities__contacts").get(
             team=team, pk=profile_id
         )
     except ContactProfile.DoesNotExist:
         return 404, {"detail": "Contact profile not found"}
 
-    response = profile if return_instance else serialize_contact_profile(profile)
-    return 200, response
+
+@router.get(
+    "/{team_key}/contact-profiles/{profile_id}",
+    response={200: ContactProfileSchema, 403: ErrorResponse, 404: ErrorResponse},
+)
+def get_contact_profile(request: HttpRequest, team_key: str, profile_id: str) -> tuple[int, Any]:
+    """Get a specific contact profile.
+
+    All team members can view contact profiles, but only owners and admins can manage them.
+    """
+    status, result = readable_contact_profile(request, team_key, profile_id)
+    return status, serialize_contact_profile(result) if status == 200 else result
 
 
 @router.post(

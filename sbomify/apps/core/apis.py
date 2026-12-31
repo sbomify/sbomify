@@ -2055,15 +2055,8 @@ def list_components(
         return 500, {"detail": "Internal server error", "error_code": ErrorCode.INTERNAL_ERROR}
 
 
-@router.get(
-    "/components/{component_id}",
-    response={200: ComponentResponseSchema, 403: ErrorResponse, 404: ErrorResponse},
-    auth=None,
-    tags=["Components"],
-)
-@decorate_view(optional_token_auth)
-def get_component(request: HttpRequest, component_id: str, return_instance: bool = False) -> Any:
-    """Get a specific component by ID."""
+def readable_component(request: HttpRequest, component_id: str) -> tuple[int, Any]:
+    """The component itself for a caller who may read it, or the status and error ``get_component`` answers."""
     try:
         component = optimize_component_queryset(Component.objects.filter(pk=component_id)).get()
     except Component.DoesNotExist:
@@ -2072,8 +2065,7 @@ def get_component(request: HttpRequest, component_id: str, return_instance: bool
     # Check if component allows public access (PUBLIC or GATED visibility)
     # Gated components are publicly viewable but downloads require access
     if component.public_access_allowed:
-        response = component if return_instance else _build_item_response(request, component, "component")
-        return 200, response
+        return 200, component
 
     # For private components, require authentication and team access
     if not request.user or not request.user.is_authenticated:
@@ -2082,8 +2074,20 @@ def get_component(request: HttpRequest, component_id: str, return_instance: bool
     if not can(request, "component:read_internal", component):
         return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
-    response = component if return_instance else _build_item_response(request, component, "component")
-    return 200, response
+    return 200, component
+
+
+@router.get(
+    "/components/{component_id}",
+    response={200: ComponentResponseSchema, 403: ErrorResponse, 404: ErrorResponse},
+    auth=None,
+    tags=["Components"],
+)
+@decorate_view(optional_token_auth)
+def get_component(request: HttpRequest, component_id: str) -> Any:
+    """Get a specific component by ID."""
+    status, result = readable_component(request, component_id)
+    return status, _build_item_response(request, result, "component") if status == 200 else result
 
 
 @router.put(
