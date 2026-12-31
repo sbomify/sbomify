@@ -18,9 +18,10 @@ from django.db import connection
 from django.db.utils import OperationalError
 from django.utils import timezone
 from dramatiq.middleware import TimeLimitExceeded
+from tenacity import RetryError
 
 from sbomify.apps.core.models import Component
-from sbomify.apps.plugins.latest import latest_run_ids
+from sbomify.apps.plugins.latest import latest_run_ids, shown_runs
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
@@ -347,6 +348,53 @@ def test_the_run_that_did_its_work_last_is_the_latest(sbom, last) -> None:
     deliver(sbom, late)
 
     assert latest_run_ids(AssessmentRun.objects.all(), [sbom.id]) == [late.id]
+
+
+def test_a_rerun_at_work_shows_although_an_earlier_scan_has_ended(sbom, queued, mocker) -> None:
+    """It waited for a retry while the scan ran. Nobody may ask for it twice once it is at work again."""
+    mocker.patch.object(run_assessment_task, "send_with_options")
+    asked_at = timezone.now() - timedelta(minutes=10)
+    AssessmentRun.objects.update(run_reason="manual", created_at=asked_at)
+    scan = AssessmentRun.objects.create(
+        sbom=sbom, plugin_name=PLUGIN, plugin_version="1", category="compliance", run_reason="scheduled_refresh"
+    )
+    AssessmentRun.objects.filter(id=scan.id).update(status="completed", completed_at=timezone.now())
+    seen: list[Any] = []
+
+    def look() -> None:
+        seen.append((latest_run_ids(shown_runs(), [sbom.id]), is_run_in_progress(sbom.id, PLUGIN)))
+
+    def look_and_wait() -> None:
+        look()
+        raise RetryLaterError("busy")
+
+    with working(look_and_wait):
+        assert deliver(sbom, queued)["status"] == "pending_retry"
+    look()
+    queued.refresh_from_db()
+    assert queued.created_at == asked_at, "how long it may be sent again counts from here"
+
+    end_claim(queued)
+    with working(look):
+        assert deliver(sbom, queued, _retry_later_count=1)["status"] == "completed"
+
+    assert seen == [([queued.id], True), ([scan.id], False), ([queued.id], True)]
+
+
+def test_a_database_fault_does_not_make_a_run_younger(sbom, queued) -> None:
+    """One that meets the same fault every time would otherwise be sent again for ever."""
+    asked_at = timezone.now() - timedelta(hours=20)
+    AssessmentRun.objects.update(created_at=asked_at)
+
+    def fault() -> None:
+        raise OperationalError("out of shared memory")
+
+    first_attempt_only = patch.object(run_assessment_task.fn.retry, "stop", return_value=True)
+    with first_attempt_only, working(fault), pytest.raises(RetryError):
+        deliver(sbom, queued)
+
+    queued.refresh_from_db()
+    assert (queued.status, queued.created_at) == ("pending", asked_at)
 
 
 def test_a_scan_that_waited_long_is_recent_once_it_is_done(sbom, queued) -> None:

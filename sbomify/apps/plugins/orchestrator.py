@@ -241,7 +241,7 @@ class PluginOrchestrator:
         # time. The ``release_id`` argument threaded through callers
         # is kept only as an informational hint for plugins via
         # ``SBOMContext.release_id`` and is not written to a FK here.
-        assessment_run, first_attempt = self._claim(
+        assessment_run, first_attempt, queued_at = self._claim(
             existing_run_id,
             metadata,
             sbom_id=sbom_id,
@@ -369,7 +369,6 @@ class PluginOrchestrator:
                         "result_schema_version",
                         "status",
                         "completed_at",
-                        "created_at",
                     ]
                 )
 
@@ -465,7 +464,8 @@ class PluginOrchestrator:
             # This is expected for transient conditions (e.g., attestations not yet processed).
             logger.info(f"[PLUGIN] Transient condition for run {assessment_run.id}, will be retried by task layer")
             # Mark as pending so it can be retried
-            if not self._release(assessment_run, unstarted=first_attempt and isinstance(e, DocumentWaitsError)):
+            unstarted = first_attempt and isinstance(e, DocumentWaitsError)
+            if not self._release(assessment_run, queued_at, unstarted=unstarted):
                 raise RunTakenError(assessment_run.id) from e
             # Attach run ID to exception for task layer to use
             e.assessment_run_id = str(assessment_run.id)
@@ -486,7 +486,7 @@ class PluginOrchestrator:
                 # The message names no run, so its next delivery would make another beside this one.
                 self._held(assessment_run).delete()
             else:
-                self._release(assessment_run, unstarted=first_attempt)
+                self._release(assessment_run, queued_at, unstarted=first_attempt)
             raise
 
         except Exception as e:
@@ -533,12 +533,13 @@ class PluginOrchestrator:
 
     def _claim(
         self, run_id: str | None, metadata: PluginMetadata, *, sbom_id: str, plugin_config_hash: str, **asked_by: Any
-    ) -> tuple[AssessmentRun, bool]:
+    ) -> tuple[AssessmentRun, bool, datetime]:
         """Take a queued run for this worker and commit that, so that no other starts it too.
 
-        Returns the run and whether this is its first attempt. A run left behind
-        by a worker that died is taken over once its claim has run out. Never
-        waits on a lock: whoever holds the row is at work on it.
+        Returns the run, whether this is its first attempt, and what it was dated
+        before, for ``_release``. A run left behind by a worker that died is taken
+        over once its claim has run out. Never waits on a lock: whoever holds the
+        row is at work on it.
 
         The row can be gone: the stranded sweep removes a re-run whose message
         did not come for a day. It is made again under the id the message names,
@@ -567,7 +568,7 @@ class PluginOrchestrator:
                     retry_at=now + CLAIM_LASTS,
                     **asked_by,
                 )
-                return run, True
+                return run, True, run.created_at
             # Validate that the existing run matches the current parameters
             if run.sbom_id != sbom_id:
                 raise PluginOrchestratorError(
@@ -613,11 +614,13 @@ class PluginOrchestrator:
             # that is actually producing the result, since the page compares it
             # against the current version to mark a result out of date.
             run.plugin_version = metadata.version
-            run.save(update_fields=["status", "started_at", "retry_at", "plugin_config_hash", "plugin_version"])
-            # Saved with the outcome. Readers rank runs by it, and a scan that waited in the slower
-            # queue would otherwise rank below one that was asked for later and done earlier.
-            run.created_at = now
-        return run, first_attempt
+            # Readers rank runs by it. A scan that waited in the slower queue would otherwise rank
+            # below one that was asked for later and done earlier.
+            queued_at, run.created_at = run.created_at, now
+            run.save(
+                update_fields=["status", "started_at", "retry_at", "plugin_config_hash", "plugin_version", "created_at"]
+            )
+        return run, first_attempt, queued_at
 
     @staticmethod
     def _held(assessment_run: AssessmentRun) -> QuerySet[AssessmentRun]:
@@ -626,12 +629,16 @@ class PluginOrchestrator:
             id=assessment_run.id, status=RunStatus.RUNNING.value, retry_at=assessment_run.retry_at
         )
 
-    def _release(self, assessment_run: AssessmentRun, *, unstarted: bool = False) -> bool:
-        """Put a claimed run back for its next attempt. Returns False when this worker no longer holds it."""
+    def _release(self, assessment_run: AssessmentRun, queued_at: datetime, *, unstarted: bool = False) -> bool:
+        """Put a claimed run back for its next attempt. Returns False when this worker no longer holds it.
+
+        It takes its old date back too: the stranded sweep stops sending a run again once it is a day old.
+        """
         released = self._held(assessment_run).update(
             status=RunStatus.PENDING.value,
             retry_at=timezone.now(),
             started_at=None if unstarted else assessment_run.started_at,
+            created_at=queued_at,
         )
         return bool(released)
 
@@ -706,7 +713,7 @@ class PluginOrchestrator:
         # the missing-content handler, which already holds it, is unaffected.
         with self._settling(assessment_run):
             assessment_run.completed_at = timezone.now()
-            assessment_run.save(update_fields=["status", "error_message", "completed_at", "created_at"])
+            assessment_run.save(update_fields=["status", "error_message", "completed_at"])
 
     def finalize_retry_exhausted(
         self, run_id: str, error_message: str, title: str | None = None
