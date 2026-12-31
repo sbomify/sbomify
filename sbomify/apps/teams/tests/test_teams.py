@@ -121,6 +121,21 @@ def test_user_workspaces_refreshes_when_ttl_expires(sample_team_with_owner_membe
 
 
 @pytest.mark.django_db
+def test_user_workspaces_leaves_a_fresh_session_alone(sample_team_with_owner_member: Member):  # noqa: F811
+    """The sidebar calls it on every page, and a changed session is written to the database."""
+    request = RequestFactory().get("/")
+    request.user = sample_team_with_owner_member.user
+    SessionMiddleware(lambda r: None).process_request(request)
+    first = user_workspaces({"request": request})
+    request.session.modified = False
+    context = {"request": request}
+
+    assert user_workspaces(context) == first
+    assert context["current_workspace_key"] == sample_team_with_owner_member.team.key
+    assert request.session.modified is False
+
+
+@pytest.mark.django_db
 def test_teams_dashboard_only_accessible_when_logged_in(
     sample_user: AbstractBaseUser,  # noqa: F811
 ):

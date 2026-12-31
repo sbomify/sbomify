@@ -278,12 +278,9 @@ def user_workspaces(context: dict[str, Any]) -> Any:
                 "key": current_key,
                 **user_teams[current_key],
             }
-            request.session["current_team_key"] = current_key
             request.session.modified = True
         else:
             current_key = None
-    else:
-        request.session["current_team_key"] = current_key
 
     context["current_workspace_key"] = current_key
     return user_teams
