@@ -272,6 +272,26 @@ def test_monitoring_claim_requires_a_live_recent_success(public_team, status, sy
     assert response.json()["is_monitored"] is expected
 
 
+@pytest.mark.parametrize(("own_status", "monitored"), [("compliant", False), ("partial", True), (None, True)])
+def test_a_product_status_set_by_hand_is_not_shown_as_monitored(public_team, own_status, monitored) -> None:
+    from sbomify.apps.core.models import Product
+
+    catalog = _framework(public_team, source=ControlCatalog.Source.VANTA)
+    product = Product.objects.create(team=public_team, name="Router", is_public=True)
+    if own_status:
+        ControlStatus.objects.create(
+            control=catalog.controls.get(control_id="CC1.2"), product=product, status=own_status
+        )
+
+    data = Client().get(f"/api/v2/controls/public/{public_team.key}/{product.id}/").json()
+    page = Client().get(reverse("core:product_details_public", kwargs={"product_id": product.id})).content
+
+    assert data["is_monitored"] is monitored
+    assert (b"Monitored via" in page) is monitored
+    # The workspace's own statuses still come from the sync.
+    assert b"Monitored via Vanta" in _page(public_team)
+
+
 class TestOnlyACompletedSyncIsPublic:
     """A sync writes one framework at a time, so the page waits for the run to finish."""
 
