@@ -116,7 +116,7 @@ def sweep_stranded_runs() -> int:
 
     A re-run or a refresh that never started is removed instead. It has no outcome, and as the
     latest completed run it would replace the result it was meant to renew. For the same reason
-    a refresh that started and never finished is failed rather than completed with an error.
+    one that started and never finished is failed rather than completed with an error.
     """
     from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
     from sbomify.apps.plugins.tasks import _drop_pending_run
@@ -148,12 +148,13 @@ def sweep_stranded_runs() -> int:
             ):
                 sent_again += 1
                 continue
-            if waiting.started_at is None and waiting.run_reason in (RunReason.MANUAL.value, *BACKGROUND_REFRESHES):
+            renews = waiting.run_reason in (RunReason.MANUAL.value, *BACKGROUND_REFRESHES)
+            if renews and waiting.started_at is None:
                 if _drop_pending_run(str(run_id), waiting.sbom_id, waiting.plugin_name):
                     settled += 1
                     announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, "skipped")
                 continue
-            if waiting.run_reason in BACKGROUND_REFRESHES:
+            if renews:
                 orchestrator._mark_failed(waiting, _STRANDED_MESSAGE)
                 settled += 1
                 announce_assessment_settled(waiting.sbom_id, waiting.plugin_name, waiting.status)

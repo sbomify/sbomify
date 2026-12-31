@@ -153,13 +153,14 @@ class TestARerunThatNeverStarted:
         assert list(AssessmentRun.objects.values_list("id", flat=True)) == [before.id]
         broadcast.assert_called_once()
 
-    def test_one_that_did_start_is_settled_like_any_other(self, rerun) -> None:
+    def test_one_that_did_start_is_a_failure_and_no_result(self, rerun) -> None:
         AssessmentRun.objects.filter(pk=rerun.pk).update(started_at=timezone.now() - timedelta(hours=2))
 
         assert sweep_stranded_runs() == 1
 
         rerun.refresh_from_db()
-        assert rerun.status == RunStatus.COMPLETED.value
+        assert (rerun.status, rerun.result) == (RunStatus.FAILED.value, None)
+        assert "never finished" in rerun.error_message
 
     def test_its_message_still_runs_when_it_arrives_late(self, rerun, mocker) -> None:
         from sbomify.apps.plugins.builtins.osv import OSVPlugin

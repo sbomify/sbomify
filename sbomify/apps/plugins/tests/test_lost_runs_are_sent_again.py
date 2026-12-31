@@ -159,7 +159,7 @@ def test_a_run_a_worker_took_during_the_sweep_is_left_to_it(sbom, send) -> None:
 @pytest.mark.parametrize(
     ("status", "left"), [("pending", ["completed"]), ("running", ["completed", "failed"])], ids=["waiting", "started"]
 )
-@pytest.mark.parametrize("run_reason", ["scheduled_refresh", "dependency_changed"])
+@pytest.mark.parametrize("run_reason", ["manual", "scheduled_refresh", "dependency_changed"])
 def test_a_refresh_nobody_finished_does_not_replace_the_result(sbom, send, run_reason, status, left) -> None:
     """Readers take the latest completed run, and an empty one there would read as a clean scan."""
     good = lost(sbom, age=timedelta(days=3), status="completed", completed_at=timezone.now() - timedelta(days=3))
