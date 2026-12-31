@@ -9,8 +9,9 @@ Authentication
 
 Public repository metadata is readable without any auth token, so v1
 calls ``GET /repos/{owner}/{repo}`` unauthenticated. The 60 req/hour
-unauthenticated rate limit is fine for binding-create traffic (one
-call per binding, almost never repeated).
+unauthenticated rate limit covers binding-create traffic, but the whole
+server shares it. Once it is used up, the lookup runs again with
+``GITHUB_API_TOKEN`` if the operator set one.
 
 If a workspace owner needs to bind a PRIVATE repository, they'd hit
 ``404 Not Found`` from this endpoint — a future iteration can let
@@ -25,7 +26,7 @@ The single typed error ``GitHubResolveError`` carries an explicit
 responses:
 
 * ``"not_found"`` — repo doesn't exist OR is private and unauthenticated
-* ``"rate_limited"`` — GitHub rate limit hit (60/h unauthenticated)
+* ``"rate_limited"``: GitHub rate limit hit, also with a token if there is one
 * ``"unavailable"`` — network failure / GitHub 5xx
 * ``"malformed"`` — caller passed something that isn't ``"org/repo"``
 """
@@ -72,6 +73,10 @@ class ResolvedRepository:
     repository_owner_id: int
 
 
+def _is_rate_limited(response: requests.Response) -> bool:
+    return response.status_code in (403, 429) and "rate limit" in response.text.lower()
+
+
 def resolve_repository(repo_slug: str) -> ResolvedRepository:
     """Resolve ``"org/repo"`` → immutable IDs via the GitHub REST API.
 
@@ -94,6 +99,9 @@ def resolve_repository(repo_slug: str) -> ResolvedRepository:
     }
     try:
         response = requests.get(url, headers=headers, timeout=_FETCH_TIMEOUT_SECONDS)
+        if _is_rate_limited(response) and (token := settings.GITHUB_API_TOKEN):
+            headers["Authorization"] = f"Bearer {token}"
+            response = requests.get(url, headers=headers, timeout=_FETCH_TIMEOUT_SECONDS)
     except requests.RequestException as exc:
         logger.info("GitHub repo lookup failed (%s): %s", url, exc)
         raise GitHubResolveError("unavailable", str(exc)) from exc
@@ -105,7 +113,7 @@ def resolve_repository(repo_slug: str) -> ResolvedRepository:
             "sbomify can't read its metadata without a PAT (not yet supported "
             "for OIDC binding setup).",
         )
-    if response.status_code == 403 and "rate limit" in response.text.lower():
+    if _is_rate_limited(response):
         raise GitHubResolveError(
             "rate_limited",
             "GitHub API rate limit exceeded. Try again in a few minutes.",
@@ -127,6 +135,9 @@ def resolve_repository(repo_slug: str) -> ResolvedRepository:
         raise GitHubResolveError("unavailable", "GitHub API returned non-JSON") from exc
 
     try:
+        if body["private"]:
+            # Only the operator's token can see it, and it answers for nobody else.
+            raise GitHubResolveError("not_found", f"Repository '{repo_slug}' was not found.")
         return ResolvedRepository(
             repository=body["full_name"],
             repository_owner=body["owner"]["login"],

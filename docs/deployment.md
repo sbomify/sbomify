@@ -228,7 +228,8 @@ Set `GITHUB_API_TOKEN` to raise the limit to 5,000 requests an hour. Create a
 [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
 with **Public repositories (read-only)** access and no permissions. The
 attestations it reads belong to public repositories, so it needs nothing more.
-The worker is the service that uses it.
+The worker is the service that uses it. The backend also uses it to look up the
+repository of a new trusted publisher, once the 60 requests are used up.
 
 ## Common Tasks
 
