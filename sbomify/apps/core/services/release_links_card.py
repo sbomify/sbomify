@@ -30,29 +30,39 @@ def build_release_links_context(request: HttpRequest, release_id: str) -> Servic
         include_private=True,
         url_for=lambda linked: reverse("core:release_details", args=[linked.product_id, linked.id]),
     )
-    can_manage = bool(can(request, "release:manage", release.product)) and not release.is_latest
-
-    candidates: list[dict[str, Any]] = []
-    if can_manage:
-        linked_ids = [row["id"] for row in linked_releases]
-        others = (
-            Release.objects.filter(product__team_id=release.product.team_id)
-            .exclude(product_id=release.product_id)
-            .exclude(pk__in=linked_ids)
-            .select_related("product")
-            .order_by("product__name", F("released_at").desc(nulls_last=True), "-created_at")
-        )
-        for other in others:
-            if not candidates or candidates[-1]["product_id"] != other.product_id:
-                candidates.append({"product_id": other.product_id, "product_name": other.product.name, "releases": []})
-            candidates[-1]["releases"].append({"id": other.id, "label": other.version or other.name})
-
     return ServiceResult.success(
         {
             "links_release_id": release.id,
             "links_product_id": release.product_id,
             "linked_releases": linked_releases,
-            "can_manage_links": can_manage,
+            "can_manage_links": bool(can(request, "release:manage", release.product)) and not release.is_latest,
+        }
+    )
+
+
+def build_add_release_link_context(request: HttpRequest, release_id: str) -> ServiceResult[dict[str, Any]]:
+    """What the add dialog offers: every release of the workspace's other products. Too many to read for each page."""
+    release = Release.objects.select_related("product").filter(pk=release_id).first()
+    if release is None or release.is_latest or not can(request, "release:manage", release.product):
+        return ServiceResult.failure("Release not found", status_code=404)
+
+    others = (
+        Release.objects.filter(product__team_id=release.product.team_id)
+        .exclude(product_id=release.product_id)
+        .exclude(pk__in=release.links.values("linked_release_id"))
+        .order_by("product__name", F("released_at").desc(nulls_last=True), "-created_at")
+        .values_list("product_id", "product__name", "id", "version", "name")
+    )
+    candidates: list[dict[str, Any]] = []
+    for product_id, product_name, other_id, version, name in others:
+        if not candidates or candidates[-1]["product_id"] != product_id:
+            candidates.append({"product_id": product_id, "product_name": product_name, "releases": []})
+        candidates[-1]["releases"].append({"id": other_id, "label": version or name})
+
+    return ServiceResult.success(
+        {
+            "links_release_id": release.id,
+            "links_product_id": release.product_id,
             "link_candidates": candidates,
         }
     )
