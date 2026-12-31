@@ -2,9 +2,10 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.contrib.auth import get_user_model
-from django.contrib.sessions.backends.db import SessionStore
+from django.contrib.auth import get_user, get_user_model
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.billing.models import BillingPlan
@@ -151,56 +152,25 @@ class TestValidateAccountDeletion:
         assert result.ok is True
 
 
-class TestInvalidateUserSessions:
-    """Tests for invalidate_user_sessions function."""
+@pytest.mark.django_db
+def test_deleting_an_account_ends_its_sessions_for_good(user_no_team, django_user_model):
+    """Also after support restores the account, and without a look at anybody's session."""
+    from sbomify.apps.core.services.account_deletion import soft_delete_user_account
 
-    @pytest.mark.django_db
-    def test_deletes_user_sessions(self, user_no_team):
-        """Sessions belonging to the user are deleted."""
-        from sbomify.apps.core.services.account_deletion import invalidate_user_sessions
+    other_user = django_user_model.objects.create_user(username="other", email="other@example.com")
+    client, other_client = Client(), Client()
+    client.force_login(user_no_team)
+    other_client.force_login(other_user)
+    assert get_user(client).is_authenticated
 
-        store = SessionStore()
-        store["_auth_user_id"] = str(user_no_team.id)
-        store.create()
+    with CaptureQueriesContext(connection) as queries:
+        assert soft_delete_user_account(user_no_team).ok
+    assert not any("django_session" in query["sql"] for query in queries)
+    assert not get_user(client).is_authenticated
 
-        count = invalidate_user_sessions(user_no_team)
-        assert count == 1
-
-    @pytest.mark.django_db
-    def test_preserves_other_user_sessions(self, user_no_team, django_user_model):
-        """Sessions belonging to other users are NOT deleted."""
-        from sbomify.apps.core.services.account_deletion import invalidate_user_sessions
-
-        other_user = django_user_model.objects.create_user(
-            username="other_session_user", email="other_session@example.com", password="testpass123"
-        )
-        store = SessionStore()
-        store["_auth_user_id"] = str(other_user.id)
-        store.create()
-        session_key = store.session_key
-
-        count = invalidate_user_sessions(user_no_team)
-        assert count == 0
-
-        from django.contrib.sessions.models import Session
-
-        assert Session.objects.filter(session_key=session_key).exists()
-
-    @pytest.mark.django_db
-    def test_handles_corrupt_sessions(self, user_no_team):
-        """Corrupt sessions are skipped without crashing."""
-        from django.contrib.sessions.models import Session
-
-        from sbomify.apps.core.services.account_deletion import invalidate_user_sessions
-
-        Session.objects.create(
-            session_key="corrupt_session_key",
-            session_data="not-valid-base64!!!",
-            expire_date=timezone.now() + timedelta(days=1),
-        )
-
-        count = invalidate_user_sessions(user_no_team)
-        assert count == 0
+    User.objects.filter(pk=user_no_team.pk).update(is_active=True, deleted_at=None)
+    assert not get_user(client).is_authenticated
+    assert get_user(other_client).is_authenticated
 
 
 class TestSoftDeleteUserAccount:

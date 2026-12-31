@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
-from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.utils import timezone
 
@@ -60,24 +59,6 @@ def validate_account_deletion(user: User) -> ServiceResult[None]:
             )
 
     return ServiceResult.success()
-
-
-def invalidate_user_sessions(user: User) -> int:
-    """Invalidate all active sessions for a user."""
-    deleted_count = 0
-    active_sessions = list(Session.objects.filter(expire_date__gte=timezone.now()))
-
-    for session in active_sessions:
-        try:
-            data = session.get_decoded()
-            if str(data.get("_auth_user_id")) == str(user.id):
-                session.delete()
-                deleted_count += 1
-        except Exception as e:
-            logger.debug("Could not process session %s: %s", session.session_key, type(e).__name__)
-            continue
-
-    return deleted_count
 
 
 def _workspaces_without_others(user: User) -> QuerySet[Workspace]:
@@ -190,11 +171,10 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     3. Delete orphaned workspaces and queue the cancellation of their Stripe subscriptions
     4. Clean up invitations
     5. Revoke API tokens
-    6. Set is_active=False and deleted_at=now
+    6. Set is_active=False and deleted_at=now, and end every session
 
     After commit:
     7. Queue disabling the user in Keycloak (if linked)
-    8. Invalidate sessions
     """
     from django.contrib.auth import get_user_model
 
@@ -240,12 +220,12 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
 
         locked_user.is_active = False
         locked_user.deleted_at = timezone.now()
-        locked_user.save(update_fields=["is_active", "deleted_at"])
+        # An inactive account has no session. Every session also carries a hash of
+        # the password, so the ones open now stay ended if the account is restored.
+        locked_user.set_unusable_password()
+        locked_user.save(update_fields=["is_active", "deleted_at", "password"])
 
     _disable_keycloak_user(locked_user)
-
-    sessions_invalidated = invalidate_user_sessions(locked_user)
-    logger.info("Invalidated %d sessions during account deletion", sessions_invalidated)
 
     logger.info("Soft-deleted user account. Hard delete scheduled after %d days.", SOFT_DELETE_GRACE_DAYS)
 
