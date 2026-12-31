@@ -232,6 +232,37 @@ TRACKED: tuple[Tracked, ...] = (
         fields=("provider", "status"),
         redacted=("client_id", "client_secret", "access_token", "refresh_token"),
     ),
+    Tracked(
+        "controls.ControlCatalog",
+        "control_catalog",
+        workspace=_team,
+        label=lambda c: f"{c.name} {c.version}".strip(),
+        fields=("name", "version", "source", "is_active", "is_published"),
+    ),
+    Tracked(
+        "controls.ControlStatus",
+        "control_status",
+        workspace=lambda s: s.product.team_id if s.product_id else s.control.catalog.team_id,
+        label=lambda s: f"{s.control.control_id} / {_name(s.product)}" if s.product_id else s.control.control_id,
+        fields=("status", "control_id", "product_id"),
+        redacted=("notes",),
+    ),
+    Tracked(
+        "controls.ControlEvidence",
+        "control_evidence",
+        workspace=lambda e: e.control_status.control.catalog.team_id,
+        label=lambda e: str(e.title),
+        fields=("title", "evidence_type", "document_id", "control_status_id"),
+        redacted=("url", "description"),
+    ),
+    Tracked(
+        "controls.ControlMapping",
+        "control_mapping",
+        workspace=lambda m: m.source_control.catalog.team_id,
+        label=lambda m: f"{m.source_control.control_id} / {m.target_control.control_id}",
+        fields=("source_control_id", "target_control_id", "relation_type"),
+        redacted=("notes",),
+    ),
 )
 
 _BY_MODEL: dict[type, Tracked] = {}

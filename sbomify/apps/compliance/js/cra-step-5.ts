@@ -1,5 +1,5 @@
 import { formatNumber } from '../../core/js/number-format';
-import { formatDate } from '../../core/js/utils';
+import { formatDate, formatDateTime } from '../../core/js/utils';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { registerAlpineComponent } from '../../core/js/alpine-components';
@@ -310,18 +310,11 @@ export function craStep5() {
         );
         if (resp.ok) {
           const pkg = await resp.json();
-          const dlResp = await fetch(
-            `/api/v1/compliance/cra/${this.assessmentId}/export/${pkg.id}/download`,
-            { headers: { 'X-CSRFToken': getCsrfToken() } },
-          );
-          if (dlResp.ok) {
-            const dl = await dlResp.json();
-            window.open(dl.download_url, '_blank', 'noopener,noreferrer');
-            showSuccess('Export package ready');
-          } else {
-            showError('Failed to get download URL');
-          }
+          if (await this.downloadBundle(pkg.id)) showSuccess('Export package ready');
           await this.loadExport(pkg.id);
+        } else if (resp.status === 504) {
+          // The proxy stopped waiting. The export goes on without it.
+          showError('The bundle is taking a while to make. Reload this page in a few minutes to download it.');
         } else {
           const err = await resp.json();
           showError(err.error || 'Failed to export');
@@ -331,6 +324,24 @@ export function craStep5() {
       } finally {
         this.isExporting = false;
       }
+    },
+
+    async downloadBundle(packageId: string): Promise<boolean> {
+      try {
+        const resp = await fetch(
+          `/api/v1/compliance/cra/${this.assessmentId}/export/${packageId}/download`,
+          { headers: { 'X-CSRFToken': getCsrfToken() } },
+        );
+        if (resp.ok) {
+          const dl = await resp.json();
+          window.open(dl.download_url, '_blank', 'noopener,noreferrer');
+          return true;
+        }
+        showError('Failed to get download URL');
+      } catch {
+        showError('Network error');
+      }
+      return false;
     },
 
     // A signature is checked against one ZIP's hash, so after an export the
@@ -368,6 +379,10 @@ export function craStep5() {
 
     issuerLabel(issuer: string): string {
       return SIGNER_ISSUERS.find((i) => i.value === issuer)?.label ?? issuer;
+    },
+
+    madeOn(createdAt: string): string {
+      return formatDateTime(createdAt);
     },
 
     signedOn(signedAt: string): string {

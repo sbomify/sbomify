@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from freezegun import freeze_time
 
 from sbomify.apps.compliance.models import (
     CRAGeneratedDocument,
@@ -153,10 +154,38 @@ class TestVersioning:
         assert result1.ok
         assert result1.value.version == 1
 
+        assessment.vdp_url = "https://acme.test/changed"
         result2 = generate_document(assessment, CRAGeneratedDocument.DocumentKind.VDP)
         assert result2.ok
         assert result2.value.version == 2
         assert result2.value.id == result1.value.id  # Same record, updated
+
+    @pytest.mark.parametrize("kind", CRAGeneratedDocument.DocumentKind.values)
+    @patch("sbomify.apps.core.object_store.StorageClient")
+    def test_an_unchanged_document_keeps_its_version_and_date(self, mock_s3_cls, assessment, kind):
+        upload = mock_s3_cls.return_value.upload_data_as_file
+        with freeze_time("2026-02-03 10:00"):
+            filed = generate_document(assessment, kind).value
+        with freeze_time("2026-09-10 10:00"):
+            preview = get_document_preview(assessment, kind).value
+            again = generate_document(assessment, kind).value
+
+        assert (again.version, again.generated_at, again.content_hash) == (1, filed.generated_at, filed.content_hash)
+        # The file is written again as it was, which restores one that was lost.
+        assert upload.call_args_list[0] == upload.call_args_list[1]
+        assert preview.encode() == upload.call_args.args[2]
+
+    @patch("sbomify.apps.core.object_store.StorageClient")
+    def test_a_changed_document_takes_the_new_date(self, mock_s3_cls, assessment):
+        with freeze_time("2026-02-03 10:00"):
+            generate_document(assessment, CRAGeneratedDocument.DocumentKind.VDP)
+        assessment.vdp_url = "https://acme.test/changed"
+        with freeze_time("2026-09-10 10:00"):
+            generate_document(assessment, CRAGeneratedDocument.DocumentKind.VDP)
+
+        before, after = (call.args[2].decode() for call in mock_s3_cls.return_value.upload_data_as_file.call_args_list)
+        assert "2026-02-03" in before
+        assert "2026-09-10" in after
 
     @patch("sbomify.apps.core.object_store.StorageClient")
     def test_stale_flag_resets_on_regeneration(self, mock_s3_cls, assessment):
@@ -318,7 +347,7 @@ class TestDeclarationOfConformity:
         result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY)
         content = result.value
         assert "Supporting Documentation" in content
-        assert "sboms/*.cdx.json" in content
+        assert "`sboms/README.md` names each component that has one and each that lacks one" in content
         assert "vulnerability-disclosure-policy.md" in content
         assert "oscal/*.json" in content
         assert "metadata/manifest.sha256" in content
@@ -1391,3 +1420,20 @@ class TestDeclarationAuthorisedRepresentative:
 
         assert result.ok
         assert "[click](http://evil.example)" not in result.value
+
+    @pytest.mark.parametrize(
+        ("address", "printed"),
+        [
+            ("first-last+cra_team@acme.test", "**Email:** first-last+cra_team@acme.test"),
+            ('"![a](http://evil.example/a.png)"@acme.test', r'**Email:** "\!\[a\]\(http://evil.example/a.png\)"@acme.test'),
+        ],
+    )
+    def test_the_support_email_never_becomes_markup(self, assessment, address, printed):
+        """An ordinary address is printed as typed; one that could build an image is escaped."""
+        assessment.support_email = address
+        assessment.save()
+
+        result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.USER_INSTRUCTIONS)
+
+        assert result.ok
+        assert printed in result.value

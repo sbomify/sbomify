@@ -1,7 +1,9 @@
-from unittest.mock import ANY, Mock
+from io import BytesIO
+from unittest.mock import ANY, Mock, call
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, IncompleteReadError
+from botocore.response import StreamingBody
 from django.conf import settings
 from pytest_mock.plugin import MockerFixture
 
@@ -264,10 +266,28 @@ class TestS3ObjectStoreClient:
         store.upload_file("my-bucket", "/tmp/file.txt", "path/to/key")
         mock_s3.Bucket.return_value.upload_file.assert_called_once_with("/tmp/file.txt", "path/to/key")
 
-    def test_download_file(self, s3_store):
+    @staticmethod
+    def _body(data: bytes, content_length: int) -> dict[str, StreamingBody]:
+        return {"Body": StreamingBody(BytesIO(data), content_length)}
+
+    def test_download_file_is_one_get(self, s3_store, tmp_path):
         store, mock_s3 = s3_store
-        store.download_file("my-bucket", "path/to/key", "/tmp/file.txt")
-        mock_s3.Bucket.return_value.download_file.assert_called_once_with("path/to/key", "/tmp/file.txt")
+        stored = mock_s3.Bucket.return_value.Object.return_value
+        stored.get.return_value = self._body(b"content", 7)
+
+        store.download_file("my-bucket", "path/to/key", str(tmp_path / "file"))
+
+        assert (tmp_path / "file").read_bytes() == b"content"
+        mock_s3.Bucket.return_value.Object.assert_called_once_with("path/to/key")
+        assert stored.mock_calls == [call.get()]
+        mock_s3.Bucket.return_value.download_file.assert_not_called()
+
+    def test_download_file_that_is_cut_off_is_an_error(self, s3_store, tmp_path):
+        store, mock_s3 = s3_store
+        mock_s3.Bucket.return_value.Object.return_value.get.return_value = self._body(b"cont", 7)
+
+        with pytest.raises(IncompleteReadError):
+            store.download_file("my-bucket", "path/to/key", str(tmp_path / "file"))
 
     def test_generate_presigned_url(self, mocker: MockerFixture):
         mocker.patch("boto3.resource")

@@ -10,6 +10,8 @@ from django.test import Client, override_settings
 from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.teams.models import Workspace
 
+pytestmark = pytest.mark.usefixtures("every_claim_proven")
+
 
 @pytest.mark.django_db
 def test_check_domain_allowed_returns_200_for_app_base_url():

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
 from unittest.mock import patch
 
 import pytest
 
 from sbomify.apps.compliance.models import CRAGeneratedDocument
-from sbomify.apps.compliance.services.document_generation_service import regenerate_all
+from sbomify.apps.compliance.services.document_generation_service import get_document_preview, regenerate_all
 from sbomify.apps.compliance.services.staleness_service import check_staleness, mark_stale_documents
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact
 
 
@@ -120,6 +122,17 @@ class TestCheckStaleness:
         assert result.ok
         assert result.value["stale_steps"] == []
 
+    @pytest.mark.parametrize(("bom_type", "expected"), [("sbom", True), ("vex", False), ("cbom", False)])
+    def test_only_an_sbom_is_a_new_sbom(self, assessment_with_docs, bom_type, expected):
+        component = Component.objects.create(name="Part", team=assessment_with_docs.team)
+        assessment_with_docs.product.components.add(component)
+
+        SBOM.objects.create(name="later", component=component, format="cyclonedx", bom_type=bom_type)
+
+        data = check_staleness(assessment_with_docs).value
+        assert data["has_new_sbom"] is expected
+        assert ("risk_assessment" in data["stale_documents"]) is expected
+
     def test_no_docs_returns_empty(self, assessment):
         result = check_staleness(assessment)
 
@@ -137,6 +150,32 @@ class TestSignals:
 
         stale_count = CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True).count()
         assert stale_count == 5
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("is_public", True),
+            ("custom_metadata", {"sku": "A-1"}),
+            ("release_date", date(2026, 5, 1)),
+            ("end_of_life", date(2036, 5, 1)),
+            ("name", "Staleness Test Product"),
+        ],
+    )
+    def test_a_product_save_that_no_document_prints_leaves_them(self, assessment_with_docs, field, value):
+        product = assessment_with_docs.product
+        setattr(product, field, value)
+        product.save()
+
+        assert not CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True).exists()
+
+    def test_only_the_fields_a_save_writes_count(self, assessment_with_docs):
+        product = assessment_with_docs.product
+        product.name = "Not saved"
+        product.save(update_fields=["is_public"])
+        assert not CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True).exists()
+
+        product.save(update_fields=["name"])
+        assert CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True).count() == 5
 
     def test_product_create_does_not_trigger(self, sample_team_with_owner_member):
         """Creating a product should not trigger staleness (no assessment exists)."""
@@ -242,6 +281,71 @@ class TestOnAssessmentSaveSignal:
         stale_kinds = set(stale_docs.values_list("document_kind", flat=True))
         assert "vdp" in stale_kinds
         assert "security_txt" in stale_kinds
+
+    def test_a_save_that_changes_no_answer_leaves_the_documents(self, assessment_with_docs):
+        """A wizard step saves every answer on it, also when the user only clicks Continue."""
+        assessment_with_docs.save()
+
+        assert not CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True).exists()
+
+    @pytest.mark.parametrize(
+        ("field", "value", "kind"),
+        [
+            ("intended_use", "Control pumps", "risk_assessment"),
+            ("target_eu_markets", ["DE"], "risk_assessment"),
+            ("support_period_end", date(2040, 1, 1), "declaration_of_conformity"),
+            ("product_category", "class_i", "declaration_of_conformity"),
+            ("conformity_assessment_procedure", "module_b_c", "declaration_of_conformity"),
+            ("is_eu_established", True, "declaration_of_conformity"),
+            ("authorized_rep_name", "EU Rep", "declaration_of_conformity"),
+            ("authorized_rep_address", "1 Main St", "declaration_of_conformity"),
+            ("authorized_rep_email", "rep@example.com", "declaration_of_conformity"),
+            ("authorized_rep_mandate_date", date(2026, 1, 1), "declaration_of_conformity"),
+            ("authorized_rep_mandate_reference", "M-1", "declaration_of_conformity"),
+            ("is_radio_equipment", True, "declaration_of_conformity"),
+            ("processes_personal_data", True, "declaration_of_conformity"),
+            ("handles_financial_value", True, "declaration_of_conformity"),
+            ("vdp_url", "https://example.com/vdp", "vdp"),
+            ("security_contact_url", "https://example.com/contact", "vdp"),
+            ("acknowledgment_timeline_days", 9, "vdp"),
+            ("csirt_contact_email", "csirt@example.com", "security_txt"),
+            ("csirt_country", "DE", "early_warning"),
+            ("update_frequency", "Monthly", "user_instructions"),
+            ("data_deletion_instructions", "Reset it", "decommissioning_guide"),
+        ],
+    )
+    def test_one_changed_answer_marks_the_document_that_prints_it(self, assessment_with_docs, field, value, kind):
+        setattr(assessment_with_docs, field, value)
+        assessment_with_docs.save()
+
+        stale = CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True)
+        assert kind in stale.values_list("document_kind", flat=True)
+
+    @pytest.mark.parametrize(
+        ("field", "value", "kinds"),
+        [
+            ("intended_use", "Control pumps", {"risk_assessment", "user_instructions"}),
+            (
+                "target_eu_markets",
+                ["DE"],
+                {"risk_assessment", "security_txt", "early_warning", "full_notification"},
+            ),
+            ("is_open_source_steward", True, set()),
+        ],
+    )
+    def test_an_answer_the_declaration_does_not_print_leaves_it(self, assessment_with_docs, field, value, kinds):
+        """A stale declaration leaves the trust center, and generating it again would give the same text."""
+
+        def texts():
+            return {k: get_document_preview(assessment_with_docs, k).value for k in CRAGeneratedDocument.DocumentKind}
+
+        before = texts()
+        setattr(assessment_with_docs, field, value)
+        assessment_with_docs.save()
+
+        stale = CRAGeneratedDocument.objects.filter(assessment=assessment_with_docs, is_stale=True)
+        assert set(stale.values_list("document_kind", flat=True)) == kinds
+        assert {kind for kind, text in texts().items() if text != before[kind]} == kinds
 
     def test_wizard_state_save_does_not_mark_stale(self, assessment_with_docs):
         assessment = assessment_with_docs

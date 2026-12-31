@@ -307,6 +307,10 @@ def test_transfer_component_to_team(
     sample_component: Component,  # noqa: F811
 ):
     """Test transferring a component to another team."""
+    target = Workspace.objects.create(name="Target", billing_plan=sample_component.team.billing_plan)
+    Member.objects.create(team=target, user=sample_team_with_owner_member.user, role="owner")
+    sample_component.visibility = Component.Visibility.PUBLIC
+    sample_component.save()
     client = Client()
 
     uri = reverse("core:transfer_component", kwargs={"component_id": sample_component.id})
@@ -315,12 +319,12 @@ def test_transfer_component_to_team(
     setup_test_session(client, sample_component.team, sample_component.team.members.first())
 
     # Test transferring component
-    response: HttpResponse = client.post(uri, {"team_key": sample_team_with_owner_member.team.key})
+    response: HttpResponse = client.post(uri, {"team_key": target.key})
     assert response.status_code == 302
 
     # Verify component was transferred
     sample_component.refresh_from_db()
-    assert sample_component.team == sample_team_with_owner_member.team
+    assert sample_component.team == target
 
 
 @pytest.mark.django_db

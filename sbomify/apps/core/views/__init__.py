@@ -32,11 +32,11 @@ from django.views.decorators.http import require_http_methods
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.core.adapters import OIDC_ID_TOKEN_SESSION_KEY
-from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_lock
+from sbomify.apps.core.apis import _broadcast_release_updated, _check_billing_limits, _enforce_limit_under_lock
 from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
+from sbomify.apps.core.services.component_transfer import leave_workspace, transfer_refusal
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
-from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.core.views.artifact_upload import ArtifactUploadView as ArtifactUploadView
 from sbomify.apps.core.views.component_details_private import ComponentDetailsPrivateView as ComponentDetailsPrivateView
 from sbomify.apps.core.views.component_details_public import ComponentDetailsPublicView as ComponentDetailsPublicView
@@ -507,12 +507,12 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
     Transfer component to a different team.
 
     User must have owner role in component's current team and owner or admin role in target team.
+    Links into the old workspace are removed, and a move that would make the component public is refused.
     """
     if request.method != "POST":
         return error_response(request, HttpResponseBadRequest("Invalid request"))
 
     workspace_key = request.POST.get("team_key")
-    team_id = token_to_number(workspace_key)  # type: ignore[arg-type]
 
     try:
         component = Component.objects.get(pk=component_id)
@@ -549,30 +549,30 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
         # Re-read under the lock: the plan may have changed since the read above.
         target_team.refresh_from_db()
 
-        # SEMANTICALLY REQUIRED clear (NOT the belt-and-suspenders pattern).
-        # We're about to change ``component.team_id`` to a different team.
-        # If we left the M2M attached, those rows would become cross-tenant
-        # the instant the team flip commits, and the
-        # ``reject_cross_tenant_product_component_links`` signal would
-        # reject any subsequent ``add()`` to this component. The clear MUST
-        # happen before the team change.
-        component.products.clear()
         old_team_id = component.team_id
-        component.team_id = team_id
-        if not target_team.can_be_private():
-            component.visibility = Component.Visibility.PUBLIC
+        # Locked and read again: its visibility decides whether it may move.
+        locked = Component.objects.select_for_update().filter(pk=component_id, team_id=old_team_id).first()
+        if locked is None:
+            return error_response(request, HttpResponseNotFound("Component not found"))
+        component = locked
+        if refusal := transfer_refusal(component, target_team):
+            return error_response(request, HttpResponseForbidden(refusal))
+
+        removed, releases = leave_workspace(component, target_team)
+        component.team = target_team
         component.save()
 
         # Its projects leave the old workspace's Dependency-Track tree; its save queued the new one's.
         from sbomify.apps.vulnerability_scanning.services.dt_release_tree import queue_sync
 
         queue_sync(old_team_id)
+        for release in releases:
+            _broadcast_release_updated(release)
 
-    messages.add_message(
-        request,
-        messages.INFO,
-        f"Component {component.name} transferred to team {target_team.name}",
-    )
+    message = f"Component {component.name} transferred to {target_team.name}."
+    if removed:
+        message += f" Removed from the old workspace: {', '.join(removed)}."
+    messages.add_message(request, messages.INFO, message)
 
     return redirect("core:components_dashboard")
 

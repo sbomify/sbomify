@@ -145,6 +145,27 @@ The Caddyfile will:
 
 > **Note:** Ensure ports 80 and 443 are open in your firewall for ACME challenges.
 
+### Proxy in front of the included Caddy
+
+Rate limits and the audit log need each visitor's address. When nginx, another
+Caddy or a load balancer is in front, it must send that address in
+`X-Forwarded-For`. Caddy and most load balancers do. In nginx, add:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+The included Caddy reads the header only from Cloudflare and from the networks
+in `CADDY_TRUSTED_PROXIES`, which are the private ones by default. Narrow it to
+your proxy's address, or leave it empty when visitors connect to the included
+Caddy directly:
+
+```env
+CADDY_TRUSTED_PROXIES=10.0.0.5/32
+```
+
 ## Environment Variables
 
 ### Required

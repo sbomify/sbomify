@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import io
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -181,6 +182,15 @@ class TestRasterOnlyUrlFetcher:
         assert pdf.startswith(b"%PDF-")
         fromstring.assert_not_called()
 
+    @pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data", "https://example.com/logo.png"])
+    def test_rendering_opens_no_connection(self, url):
+        with patch("socket.create_connection", side_effect=OSError) as connect:
+            pdf = markdown_to_pdf(f"# Doc\n\n![Logo]({url})\n\n![Signature]({_TINY_PNG_DATA_URL})", title="Doc")
+
+        assert pdf is not None
+        assert b"/Subtype /Image" in pdf
+        connect.assert_not_called()
+
 
 @pytest.fixture
 def product(sample_team_with_owner_member):
@@ -213,14 +223,14 @@ def capturing_s3():
     captured: dict[str, bytes] = {}
 
     class _Capture:
-        def upload_data_as_file(self, bucket, key, data):
-            captured["bytes"] = data
+        def upload_file(self, bucket, path, key):
+            captured["bytes"] = Path(path).read_bytes()
 
         def get_file_data(self, bucket, key):
             return b""
 
-        def get_sbom_data(self, filename):
-            return b""
+        def download_file(self, bucket, key, path):
+            Path(path).write_bytes(b"")
 
     with patch("sbomify.apps.compliance.services.export_service.StorageClient") as mock_s3_cls:
         mock_s3_cls.return_value = _Capture()

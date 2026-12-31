@@ -6,10 +6,11 @@ import hashlib
 import logging
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django.template import Context, Engine
 
+from sbomify.apps.compliance.audit import log_assessment_event
 from sbomify.apps.compliance.models import (
     CRAAssessment,
     CRAGeneratedDocument,
@@ -24,6 +25,8 @@ from sbomify.apps.compliance.services._reference_data import (
 from sbomify.apps.compliance.services._reference_data import (
     load_harmonised_standards as _load_harmonised_standards,
 )
+from sbomify.apps.compliance.services.sbom_compliance_service import package_holds_cyclonedx
+from sbomify.apps.core.models import User
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.services.contacts import get_manufacturer, get_security_contact
 
@@ -188,6 +191,8 @@ _TEMPLATE_MAP: dict[str, str] = {
     CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY: "declaration_of_conformity.md.dtl",
 }
 
+_DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
+
 # Map EU country codes to language codes for security.txt Preferred-Languages
 _COUNTRY_LANGUAGE_MAP: dict[str, str] = {
     "AT": "de",
@@ -303,6 +308,16 @@ def _sanitize_url(value: str) -> str:
     return cleaned
 
 
+def _sanitize_email(value: str) -> str:
+    """An email address as typed, or escaped when it could build a link, an image or HTML.
+
+    Escaping every address would print a backslash in ``first-last@example.com``.
+    An address with no bracket, backtick or quote cannot carry markup.
+    """
+    cleaned = _sanitize(value or "")
+    return _sanitize(cleaned, escape_markdown=True) if any(c in cleaned for c in '[]()`<>"') else cleaned
+
+
 def _build_common_context(assessment: CRAAssessment) -> dict[str, Any]:
     """Build context shared across all templates."""
     product = assessment.product
@@ -367,14 +382,14 @@ def _build_common_context(assessment: CRAAssessment) -> dict[str, Any]:
             assessment.authorized_rep_mandate_reference, escape_markdown=True
         ),
         "manufacturer_address": _sanitize(manufacturer.address, escape_markdown=True) if manufacturer else "",
-        "manufacturer_email": _sanitize(manufacturer.email) if manufacturer else "",
+        "manufacturer_email": _sanitize_email(manufacturer.email) if manufacturer else "",
         "manufacturer_website": (
             _sanitize_url(str(manufacturer.website_urls[0])) if manufacturer and manufacturer.website_urls else ""
         ),
-        "security_contact_email": _sanitize(security_contact.email) if security_contact else "",
+        "security_contact_email": _sanitize_email(security_contact.email) if security_contact else "",
         "security_contact_url": _sanitize_url(assessment.security_contact_url),
         "vdp_url": _sanitize_url(assessment.vdp_url),
-        "csirt_contact_email": _sanitize(assessment.csirt_contact_email),
+        "csirt_contact_email": _sanitize_email(assessment.csirt_contact_email),
         "csirt_country": _sanitize(assessment.csirt_country)[:2].upper(),
         "acknowledgment_timeline_days": assessment.acknowledgment_timeline_days,
         "date": date.today().isoformat(),
@@ -490,7 +505,14 @@ def _build_declaration_context(assessment: CRAAssessment, base: dict[str, Any]) 
     base["signature_name"] = _sanitize(assessment.signature_name, escape_markdown=True)
     base["signature_function"] = _sanitize(assessment.signature_function, escape_markdown=True)
     base["signature_image"] = assessment.signature_image
-    base["is_signed"] = assessment.is_signed
+    base["signature_date"] = assessment.signed_at.date().isoformat() if assessment.signed_at else ""
+    # A signature belongs to the text it was given for. When the declaration
+    # reads differently now, the block stays empty until someone signs again.
+    base["is_signed"] = False
+    base["unsigned_hash"] = _sha256(_render_template(_DECLARATION, base))
+    base["is_signed"] = bool(
+        assessment.is_signed and assessment.signed_at and assessment.signed_content_hash == base["unsigned_hash"]
+    )
     return base
 
 
@@ -517,7 +539,7 @@ def _build_document_context(assessment: CRAAssessment, kind: str) -> dict[str, A
         base["update_frequency"] = _sanitize(assessment.update_frequency or "", escape_markdown=True)
         base["update_method"] = _sanitize(assessment.update_method or "", escape_markdown=True)
         base["update_channel_url"] = _sanitize_url(assessment.update_channel_url or "")
-        base["support_email"] = _sanitize(assessment.support_email or "")
+        base["support_email"] = _sanitize_email(assessment.support_email)
         base["support_url"] = _sanitize_url(assessment.support_url or "")
         base["support_phone"] = _sanitize(assessment.support_phone or "", escape_markdown=True)
         base["support_hours"] = _sanitize(assessment.support_hours or "", escape_markdown=True)
@@ -559,9 +581,10 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
     intended use, finding notes/justifications, signature fields,
     update / support descriptions, data-deletion instructions) are
     additionally passed ``escape_markdown=True`` to neutralise raw
-    ``<``, ``[``, ``*``, etc. Constrained-syntax fields whose model
-    validator rules out those characters (emails, country codes,
-    market codes) are sanitized without the extra markdown pass.
+    ``<``, ``[``, ``*``, etc. Emails go through ``_sanitize_email``.
+    Constrained-syntax fields that cannot hold those characters
+    (country codes, market codes) are sanitized without the extra
+    markdown pass.
     The unescaped pass-through that this autoescape flag controls
     therefore only matters for the catalog and enum-display strings,
     which are curator-controlled.
@@ -573,17 +596,86 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
     return template.render(Context(context, autoescape=False))
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class _CurrentDocument(NamedTuple):
+    text: str
+    is_signed: bool
+    # The version on file, when that already says this.
+    filed: CRAGeneratedDocument | None
+
+
+def _signed_before_texts_were_recorded(
+    assessment: CRAAssessment, context: dict[str, Any], filed: CRAGeneratedDocument
+) -> str | None:
+    """The declaration on file, if it is signed and its signature has no record of the text it was given for.
+
+    That signature stands for as long as the declaration would read the same in
+    the words of its time. Those name CycloneDX SBOMs, so the package must hold one.
+    """
+    if not assessment.is_signed or assessment.signed_content_hash:
+        return None
+    filed_on = filed.generated_at.date().isoformat()
+    text = _render_template(
+        _DECLARATION, {**context, "names_cyclonedx": True, "is_signed": True, "signature_date": filed_on}
+    )
+    if _sha256(text) != filed.content_hash or not package_holds_cyclonedx(assessment.product):
+        return None
+    return text
+
+
+def _current_document(assessment: CRAAssessment, kind: str) -> _CurrentDocument:
+    """What a document says now.
+
+    Most documents print the day they were generated. One whose content has not
+    changed since then is given as it was filed, under the date it was filed.
+    """
+    context = _build_document_context(assessment, kind)
+    is_signed = context.get("is_signed", False)
+    filed = CRAGeneratedDocument.objects.filter(assessment=assessment, document_kind=kind).first()
+    if filed:
+        if kind == _DECLARATION and (signed := _signed_before_texts_were_recorded(assessment, context, filed)):
+            return _CurrentDocument(signed, True, filed)
+        text = _render_template(kind, {**context, "date": filed.generated_at.date().isoformat()})
+        if _sha256(text) == filed.content_hash:
+            return _CurrentDocument(text, is_signed, filed)
+    return _CurrentDocument(_render_template(kind, context), is_signed, None)
+
+
+def unsigned_declaration_hash(assessment: CRAAssessment) -> str:
+    """The hash of the declaration as it reads now, for a signature given now to be tied to."""
+    return str(_build_document_context(assessment, _DECLARATION)["unsigned_hash"])
+
+
+def declaration_is_signed(assessment: CRAAssessment) -> bool:
+    """Whether the signature on record covers the declaration as it reads now."""
+    if not assessment.is_signed:
+        return False
+    try:
+        return _current_document(assessment, _DECLARATION).is_signed
+    except ReferenceDataError:
+        logger.exception("CRA reference data missing or corrupt; the declaration cannot be read")
+        return False
+
+
 def generate_document(
     assessment: CRAAssessment,
     kind: str,
+    user: User | None = None,
 ) -> ServiceResult[CRAGeneratedDocument]:
-    """Render a Django template, upload to S3, create/update CRAGeneratedDocument."""
+    """Render a Django template, upload to S3, create/update CRAGeneratedDocument.
+
+    A document that would read as the version on file does keeps that version
+    and its date. ``user`` is who the audit log names for a new version.
+    """
     valid_kinds = {c[0] for c in CRAGeneratedDocument.DocumentKind.choices}
     if kind not in valid_kinds:
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
 
     try:
-        context = _build_document_context(assessment, kind)
+        current = _current_document(assessment, kind)
     except ReferenceDataError:
         # Regulated-evidence policy: the shipped harmonised-standards
         # JSON is missing or corrupt. Surface as an operator-actionable
@@ -594,8 +686,7 @@ def generate_document(
             "CRA reference data is missing or corrupt — contact your workspace admin.",
             status_code=503,
         )
-    rendered = _render_template(kind, context)
-    content_bytes = rendered.encode("utf-8")
+    content_bytes = current.text.encode("utf-8")
     content_hash = hashlib.sha256(content_bytes).hexdigest()
 
     # Storage key
@@ -617,6 +708,11 @@ def generate_document(
         logger.exception("Failed to upload document %s to S3", kind)
         return ServiceResult.failure("Failed to upload document to storage", status_code=502)
 
+    if current.filed:
+        CRAGeneratedDocument.objects.filter(pk=current.filed.pk).update(is_stale=False)
+        current.filed.is_stale = False
+        return ServiceResult.success(current.filed)
+
     # Create or update record
     doc, created = CRAGeneratedDocument.objects.get_or_create(
         assessment=assessment,
@@ -636,16 +732,24 @@ def generate_document(
         doc.is_stale = False
         doc.save()
 
+    log_assessment_event(
+        "cra.document.generated",
+        user=user,
+        assessment=assessment,
+        kind=doc.document_kind,
+        version=doc.version,
+        content_hash=doc.content_hash,
+    )
     return ServiceResult.success(doc)
 
 
-def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_all(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate all document kinds. Returns count on full success, failure if any fail."""
     total = len(CRAGeneratedDocument.DocumentKind.choices)
     failed_kinds: list[str] = []
     count = 0
     for kind, _ in CRAGeneratedDocument.DocumentKind.choices:
-        result = generate_document(assessment, kind)
+        result = generate_document(assessment, kind, user)
         if result.ok:
             count += 1
         else:
@@ -658,12 +762,12 @@ def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
     return ServiceResult.success(count)
 
 
-def regenerate_stale(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_stale(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate only stale documents. Returns count."""
     stale_docs = CRAGeneratedDocument.objects.filter(assessment=assessment, is_stale=True)
     count = 0
     for doc in stale_docs:
-        result = generate_document(assessment, doc.document_kind)
+        result = generate_document(assessment, doc.document_kind, user)
         if result.ok:
             count += 1
     return ServiceResult.success(count)
@@ -679,12 +783,11 @@ def get_document_preview(
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
 
     try:
-        context = _build_document_context(assessment, kind)
+        current = _current_document(assessment, kind)
     except ReferenceDataError:
         logger.exception("CRA reference data missing or corrupt; blocking document preview")
         return ServiceResult.failure(
             "CRA reference data is missing or corrupt — contact your workspace admin.",
             status_code=503,
         )
-    rendered = _render_template(kind, context)
-    return ServiceResult.success(rendered)
+    return ServiceResult.success(current.text)

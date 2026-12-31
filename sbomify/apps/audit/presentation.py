@@ -11,6 +11,7 @@ from .signals import TRACKED
 # model added there shows up here without a second edit.
 _EXTRA_FILTERS: tuple[tuple[str, str], ...] = (
     ("auth", "Sign-ins"),
+    ("cra", "CRA"),
     ("agent", "Agent tool calls"),
     ("audit_log", "Audit log"),
     ("request", "Other requests"),
@@ -54,6 +55,21 @@ _LABELS = {
     "trusted_publisher.deleted": "Trusted publisher removed",
     "workspace.updated": "Workspace settings changed",
     "audit_log.exported": "Audit log exported",
+    "control_mapping.imported": "Control mappings imported",
+    "cra.assessment.created": "CRA assessment started",
+    "cra.assessment.stale_transition": "CRA assessment status changed",
+    "cra.assessment.step_save": "CRA assessment changed",
+    "cra.declaration.signed": "Declaration of Conformity signed",
+    "cra.document.generated": "CRA document generated",
+    "cra.evidence.added": "CRA evidence added",
+    "cra.export.created": "CRA package exported",
+    "cra.export.signed": "CRA package signed",
+    "cra.finding.update": "CRA requirement answered",
+    "cra.report.created": "CRA report started",
+    "cra.report.deleted": "CRA report deleted",
+    "cra.report.filed": "CRA report filed",
+    "cra.report.updated": "CRA report changed",
+    "cra.scope_screening.write": "CRA scope answers changed",
     "agent.tool_call": "Agent tool call",
 }
 

@@ -6,9 +6,9 @@ and evaluate overall SBOM compliance gates.
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
-from django.db.models import Prefetch
+from django.db.models import OuterRef, Prefetch, QuerySet, Subquery
 from packaging.version import Version
 
 from sbomify.apps.core.models import Component, Product
@@ -370,25 +370,38 @@ def _build_bsi_assessment_dict(run: AssessmentRun, sbom: SBOM | None = None) -> 
     }
 
 
+def components_with_latest_sbom(product: Product) -> QuerySet[Any]:
+    """The components of a product, each with its newest SBOM as ``latest_sbom_id``.
+
+    One table holds every BOM type, so a component's newest row may be a VEX or
+    a CBOM, which must not stand in for its SBOM.
+    """
+    latest_sbom = SBOM.objects.filter(component=OuterRef("pk"), bom_type=SBOM.BomType.SBOM).order_by("-created_at")
+    return (
+        Component.objects.filter(products=product)
+        .order_by("name")
+        .distinct()
+        .annotate(latest_sbom_id=Subquery(latest_sbom.values("pk")[:1]))
+    )
+
+
+def package_holds_cyclonedx(product: Product) -> bool:
+    """Whether a package made now has a CycloneDX SBOM in it."""
+    packed = components_with_latest_sbom(product).values("latest_sbom_id")
+    return SBOM.objects.filter(pk__in=packed, format="cyclonedx").exists()
+
+
 def get_bsi_assessment_status(product: Product) -> ServiceResult[dict[str, object]]:
     """Query AssessmentRun for BSI plugin per product component.
 
     Returns a ServiceResult containing component-level BSI assessment
     details and an overall summary.
 
+    A TEA subscription is left out: its SBOMs are on the server it follows,
+    so there is nothing here to assess.
     """
-    from django.db.models import OuterRef, Subquery
-
-    # Annotate each component with its latest SBOM id to avoid loading all history
-    latest_sbom_subquery = SBOM.objects.filter(component=OuterRef("pk")).order_by("-created_at").values("pk")[:1]
-
-    # A TEA subscription's SBOMs live on the server it follows, so it is not one of the product's to assess.
     components = list(
-        Component.objects.filter(products=product)
-        .exclude(component_type=Component.ComponentType.TEA_SUBSCRIPTION)
-        .order_by("name")
-        .distinct()
-        .annotate(latest_sbom_id=Subquery(latest_sbom_subquery))
+        components_with_latest_sbom(product).exclude(component_type=Component.ComponentType.TEA_SUBSCRIPTION)
     )
 
     # Batch-fetch the latest SBOMs and their BSI runs

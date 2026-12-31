@@ -262,6 +262,7 @@ def update_finding(
 
     log_finding_update(
         user=actor,
+        team_id=finding.assessment_result.team_id,
         assessment_id=cra_assessment_id,
         finding_id=str(finding.pk),
         control_id=finding.control.control_id,

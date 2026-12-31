@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from sbomify.apps.teams.models import Workspace
 from sbomify.apps.teams.tasks import PROBE_MAX_BYTES, check_custom_domain, probe_custom_domain, verify_custom_domains
-from sbomify.apps.teams.utils import custom_domain_challenge
+from sbomify.apps.teams.utils import custom_domain_challenge, domain_proof_value
 
 DOMAIN = "trust.example.com"
 PUBLIC_ADDRESS = "93.184.215.14"
@@ -50,6 +50,14 @@ def dns(mocker) -> dict[str, list[str]]:
 
     mocker.patch("socket.getaddrinfo", side_effect=getaddrinfo)
     return answers
+
+
+@pytest.fixture(autouse=True)
+def owner_named_the_claimant(request, domain_records) -> None:
+    """The domain's owner added the claimant's TXT record, unless a test takes it away."""
+    if "claimed" in request.fixturenames:
+        claimed = request.getfixturevalue("claimed")
+        domain_records[f"_sbomify-verification.{DOMAIN}."] = [domain_proof_value(claimed.pk)]
 
 
 @pytest.fixture
@@ -318,6 +326,38 @@ def test_the_probe_does_not_verify_a_domain_changed_while_it_ran(claimed, fetch)
     claimed.refresh_from_db()
     assert claimed.custom_domain == "other.example.com"
     assert claimed.custom_domain_validated is False
+
+
+def test_pointing_the_domain_here_does_not_choose_a_workspace(claimed, fetch, domain_records):
+    """The challenge is served for whichever workspace claimed the domain, so the domain's owner has to name one."""
+    fetch.side_effect = _routed_here
+    another = Workspace.objects.create(name="Another", billing_plan="business")
+
+    for records in ({}, {f"_sbomify-verification.{DOMAIN}.": [domain_proof_value(another.pk)]}):
+        domain_records.clear()
+        domain_records.update(records)
+        probe_custom_domain(claimed.pk, DOMAIN)
+        claimed.refresh_from_db()
+        assert claimed.custom_domain_validated is False
+    fetch.assert_not_called()
+
+    domain_records[f"_sbomify-verification.{DOMAIN}."].append(domain_proof_value(claimed.pk))
+    probe_custom_domain(claimed.pk, DOMAIN)
+    claimed.refresh_from_db()
+    assert claimed.custom_domain_validated is True
+
+
+@pytest.mark.parametrize(("validated", "billing", "status"), [(False, True, 404), (True, True, 200), (False, False, 200)])
+def test_a_trust_center_is_served_on_a_domain_only_once_it_is_verified(
+    client, claimed, settings, validated, billing, status
+):
+    settings.BILLING = billing
+    Workspace.objects.filter(pk=claimed.pk).update(is_public=True, custom_domain_validated=validated)
+
+    assert client.get("/", HTTP_HOST=DOMAIN).status_code == status
+    check = client.get("/.well-known/com.sbomify.domain-check", HTTP_HOST=DOMAIN)
+    assert check.status_code == 200
+    assert "challenge" in check.json()
 
 
 def test_the_challenge_is_served_only_on_the_custom_domain(client, claimed, settings):
