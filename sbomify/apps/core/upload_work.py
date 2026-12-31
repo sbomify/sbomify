@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -34,6 +35,10 @@ MEMORY_FACTOR = 10
 """How many times the upload ceiling the uploads at work may take in memory, all together.
 
 Room for one real SBOM at the ceiling, however dense. The chart sizes a pod by this."""
+
+_STORED_AS_SENT = re.compile(r"/api/v\d+/documents/")
+_STORED_FACTOR = 2
+"""A document is never parsed: it takes its bytes, and what the store's client makes of them to send them on."""
 
 DOOR_WAIT_SCOPE_KEY = "sbomify.body_slot_waited"
 """Where the door notes, on the ASGI scope, how long the body has waited already."""
@@ -110,6 +115,8 @@ def _memory_for(request: HttpRequest) -> int:
         while chunk := body.read(_CHUNK):
             needed.add(chunk)
         body.seek(0)
+    if _STORED_AS_SENT.fullmatch(request.path_info):
+        return _STORED_FACTOR * needed.length
     return needed.total
 
 

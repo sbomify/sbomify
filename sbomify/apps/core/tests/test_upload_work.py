@@ -13,6 +13,7 @@ import pytest
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
+from django.urls import resolve
 
 import sbomify.apps.core.upload_work as upload_work_module
 from sbomify.apps.core.parse_budget import WorkingMemory
@@ -148,9 +149,9 @@ def test_a_dense_document_is_charged_what_it_takes(shape: str) -> None:
     assert peak <= WorkingMemory(raw).total
 
 
-def _arrived(body: bytes) -> HttpRequest:
+def _arrived(body: bytes, path: str = "/") -> HttpRequest:
     """A request as ASGI hands it on, its body whole in a file."""
-    request = RequestFactory().post("/", b"", content_type="application/json")
+    request = RequestFactory().post(path, b"", content_type="application/json")
     request._stream = io.BytesIO(body)
     request.user = SimpleNamespace(is_authenticated=False)
     return request
@@ -174,6 +175,18 @@ def test_a_short_body_of_tiny_values_waits_as_a_long_one_does(work) -> None:
         plain, dense = middleware(_arrived(b"x" * 200_000)), middleware(_arrived(b"[" * 200_000))
 
     assert (plain.status_code, dense.status_code) == (200, 503)
+
+
+@pytest.mark.parametrize("path", ["/api/v1/documents/", "/api/v2/documents/"])
+def test_documents_are_never_parsed_and_leave_room_for_sboms(path: str) -> None:
+    """At the price of an SBOM, one large document on its way to a slow store had every SBOM refused."""
+    resolve(path)
+
+    assert _memory_for(_arrived(b"[" * 1_000, path)) == 2 * 1_000
+    for parsed in (f"{path}abc", path.replace("documents", "sboms")):
+        assert _memory_for(_arrived(b"[" * 1_000, parsed)) > 200 * 1_000
+    largest = 2 * settings.ARTIFACT_MAX_UPLOAD_SIZE
+    assert settings.REQUEST_BODY_LARGE_SLOTS * largest < upload_work_module.upload_work.capacity
 
 
 def _request(size: int, **headers: str) -> HttpRequest:
