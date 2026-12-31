@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
-from functools import cache
+from functools import cache, partial
 from types import ModuleType
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from ninja import Schema
 from pydantic import (
@@ -19,7 +21,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
-from pydantic_core import SchemaValidator, core_schema
+from pydantic_core import InitErrorDetails, PydanticCustomError, SchemaValidator, core_schema
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.core.utils import set_values_if_not_empty
@@ -68,6 +70,9 @@ __all__ = [
     "validate_spdx_sbom",
     "validation_summary",
 ]
+
+if TYPE_CHECKING:
+    from pydantic_core import ErrorDetails
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +228,27 @@ _ERRORS_LISTED_UP_TO = 1000
 _SUMMARY_MAX_CHARS = 2000
 
 
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """The input of an error that stands for ``count`` errors nobody kept. See ``_check_list``."""
+
+    count: int
+
+
+def _tally(error: ValidationError) -> tuple[int, list[ErrorDetails]]:
+    """How many errors ``error`` stands for, and the first few of them."""
+    count = 0
+    first: list[ErrorDetails] = []
+    for entry in error.errors(include_url=False, include_context=False):
+        if isinstance(entry["input"], _LeftOut):
+            count += entry["input"].count
+            continue
+        count += 1
+        if len(first) < _ERRORS_SHOWN:
+            first.append(entry)
+    return count, first
+
+
 def validation_summary(error: ValueError) -> str:
     """How many errors a rejected document has and what the first few are, in bounded space.
 
@@ -235,54 +261,119 @@ def validation_summary(error: ValueError) -> str:
     if not isinstance(error, ValidationError):
         return str(error)[:_SUMMARY_MAX_CHARS]
     count = error.error_count()
+    shown: list[ErrorDetails] = []
+    if count <= _ERRORS_LISTED_UP_TO:
+        count, shown = _tally(error)
     summary = f"{count} validation error{'' if count == 1 else 's'}"
     if count <= _ERRORS_LISTED_UP_TO:
-        shown = error.errors(include_url=False, include_context=False, include_input=False)[:_ERRORS_SHOWN]
         summary += ": " + "; ".join(": ".join(filter(None, (".".join(map(str, e["loc"])), e["msg"]))) for e in shown)
         if count > len(shown):
             summary += f"; and {count - len(shown)} more"
     return summary[:_SUMMARY_MAX_CHARS]
 
 
-def _let_go(_item: Any) -> None:
-    """What a list keeps of an item it has checked."""
+def _short_error(title: str, count: int, first: list[ErrorDetails]) -> ValidationError:
+    """An error that lists ``first`` and stands for ``count``, so that ``_tally`` reads the same two from it."""
+    entries = [
+        InitErrorDetails(type=PydanticCustomError(entry["type"], entry["msg"]), loc=entry["loc"], input=None)
+        for entry in first
+    ]
+    if count > len(first):
+        others = PydanticCustomError("errors_left_out", "More errors")
+        entries.append(InitErrorDetails(type=others, input=_LeftOut(count - len(first))))
+    return ValidationError.from_exception_data(title, entries)
 
 
-def _with_hollow_lists(schema: Any, definitions: list[Any]) -> Any:
-    """A copy of a pydantic core schema whose lists check every item and keep None in its place."""
+_ITEMS_AT_A_TIME = 100
+
+
+def _check_list(items: Any, check: core_schema.ValidatorFunctionWrapHandler) -> Any:
+    """Check a list a few items at a time, and hand it on as it was sent.
+
+    pydantic holds an object for every item it accepts, and an error of about
+    400 bytes for every value it refuses, until the whole document is checked.
+    Of the errors this keeps the first few and the number of the others, which
+    is all that ``validation_summary`` says of them.
+    """
+    if not isinstance(items, list) or not items:
+        return check(items)
+    count = 0
+    first: list[ErrorDetails] = []
+    for start in range(0, len(items), _ITEMS_AT_A_TIME):
+        try:
+            check(items[start : start + _ITEMS_AT_A_TIME])
+        except ValidationError as error:
+            refused, shown = _tally(error)
+            count += refused
+            for entry in shown[: _ERRORS_SHOWN - len(first)]:
+                index, *rest = entry["loc"]
+                first.append({**entry, "loc": (start + int(index), *rest)})
+    if count:
+        raise _short_error("list", count, first)
+    return items
+
+
+def _few_names(known: frozenset[str | None], value: Any) -> Any:
+    """An object with very many properties its model does not allow, as one with a single such property.
+
+    Each of them is an error of its own, so the one left stands for them all.
+    """
+    if not isinstance(value, dict) or len(value) <= _ERRORS_LISTED_UP_TO + len(known):
+        return value
+    kept = {name: value[name] for name in known if name in value}
+    unknown = next(name for name in value if name not in known)
+    return {**kept, unknown: _LeftOut(len(value) - len(kept))}
+
+
+def _bounded(schema: Any, definitions: list[Any]) -> Any:
+    """A copy of a pydantic core schema whose lists are checked by ``_check_list`` and names by ``_few_names``."""
     if isinstance(schema, list | tuple):
-        return type(schema)(_with_hollow_lists(item, definitions) for item in schema)
+        return type(schema)(_bounded(item, definitions) for item in schema)
     if not isinstance(schema, dict):
         return schema
-    copied = {key: _with_hollow_lists(value, definitions) for key, value in schema.items()}
-    if copied.get("type") == "list" and "items_schema" in copied:
-        copied["items_schema"] = core_schema.no_info_after_validator_function(_let_go, copied["items_schema"])
-    elif copied.get("type") == "union":
+    copied = {key: _bounded(value, definitions) for key, value in schema.items()}
+    kind = copied.get("type")
+    if kind == "list":
+        return core_schema.no_info_wrap_validator_function(_check_list, copied)
+    if kind == "model" and copied.get("config", {}).get("extra_fields_behavior") == "forbid":
+        fields = copied["cls"].model_fields
+        known = frozenset(fields) | {field.validation_alias for field in fields.values()}
+        copied["schema"] = core_schema.no_info_before_validator_function(partial(_few_names, known), copied["schema"])
+    elif kind == "union":
         # An error inside a union names the branch it came from, and the name of
         # a list spells out its items. Keep the name the model gives it.
         copied["choices"] = [
-            (hollow, SchemaValidator(core_schema.definitions_schema(choice, definitions)).title)
+            (bounded, SchemaValidator(core_schema.definitions_schema(choice, definitions)).title)
             if isinstance(choice, dict) and choice["type"] == "list"
-            else hollow
-            for choice, hollow in zip(schema["choices"], copied["choices"], strict=True)
+            else bounded
+            for choice, bounded in zip(schema["choices"], copied["choices"], strict=True)
         ]
     return copied
 
 
 @cache
-def _cyclonedx_validator(spec_version: CycloneDXSupportedVersion) -> SchemaValidator:
-    """The version's model as a check that does not build the document a second time.
+def _validator(model: type[BaseModel]) -> SchemaValidator:
+    """``model`` as a check that needs little more memory than the document it is given.
 
     The rules are the model's own core schema, so it accepts, refuses and
-    reports what the model does. Only what it keeps differs: the model holds an
-    object for every component, hash and licence until the last one is checked,
-    about nine times the document's size, and an upload needs none of them.
+    reports what the model does. It differs in what it holds on to: the model
+    keeps an object for every component, hash and licence, about nine times
+    the document's size, and an error for every value it refuses. See
+    ``_check_list``.
     """
-    model = get_cyclonedx_module(spec_version).CyclonedxSoftwareBillOfMaterialsStandard
     schema = model.__pydantic_core_schema__
     # Without the flag a nested model's own finished validator is used in place
     # of the copied schema, and keeps its lists.
-    return SchemaValidator(_with_hollow_lists(schema, schema.get("definitions", [])), _use_prebuilt=False)
+    return SchemaValidator(_bounded(schema, schema.get("definitions", [])), _use_prebuilt=False)
+
+
+def _validated(model: type[BaseModel], document: dict[str, Any]) -> Any:
+    """``document`` as ``model`` reads it, its lists left as they were sent, or an error for ``validation_summary``."""
+    try:
+        return _validator(model).validate_python(document)
+    except ValidationError as error:
+        short = _short_error(error.title, *_tally(error))
+    raise short
 
 
 def validate_cyclonedx_sbom(
@@ -299,9 +390,8 @@ def validate_cyclonedx_sbom(
     Validate a CycloneDX SBOM and return the validated payload and spec version.
 
     The payload is for the fields that describe the document, such as
-    ``metadata.component``. Its lists are hollow: every item was checked, and
-    None stands where it was (see ``_cyclonedx_validator``). Read components
-    from ``sbom_data``.
+    ``metadata.component``. Its lists hold plain dicts, checked and left as
+    they were sent (see ``_check_list``).
 
     Args:
         sbom_data: Dictionary containing the SBOM data
@@ -322,7 +412,8 @@ def validate_cyclonedx_sbom(
         supported = ", ".join(get_supported_cyclonedx_versions())
         raise ValueError(f"Unsupported CycloneDX specVersion: {spec_version}. Supported versions: {supported}")
 
-    return _cyclonedx_validator(version_enum).validate_python(sbom_data), spec_version
+    model = get_cyclonedx_module(version_enum).CyclonedxSoftwareBillOfMaterialsStandard
+    return _validated(model, sbom_data), spec_version
 
 
 class BaseLicenseSchema(BaseModel):
@@ -894,7 +985,7 @@ def validate_spdx_sbom(sbom_data: dict[str, Any]) -> tuple[SPDXSchema | SPDX3Sch
     """
     # Detect SPDX 3.x via @context (spec-compliant format has no spdxVersion at root)
     if _detect_spdx3_context(sbom_data):
-        spdx3_payload = SPDX3Schema.model_validate(sbom_data)
+        spdx3_payload: SPDX3Schema = _validated(SPDX3Schema, sbom_data)
         payload: SPDXSchema | SPDX3Schema = spdx3_payload
         # Extract version from CreationInfo.specVersion in the graph
         full_version = spdx3_payload.spec_version
@@ -955,12 +1046,34 @@ def validate_spdx_sbom(sbom_data: dict[str, Any]) -> tuple[SPDXSchema | SPDX3Sch
 
     # Branch on major version for parsing
     if normalized_version == "3.0":
-        payload = SPDX3Schema.model_validate(sbom_data)
+        payload = _validated(SPDX3Schema, sbom_data)
     else:
-        payload = SPDXSchema(**sbom_data)
+        payload = spdx2_payload = _validated(SPDXSchema, sbom_data)
+        spdx2_payload.packages = _ReadAsAsked(SPDXPackage, spdx2_payload.packages)
 
     # Return the full version string (e.g., "3.0.1") for DB storage fidelity
     return payload, full_version
+
+
+class _ReadAsAsked[M: BaseModel]:
+    """The packages of a document that was checked, each made a model when it is asked for.
+
+    An upload looks for the one package the document is about. A model for all
+    of them at once takes up to forty times the document's size.
+    """
+
+    def __init__(self, model: type[M], packages: list[dict[str, Any]]) -> None:
+        self._model = model
+        self._packages = packages
+
+    def __len__(self) -> int:
+        return len(self._packages)
+
+    def __getitem__(self, index: int) -> M:
+        return self._model.model_validate(self._packages[index])
+
+    def __iter__(self) -> Iterator[M]:
+        return map(self._model.model_validate, self._packages)
 
 
 class SPDXPackage(BaseModel):
@@ -1124,13 +1237,9 @@ class SPDX3Schema(BaseModel):
         return f"SPDX-{self.spec_version}"
 
     @property
-    def packages(self) -> list[SPDX3Package]:
+    def packages(self) -> _ReadAsAsked[SPDX3Package]:
         """Extract software_Package elements from the graph."""
-        result = []
-        for elem in self.graph:
-            if elem.get("type") == "software_Package":
-                result.append(SPDX3Package.model_validate(elem))
-        return result
+        return _ReadAsAsked(SPDX3Package, [elem for elem in self.graph if elem.get("type") == "software_Package"])
 
     @property
     def relationships(self) -> list[dict[str, Any]]:
