@@ -53,7 +53,7 @@ from sbomify.apps.core.services.release_lifecycle import (
 from sbomify.apps.core.services.release_limit import enforce_release_limit
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
-from sbomify.apps.core.url_utils import get_component_public_slug
+from sbomify.apps.core.url_utils import get_component_public_slug, is_linkable_url
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
 from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema, validation_summary
 from sbomify.apps.sboms.services.sboms import deleting_sbom_files
@@ -1602,6 +1602,12 @@ def bulk_update_product_identifiers(
 # =============================================================================
 
 
+_LINK_URL_REFUSED = {
+    "detail": "A link needs a full address, such as https://example.com",
+    "error_code": ErrorCode.BAD_REQUEST,
+}
+
+
 @router.post(
     "/products/{product_id}/links",
     response={201: ProductLinkSchema, 400: ErrorResponse, 403: ErrorResponse, 404: ErrorResponse, 500: ErrorResponse},
@@ -1622,6 +1628,9 @@ def create_product_link(request: HttpRequest, product_id: str, payload: ProductL
             "detail": "You don't have permission to manage this product's links",
             "error_code": ErrorCode.FORBIDDEN,
         }
+
+    if not is_linkable_url(payload.url):
+        return 400, _LINK_URL_REFUSED
 
     try:
         with transaction.atomic():
@@ -1733,6 +1742,10 @@ def update_product_link(request: HttpRequest, product_id: str, link_id: str, pay
     except ProductLink.DoesNotExist:
         return 404, {"detail": "Product link not found"}
 
+    # An address stored before this was checked may be sent back with the rest of the link.
+    if payload.url != link.url and not is_linkable_url(payload.url):
+        return 400, _LINK_URL_REFUSED
+
     try:
         with transaction.atomic():
             link.link_type = payload.link_type
@@ -1824,6 +1837,10 @@ def bulk_update_product_links(request: HttpRequest, product_id: str, payload: Pr
             "detail": "You don't have permission to manage this product's links",
             "error_code": ErrorCode.FORBIDDEN,
         }
+
+    refused = {link.url for link in payload.links if not is_linkable_url(link.url)}
+    if refused and refused - set(product.links.values_list("url", flat=True)):
+        return 400, _LINK_URL_REFUSED
 
     try:
         with transaction.atomic():

@@ -36,6 +36,21 @@ def normalize_base_url(url: str) -> str:
     return url
 
 
+def is_linkable_url(url: str) -> bool:
+    """Whether a page may link to ``url``: an absolute web or FTP address, or a mail address.
+
+    Anything else is refused, a scheme that runs in the page (``javascript:``) and an
+    address the browser would read as a path of ours (``example.com``) among them.
+    """
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme == "mailto":
+        return "@" in parsed.path
+    return parsed.scheme in ("http", "https", "ftp") and bool(parsed.hostname)
+
+
 def get_base_url() -> str:
     """Return a normalized APP_BASE_URL with a guaranteed scheme."""
     return normalize_base_url(getattr(settings, "APP_BASE_URL", ""))
