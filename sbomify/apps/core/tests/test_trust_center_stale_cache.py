@@ -390,6 +390,7 @@ class TestHiddenItems:
             pytest.param(_change("workspace", is_public=False), id="workspace private"),
             pytest.param(_delete("component"), id="component deleted"),
             pytest.param(_delete("product"), id="product deleted"),
+            pytest.param(lambda items: Component.objects.all().delete(), id="components deleted in bulk"),
             pytest.param(_delete("release"), id="release deleted"),
             pytest.param(_delete("sbom"), id="sbom deleted"),
             pytest.param(_delete("workspace"), id="workspace deleted"),
@@ -439,6 +440,20 @@ class TestHiddenItems:
         assert replayed["product"]["X-Cache"] == "STALE"
         assert replayed["product"].content == now["product"].content
         assert replayed["component"].status_code == 500
+
+    @pytest.mark.parametrize("item", ["component", "product"])
+    def test_a_delete_drops_them_once_whatever_goes_along(
+        self, items, item, mocker, django_capture_on_commit_callbacks
+    ):
+        for n in range(3):
+            SBOM.objects.create(component=items["component"], name="lib", version=str(n), format="spdx")
+            Release.objects.create(product=items["product"], name=f"Release {n}")
+        forget = mocker.spy(stale_cache, "forget_outage_copies")
+
+        with django_capture_on_commit_callbacks(execute=True):
+            _delete(item)(items)
+
+        forget.assert_called_once_with(HOST)
 
     @pytest.mark.parametrize("visited_before", [True, False])
     def test_a_page_rendered_while_its_item_is_hidden_is_not_kept(
