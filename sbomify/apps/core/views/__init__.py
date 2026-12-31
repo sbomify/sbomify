@@ -424,6 +424,11 @@ def logout(request: HttpRequest) -> HttpResponse:
         # User is already logged out, redirect to login
         return redirect(reverse("core:keycloak_login"))
 
+    # Only our own pages, a typed address or a bookmark ("none") sign the reader out, not a link on another
+    # site. A browser that leaves the header out, as every one does on plain HTTP, is let through.
+    if request.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+        return redirect("/")
+
     # Signing out of a Trust Center leaves the reader signed in to sbomify itself.
     if request.session.get(TRUST_CENTER_SESSION_HOST_KEY):
         django_logout(request)

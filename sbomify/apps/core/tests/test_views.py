@@ -2,6 +2,7 @@ import os
 from urllib.parse import urlencode
 
 import pytest
+from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.messages import get_messages
 from django.http import HttpResponse
@@ -378,6 +379,24 @@ def test_login_page_renders_account_login(client: Client) -> None:
     response = client.get("/login/", follow=False)
     assert response.status_code in (301, 302)
     assert response["Location"].endswith("/accounts/oidc/keycloak/login/")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("started_on", "signed_out"),
+    [("same-origin", True), ("none", True), (None, True), ("same-site", False), ("cross-site", False)],
+)
+def test_only_a_request_from_here_signs_the_reader_out(
+    client: Client, sample_user: AbstractBaseUser, started_on: str | None, signed_out: bool
+) -> None:
+    client.force_login(sample_user)
+
+    response = client.get(reverse("core:logout"), headers={"Sec-Fetch-Site": started_on} if started_on else {})
+
+    assert response.status_code == 302
+    assert (SESSION_KEY not in client.session) is signed_out
+    if not signed_out:
+        assert response["Location"] == "/"
 
 
 @pytest.mark.django_db
