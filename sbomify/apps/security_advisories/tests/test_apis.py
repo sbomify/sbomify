@@ -23,6 +23,7 @@ from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core import authz
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
 from sbomify.apps.security_advisories.models import AdvisoryEvent, SecurityAdvisory
+from sbomify.apps.teams.models import Workspace
 
 from .conftest import publish
 
@@ -825,6 +826,49 @@ class TestThePublicSide:
         assert listed["viewer_is_authenticated"] is True
         assert detail.status_code == 200, detail.content
         assert detail.json()["visibility"] == SecurityAdvisory.Visibility.GATED
+
+    @pytest.mark.parametrize(
+        ("scopes", "reads"),
+        [
+            (None, True),
+            (authz.SCOPE_PRESETS["read_only"], True),
+            # Read-only as it was issued before advisories had a scope of their own.
+            ([scope for scope in authz.SCOPE_PRESETS["read_only"] if scope != "advisory:read"], True),
+            (authz.SCOPE_PRESETS["agent"], True),
+            (authz.SCOPE_PRESETS["publish"], False),
+            ([], False),
+        ],
+        ids=["full", "read-only", "older-read-only", "agent", "publish", "none"],
+    )
+    def test_a_token_reads_gated_advisories_only_with_a_scope_that_reads(
+        self, client_and_headers, team, public_product, unlisted_product, sample_user, scopes, reads
+    ) -> None:
+        client, headers = client_and_headers
+        AccessToken.objects.filter(user=sample_user).update(scopes=scopes)
+        gated = _publish_for(team, [public_product], visibility=SecurityAdvisory.Visibility.GATED)
+        public = _publish_for(team, [public_product, unlisted_product], visibility=SecurityAdvisory.Visibility.PUBLIC)
+
+        listed = client.get(_public(team.key), **headers).json()
+        detail = client.get(_public(team.key, public.id), **headers).json()
+
+        assert (gated.id in {item["id"] for item in listed["items"]}) is reads
+        assert listed["hidden_count"] == (0 if reads else 1)
+        assert client.get(_public(team.key, gated.tracking_id), **headers).status_code == (200 if reads else 404)
+        assert client.get(_public(team.key, gated.tracking_id, csaf=True), **headers).status_code == (
+            200 if reads else 404
+        )
+        assert detail["withheld_product_count"] == (0 if reads else 1)
+
+    def test_a_token_bound_to_another_workspace_reads_the_public_view(
+        self, client_and_headers, team, public_product, sample_user
+    ) -> None:
+        client, headers = client_and_headers
+        gated = _publish_for(team, [public_product], visibility=SecurityAdvisory.Visibility.GATED)
+        tokens = AccessToken.objects.filter(user=sample_user)
+
+        for bound_to, status in ((team, 200), (Workspace.objects.create(name="Elsewhere"), 404)):
+            tokens.update(team=bound_to)
+            assert client.get(_public(team.key, gated.tracking_id), **headers).status_code == status
 
     def test_products_the_reader_cannot_see_are_counted_not_named(
         self, client_and_headers, team, public_product, unlisted_product

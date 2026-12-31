@@ -2330,6 +2330,23 @@ def delete_component(request: HttpRequest, component_id: str) -> Any:
 # =============================================================================
 
 
+def _can_read_component_metadata(request: HttpRequest, component: Component) -> bool:
+    """Whether the caller may read what a component's generated SBOMs say about it.
+
+    Anyone who may read the component, and any credential that may publish to it: the
+    CI action asks for these details to complete the SBOM it is about to upload, and
+    neither a publish token's scope nor a bot's role covers reading the component. A
+    bot gets them for the component it is bound to, no other.
+    """
+    from sbomify.apps.oidc.permissions import is_authorised_for_component
+
+    if component.visibility == Component.Visibility.PUBLIC:
+        return True
+    if can(request, "component:access", component) or can(request, "component:read_internal", component):
+        return True
+    return can(request, "artifact:publish", component).allowed and is_authorised_for_component(request, component)
+
+
 @router.get(
     "/components/{component_id}/metadata",
     response={
@@ -2358,12 +2375,7 @@ def get_component_metadata(request: Any, component_id: str) -> Any:
     except Component.DoesNotExist:
         return 404, {"detail": "Component not found", "error_code": ErrorCode.NOT_FOUND}
 
-    # Guest members can read component details if they have access
-    # Use check_component_access for proper gated access checking
-    from sbomify.apps.core.services.access_control import check_component_access
-
-    access_result = check_component_access(request, component)
-    if not access_result.has_access:
+    if not _can_read_component_metadata(request, component):
         return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
     # Build supplier and manufacturer information from contact profile or component fields
@@ -3231,7 +3243,7 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     has_crud_permissions = can(request, "release:manage", release.product).allowed
     can_read = _can_read_release(request, release.product)
 
-    # To anyone who cannot manage the release, an artifact from a private
+    # To anyone who cannot read the workspace's releases, an artifact from a private
     # component does not exist: the Trust Center's component panel refuses to
     # list the component, its public page 403s, and the aggregate download
     # already leaves it out (builders._members_with_files) — so a row for it
@@ -3240,7 +3252,7 @@ def _build_release_response(request: HttpRequest, release: Release, include_arti
     # Every derived field below (count, capability flags, rows) comes from this
     # one queryset so none of them can disagree about what the release holds.
     artifacts_qs = _listed_artifacts(release)
-    if not has_crud_permissions:
+    if not can_read:
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
         artifacts_qs = artifacts_qs.filter(
             Q(sbom__component__visibility__in=listable) | Q(document__component__visibility__in=listable)
@@ -4372,18 +4384,14 @@ def list_release_artifacts(
         if not _can_read_release(request, release.product):
             return 403, {"detail": "Access denied", "error_code": ErrorCode.FORBIDDEN}
 
-    # The same rule as _build_release_response: to anyone who cannot manage the
-    # release, a private component's artifact is not listed.
-    can_manage = bool(
-        getattr(request, "user", None)
-        and request.user.is_authenticated
-        and can(request, "release:manage", release.product)
-    )
+    signed_in = bool(getattr(request, "user", None) and request.user.is_authenticated)
 
     if mode == "existing":
         # Return artifacts that are already in this release
         existing_artifacts_queryset = _listed_artifacts(release)
-        if not can_manage:
+        # The same rule as _build_release_response: to anyone who cannot read the
+        # workspace's releases, a private component's artifact is not listed.
+        if not (signed_in and _can_read_release(request, release.product)):
             listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
             existing_artifacts_queryset = existing_artifacts_queryset.filter(
                 Q(sbom__component__visibility__in=listable) | Q(document__component__visibility__in=listable)
@@ -4445,7 +4453,7 @@ def list_release_artifacts(
     else:  # mode == "available" (default)
         # The release editor's picker lists every artifact the product's
         # components hold, so it answers only someone who can edit the release.
-        if not can_manage:
+        if not (signed_in and can(request, "release:manage", release.product)):
             return 403, {"detail": "You don't have permission to edit this release", "error_code": ErrorCode.FORBIDDEN}
 
         # Return artifacts that can be added to this release (existing logic)

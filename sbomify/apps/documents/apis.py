@@ -7,9 +7,10 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse
 from ninja import File, Query, Router, UploadedFile
+from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
-from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
+from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
@@ -241,6 +242,7 @@ def get_document(request: HttpRequest, document_id: str) -> Any:
     response={200: None, 403: ErrorResponse, 404: ErrorResponse, 500: ErrorResponse},
     auth=None,  # Allow unauthenticated access for public documents
 )
+@decorate_view(optional_auth)
 def download_document(request: HttpRequest, document_id: str) -> Any:
     """Download a document file.
 
@@ -259,13 +261,11 @@ def download_document(request: HttpRequest, document_id: str) -> Any:
     except Document.DoesNotExist:
         return 404, {"detail": "Document not found"}
 
-    # Check access permissions using centralized access control
-    from sbomify.apps.core.services.access_control import check_component_access
-
     component = document.component
-    access_result = check_component_access(request, component)
+    decision = can(request, "component:access", component)
 
-    if access_result.has_access:
+    # Anyone may download a public document, so no token scope closes it.
+    if decision or component.visibility == Component.Visibility.PUBLIC:
         try:
             s3 = StorageClient("DOCUMENTS")
             document_data = s3.get_document_data(document.document_filename)
@@ -283,8 +283,9 @@ def download_document(request: HttpRequest, document_id: str) -> Any:
             log.error(f"Error retrieving document {document_id}: {e}")
             return 500, {"detail": "Error retrieving document"}
     else:
-        # Provide helpful error message based on access result
-        if access_result.requires_access_request:
+        # Only a gated_* reason is a denial an access request can lift. No
+        # approval widens a token's scope.
+        if decision.reason.startswith("gated_"):
             if not request.user.is_authenticated:
                 return 403, {
                     "detail": "Access denied. Please request access to download this document.",

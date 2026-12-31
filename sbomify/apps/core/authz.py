@@ -363,6 +363,12 @@ SCOPE_PRESETS: dict[str, list[str] | None] = {
 }
 
 
+# What a session opened through a Trust Center may do (services/trust_center_session.py):
+# read and download, ask for access and sign the NDA. Whatever role its user holds, they
+# manage the workspace from the app.
+_TRUST_CENTER_SESSION_ACTIONS: frozenset[str] = frozenset(SCOPE_PRESETS["read_only"] or []) | _SELF_ACTIONS
+
+
 # Every scope list the AI agent preset has ever stored. Tokens keep the list they
 # were created with, so recognising an agent token means matching any of these,
 # not just today's preset.
@@ -463,7 +469,7 @@ def _stub_request_for_user(user: Any) -> HttpRequest:
 def can(actor: Any, action: str, resource: Any) -> Decision:
     """Authorize ``actor`` to perform ``action`` on ``resource``.
 
-    ``actor`` is an ``HttpRequest`` (preserving token-workspace scoping) or a
+    ``actor`` is an ``HttpRequest`` (which keeps the credential's workspace binding) or a
     ``User`` (a delegated, session-less check against live DB state). ``action``
     is a registered ``"<resource>:<verb>"`` string; an unregistered action
     raises ``UnknownActionError`` so typos fail loudly in development rather than
@@ -473,7 +479,7 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
     inline checks it replaces.
     """
     from sbomify.apps.core.services.access_control import check_component_access
-    from sbomify.apps.core.utils import verify_item_access
+    from sbomify.apps.core.utils import credential_reaches_workspace, verify_item_access
 
     request = actor if isinstance(actor, HttpRequest) else _stub_request_for_user(actor)
 
@@ -490,6 +496,8 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
     token = getattr(request, "access_token_record", None)
     if token is not None and not scope_permits(token.scopes, action):
         return Decision(False, f"token scope does not grant {action!r}")
+    if getattr(request, "trust_center_scope_team", None) is not None and action not in _TRUST_CENTER_SESSION_ACTIONS:
+        return Decision(False, f"a Trust Center session does not grant {action!r}")
 
     if action in _ABAC_ACTIONS:
         component = getattr(resource, "component", resource)
@@ -497,11 +505,10 @@ def can(actor: Any, action: str, resource: Any) -> Decision:
         return Decision(result.has_access, result.reason)
 
     if action in _SELF_ACTIONS:
-        token_team = getattr(request, "token_team", None)
         if not request.user.is_authenticated:
             return Decision(False, "authentication required")
-        if token_team is not None and token_team.pk != resource.pk:
-            return Decision(False, "token is bound to another workspace")
+        if not credential_reaches_workspace(request, resource.pk):
+            return Decision(False, "credential is bound to another workspace")
         return Decision(True)
 
     roles = _ROLE_ACTIONS[action]  # present: validated against ALL_ACTIONS above

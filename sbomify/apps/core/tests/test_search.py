@@ -10,6 +10,7 @@ from django.urls import reverse
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
+from sbomify.apps.teams.models import Member
 
 
 @pytest.mark.django_db
@@ -219,6 +220,39 @@ class TestSearchView:
         assert data["products"] == []
         assert data["components"] == []
 
+
+    @pytest.mark.parametrize(
+        ("role", "found"), [("operator", True), ("member", True), ("admin", True), ("guest", False), (None, False)]
+    )
+    def test_search_reads_the_membership_the_user_has_now(
+        self, client: Client, sample_team_with_owner_member, role: str | None, found: bool
+    ):
+        """The session still names the workspace after a removal or a change of role."""
+        member = sample_team_with_owner_member
+        setup_authenticated_client_session(client, member.team, member.user)
+        product = Product.objects.create(name="Unreleased Gateway", team=member.team)
+        if role is None:
+            Member.objects.filter(pk=member.pk).delete()
+        else:
+            member.role = role
+            member.save(update_fields=["role"])
+
+        for query in ("Unreleased", product.id):
+            response = client.get(
+                reverse("core:search"), {"q": query}, headers={"X-Requested-With": "XMLHttpRequest"}
+            )
+            assert response.status_code == 200
+            assert ("Unreleased Gateway" in response.content.decode()) is found
+
+    def test_a_removed_member_still_gets_the_navigation_half(self, client: Client, sample_team_with_owner_member):
+        member = sample_team_with_owner_member
+        setup_authenticated_client_session(client, member.team, member.user)
+        Member.objects.filter(pk=member.pk).delete()
+
+        data = client.get(reverse("core:search"), {"q": "settings"}).json()
+
+        assert data["products"] == data["components"] == []
+        assert data["results"]
 
     def test_search_product_by_id(self, client: Client, sample_team_with_owner_member):
         team = sample_team_with_owner_member.team

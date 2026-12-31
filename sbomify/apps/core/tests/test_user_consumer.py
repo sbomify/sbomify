@@ -69,11 +69,15 @@ async def test_it_leaves_its_group_on_disconnect() -> None:
 def test_broadcast_to_user_reaches_that_users_group() -> None:
     layer = MagicMock(group_send=AsyncMock())
     with patch("sbomify.apps.core.utils.get_channel_layer", return_value=layer):
-        assert broadcast_to_user(7, "access_request_updated", {"status": "approved"})
+        assert broadcast_to_user(7, "access_request_updated", {"status": "approved"}, workspace_key="ws-key")
 
     layer.group_send.assert_called_once_with(
         "user_7",
-        {"type": "workspace_message", "data": {"type": "access_request_updated", "status": "approved"}},
+        {
+            "type": "workspace_message",
+            "workspace_key": "ws-key",
+            "data": {"type": "access_request_updated", "status": "approved"},
+        },
     )
 
 

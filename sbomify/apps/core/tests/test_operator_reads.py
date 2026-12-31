@@ -13,7 +13,7 @@ from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
 
-from sbomify.apps.core.models import Component, ComponentRelease, Product, Release
+from sbomify.apps.core.models import Component, ComponentRelease, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member
@@ -84,6 +84,38 @@ def test_a_guest_still_reads_none_of_it(url_name, key, items) -> None:
     url = reverse(url_name, kwargs={key: items[key]})
 
     assert _client(items["team"], "guest").get(url).status_code == 403
+
+
+@pytest.mark.parametrize("is_public", [False, True])
+@pytest.mark.parametrize(("role", "listed"), [("member", 1), ("operator", 1), ("guest", 0)])
+def test_every_internal_role_reads_a_release_in_full(role, listed, is_public, items, mocker) -> None:
+    """Its private components' artifacts are listed and counted wherever the release is shown."""
+    from sbomify.apps.core.views import product_details_public
+
+    ReleaseArtifact.objects.create(release_id=items["release_id"], sbom_id=items["sbom_id"])
+    Product.objects.filter(pk=items["product_id"]).update(is_public=is_public)
+    client = _client(items["team"], role)
+    detail = client.get(reverse("api-1:get_release", kwargs={"release_id": items["release_id"]}))
+    contents = client.get(
+        reverse("api-1:list_release_artifacts", kwargs={"release_id": items["release_id"]}), {"mode": "existing"}
+    )
+
+    if role == "guest" and not is_public:
+        assert (detail.status_code, contents.status_code) == (403, 403)
+        return
+    assert len(contents.json()["items"]) == listed
+    assert detail.json()["artifacts_count"] == len(detail.json()["artifacts"]) == listed
+    if is_public:
+        counts = mocker.spy(product_details_public, "_get_public_releases")
+        client.get(reverse("core:product_details_public", kwargs={"product_id": items["product_id"]}))
+        assert [release["artifacts_count"] for release in counts.spy_return] == [listed]
+
+
+@pytest.mark.parametrize(("role", "status"), [("member", 200), ("operator", 403), ("guest", 403)])
+def test_the_release_picker_still_answers_only_those_who_edit_the_release(role, status, items) -> None:
+    url = reverse("api-1:list_release_artifacts", kwargs={"release_id": items["release_id"]})
+
+    assert _client(items["team"], role).get(url, {"mode": "available"}).status_code == status
 
 
 WORKSPACE_VULNERABILITY_READS = [

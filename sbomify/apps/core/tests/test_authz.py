@@ -361,6 +361,23 @@ def test_request_actor_preserves_token_workspace_scope(workspace):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("binding", ["token_team", "trust_center_scope_team"])
+def test_a_credential_bound_to_one_workspace_reaches_no_other(workspace, binding):
+    """Whatever binds the request to a workspace holds for role and self-service actions alike."""
+    team, component = workspace
+    owner = _user(f"bound-{binding}")
+    _member(team, owner, "owner")
+    req = HttpRequest()
+    req.user = owner
+    req.session = {}
+
+    for bound_to, expected in ((Workspace.objects.create(name="other-ws"), False), (team, True)):
+        setattr(req, binding, bound_to)
+        assert can(req, "component:read_internal", component).allowed is expected
+        assert can(req, "access_request:submit", team).allowed is expected
+
+
+@pytest.mark.django_db
 def test_abac_action_delegates_to_component_access(workspace):
     team, component = workspace
     outsider = _user("abac-outsider")

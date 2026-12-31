@@ -79,13 +79,17 @@ def user_group_name(user_id: Any) -> str:
     return f"user_{user_id}"
 
 
-def broadcast_to_user(user_id: Any, message_type: str, data: dict[str, Any] | None = None) -> bool:
+def broadcast_to_user(
+    user_id: Any, message_type: str, data: dict[str, Any] | None = None, *, workspace_key: str | None = None
+) -> bool:
     """Send a message to one user's own sockets rather than to a workspace.
 
     For news meant for a person who is not a member of the workspace it is
     about, such as a trust-center visitor whose access request was decided.
     The workspace feed would tell them everything else too, so they never get
-    it. Safe to call from synchronous code. Returns whether it was sent.
+    it. ``workspace_key`` names the workspace the news is about: a socket opened
+    from a Trust Center hears its own workspace's only, so without it that page
+    is not told. Safe to call from synchronous code. Returns whether it was sent.
     """
     try:
         channel_layer = get_channel_layer()
@@ -93,7 +97,11 @@ def broadcast_to_user(user_id: Any, message_type: str, data: dict[str, Any] | No
             return False
         async_to_sync(channel_layer.group_send)(
             user_group_name(user_id),
-            {"type": "workspace_message", "data": {"type": message_type, **(data or {})}},
+            {
+                "type": "workspace_message",
+                "workspace_key": workspace_key,
+                "data": {"type": message_type, **(data or {})},
+            },
         )
         return True
     except Exception as e:
@@ -528,6 +536,17 @@ def _extract_team_id(item: Any) -> int | None:
     return None
 
 
+def credential_reaches_workspace(request: Any, team_id: int | None) -> bool:
+    """Whether the credential behind ``request`` may act in this workspace at all.
+
+    A token bound to a workspace reaches that workspace only, and so does a session
+    opened through a workspace's Trust Center host. Every other credential reaches
+    whatever its user does, which is for the caller's role or grant check to say.
+    """
+    bindings = (getattr(request, "token_team", None), getattr(request, "trust_center_scope_team", None))
+    return all(team is None or team.pk == team_id for team in bindings)
+
+
 def verify_item_access(
     request: HttpRequest,
     item: Any,  # Team | Product | Component | SBOM
@@ -540,8 +559,8 @@ def verify_item_access(
     resolved via ``_extract_team_id``: a Team object is used directly, otherwise
     the team id is taken from the object's ``team_id`` / ``team`` / ``component``.
 
-    If the request was authenticated with a scoped access token, access is
-    denied when the item belongs to a different team than the token's scope.
+    If the request's credential is bound to one workspace, access is denied when
+    the item belongs to another (see ``credential_reaches_workspace``).
 
     The role is read authoritatively from the database (the ``Member`` row), NOT
     from the session's cached ``user_teams`` snapshot. That snapshot is mutable
@@ -553,13 +572,7 @@ def verify_item_access(
         return False
 
     team_id = _extract_team_id(item)
-
-    # Enforce token workspace scoping.
-    token_team = getattr(request, "token_team", None)
-    if token_team is not None and team_id is not None and team_id != token_team.id:
-        return False
-
-    if team_id is None:
+    if team_id is None or not credential_reaches_workspace(request, team_id):
         return False
 
     # Import here to avoid circular imports

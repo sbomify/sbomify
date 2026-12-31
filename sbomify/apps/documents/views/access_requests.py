@@ -104,7 +104,7 @@ def _broadcast_access_request_updated(team: Workspace, request_id: str, user_id:
         # The requester is not a member, so the workspace feed never reaches
         # them; their own channel is how their open page learns the verdict.
         if status != "pending":
-            broadcast_to_user(user_id, "access_request_updated", data)
+            broadcast_to_user(user_id, "access_request_updated", data, workspace_key=workspace_key)
 
     transaction.on_commit(_send)
 
