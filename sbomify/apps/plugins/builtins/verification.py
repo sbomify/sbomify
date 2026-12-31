@@ -1154,6 +1154,16 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             return False
 
     @staticmethod
+    def _github_repository(org: str, repo: str) -> dict[str, str] | None:
+        """The repository, or None when the names are not ones GitHub allows.
+
+        The document chose both, and both go into a GitHub API address.
+        """
+        if all(re.fullmatch(r"(?!\.{1,2}$)[A-Za-z0-9._-]+", name) for name in (org, repo)):
+            return {"org": org, "repo": repo}
+        return None
+
+    @staticmethod
     def _parse_github_url(url: str) -> dict[str, str] | None:
         # ``removesuffix`` (PEP 616) strips the literal ``.git`` extension.
         # The previously-used ``rstrip('.git')`` was a longstanding bug:
@@ -1162,7 +1172,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             path = url.removeprefix("git@github.com:").removesuffix(".git")
             parts = path.split("/")
             if len(parts) >= 2:
-                return {"org": parts[0], "repo": parts[1].split("@")[0]}
+                return SBOMVerificationPlugin._github_repository(parts[0], parts[1].split("@")[0])
             return None
         try:
             parsed = urlparse(url)
@@ -1171,7 +1181,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             path = parsed.path.strip("/").removesuffix(".git")
             parts = path.split("/")
             if len(parts) >= 2:
-                return {"org": parts[0], "repo": parts[1].split("@")[0]}
+                return SBOMVerificationPlugin._github_repository(parts[0], parts[1].split("@")[0])
         except Exception as exc:
             logger.debug("Failed to parse GitHub URL %r: %s", url, exc)
         return None

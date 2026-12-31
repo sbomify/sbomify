@@ -292,6 +292,30 @@ class TestTheRetryMessageIsQualifiedToo:
         assert "from a package reference" not in message
 
 
+class TestTheRepositoryNameIsOneGitHubAllows:
+    @pytest.mark.parametrize(
+        ("url", "repo"),
+        [
+            ("https://github.com/acme/widget", "widget"),
+            ("https://github.com/acme/widget.git", "widget"),
+            ("https://github.com/acme/widget/tree/main", "widget"),
+            ("https://github.com/acme/widget@v1.2.3", "widget"),
+            ("https://github.com/acme/widget?tab=readme", "widget"),
+            ("git@github.com:acme/widget.git", "widget"),
+            ("https://github.com/acme/.github", ".github"),
+            ("https://github.com/acme/foo_bar.js", "foo_bar.js"),
+        ],
+    )
+    def test_a_repository_is_read(self, url: str, repo: str) -> None:
+        assert SBOMVerificationPlugin._parse_github_url(url) == {"org": "acme", "repo": repo}
+
+    @pytest.mark.parametrize(
+        "path", ["../user", "acme/..", "./widget", "acme/user?x=", "acme/a%2fb", "acme/a#b", "acme/a b", "/widget"]
+    )
+    def test_anything_else_names_no_repository(self, path: str) -> None:
+        assert SBOMVerificationPlugin._parse_github_url(f"git@github.com:{path}") is None
+
+
 class TestEveryFormatReportsItsSource:
     """A handler that forgets to tag its result must not be read as the
     document's own subject, which is the permissive answer."""
