@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
-from uuid import uuid5
+from uuid import UUID, uuid5
 
 from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
 from django.db.models import F, QuerySet
@@ -554,7 +554,8 @@ class PluginOrchestrator:
                 if run_id and AssessmentRun.objects.filter(id=run_id).exists():
                     raise RunTakenError(run_id, now + CLAIM_LASTS)
                 run = AssessmentRun.objects.create(
-                    **({"id": run_id} if run_id else {}),
+                    # Not as the text the message carries: readers compare the run's id with stored ones.
+                    **({"id": UUID(run_id)} if run_id else {}),
                     sbom_id=sbom_id,
                     plugin_name=metadata.name,
                     plugin_version=metadata.version,

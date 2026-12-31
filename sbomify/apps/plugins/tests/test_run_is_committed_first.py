@@ -25,7 +25,7 @@ from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPlu
 from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason
-from sbomify.apps.plugins.sdk.results import AssessmentResult, AssessmentSummary, PluginMetadata
+from sbomify.apps.plugins.sdk.results import AssessmentResult, AssessmentSummary, Finding, PluginMetadata
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
 from sbomify.apps.plugins.tasks import _run_scheduled_security_scans, run_assessment_task
 from sbomify.apps.sboms.models import SBOM
@@ -58,6 +58,20 @@ class WatchedPlugin(AssessmentPlugin):
             summary=AssessmentSummary(total_findings=1, pass_count=1),
             findings=[],
         )
+
+
+class WatchedScanner(WatchedPlugin):
+    """The same for a scan, which finds one vulnerability."""
+
+    def get_metadata(self) -> PluginMetadata:
+        return PluginMetadata(name=PLUGIN, version=self.VERSION, category=AssessmentCategory.SECURITY)
+
+    def assess(self, *args: Any, **kwargs: Any) -> AssessmentResult:
+        result = super().assess(*args, **kwargs)
+        result.category = AssessmentCategory.SECURITY.value
+        result.summary = AssessmentSummary(total_findings=1, by_severity={"high": 1})
+        result.findings = [Finding(id="CVE-2099-1", title="", description="", severity="high", component={"name": "x"})]
+        return result
 
 
 @contextmanager
@@ -251,11 +265,9 @@ def test_a_database_fault_leaves_no_run_behind_that_its_message_does_not_name(sb
 
 
 def test_copies_of_a_message_whose_run_is_gone_run_once(sbom, queued) -> None:
-    run_id = queued.id
     AssessmentRun.objects.all().delete()
-    queued.id = run_id
 
-    assert deliver(sbom, queued)["assessment_run_id"] == str(run_id)
+    assert deliver(sbom, queued)["assessment_run_id"] == str(queued.id)
     assert deliver(sbom, queued)["status"] == "skipped"
 
     assert WatchedPlugin.attempts == 1
@@ -274,6 +286,22 @@ def test_a_check_given_up_on_before_its_message_came_still_runs_once(sbom, queue
     assert AssessmentRun.objects.values().get(id=queued.id) == given_up_with
     [latest] = latest_run_ids(AssessmentRun.objects.all(), [sbom.id])
     assert latest != queued.id
+
+
+@pytest.mark.parametrize("is_gone", [True, False], ids=["gone", "given-up-on"])
+def test_a_scan_whose_message_came_late_shows_what_it_found(sbom, queued, is_gone) -> None:
+    from sbomify.apps.vulnerability_scanning.models import Finding as FindingRow
+
+    RegisteredPlugin.objects.filter(name=PLUGIN).update(plugin_class_path=f"{__name__}.WatchedScanner")
+    AssessmentRun.objects.update(category="security", created_at=timezone.now() - timedelta(hours=30))
+    if is_gone:
+        AssessmentRun.objects.all().delete()
+    else:
+        assert sweep_stranded_runs() == 1
+
+    run_assessment_task.fn(sbom.id, PLUGIN, RunReason.ON_UPLOAD.value, _existing_run_id=str(queued.id))
+
+    assert FindingRow.objects.filter(sbom=sbom, is_current=True).count() == 1
 
 
 @pytest.mark.parametrize("last", ["manual", "scheduled_refresh"])
