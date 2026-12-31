@@ -5462,6 +5462,25 @@ def list_component_sboms(
     miss returns an empty first page and a hit returns the newest match first.
     Omitting both parameters returns the full, unfiltered listing.
     """
+    return component_sboms_page(request, component_id, page, page_size, include_all_types, version, format)
+
+
+def component_sboms_page(
+    request: HttpRequest,
+    component_id: str,
+    page: int,
+    page_size: int,
+    include_all_types: bool,
+    version: str | None = None,
+    format: str | None = None,
+    *,
+    only: Q | None = None,
+) -> Any:
+    """What ``list_component_sboms`` answers, for our own pages too.
+
+    ``only`` narrows it to the rows a page shows. It is not a parameter of the
+    endpoint, where it would become part of the API.
+    """
     try:
         component = Component.objects.get(pk=component_id)
     except Component.DoesNotExist:
@@ -5529,6 +5548,8 @@ def list_component_sboms(
                 sboms_queryset = sboms_queryset.filter(version=version)
             if format is not None:
                 sboms_queryset = sboms_queryset.filter(format=format)
+            if only is not None:
+                sboms_queryset = sboms_queryset.filter(only)
             sboms_queryset = sboms_queryset.order_by("-created_at")
             # Apply pagination
             paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size, request=request)

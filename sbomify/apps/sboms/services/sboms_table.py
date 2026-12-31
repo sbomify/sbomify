@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db.models import Max, Q
 from django.http import HttpRequest
 
-from sbomify.apps.core.apis import EVERY_ROW, get_component, list_component_sboms
+from sbomify.apps.core.apis import EVERY_ROW, component_sboms_page, get_component
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.plugins.latest import latest_run_ids
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.forms import SbomDeleteForm
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.services.sboms import delete_sbom_record
-from sbomify.apps.sboms.services.version_rows import build_version_rows
+from sbomify.apps.sboms.services.version_rows import VERSION_LIMIT, build_version_rows
 from sbomify.apps.teams.apis import get_team
 
 
@@ -122,8 +124,6 @@ def sbom_vulnerability_counts(
     with no completed security run maps to ``None``. ``release_id`` reads them as
     that release shipped them; see ``_attach_vulnerability_counts``.
     """
-    from sbomify.apps.sboms.models import SBOM
-
     # The version picks the VEX written for it. Without it only the in-app
     # triage is read, and an imported VEX for this version is missed.
     versions = dict(
@@ -170,6 +170,24 @@ def _summary_artifacts(sbom_items: list[dict[str, Any]]) -> list[dict[str, Any]]
     return summary
 
 
+def _card_rows(component_id: str, is_public_view: bool) -> Q:
+    """The rows the compact card is made from, so it never reads the component's whole history.
+
+    The public card needs the newest artifact of each (format, bom_type), as in
+    ``_summary_artifacts``; the private one every file of the newest versions, as
+    in ``build_version_rows``. Rows that tie are all kept, for those two to pick from.
+    """
+    rows = SBOM.objects.filter(component_id=component_id).order_by()
+    if is_public_view:
+        wanted = Q(pk__in=[])
+        for kind in rows.values("format", "bom_type").annotate(newest=Max("created_at")):
+            wanted |= Q(format=kind["format"], bom_type=kind["bom_type"], created_at=kind["newest"])
+        return wanted
+    versions = rows.values("version").annotate(newest=Max("created_at"))
+    shown = list(versions.order_by("-newest").values_list("newest", flat=True)[: VERSION_LIMIT + 1])
+    return Q(version__in=versions.filter(newest__gte=shown[-1]).values("version")) if shown else Q(pk__in=[])
+
+
 def build_sboms_table_context(
     request: HttpRequest, component_id: str, is_public_view: bool
 ) -> ServiceResult[dict[str, Any]]:
@@ -177,8 +195,16 @@ def build_sboms_table_context(
     if status_code != 200:
         return ServiceResult.failure(component.get("detail", "Unknown error"))
 
-    status_code, sboms = list_component_sboms(
-        request, component_id, page=1, page_size=EVERY_ROW, include_all_types=True
+    # The component card shows only the latest artifact of each type; ?full=1
+    # (the "View all" toggle) returns the complete history.
+    full_view = request.GET.get("full") == "1"
+    status_code, sboms = component_sboms_page(
+        request,
+        component_id,
+        page=1,
+        page_size=EVERY_ROW,
+        include_all_types=True,
+        only=None if full_view else _card_rows(component_id, is_public_view),
     )
     if status_code != 200:
         return ServiceResult.failure(sboms.get("detail", "Failed to load SBOMs"))
@@ -194,7 +220,7 @@ def build_sboms_table_context(
         ),
     )
 
-    # ``assessments`` is already populated by ``list_component_sboms`` from a
+    # ``assessments`` is already populated by ``component_sboms_page`` from a
     # single batched query (including ``skipped_count``), so no per-SBOM
     # enrichment loop is needed here. The earlier
     # ``get_sbom_assessment_badge``-per-row loop reissued the same latest-runs
@@ -202,10 +228,7 @@ def build_sboms_table_context(
     # done — ~3 extra queries per row on top of the inner N+1 — and was the
     # dominant slow path on the component detail page.
 
-    # The component card shows only the latest artifact of each type; ?full=1
-    # (the "View all" toggle) returns the complete history.
-    full_view = request.GET.get("full") == "1"
-    total_artifact_count = len(sbom_items)
+    total_artifact_count = len(sbom_items) if full_view else SBOM.objects.filter(component_id=component_id).count()
     # The private card is one row per version, not per file: see version_rows.
     versions = build_version_rows(component_id, sbom_items) if not full_view and not is_public_view else None
     if not full_view:

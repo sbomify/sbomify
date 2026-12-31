@@ -40,7 +40,7 @@ class TestBuildSbomsTableContext:
     """Tests for build_sboms_table_context()"""
 
     @patch("sbomify.apps.plugins.apis.get_sbom_assessment_badge")
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_success(
         self,
@@ -74,10 +74,10 @@ class TestBuildSbomsTableContext:
         assert result.ok is False
         assert "not found" in result.error.lower()
 
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_sboms_not_found(self, mock_get_component, mock_list_sboms, mock_request):
-        """Returns failure when list_component_sboms fails."""
+        """Returns failure when component_sboms_page fails."""
         mock_get_component.return_value = (
             200,
             {"id": "comp123", "has_crud_permissions": True},
@@ -89,7 +89,7 @@ class TestBuildSbomsTableContext:
         assert result.ok is False
 
     @patch("sbomify.apps.plugins.apis.get_sbom_assessment_badge")
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_sorts_by_name_then_date(
         self,
@@ -130,7 +130,7 @@ class TestBuildSbomsTableContext:
         assert sorted_sboms[1]["sbom"]["id"] == 3  # Older alpha second
         assert sorted_sboms[2]["sbom"]["name"] == "zebra"
 
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_passes_through_assessments_from_inner_api(
         self,
@@ -138,7 +138,7 @@ class TestBuildSbomsTableContext:
         mock_list_sboms,
         mock_request,
     ):
-        """``assessments`` is populated by ``list_component_sboms`` directly.
+        """``assessments`` is populated by ``component_sboms_page`` directly.
 
         The badge enrichment loop was removed in the N+1 refactor — the
         inner API now returns everything the table renders, so this test
@@ -191,7 +191,7 @@ class TestBuildSbomsTableContext:
         assert result.ok is True
         assert result.value["sboms"][0]["assessments"] == assessments_payload
 
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_missing_inner_assessments_is_passed_through(
         self,
@@ -229,7 +229,7 @@ class TestBuildSbomsTableContext:
         # No surreptitious extra DB / HTTP fetch — whatever the API gave us is what the template gets.
         assert result.value["sboms"][0].get("assessments") is None
 
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_public_view_no_team_fetch(self, mock_get_component, mock_list_sboms, mock_request):
         """is_public_view=True skips team fetch."""
@@ -248,7 +248,7 @@ class TestBuildSbomsTableContext:
             assert "team_billing_plan" not in result.value
 
     @patch("sbomify.apps.sboms.services.sboms_table.get_team")
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_private_view_includes_team_data(self, mock_get_component, mock_list_sboms, mock_get_team, mock_request):
         """Private view includes team_billing_plan and team_key."""
@@ -270,7 +270,7 @@ class TestBuildSbomsTableContext:
         assert "team_key" in result.value
         assert "delete_form" in result.value
 
-    @patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+    @patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
     @patch("sbomify.apps.sboms.services.sboms_table.get_component")
     def test_has_crud_permissions(self, mock_get_component, mock_list_sboms, mock_request):
         """Passes through has_crud_permissions from component."""
@@ -397,7 +397,7 @@ class TestSummaryArtifacts:
 
 
 @pytest.mark.django_db
-@patch("sbomify.apps.sboms.services.sboms_table.list_component_sboms")
+@patch("sbomify.apps.sboms.services.sboms_table.component_sboms_page")
 @patch("sbomify.apps.sboms.services.sboms_table.get_component")
 def test_the_public_table_sends_no_assessment_results(mock_get_component, mock_list_sboms, mock_request):
     """The rows are embedded in the public page as JSON. A security scan's
