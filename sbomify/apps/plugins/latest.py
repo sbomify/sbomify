@@ -92,19 +92,34 @@ def release_run_ids(runs: QuerySet[Any], sbom_ids: Any, release_id: Any) -> tupl
 def status_runs(run_ids: Any, order_by: str) -> list[Any]:
     """The runs with only what status readers use, so no findings list leaves the database.
 
-    ``result`` is rebuilt from its ``summary`` and ``metadata`` slices. They are
-    read from ``result`` itself rather than from the stored ``result_summary``
-    and ``result_skipped`` columns: a run saved before those columns existed
-    keeps its summary only in ``result`` until ``backfill_result_summaries`` runs.
+    ``result`` is rebuilt from its ``summary`` and ``metadata`` slices. Reading
+    either out of ``result`` makes Postgres load the whole value, findings
+    included, so they come from the columns that copy them where those will do:
+    the summary of any run, and the skip flag of a security scan, which is all a
+    status reader wants of its metadata. A run saved before the columns existed
+    holds both only in ``result`` until ``backfill_result_summaries`` runs. A run
+    whose payload has moved has an empty ``result`` and reads as having neither.
     """
-    from django.db.models import F
+    from django.db.models import Case, F, Q, When
+    from django.db.models.functions import JSONObject
 
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 
+    copied = Q(result_object_key="", result_summary__isnull=False)
     runs = list(
         AssessmentRun.objects.filter(id__in=run_ids)
         .only("id", "sbom_id", "plugin_name", "category", "status", "completed_at")
-        .annotate(summary_slice=F("result__summary"), metadata_slice=F("result__metadata"))
+        .annotate(
+            summary_slice=Case(When(copied, then=F("result_summary")), default=F("result__summary")),
+            metadata_slice=Case(
+                When(
+                    copied & Q(category=AssessmentCategory.SECURITY.value),
+                    then=JSONObject(skipped=F("result_skipped")),
+                ),
+                default=F("result__metadata"),
+            ),
+        )
         .order_by(order_by)
     )
     for run in runs:

@@ -99,14 +99,21 @@ def _settled_runs() -> "QuerySet[AssessmentRun]":
     return AssessmentRun.objects.filter(status__in=(RunStatus.COMPLETED.value, RunStatus.FAILED.value))
 
 
-def _public_runs(runs: list[AssessmentRun]) -> list[AssessmentRun]:
-    """Drop the security scans, which public pages never reflect in any way.
+def _public_runs(sbom_ids: list[str], order_by: str) -> list[AssessmentRun]:
+    """The latest settled run per SBOM and plugin, without the security scans.
 
-    Dropped before aggregation, not after: a component whose scan found
-    vulnerabilities would otherwise still empty the product-level intersection
-    and take its compliance badges with it, which leaks the same fact.
+    Public pages never reflect a scan in any way. They are dropped before
+    aggregation, not after: a component whose scan found vulnerabilities would
+    otherwise still empty the product-level intersection and take its compliance
+    badges with it, which leaks the same fact.
+
+    The database drops them, so a scan's result is never read for a page that
+    leaves it out, and it does so after the latest runs are picked. As a filter
+    on the pick, it would make each probe walk a scanner's whole history in
+    search of a run that is no scan.
     """
-    return [run for run in runs if run.category != AssessmentCategory.SECURITY.value]
+    latest = AssessmentRun.objects.filter(id__in=latest_run_ids(_settled_runs(), sbom_ids))
+    return status_runs(latest.exclude(category=AssessmentCategory.SECURITY.value), order_by)
 
 
 def reads_every_result(request: Any, component: Any) -> bool:
@@ -137,8 +144,7 @@ def passing_public_runs(sbom_ids: list[str]) -> list[AssessmentRun]:
     scanner results carry the whole findings list, and a component with many
     SBOM versions would otherwise pull every one of them into memory.
     """
-    runs = _public_runs(status_runs(latest_run_ids(_settled_runs(), sbom_ids), "plugin_name"))
-    return [run for run in runs if _is_run_passing(run)]
+    return [run for run in _public_runs(sbom_ids, "plugin_name") if _is_run_passing(run)]
 
 
 def _is_run_skipped(run: AssessmentRun) -> bool:
@@ -490,9 +496,7 @@ def get_products_latest_sbom_assessments_batch(
         return {str(p.id): [] for p in products}
 
     # Step 3: Get all assessment runs for these SBOMs (batch query)
-    latest_ids = latest_run_ids(_settled_runs(), sbom_ids)
-
-    all_runs = _public_runs(status_runs(latest_ids, "-created_at"))
+    all_runs = _public_runs(sbom_ids, "-created_at")
 
     # Step 4: Compute passing assessments per SBOM
     plugin_info = _get_plugin_display_names()
@@ -586,9 +590,7 @@ def get_components_latest_sbom_assessments_batch(
     sbom_ids = list(sbom_to_component.keys())
 
     # Step 2: Get all assessment runs for these SBOMs (batch query)
-    latest_ids = latest_run_ids(_settled_runs(), sbom_ids)
-
-    all_runs = _public_runs(status_runs(latest_ids, "-created_at"))
+    all_runs = _public_runs(sbom_ids, "-created_at")
 
     # Step 3: Compute passing assessments per SBOM
     plugin_info = _get_plugin_display_names()
