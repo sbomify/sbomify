@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
+from dramatiq.middleware import TimeLimitExceeded
 
 from sbomify.apps.core.domain.exceptions import ExternalServiceError
 from sbomify.apps.core.services.results import ServiceResult
@@ -146,6 +147,19 @@ class TestRunSync:
         assert not result.ok
         connected_vanta.refresh_from_db()
         assert connected_vanta.last_sync_status == Integration.SyncStatus.FAILED
+
+    def test_a_run_the_worker_stops_is_recorded(self, connected_vanta, monkeypatch) -> None:
+        """The time limit raises outside Exception, and the card would call the run started until it goes stale."""
+
+        def runs_out(integration):
+            raise TimeLimitExceeded
+
+        _install(monkeypatch, runs_out)
+
+        assert not run_sync(connected_vanta).ok
+        connected_vanta.refresh_from_db()
+        assert connected_vanta.last_sync_status == Integration.SyncStatus.FAILED
+        assert "stopped before it finished" in connected_vanta.last_sync_error
 
     def test_a_failed_result_is_recorded_too(self, connected_vanta, monkeypatch) -> None:
         _install(monkeypatch, lambda integration: ServiceResult.failure("no frameworks", status_code=400))
