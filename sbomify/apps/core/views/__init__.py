@@ -36,6 +36,7 @@ from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_l
 from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
+from sbomify.apps.core.stale_cache import forget_outage_copies_of
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.core.views.artifact_upload import ArtifactUploadView as ArtifactUploadView
 from sbomify.apps.core.views.component_details_private import ComponentDetailsPrivateView as ComponentDetailsPrivateView
@@ -558,6 +559,8 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
         # happen before the team change.
         component.products.clear()
         old_team_id = component.team_id
+        # Its save looks at the new workspace only.
+        forget_outage_copies_of(component.team)
         component.team_id = team_id
         if not target_team.can_be_private():
             component.visibility = Component.Visibility.PUBLIC

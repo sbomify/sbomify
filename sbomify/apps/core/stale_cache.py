@@ -53,12 +53,12 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import DisallowedHost
 from django.core.signals import got_request_exception
-from django.db import InterfaceError, OperationalError
+from django.db import InterfaceError, OperationalError, transaction
 from django.http import HttpRequest, HttpResponse
 
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
 from sbomify.apps.core.url_utils import is_workspace_host
-from sbomify.apps.teams.utils import normalize_host
+from sbomify.apps.teams.utils import normalize_host, trust_center_hosts
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +119,11 @@ def forget_outage_copies(*hosts: str | None) -> None:
         cache.set_many({_generation_key(host): uuid4().hex for host in hosts if host}, _ttl())
     except Exception:
         logger.exception("Could not drop the Trust Center stale copies of %s", hosts)
+
+
+def forget_outage_copies_of(workspace: Any) -> None:
+    """The same for every host of a workspace, once the change is committed."""
+    transaction.on_commit(lambda: forget_outage_copies(*trust_center_hosts(workspace)))
 
 
 def keep_outage_copy(request: HttpRequest, *named: tuple[str, Any]) -> None:

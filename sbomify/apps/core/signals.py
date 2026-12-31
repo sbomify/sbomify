@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
 from django.dispatch import receiver
 
+from sbomify.apps.core.stale_cache import forget_outage_copies_of
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -57,7 +58,14 @@ def forget_outage_copies_of_hidden_item(sender: Any, instance: Any, created: boo
     """
     is_public = instance.is_public if hasattr(instance, "is_public") else instance.visibility == "public"
     if not created and not is_public:
-        _forget_outage_copies_of(instance.team)
+        forget_outage_copies_of(instance.team)
+
+
+@receiver(post_save, sender="security_advisories.SecurityAdvisory")
+def forget_outage_copies_of_hidden_advisory(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """Drop them as well when an advisory is withdrawn or restricted. A draft was never on a page."""
+    if instance.status != "draft" and (instance.status, instance.visibility) != ("published", "public"):
+        forget_outage_copies_of(instance.team)
 
 
 @receiver(post_delete, sender="sboms.Product")
@@ -67,24 +75,18 @@ def forget_outage_copies_of_hidden_item(sender: Any, instance: Any, created: boo
 @receiver(post_delete, sender="core.Release")
 @receiver(post_delete, sender="sboms.SBOM")
 @receiver(post_delete, sender="documents.Document")
+@receiver(post_delete, sender="security_advisories.SecurityAdvisory")
 def forget_outage_copies_of_deleted_item(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
     """Drop them as well when the item is gone."""
     if getattr(origin, "model", type(origin)) is not sender:
         # It goes along with its component, product or workspace, which drops them once for all of it.
         return
     if hasattr(instance, "component_id"):
-        _forget_outage_copies_of(instance.component.team)
+        forget_outage_copies_of(instance.component.team)
     elif hasattr(instance, "product_id"):
-        _forget_outage_copies_of(instance.product.team)
+        forget_outage_copies_of(instance.product.team)
     else:
-        _forget_outage_copies_of(instance.team)
-
-
-def _forget_outage_copies_of(workspace: Any) -> None:
-    from sbomify.apps.core.stale_cache import forget_outage_copies
-    from sbomify.apps.teams.utils import trust_center_hosts
-
-    transaction.on_commit(lambda: forget_outage_copies(*trust_center_hosts(workspace)))
+        forget_outage_copies_of(instance.team)
 
 
 @receiver(post_save, sender="sboms.SBOM")

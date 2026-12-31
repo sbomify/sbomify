@@ -16,9 +16,10 @@ from sbomify.apps.compliance.models import CRAAssessment, CRAGeneratedDocument, 
 from sbomify.apps.core import stale_cache
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
 from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.security_advisories.models import SecurityAdvisory
-from sbomify.apps.teams.models import Workspace
+from sbomify.apps.teams.models import Member, Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -286,7 +287,7 @@ class TestAddresses:
 
     @pytest.mark.parametrize("by", ["pk", "slug"])
     @pytest.mark.parametrize(
-        "page", ["product", "releases", "release", "component", "component item", "advisory", "vdp", "declaration"]
+        "page", ["product", "releases", "release", "component", "component item", "advisory", "vdp"]
     )
     def test_a_page_is_kept_under_its_own_address(self, client, pages, database_down, page, by):
         path, named = pages[page]
@@ -306,6 +307,12 @@ class TestAddresses:
         for n in range(len(slugs)):
             url = path.format(*slugs[:n], spell.format(slugs[n]), *slugs[n + 1 :])
             assert client.get(url, HTTP_HOST=HOST).status_code == 200
+
+        assert not stored_copies()
+
+    def test_a_declaration_is_not(self, client, pages):
+        """Its page goes when it is out of date, which nothing can check during an outage."""
+        assert client.get(pages["declaration"][0], HTTP_HOST=HOST).status_code == 200
 
         assert not stored_copies()
 
@@ -369,6 +376,7 @@ class TestHiddenItems:
             "release": release,
             "component": pages["component"][1][0],
             "sbom": SBOM.objects.get(),
+            "advisory": SecurityAdvisory.objects.get(),
         }
 
     @pytest.fixture
@@ -377,7 +385,7 @@ class TestHiddenItems:
         urls = {"home": "/"} | {
             page: path.format(*(obj.slug for obj in named))
             for page, (path, named) in pages.items()
-            if page != "sbom download"
+            if page not in ("sbom download", "declaration")
         }
         return lambda: {page: client.get(url, HTTP_HOST=HOST) for page, url in urls.items()}
 
@@ -388,6 +396,17 @@ class TestHiddenItems:
             pytest.param(_change("component", visibility=Component.Visibility.GATED), id="component gated"),
             pytest.param(_change("product", is_public=False), id="product private"),
             pytest.param(_change("workspace", is_public=False), id="workspace private"),
+            pytest.param(_change("advisory", visibility=SecurityAdvisory.Visibility.GATED), id="advisory gated"),
+            pytest.param(
+                _change(
+                    "advisory",
+                    status=SecurityAdvisory.Status.WITHDRAWN,
+                    withdrawn_at=timezone.now(),
+                    withdrawal_reason="Wrong product",
+                ),
+                id="advisory withdrawn",
+            ),
+            pytest.param(_delete("advisory"), id="advisory deleted"),
             pytest.param(_delete("component"), id="component deleted"),
             pytest.param(_delete("product"), id="product deleted"),
             pytest.param(lambda items: Component.objects.all().delete(), id="components deleted in bulk"),
@@ -413,6 +432,11 @@ class TestHiddenItems:
         [
             pytest.param(_change("product", description="Edited"), id="product edited"),
             pytest.param(_change("component", name="Core Library"), id="component edited"),
+            pytest.param(_change("advisory", title="Edited"), id="advisory edited"),
+            pytest.param(
+                lambda items: SecurityAdvisory.objects.create(team=items["workspace"], title="Draft").save(),
+                id="draft advisory edited",
+            ),
             pytest.param(
                 lambda items: Component.objects.create(team=items["workspace"], name="Secret"), id="private item added"
             ),
@@ -426,6 +450,23 @@ class TestHiddenItems:
         database_down()
 
         assert {response.get("X-Cache") for response in visit().values()} == {"STALE"}
+
+    def test_none_is_replayed_once_a_component_moved_to_another_workspace(
+        self, visit, items, sample_user, ensure_billing_plans, database_down, django_capture_on_commit_callbacks
+    ):
+        other = Workspace.objects.create(name="Other Company", billing_plan="business", billing_plan_limits={})
+        for workspace in (items["workspace"], other):
+            Member.objects.create(team=workspace, user=sample_user, role="owner")
+        member = Client()
+        setup_authenticated_client_session(member, items["workspace"], sample_user)
+        visit()
+
+        with django_capture_on_commit_callbacks(execute=True):
+            member.post(f"/component/{items['component'].id}/transfer", {"team_key": other.key})
+        assert Component.objects.get().team == other
+        database_down()
+
+        assert {response.status_code for response in visit().values()} == {500}
 
     def test_the_pages_are_kept_again_from_the_next_visit(
         self, visit, items, database_down, django_capture_on_commit_callbacks

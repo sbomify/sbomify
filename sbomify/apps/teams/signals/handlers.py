@@ -25,7 +25,6 @@ from sbomify.apps.teams.queries import invitation_email
 from sbomify.apps.teams.utils import (
     forget_static_hosts,
     get_user_teams,
-    trust_center_hosts,
     update_user_teams_session,
     user_seat,
 )
@@ -352,10 +351,10 @@ def invalidate_pending_invites_on_delete(sender: type, instance: Invitation, **k
 @receiver([post_save, post_delete], sender=Workspace)
 def forget_hosts_of_changed_workspace(sender: type, instance: Workspace, **kwargs: Any) -> None:
     """Whether a host is served depends on the plan, the domain and the visibility, so any change counts."""
-    from sbomify.apps.core.stale_cache import forget_outage_copies
+    from sbomify.apps.core.stale_cache import forget_outage_copies_of
 
     transaction.on_commit(lambda: forget_static_hosts(instance))
-    transaction.on_commit(lambda: forget_outage_copies(*trust_center_hosts(instance)))
+    forget_outage_copies_of(instance)
 
 
 @receiver(user_logged_in)
