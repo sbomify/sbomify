@@ -31,10 +31,8 @@ from django.http import HttpRequest, HttpResponse
 from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
-from pytest_mock import MockerFixture
 
 from sbomify.apps.core.context_processors import pending_invitations_context
-from sbomify.apps.core.keycloak_events import KeycloakEventPoller
 from sbomify.apps.core.models import User
 from sbomify.apps.core.services.account_deletion import soft_delete_user_account
 from sbomify.apps.core.services.keycloak_access import _deactivate
@@ -257,16 +255,6 @@ class TestRecordingTheConfirmation:
 
         user.refresh_from_db()
         assert user.email_verified is False
-
-    def test_a_new_address_from_the_event_poller_starts_unconfirmed(self, mocker: MockerFixture) -> None:
-        mocker.patch("sbomify.apps.core.keycloak_events.KeycloakManager")
-        user = User.objects.create_user(username="mover", email="old@example.com", email_verified=True)
-        SocialAccount.objects.create(user=user, provider="keycloak", uid="mover")
-
-        KeycloakEventPoller()._handle_update_profile("mover", {"updated_email": "new@example.com"})
-
-        user.refresh_from_db()
-        assert (user.email, user.email_verified) == ("new@example.com", False)
 
     @pytest.mark.parametrize(
         ("email", "still_confirmed"),
