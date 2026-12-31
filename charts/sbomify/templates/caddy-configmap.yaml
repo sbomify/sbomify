@@ -14,8 +14,29 @@ metadata:
     {{- include "sbomify.componentLabels" (dict "ctx" . "component" "caddy") | nindent 4 }}
 data:
   Caddyfile: |
+    # What a log line may say about a request, wrapped around the format given.
+    # Some links are credentials: signed downloads, invitations, sign-in
+    # callbacks. So the query string is left out, the end of a path that carries
+    # a secret (the routes in sbomify/logging_filters.py), and the headers,
+    # because Referer and Location repeat such links. The sites add the user
+    # agent back.
+    (log_format) {
+      format filter {
+        wrap {args[0]}
+        fields {
+          request>uri regexp "(/(?:accept_invite|onboarding/unsubscribe|accounts/confirm-email|accounts/password/reset/key|report/(?:confirm|r))/|\?).*" "$1[redacted]"
+          request>headers delete
+          resp_headers delete
+        }
+      }
+    }
+
     {
       admin off
+      # Caddy's own log. A request that failed is written here with its URL.
+      log {
+        import log_format json
+      }
       {{- if .Values.caddy.localCerts }}
       # Issue from Caddy's own local CA instead of a public ACME endpoint.
       # For local clusters only: browsers will not trust these.
@@ -252,9 +273,10 @@ data:
 
       log {
         output stdout
-        format {{ .Values.caddy.logFormat }}
+        import log_format {{ .Values.caddy.logFormat }}
         level {{ .Values.caddy.logLevel }}
       }
+      log_append user_agent {header.User-Agent}
 
       import body_limits
       import security_headers
@@ -265,9 +287,10 @@ data:
     :80 {
       log {
         output stdout
-        format {{ .Values.caddy.logFormat }}
+        import log_format {{ .Values.caddy.logFormat }}
         level {{ .Values.caddy.logLevel }}
       }
+      log_append user_agent {header.User-Agent}
 
       import body_limits
 

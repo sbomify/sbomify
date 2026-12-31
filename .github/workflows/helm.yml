@@ -9,6 +9,8 @@ on:
       - '.github/workflows/helm.yml'
       # Holds the wait the chart's edge timeout is checked against below.
       - 'sbomify/asgi.py'
+      # Holds the log filter the chart's edge is checked against below.
+      - 'Caddyfile'
   pull_request:
     branches:
       - master
@@ -17,6 +19,8 @@ on:
       - '.github/workflows/helm.yml'
       # Holds the wait the chart's edge timeout is checked against below.
       - 'sbomify/asgi.py'
+      # Holds the log filter the chart's edge is checked against below.
+      - 'Caddyfile'
   workflow_dispatch:
 
 permissions:
@@ -178,6 +182,13 @@ jobs:
               || { echo "::error::response_header_timeout ${seconds}s is under three times the ${wait}s wait for a body slot"; exit 1; }
           done
           echo "ok - response_header_timeout ($timeouts s) against a ${wait}s wait for a body slot"
+
+      - name: The edge keeps the same credentials out of its log as the compose Caddyfile
+        run: |
+          # The backend tests hold that one to the app's own log filter.
+          filter() { grep -oE '(request>|resp_)\S+ (regexp|delete).*' "$1"; }
+          test "$(filter Caddyfile | wc -l)" -eq 3
+          diff <(filter Caddyfile) <(filter "$CHART/templates/caddy-configmap.yaml")
 
       - name: The web probes ask the path that skips the database
         run: |

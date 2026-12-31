@@ -1,6 +1,8 @@
 """Tests for the log filters wired onto the console handlers."""
 
 import logging
+import pathlib
+import re
 
 import pytest
 
@@ -137,6 +139,15 @@ def test_nothing_else_is_dropped(record: logging.LogRecord) -> None:
     assert is_on_demand_tls_ask_denial(record) is False
 
 
+#: What the edge cuts off the URL in its own log of the same request.
+_EDGE_CUT = re.compile(
+    re.search(
+        r'request>uri regexp "(.+)" "\$1\[redacted\]"',
+        (pathlib.Path(__file__).resolve().parents[4] / "Caddyfile").read_text(encoding="utf-8"),
+    ).group(1)
+)
+
+
 def _access_record(path: str) -> logging.LogRecord:
     """A record shaped like the one uvicorn writes for each request."""
     return logging.LogRecord(
@@ -259,6 +270,7 @@ def test_access_log_credentials_are_redacted(path: str, expected: str) -> None:
 
     assert redact_access_log_secrets(record) is True
     assert record.getMessage() == f'203.0.113.7:5000 - "GET {expected} HTTP/1.1" 200'
+    assert expected.startswith(_EDGE_CUT.sub(r"\1", path)), "Caddy logs more of this URL"
 
 
 def test_access_logger_carries_the_redaction_filter() -> None:
