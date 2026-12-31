@@ -366,6 +366,32 @@ def _ensure_latest_release_exists(product: "Product") -> None:
         log.warning(f"Failed to ensure latest release for product {product.id}: {e}")
 
 
+def _ensure_latest_releases_exist(products: QuerySet[Product]) -> None:
+    """``_ensure_latest_release_exists`` for a list, which first asks in one query who lacks one."""
+    from sbomify.apps.core.models import LATEST_RELEASE_NAME
+
+    for product in products.exclude(releases__name=LATEST_RELEASE_NAME):
+        _ensure_latest_release_exists(product)
+
+
+def _workspace_can(request: HttpRequest) -> Callable[[str, Any], bool]:
+    """``can`` for the rows of a list, asked once per action and workspace instead of once per row.
+
+    A role action is decided by the credential and the caller's role in the
+    item's workspace, so it has one answer for every item in there.
+    ``component:access`` is decided per component and must not go through this.
+    """
+    answers: dict[tuple[str, Any], bool] = {}
+
+    def allowed(action: str, item: Any) -> bool:
+        key = (action, item.team_id)
+        if key not in answers:
+            answers[key] = can(request, action, item).allowed
+        return answers[key]
+
+    return allowed
+
+
 def _build_item_base(
     request: HttpRequest,
     item: Any,
@@ -387,7 +413,9 @@ def _build_item_base(
     }
 
 
-def _visible_custom_metadata(request: HttpRequest, item: Any, read_action: str) -> dict[str, str]:
+def _visible_custom_metadata(
+    request: HttpRequest, item: Any, read_action: str, allowed: Callable[[str, Any], bool] | None = None
+) -> dict[str, str]:
     """Custom metadata is internal to the workspace that owns the item.
 
     The endpoints serving a public product or component answer anonymous
@@ -395,8 +423,9 @@ def _visible_custom_metadata(request: HttpRequest, item: Any, read_action: str) 
     object. Only a caller holding ``read_action`` on the item, by session or by
     a valid access token, gets the pairs.
     """
+    allowed = allowed or _workspace_can(request)
     user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated or not can(request, read_action, item).allowed:
+    if user is None or not user.is_authenticated or not allowed(read_action, item):
         return {}
     # jsonb hands keys back in its own storage order; sort for a stable response.
     return dict(sorted((item.custom_metadata or {}).items()))
@@ -406,6 +435,7 @@ def _build_product_response(
     request: HttpRequest,
     product: Any,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Build the API response for a single Product.
 
@@ -414,8 +444,9 @@ def _build_product_response(
     ``components``, ``identifiers``, and ``links`` are already
     prefetched/annotated. The ``hasattr`` fallbacks below are belt-and-
     suspenders for ad-hoc callers; relying on them in a request path
-    would trigger N+1.
+    would trigger N+1. A list passes one ``_workspace_can`` for all its rows.
     """
+    allowed = allowed or _workspace_can(request)
     response = _build_item_base(request, product, has_crud_permissions)
     response["is_public"] = product.is_public
     response["description"] = product.description
@@ -429,7 +460,7 @@ def _build_product_response(
     # by optimize_product_queryset(), so filtering in Python adds no query, and
     # ``component_count`` is derived from the same list so the two never disagree.
     components = list(product.components.all())
-    if not can(request, "component:read_internal", product):
+    if not allowed("component:read_internal", product):
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
         components = [component for component in components if component.visibility in listable]
         response["component_count"] = len(components)
@@ -473,7 +504,7 @@ def _build_product_response(
     response["release_date"] = product.release_date.isoformat() if product.release_date else None
     response["end_of_support"] = product.end_of_support.isoformat() if product.end_of_support else None
     response["end_of_life"] = product.end_of_life.isoformat() if product.end_of_life else None
-    response["custom_metadata"] = _visible_custom_metadata(request, product, "product:read")
+    response["custom_metadata"] = _visible_custom_metadata(request, product, "product:read", allowed)
     return response
 
 
@@ -481,14 +512,15 @@ def _build_component_response(
     request: HttpRequest,
     component: Any,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
-    """Build the API response for a single Component."""
+    """Build the API response for a single Component. A list passes one ``_workspace_can`` for all its rows."""
     from sbomify.apps.sboms.models import SBOM
 
     response = _build_item_base(request, component, has_crud_permissions)
     response["visibility"] = component.visibility
     response["gating_mode"] = component.gating_mode
-    response["nda_document_id"] = str(component.nda_document.id) if component.nda_document_id else None
+    response["nda_document_id"] = component.nda_document_id
     response["sbom_count"] = (
         component.sbom_count
         if hasattr(component, "sbom_count")
@@ -498,7 +530,7 @@ def _build_component_response(
         component.document_count if hasattr(component, "document_count") else component.document_set.count()
     )
     response["metadata"] = component.metadata
-    response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal")
+    response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal", allowed)
     response["component_type"] = component.component_type
     response["component_type_display"] = component.get_component_type_display()
     response["is_global"] = getattr(component, "is_global", False)
@@ -512,6 +544,7 @@ def _build_item_response(
     item: Any,
     item_type: str,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> Any:
     """Dispatch to the per-type response builder.
 
@@ -520,9 +553,9 @@ def _build_item_response(
     ``_build_component_response`` directly.
     """
     if item_type == "product":
-        return _build_product_response(request, item, has_crud_permissions)
+        return _build_product_response(request, item, has_crud_permissions, allowed)
     if item_type == "component":
-        return _build_component_response(request, item, has_crud_permissions)
+        return _build_component_response(request, item, has_crud_permissions, allowed)
     raise ValueError(f"Unknown item_type: {item_type!r}")
 
 
@@ -904,12 +937,13 @@ def list_products(request: HttpRequest, page: int = Query(1), page_size: int = Q
         paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size, request=request)
 
         # Ensure latest releases exist for all products when users view their dashboard
-        for product in paginated_products:
-            _ensure_latest_release_exists(product)
+        _ensure_latest_releases_exist(Product.objects.filter(id__in=[product.id for product in paginated_products]))
 
         # Build response items
+        allowed = _workspace_can(request)
         items = [
-            _build_item_response(request, product, "product", has_crud_permissions) for product in paginated_products
+            _build_item_response(request, product, "product", has_crud_permissions, allowed)
+            for product in paginated_products
         ]
 
         return 200, PaginatedProductsResponse(items=items, pagination=pagination_meta)
@@ -2002,8 +2036,9 @@ def list_components(
         )
 
         # Build response items
+        allowed = _workspace_can(request)
         items = [
-            _build_item_response(request, component, "component", has_crud_permissions)
+            _build_item_response(request, component, "component", has_crud_permissions, allowed)
             for component in paginated_components
         ]
 
@@ -3193,14 +3228,12 @@ def _release_internal_readers(request: HttpRequest) -> Callable[[Product], bool]
     """
     from sbomify.apps.oidc.permissions import is_authorised_for_product
 
-    by_workspace: dict[Any, bool] = {}
+    allowed = _workspace_can(request)
     by_product: dict[Any, bool] = {}
 
     def reads(product: Product) -> bool:
         if product.pk not in by_product:
-            if product.team_id not in by_workspace:
-                by_workspace[product.team_id] = can(request, "release:read", product).allowed
-            by_product[product.pk] = by_workspace[product.team_id] and is_authorised_for_product(request, product)
+            by_product[product.pk] = allowed("release:read", product) and is_authorised_for_product(request, product)
         return by_product[product.pk]
 
     return reads
