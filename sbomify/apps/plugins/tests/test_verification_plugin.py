@@ -75,7 +75,7 @@ class TestMetadata:
         meta = plugin.get_metadata()
 
         assert meta.name == "sbom-verification"
-        assert meta.version == "2.2.0"
+        assert meta.version == "2.3.0"
         # The unified plugin lives in the ``attestation`` category so a
         # single ``requires_one_of`` clause in BSI/FDA/etc. matches it
         # without needing to enumerate plugins by name.
@@ -458,6 +458,68 @@ class TestGitHubAttestation:
         # Summary inherits the GitHub-attestation pass.
         summary_finding = next(f for f in result.findings if f.id == "verification:attestation")
         assert summary_finding.status == "pass"
+
+    @pytest.mark.parametrize(("exit_codes", "status", "runs"), [([1, 0, 1], "pass", 2), ([1, 1, 1], "warning", 3)])
+    @patch("sbomify.apps.plugins.builtins.verification.shutil.which", return_value="/usr/bin/cosign")
+    @patch("sbomify.apps.plugins.builtins.verification.subprocess.run")
+    @patch("sbomify.apps.plugins.builtins.verification.get_http_session")
+    def test_every_attestation_of_the_digest_is_tried(
+        self,
+        mock_get_session: MagicMock,
+        mock_run: MagicMock,
+        _mock_which: MagicMock,
+        exit_codes: list[int],
+        status: str,
+        runs: int,
+        tmp_path: Path,
+    ) -> None:
+        """An SBOM attestation can come before the build provenance that verifies."""
+        sbom_file, sha256 = _cyclonedx_with_vcs(tmp_path)
+        session = MagicMock()
+        session.get.return_value = self._make_response(
+            200,
+            {
+                "attestations": [
+                    None,
+                    {"bundle": {"n": 1}},
+                    {"bundle": None},
+                    {"bundle": {"n": 2}},
+                    {"bundle": {"n": 3}},
+                ]
+            },
+        )
+        mock_get_session.return_value = session
+        read: list[dict[str, int]] = []
+
+        def cosign(cmd: list[str], **_: Any) -> MagicMock:
+            read.append(json.loads(Path(cmd[cmd.index("--bundle") + 1]).read_text()))
+            return MagicMock(returncode=exit_codes[len(read) - 1], stdout="", stderr="predicate type mismatch")
+
+        mock_run.side_effect = cosign
+        plugin = SBOMVerificationPlugin()
+
+        with patch.object(plugin, "_fetch_blob", return_value=None):
+            result = plugin.assess("sbom-1", sbom_file, context=SBOMContext(sha256_hash=sha256))
+
+        gh = next(f for f in result.findings if f.id == "verification:github-attestation")
+        assert gh.status == status
+        assert read == [{"n": n} for n in range(1, runs + 1)]
+        # The same reason three times is one reason.
+        assert gh.description.count("predicate type mismatch") == (status == "warning")
+
+    @patch("sbomify.apps.plugins.builtins.verification.get_http_session")
+    def test_an_answer_of_another_shape_is_a_warning(self, mock_get_session: MagicMock, tmp_path: Path) -> None:
+        sbom_file, sha256 = _cyclonedx_with_vcs(tmp_path)
+        response = self._make_response(200)
+        response.json.return_value = ["unexpected"]
+        mock_get_session.return_value.get.return_value = response
+        plugin = SBOMVerificationPlugin()
+
+        with patch.object(plugin, "_fetch_blob", return_value=None):
+            result = plugin.assess("sbom-1", sbom_file, context=SBOMContext(sha256_hash=sha256))
+
+        gh = next(f for f in result.findings if f.id == "verification:github-attestation")
+        assert gh.status == "warning"
 
     @patch("sbomify.apps.plugins.builtins.verification.get_http_session")
     def test_github_attestation_404_raises_retry(

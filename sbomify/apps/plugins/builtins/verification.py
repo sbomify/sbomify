@@ -39,7 +39,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -102,7 +101,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
     that drives ``_is_passing`` for upstream consumers (BSI, FDA, etc.).
     """
 
-    VERSION = "2.2.0"
+    VERSION = "2.3.0"
 
     # Stored sources that can verify an SBOM without GitHub.
     _CRYPTO_FINDING_IDS = frozenset({"verification:signature-valid", "verification:provenance-digest"})
@@ -114,6 +113,9 @@ class SBOMVerificationPlugin(AssessmentPlugin):
     # --new-bundle-format is active (default in v3). actions/attest-build-provenance
     # emits https://slsa.dev/provenance/v1, which cosign aliases to "slsaprovenance1".
     GITHUB_ATTESTATION_PREDICATE_TYPE = "slsaprovenance1"
+    # ponytail: each one is a cosign run of up to DEFAULT_TIMEOUT, and all have to
+    # fit in the task's time limit. Filter on the predicate type if five is too few.
+    MAX_GITHUB_BUNDLES = 5
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
@@ -794,23 +796,21 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 },
             )
 
-        bundle_path = bundle.get("bundle_path")
-        if not isinstance(bundle_path, str):
-            return self._gha_finding(
-                "warning",
-                "GitHub Attestation Bundle Missing",
-                "Bundle download reported success but returned no path.",
-                metadata={"github_org": github_org, "github_repo": github_repo},
-            )
-
-        try:
-            verified = self._verify_with_cosign(sbom_path, Path(bundle_path), identity_regexp)
-        finally:
-            if os.path.exists(bundle_path):
-                try:
-                    os.unlink(bundle_path)
-                except OSError as exc:
-                    logger.debug("Failed to clean up cosign bundle %s: %s", bundle_path, exc)
+        # One digest can carry several attestations, such as one for the SBOM and
+        # one for the build. Any of them that verifies answers the question.
+        verified: dict[str, Any] = {}
+        messages: list[str] = []
+        for candidate in bundle["bundles"]:
+            try:
+                with tempfile.NamedTemporaryFile("w", suffix=".json") as handle:
+                    json.dump(candidate, handle)
+                    handle.flush()
+                    verified = self._verify_with_cosign(sbom_path, Path(handle.name), identity_regexp)
+            except OSError as exc:
+                verified = {"verified": False, "message": f"Failed to write bundle file: {exc}"}
+            if verified.get("verified"):
+                break
+            messages.append(verified["message"])
 
         if verified.get("verified"):
             return self._gha_finding(
@@ -825,15 +825,12 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                     "oidc_issuer": self.certificate_oidc_issuer,
                 },
             )
+        message = "; ".join(dict.fromkeys(messages))
         return self._gha_finding(
             "warning",
             "GitHub Attestation Verification Failed",
-            verified.get("message", "cosign verify-blob-attestation reported a failure."),
-            metadata={
-                "github_org": github_org,
-                "github_repo": github_repo,
-                "error": verified.get("message", "unknown"),
-            },
+            message,
+            metadata={"github_org": github_org, "github_repo": github_repo, "error": message},
         )
 
     @staticmethod
@@ -888,7 +885,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return max(delays, default=3600)
 
     def _download_github_bundle(self, org: str, repo: str, digest: str) -> dict[str, Any]:
-        """Fetch the attestation bundle from GitHub's public Attestations API.
+        """Fetch the attestation bundles from GitHub's public Attestations API.
 
         Raises ``AttestationNotYetAvailableError`` on ``404`` and
         ``GitHubRateLimitedError`` on a rate limit so the task layer can
@@ -956,23 +953,14 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 "success": False,
                 "error": f"GitHub API returned an invalid JSON response: {exc}",
             }
-        attestations = data.get("attestations", [])
-        if not attestations:
+        attestations = data.get("attestations") if isinstance(data, dict) else None
+        if not isinstance(attestations, list) or not attestations:
             return {"success": False, "error": "No attestations returned from GitHub API"}
 
-        bundle = attestations[0].get("bundle")
-        if not bundle:
+        bundles = [a["bundle"] for a in attestations if isinstance(a, dict) and a.get("bundle")]
+        if not bundles:
             return {"success": False, "error": "Attestation response missing bundle data"}
-
-        # mkstemp creates files with 0o600 by default, avoiding the
-        # post-creation chmod race that ``NamedTemporaryFile`` permits.
-        try:
-            fd, temp_path = tempfile.mkstemp(suffix=".json")
-            with os.fdopen(fd, "w") as handle:
-                json.dump(bundle, handle)
-            return {"success": True, "bundle_path": temp_path}
-        except OSError as exc:
-            return {"success": False, "error": f"Failed to write bundle file: {exc}"}
+        return {"success": True, "bundles": bundles[: self.MAX_GITHUB_BUNDLES]}
 
     def _verify_with_cosign(
         self,
