@@ -70,6 +70,8 @@ Scope of the per-component CLE checks:
 """
 
 import json
+import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -357,7 +359,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         root_spdxid = spdx2_root_spdxid(data)
         doc_has_support_status = self._spdx_doc_has_valid_support_status(data, root_spdxid)
         doc_has_end_of_support = self._spdx_doc_has_cle_token(data, "cle:endOfSupport=", root_spdxid)
-        supported_ids = self._spdx_supported_ids(data)
+        supported_ids = self._spdx_annotated_ids(data, self._parse_spdx_support_status_annotation)
+        dated_ids = self._spdx_annotated_ids(data, self._spdx_states_end_of_support)
 
         # Check each package for required elements
         for i, package in enumerate(packages):
@@ -401,14 +404,18 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             is_root = bool(root_spdxid) and spdx_id == root_spdxid
 
             # 8. Support status (from annotations, with root-only doc fallback)
-            has_support_status = self._spdx_has_support_status(package, supported_ids) or (
-                is_root and doc_has_support_status
-            )
+            has_support_status = self._spdx_is_annotated(
+                package, supported_ids, self._parse_spdx_support_status_annotation
+            ) or (is_root and doc_has_support_status)
             if not has_support_status:
                 support_status_failures.append(package_name)
 
-            # 9. End of support date (validUntilDate, with root-only doc fallback)
-            has_end_of_support = bool(package.get("validUntilDate")) or (is_root and doc_has_end_of_support)
+            # 9. End of support date (validUntilDate or annotation, with root-only doc fallback)
+            has_end_of_support = (
+                bool(package.get("validUntilDate"))
+                or self._spdx_is_annotated(package, dated_ids, self._spdx_states_end_of_support)
+                or (is_root and doc_has_end_of_support)
+            )
             if not has_end_of_support:
                 end_of_support_failures.append(package_name)
 
@@ -528,38 +535,43 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
-    def _spdx_supported_ids(self, data: dict[str, Any]) -> set[str]:
-        """SPDXIDs a document-level annotation gives a valid CLE support status.
+    def _spdx_annotated_ids(self, data: dict[str, Any], states: Callable[[dict[str, Any]], bool]) -> set[str]:
+        """SPDXIDs of what a document-level annotation describes, where ``states`` accepts the annotation.
 
         One pass for the document, so a package is a lookup and not another
         read of every annotation.
         """
         ids: set[str] = set()
         for annotation in dict_entries(data.get("annotations")):
-            if self._parse_spdx_support_status_annotation(annotation):
+            if states(annotation):
                 referenced_id = annotation.get("spdxElementId", "")
                 if isinstance(referenced_id, str):
                     ids.add(referenced_id)
         return ids
 
-    def _spdx_has_support_status(self, package: dict[str, Any], supported_ids: set[str]) -> bool:
-        """Check if an SPDX package has CLE support status annotation.
+    def _spdx_is_annotated(
+        self, package: dict[str, Any], annotated_ids: set[str], states: Callable[[dict[str, Any]], bool]
+    ) -> bool:
+        """Whether an annotation that ``states`` accepts describes the package.
 
-        Support status can be provided via:
-        - Package annotation with comment containing 'cle:supportStatus=<status>'
-        - Document-level annotation referencing the package SPDXID
-
-        Args:
-            package: SPDX package dictionary.
-            supported_ids: What ``_spdx_supported_ids`` read from the document.
-
-        Returns:
-            True if valid support status annotation found.
+        It is one of the package's own, or one of the document's that names
+        the package, which ``_spdx_annotated_ids`` read.
         """
         package_spdxid = package.get("SPDXID", "")
-        if isinstance(package_spdxid, str) and package_spdxid in supported_ids:
+        if isinstance(package_spdxid, str) and package_spdxid in annotated_ids:
             return True
-        return any(self._parse_spdx_support_status_annotation(a) for a in dict_entries(package.get("annotations")))
+        return any(states(a) for a in dict_entries(package.get("annotations")))
+
+    @staticmethod
+    def _states_end_of_support(text: Any) -> bool:
+        """Whether an annotation's text carries a cle:endOfSupport token with a value."""
+        return isinstance(text, str) and re.search(r"(?:^|\s)cle:endOfSupport=\S", text) is not None
+
+    def _spdx_states_end_of_support(self, annotation: dict[str, Any]) -> bool:
+        return annotation.get("annotationType") == "OTHER" and self._states_end_of_support(annotation.get("comment"))
+
+    def _spdx3_states_end_of_support(self, annotation: dict[str, Any]) -> bool:
+        return self._states_end_of_support(annotation.get("statement", annotation.get("comment")))
 
     def _spdx_doc_has_cle_token(self, data: dict[str, Any], token: str, root_spdxid: str | None) -> bool:
         """Check if any top-level OTHER annotation describing the document
@@ -648,7 +660,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         doc_ids, root_ids = spdx3_document_subjects(data)
         doc_has_support_status = self._spdx3_doc_has_valid_support_status(data, doc_ids, root_ids)
         doc_has_end_of_support = self._spdx3_doc_has_cle_token(data, "cle:endOfSupport=", doc_ids, root_ids)
-        supported_ids = self._spdx3_supported_ids(data)
+        supported_ids = self._spdx3_annotated_ids(data, self._spdx3_states_support_status)
+        dated_ids = self._spdx3_annotated_ids(data, self._spdx3_states_end_of_support)
 
         for i, package in enumerate(packages):
             pkg_fields = get_spdx3_package_fields(package)
@@ -694,6 +707,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             has_end_of_support = (
                 bool(package.get("validUntilTime"))
                 or bool(package.get("software_validUntilDate"))
+                or (isinstance(pkg_id, str) and pkg_id in dated_ids)
                 or (is_root and doc_has_end_of_support)
             )
             if not has_end_of_support:
@@ -815,8 +829,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
-    def _spdx3_supported_ids(self, data: dict[str, Any]) -> set[str]:
-        """Ids of the elements an Annotation gives a valid CLE support status.
+    def _spdx3_annotated_ids(self, data: dict[str, Any], states: Callable[[dict[str, Any]], bool]) -> set[str]:
+        """Ids of the elements an Annotation describes, where ``states`` accepts the Annotation.
 
         One pass for the document, so a package is a lookup and not another
         read of every annotation.
@@ -827,7 +841,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             if not isinstance(elem_type, str) or "Annotation" not in elem_type:
                 continue
             subject = element.get("subject", element.get("annotationSubject", ""))
-            if isinstance(subject, str) and self._spdx3_states_support_status(element):
+            if isinstance(subject, str) and states(element):
                 ids.add(subject)
         return ids
 
