@@ -7,9 +7,17 @@ ARG BUILD_ENV=production # Default to production
 # reports it, and bin/generate_additional_packages.sh reads it for the SBOM.
 ARG SBOM_TOOLS_VERSION=v26.12.2
 ARG OSV_SCANNER_VERSION=v2.7.1
+# cosign also comes from that sbom-tools release, in its sigstore bundle,
+# because sbom-tools builds it with a current Go toolchain. Upstream cosign
+# release binaries can lag on Go (v3.1.7 is still built with go1.27.3), and
+# the Go standard library ships inside the binary. COSIGN_VERSION is the cosign
+# version that bundle ships: the build checks the binary reports it, and
+# bin/generate_additional_packages.sh reads it for the SBOM.
+ARG COSIGN_VERSION=v3.1.6
+# The upstream cosign release that verifies the sbom-tools bundles at build
+# time. It is checksum-verified and never copied into an image.
 # For releases, see: https://github.com/sigstore/cosign/releases
-# Pin Cosign to a current release to pick up security fixes and ensure reproducible builds.
-ARG COSIGN_VERSION=v3.1.4
+ARG COSIGN_BOOTSTRAP_VERSION=v3.1.7
 # Chainguard images track :latest on purpose and are never pinned by digest.
 # They are rebuilt daily with security fixes, and a pinned digest freezes the
 # whole base, its apk database included, so scanners keep reporting packages
@@ -220,40 +228,48 @@ FROM alpine:3.25 AS binary-downloader
 ARG SBOM_TOOLS_VERSION
 ARG OSV_SCANNER_VERSION
 ARG COSIGN_VERSION
+ARG COSIGN_BOOTSTRAP_VERSION
 ARG TARGETARCH
 
 RUN set -e && apk add --no-cache curl && \
     ARCH="${TARGETARCH}" && \
-    # Download cosign and verify checksum
-    curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-${ARCH}" \
-        -o /usr/local/bin/cosign && \
-    curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign_checksums.txt" \
+    # Download the bootstrap cosign that verifies the bundles below, and
+    # verify its checksum. It stays in /tmp and is removed at the end.
+    curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_BOOTSTRAP_VERSION}/cosign-linux-${ARCH}" \
+        -o /tmp/cosign-bootstrap && \
+    curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_BOOTSTRAP_VERSION}/cosign_checksums.txt" \
         -o /tmp/cosign_checksums.txt && \
-    cd /usr/local/bin && \
+    cd /tmp && \
     grep "cosign-linux-${ARCH}$" /tmp/cosign_checksums.txt > /tmp/cosign-checksum.txt && \
-    sed -i "s|cosign-linux-${ARCH}|cosign|" /tmp/cosign-checksum.txt && \
+    sed -i "s|cosign-linux-${ARCH}|cosign-bootstrap|" /tmp/cosign-checksum.txt && \
     sha256sum -c /tmp/cosign-checksum.txt && \
-    chmod +x /usr/local/bin/cosign && \
-    # Download the osv bundle from sbom-tools and verify its build provenance.
-    # The identity pins the attestation to sbom-tools' build workflow at this
-    # release's tag, so a bundle built anywhere else fails here.
-    BUNDLE="osv-linux-${ARCH}.tar.gz" && \
-    curl -fsSL "https://github.com/sbomify/sbom-tools/releases/download/${SBOM_TOOLS_VERSION}/${BUNDLE}" \
-        -o "/tmp/${BUNDLE}" && \
-    curl -fsSL "https://github.com/sbomify/sbom-tools/releases/download/${SBOM_TOOLS_VERSION}/${BUNDLE}.sigstore.json" \
-        -o "/tmp/${BUNDLE}.sigstore.json" && \
-    cosign verify-blob-attestation \
-        --bundle "/tmp/${BUNDLE}.sigstore.json" \
-        --certificate-identity "https://github.com/sbomify/sbom-tools/.github/workflows/build.yml@refs/tags/${SBOM_TOOLS_VERSION}" \
-        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-        --type slsaprovenance1 \
-        "/tmp/${BUNDLE}" && \
-    mkdir /tmp/osv && \
-    tar -xzf "/tmp/${BUNDLE}" -C /tmp/osv && \
+    chmod +x /tmp/cosign-bootstrap && \
+    # Download the osv and sigstore bundles from sbom-tools and verify their
+    # build provenance. The identity pins the attestation to sbom-tools' build
+    # workflow at this release's tag, so a bundle built anywhere else fails here.
+    for NAME in osv sigstore; do \
+        BUNDLE="${NAME}-linux-${ARCH}.tar.gz" && \
+        curl -fsSL "https://github.com/sbomify/sbom-tools/releases/download/${SBOM_TOOLS_VERSION}/${BUNDLE}" \
+            -o "/tmp/${BUNDLE}" && \
+        curl -fsSL "https://github.com/sbomify/sbom-tools/releases/download/${SBOM_TOOLS_VERSION}/${BUNDLE}.sigstore.json" \
+            -o "/tmp/${BUNDLE}.sigstore.json" && \
+        /tmp/cosign-bootstrap verify-blob-attestation \
+            --bundle "/tmp/${BUNDLE}.sigstore.json" \
+            --certificate-identity "https://github.com/sbomify/sbom-tools/.github/workflows/build.yml@refs/tags/${SBOM_TOOLS_VERSION}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --type slsaprovenance1 \
+            "/tmp/${BUNDLE}" && \
+        mkdir "/tmp/${NAME}" && \
+        tar -xzf "/tmp/${BUNDLE}" -C "/tmp/${NAME}" && \
+        rm "/tmp/${BUNDLE}" "/tmp/${BUNDLE}.sigstore.json" || exit 1; \
+    done && \
     install -m 0755 /tmp/osv/bin/osv-scanner /usr/local/bin/osv-scanner && \
-    # Fail the build if OSV_SCANNER_VERSION no longer matches what the release ships
+    install -m 0755 /tmp/sigstore/bin/cosign /usr/local/bin/cosign && \
+    # Fail the build if OSV_SCANNER_VERSION or COSIGN_VERSION no longer
+    # matches what the release ships
     osv-scanner --version | grep -qx "osv-scanner version: ${OSV_SCANNER_VERSION#v}" && \
-    rm -rf /tmp/osv "/tmp/${BUNDLE}" "/tmp/${BUNDLE}.sigstore.json" /tmp/cosign_checksums.txt /tmp/cosign-checksum.txt
+    cosign version 2>/dev/null | grep -qx "GitVersion: *${COSIGN_VERSION}" && \
+    rm -rf /tmp/osv /tmp/sigstore /tmp/cosign-bootstrap /tmp/cosign_checksums.txt /tmp/cosign-checksum.txt
 
 ### Stage 6: Python Application for Development (python-app-dev)
 FROM python-dependencies AS python-app-dev
