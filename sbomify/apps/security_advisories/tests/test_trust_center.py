@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from django.db import connection
 from django.http import HttpRequest, QueryDict
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product
@@ -29,6 +30,7 @@ from sbomify.apps.security_advisories.models import (
 )
 from sbomify.apps.security_advisories.services.advisories import REMEDIATION_META
 from sbomify.apps.security_advisories.services.trust_center import (
+    AdvisoryQuery,
     browse_public_advisories,
     get_public_advisory,
     list_public_advisories,
@@ -430,6 +432,30 @@ def test_summary_limit_does_not_change_the_total(team, public_product):
     summary = public_advisory_summary(make_request(), team, limit=3)
     assert len(summary["recent"]) == 3
     assert summary["total"] == 5
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        lambda team: public_advisory_summary(make_request(), team, limit=2)["recent"],
+        lambda team: browse_public_advisories(make_request(), team, AdvisoryQuery(per_page=2)).value["advisories"],
+    ],
+    ids=["landing-page", "index"],
+)
+def test_only_the_advisories_shown_are_loaded_in_full(team, public_product, shown):
+    every = {
+        advisory_for(
+            team, public_product, visibility=SecurityAdvisory.Visibility.PUBLIC, title=f"Advisory {index}"
+        ).id
+        for index in range(5)
+    }
+
+    with CaptureQueriesContext(connection) as queries:
+        ids = {row["pk"] for row in shown(team)}
+
+    assert len(ids) == 2
+    timelines = "".join(q["sql"] for q in queries if 'FROM "security_advisories_events"' in q["sql"])
+    assert {pk for pk in every if pk in timelines} == ids
 
 
 # --- the index: version columns, filters, facets, sorting, pagination --------

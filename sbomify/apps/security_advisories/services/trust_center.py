@@ -301,8 +301,8 @@ def anonymous_projection(team: Any, advisory: SecurityAdvisory) -> dict[str, Any
     return _public_projection(advisory, anonymous_viewer_scope(team), detail=True)
 
 
-def _readable_queryset(team: Any) -> Any:
-    """Externally-visible advisories with the rows a public projection reads.
+def _listable_queryset(team: Any) -> Any:
+    """Externally-visible advisories with the rows the index filters and sorts by.
 
     Private advisories are excluded in SQL rather than in Python: they must not
     reach the process that renders the page, so a template bug cannot leak one.
@@ -313,22 +313,28 @@ def _readable_queryset(team: Any) -> Any:
         .prefetch_related(
             Prefetch("vulnerabilities", queryset=AdvisoryVulnerability.objects.order_by("cve_id")),
             Prefetch("products", queryset=AdvisoryProduct.objects.select_related("product")),
-            Prefetch("references", queryset=AdvisoryReference.objects.order_by("reference_type")),
-            # The list renders per-product version rows, not just the detail
-            # page, so the status graph is prefetched for both. Without it every
-            # row on a 25-advisory page costs a query per product status.
-            "vulnerabilities__product_statuses__advisory_product__product",
-            "vulnerabilities__product_statuses__version_ranges",
-            Prefetch(
-                "events",
-                queryset=AdvisoryEvent.objects.filter(_PUBLIC_EVENTS).order_by("created_at"),
-                to_attr="public_events",
-            ),
         )
         # Newest disclosure first, which is the order a reader scans a feed in.
         # ``published_at`` rather than ``created_at``: when a workspace drafts an
         # advisory for weeks, the date that matters outside is the one it went out.
         .order_by("-published_at", "-created_at")
+    )
+
+
+def _readable_queryset(team: Any) -> Any:
+    """The same advisories with everything a public projection reads."""
+    return _listable_queryset(team).prefetch_related(
+        Prefetch("references", queryset=AdvisoryReference.objects.order_by("reference_type")),
+        # The list renders per-product version rows, not just the detail
+        # page, so the status graph is prefetched for both. Without it every
+        # row on a 25-advisory page costs a query per product status.
+        "vulnerabilities__product_statuses__advisory_product__product",
+        "vulnerabilities__product_statuses__version_ranges",
+        Prefetch(
+            "events",
+            queryset=AdvisoryEvent.objects.filter(_PUBLIC_EVENTS).order_by("created_at"),
+            to_attr="public_events",
+        ),
     )
 
 
@@ -852,20 +858,14 @@ def _public_statuses(advisory: SecurityAdvisory, scope: ViewerScope) -> list[dic
     return rows
 
 
-def list_public_advisories(
-    request: Any, team: Any, *, limit: int | None = None, search: str = ""
-) -> ServiceResult[dict[str, Any]]:
-    """Advisories this reader may see, newest disclosure first.
+def _listed(team: Any, scope: ViewerScope, search: str) -> tuple[list[dict[str, Any]], int]:
+    """Every advisory this reader may see, newest first, and how many were withheld.
 
-    Returns the rows plus the two numbers the page needs to be honest about what
-    it is not showing: how many gated advisories were filtered out, and whether
-    logging in could change that. Saying "3 advisories are restricted" is the
-    point of a gated trust center — a reader who cannot tell restricted content
-    exists cannot ask for it.
+    A row carries only what the index filters and sorts by. ``_shown`` reads the
+    rest, for the rows a page shows, so a page does not pay for the timeline and
+    the version rows of every advisory in the workspace.
     """
-    scope = resolve_viewer_scope(request, team)
-
-    queryset = _readable_queryset(team)
+    queryset = _listable_queryset(team)
     matches: set[str] | None = None
     if search := (search or "").strip():
         matches = set(
@@ -884,16 +884,48 @@ def list_public_advisories(
             # search would say whether a withheld advisory matches it.
             hidden += 1
         elif matches is None or advisory.id in matches:
-            visible.append(_public_projection(advisory, scope))
+            severity = worst_severity(advisory)
+            visible.append(
+                {
+                    "pk": advisory.id,
+                    "severity": severity,
+                    "severity_rank": SEVERITY_RANK.get(severity, 0),
+                    "cvss_score": _cvss_score(advisory),
+                    "published_at": advisory.published_at,
+                    "products": _visible_products(advisory, scope)[0],
+                }
+            )
+    return visible, hidden
 
-    total = len(visible)
-    if limit is not None:
-        visible = visible[:limit]
+
+def _shown(team: Any, scope: ViewerScope, listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The full rows of these advisories, in the order given.
+
+    Checked again on the second read: one embargoed in between must not show.
+    """
+    advisories = _readable_queryset(team).filter(id__in=[row["pk"] for row in listed])
+    readable = {each.id: each for each in advisories if scope.may_read(each)}
+    return [_public_projection(readable[row["pk"]], scope) for row in listed if row["pk"] in readable]
+
+
+def list_public_advisories(
+    request: Any, team: Any, *, limit: int | None = None, search: str = ""
+) -> ServiceResult[dict[str, Any]]:
+    """Advisories this reader may see, newest disclosure first.
+
+    Returns the rows plus the two numbers the page needs to be honest about what
+    it is not showing: how many gated advisories were filtered out, and whether
+    logging in could change that. Saying "3 advisories are restricted" is the
+    point of a gated trust center: a reader who cannot tell restricted content
+    exists cannot ask for it.
+    """
+    scope = resolve_viewer_scope(request, team)
+    listed, hidden = _listed(team, scope, search)
 
     return ServiceResult.success(
         {
-            "advisories": visible,
-            "total": total,
+            "advisories": _shown(team, scope, listed[:limit]),
+            "total": len(listed),
             "hidden_count": hidden,
             # An anonymous reader may just need to log in; a logged-in reader
             # without the grant needs to request access. The page words its
@@ -1040,7 +1072,7 @@ def _facets(advisories: list[dict[str, Any]], query: AdvisoryQuery) -> dict[str,
 
 
 def _sorted(advisories: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
-    """Order the page. ``_readable_queryset`` already returns newest-first."""
+    """Order the page. ``_listed`` already returns newest-first."""
     if sort == SORT_OLDEST:
         return list(reversed(advisories))
     if sort == SORT_SEVERITY:
@@ -1058,11 +1090,12 @@ def _sorted(advisories: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]
 def browse_public_advisories(request: Any, team: Any, query: AdvisoryQuery) -> ServiceResult[dict[str, Any]]:
     """The advisory index: filtered, faceted, sorted and paginated.
 
-    Layered on :func:`list_public_advisories` rather than reimplementing it, so
-    the index and the landing page's panel resolve visibility identically.
+    Built on the same :func:`_listed` and :func:`_shown` as
+    :func:`list_public_advisories`, so the index and the landing page's panel
+    resolve visibility identically.
     """
-    base = list_public_advisories(request, team, search=query.search).value or {}
-    visible: list[dict[str, Any]] = base.get("advisories", [])
+    scope = resolve_viewer_scope(request, team)
+    visible, hidden = _listed(team, scope, query.search)
 
     facets = _facets(visible, query)
     matching = _sorted([a for a in visible if _matches(a, query)], query.sort)
@@ -1071,16 +1104,16 @@ def browse_public_advisories(request: Any, team: Any, query: AdvisoryQuery) -> S
     page_count = max(1, ceil(total / query.per_page))
     page = min(query.page, page_count)
     start = (page - 1) * query.per_page
-    rows = matching[start : start + query.per_page]
+    rows = _shown(team, scope, matching[start : start + query.per_page])
 
     return ServiceResult.success(
         {
             "advisories": rows,
             "total": total,
             "unfiltered_total": len(visible),
-            "hidden_count": base.get("hidden_count", 0),
-            "viewer_is_authenticated": base.get("viewer_is_authenticated", False),
-            "viewer_has_gated_grant": base.get("viewer_has_gated_grant", False),
+            "hidden_count": hidden,
+            "viewer_is_authenticated": scope.is_authenticated,
+            "viewer_has_gated_grant": scope.has_gated_grant,
             "facets": facets,
             "query": query,
             "sort_options": [
