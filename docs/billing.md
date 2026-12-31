@@ -120,7 +120,7 @@ Limits are stored in `Workspace.billing_plan_limits` JSONField:
 | `hourly_pricing_refresh`        | Hourly at :15     | Updates the stored plan prices from Stripe      |
 | `send_enterprise_inquiry_email` | On-demand         | Async email sending for enterprise inquiries    |
 
-Pages show the stored plan prices and never fetch them from Stripe. `hourly_pricing_refresh` updates the amount of each price a plan has. It moves a plan to another price only when the stored one was archived in Stripe and the default price of the product has the same interval and currency. Otherwise it keeps the archived price, which can no longer be bought, and logs an error. A product has one default price, so when you change the price of both intervals, set at least one ID yourself. To change a price without an interruption:
+Pages show the stored plan prices and never fetch them from Stripe. `hourly_pricing_refresh` updates the amount of each price a plan has, and logs a warning when that price is not the default price of its product. It moves a plan to another price only when the stored one was archived in Stripe and the default price of the product has the same interval and currency. Otherwise it keeps the archived price, which can no longer be bought, and logs an error. A product has one default price, so when you change the price of both intervals, set at least one ID yourself. To change a price without an interruption:
 
 1. Add the new price in Stripe.
 2. Set its ID and amount on the billing plan in the admin.

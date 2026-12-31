@@ -143,6 +143,24 @@ class TestStripePricingService:
         assert self._stored(pinned) == ("price_month", Decimal("200.00"), "price_year", Decimal("2000.00"))
         assert (pricing["monthly_id"], pricing["annual_id"]) == ("price_month", "price_year")
 
+    @pytest.mark.parametrize("default, warned", [("price_deal", [("month", "business")]), ("price_month", [])])
+    def test_a_stored_price_that_is_not_the_default_is_kept_and_named_in_the_log(
+        self, service, mock_stripe_client, pinned, default, warned
+    ):
+        self._stripe_lists(
+            mock_stripe_client,
+            self._price("price_deal", 100),
+            self._price("price_month", 19900),
+            self._price("price_year", 190800, "year"),
+            default_price=default,
+        )
+
+        with self._watch_logger() as logger:
+            service.get_all_plans_pricing(force_refresh=True)
+
+        assert self._stored(pinned) == ("price_month", Decimal("199.00"), "price_year", Decimal("1908.00"))
+        assert [call.args[1:] for call in logger.warning.call_args_list] == warned
+
     @pytest.mark.parametrize("product_id", ["prod_business", "", None])
     def test_a_product_stripe_does_not_list_keeps_what_is_stored(self, service, mock_stripe_client, pinned, product_id):
         BillingPlan.objects.filter(pk=pinned.pk).update(stripe_product_id=product_id)

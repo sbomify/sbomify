@@ -285,10 +285,18 @@ class StripePricingService:
             if p.recurring and p.recurring.interval == interval and p.unit_amount is not None
         ]
         stored = next((p for p in offered if p.id == stored_id), None)
-        if stored:
-            return stored
         # A quarterly price has the interval "month" as well, with a count of three.
         offered = [p for p in offered if p.recurring.interval_count == 1]
+        default_id = getattr(stripe_data["product"], "default_price", None)
+        default = next((p for p in offered if p.id == default_id), None)
+        if stored:
+            if default and default.id != stored_id:
+                logger.warning(
+                    "The %sly price of plan %s is not the default price of its product; check that it is the right one",
+                    interval,
+                    plan_key,
+                )
+            return stored
         if not stored_id:
             return min(offered, key=lambda p: p.created, default=None)
 
@@ -299,8 +307,6 @@ class StripePricingService:
         if archived and archived.active:
             # Not among the product's prices with an amount, but it can be bought.
             return None
-        default_id = getattr(stripe_data["product"], "default_price", None)
-        default = next((p for p in offered if p.id == default_id), None)
         if archived and default and default.currency == archived.currency:
             logger.warning(
                 "The %sly price of plan %s was archived; taking the default price of its product", interval, plan_key
