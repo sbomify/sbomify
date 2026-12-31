@@ -502,6 +502,40 @@ async def test_strangers_hold_half_the_slots_and_a_signed_token_has_the_rest(any
 
 
 @pytest.mark.anyio
+async def test_one_user_holds_half_the_slots_and_the_next_user_has_the_rest(anyio_backend, one_slot, settings) -> None:
+    """A pipeline that sends more uploads than there are slots queues behind itself, not ahead of everyone."""
+    settings.REQUEST_BODY_LARGE_SLOTS = 2
+    first_is_in = asyncio.Event()
+    finish_first = asyncio.Event()
+
+    async def django(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        if scope["path"] == "/first":
+            first_is_in.set()
+            await finish_first.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    def signed_by(user: str) -> list[tuple[bytes, bytes]]:
+        token = jwt.encode({"sub": user}, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+        return [(b"authorization", f"Bearer {token}".encode())]
+
+    router = MCPRouter(django, None)
+    first, second, other = _Answer(), _Answer(), _Answer()
+    running = asyncio.ensure_future(router(_scope(signed_by("1"), "/first"), _chunks(b"x" * 10, b"x" * 10), first))
+    await first_is_in.wait()
+
+    await router(_scope(signed_by("1"), "/second"), _chunks(b"x" * 10, b"x" * 10), second)
+    await router(_scope(signed_by("2"), "/other"), _chunks(b"x" * 10, b"x" * 10), other)
+    finish_first.set()
+    await running
+
+    assert (first.status, second.status, other.status) == (200, 503, 200)
+    assert not router.body_slots.locked() and not router._caller_body_slots
+
+
+@pytest.mark.anyio
 async def test_a_length_that_is_only_stated_takes_no_slot(anyio_backend, one_slot, settings) -> None:
     """Nobody is known at the door, so a slot costs bytes that arrived, not a header."""
     settings.REQUEST_BODY_SECONDS = 0.2

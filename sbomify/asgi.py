@@ -12,6 +12,7 @@ import json
 import os
 from contextlib import AsyncExitStack
 from typing import Any, Awaitable, Callable
+from weakref import WeakValueDictionary
 
 from asgiref.sync import ThreadSensitiveContext
 from django.conf import settings
@@ -364,8 +365,11 @@ class MCPRouter:
         self.mcp_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_REQUESTS)
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
         self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
-        # How many of those bodies with no token of ours may hold at once. See _to_django.
-        self.stranger_body_slots = asyncio.Semaphore(max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2))
+        # How many of those one caller may hold at once, everyone with no token of ours counted as one. See _to_django.
+        self._share_of_body_slots = max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2)
+        self.stranger_body_slots = asyncio.Semaphore(self._share_of_body_slots)
+        # Kept while one of the caller's requests holds or waits for a slot.
+        self._caller_body_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
@@ -426,6 +430,14 @@ class MCPRouter:
         else:
             await self._to_django(scope, receive, send)
 
+    def _body_slots_of(self, caller: str | None) -> asyncio.Semaphore:
+        if caller is None:
+            return self.stranger_body_slots
+        slots = self._caller_body_slots.get(caller)
+        if slots is None:
+            slots = self._caller_body_slots[caller] = asyncio.Semaphore(self._share_of_body_slots)
+        return slots
+
     async def _to_django(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Django, behind a counted cap and a deadline on the request body.
 
@@ -456,9 +468,11 @@ class MCPRouter:
         Keeping up costs a megabit a second for each slot, which a stranger
         can pay. So bodies that carry no token this site signed may hold half
         of the slots between them and no more, and an upload with a token
-        has the other half to wait for. What that leaves: with one slot there
-        is no half to keep back, uploads from a browser session count as a
-        stranger's, and anyone who has held an account has a signed token.
+        has the other half to wait for. The same goes for each user with a
+        token: a pipeline that sends fifty uploads at once holds half of the
+        slots, and the next user's upload does not wait for the fifty. What
+        that leaves: with one slot there is no half to keep back, and uploads
+        from a browser session count as a stranger's.
 
         A slot bounds what is on disk. What is in memory once Django reads it
         is bounded further in, by ``LargeUploadMiddleware``.
@@ -478,12 +492,11 @@ class MCPRouter:
         held: list[asyncio.Semaphore] = []
 
         async def admit() -> bool:
-            wanted = [self.body_slots] if _signed_caller(scope) else [self.stranger_body_slots, self.body_slots]
             loop = asyncio.get_running_loop()
             began = loop.time()
             try:
                 async with asyncio.timeout(BODY_SLOT_WAIT_SECONDS):
-                    for slot in wanted:
+                    for slot in (self._body_slots_of(_signed_caller(scope)), self.body_slots):
                         await slot.acquire()
                         held.append(slot)
             except TimeoutError:
