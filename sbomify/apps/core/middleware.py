@@ -16,7 +16,6 @@ from django.core.exceptions import DisallowedHost
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
-from whitenoise.middleware import WhiteNoiseMiddleware
 
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.schemas import ErrorCode
@@ -271,7 +270,7 @@ class CustomDomainContextMiddleware:
     - Every other host: the cache only knows which workspace a host belongs to,
       for 24 hours. The workspace itself is read on every request, so that one
       that was deleted, turned private or changed its domain is gone at once.
-      StaticFilesMiddleware spares static files that query.
+      WhiteNoise answers static files before this, without that query.
 
     Attributes added to request:
     - request.is_custom_domain: Boolean indicating if on a custom domain
@@ -475,37 +474,6 @@ class CustomDomainContextMiddleware:
             )
         except Exception as e:
             logger.warning(f"Failed to reset verification backoff for {host}: {e}")
-
-
-class StaticFilesMiddleware(WhiteNoiseMiddleware):  # type: ignore[misc]
-    """
-    Serve static files on the hosts CustomDomainContextMiddleware lets through,
-    without reading the workspace again for each of them.
-
-    A public page loads a dozen files that are the same on every host, so all
-    that matters here is whether the host is served. That is asked once and kept
-    for 24 hours, which also carries the files through a database outage beside
-    the stored pages. A change to the workspace drops it (see
-    ``forget_static_hosts``), so its static files go when its pages do.
-    """
-
-    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
-        super().__init__(get_response)
-        self._hosts = CustomDomainContextMiddleware(lambda request: HttpResponse())
-
-    def serve(self, static_file: Any, request: HttpRequest) -> HttpResponse:
-        from django.core.cache import cache
-
-        from sbomify.apps.teams.utils import static_host_cache_key
-
-        host = normalize_host(request.get_host())
-        cache_key = static_host_cache_key(host)
-        if not self._hosts.is_app_host(host) and not cache.get(cache_key):
-            answer = self._hosts(request)
-            if answer.status_code != 200:
-                return answer
-            cache.set(cache_key, True, 86400)
-        return super().serve(static_file, request)  # type: ignore[no-any-return]
 
 
 class RealIPMiddleware(MiddlewareMixin):

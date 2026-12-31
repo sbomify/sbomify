@@ -747,11 +747,6 @@ def recover_workspace_session(request: HttpRequest) -> HttpResponse:
     return error_response(request, HttpResponseForbidden("You are not a member of any team"))
 
 
-def static_host_cache_key(host: str) -> str:
-    """Cache key for whether StaticFilesMiddleware serves static files on a host."""
-    return f"static_host:{host}"
-
-
 def on_demand_tls_cache_key(domain_normalized: str) -> str:
     """Cache key for an on-demand TLS decision.
 
@@ -806,7 +801,6 @@ def invalidate_custom_domain_cache(domain: str | None) -> None:
             f"allowed_host:{domain}",  # DynamicHostValidationMiddleware
             f"is_custom_domain:{domain}",  # CustomDomainContextMiddleware
             f"custom_domain_team:{domain}",  # CustomDomainContextMiddleware
-            static_host_cache_key(domain),  # StaticFilesMiddleware
             # Caddy's ask decision. Without this, a customer who pointed DNS at
             # us before adding the domain — the normal order, since propagation
             # is slow — keeps being refused a certificate for the whole deny
@@ -847,7 +841,6 @@ def invalidate_trust_center_slug_cache(slug: str | None) -> None:
         trust_center_domain = getattr(settings, "TRUST_CENTER_DOMAIN", "")
         if trust_center_domain:
             cache.delete(on_demand_tls_cache_key(f"{slug}.{trust_center_domain}".lower()))
-            cache.delete(static_host_cache_key(normalize_host(f"{slug}.{trust_center_domain}")))
             transaction.on_commit(lambda: forget_outage_copies(f"{slug}.{trust_center_domain}"))
 
         logger.debug(f"Invalidated trust center slug cache for: {slug}")
@@ -861,20 +854,6 @@ def trust_center_hosts(workspace: Workspace) -> list[str]:
     if workspace.slug and settings.TRUST_CENTER_DOMAIN:
         hosts.append(normalize_host(f"{workspace.slug}.{settings.TRUST_CENTER_DOMAIN}"))
     return [host for host in hosts if host]
-
-
-def forget_static_hosts(workspace: Workspace) -> None:
-    """Have StaticFilesMiddleware ask again about the hosts of a workspace that changed or went away.
-
-    A new domain or slug is handled above for its old name; this is for the
-    changes that keep the name, such as a Trust Center that turns private.
-    """
-    from django.core.cache import cache
-
-    try:
-        cache.delete_many([static_host_cache_key(host) for host in trust_center_hosts(workspace)])
-    except Exception as e:
-        logger.warning(f"Failed to invalidate static hosts of workspace {workspace.key}: {e}")
 
 
 def remove_member_safely(request: HttpRequest, membership: Member, active_tab: str | None = None) -> HttpResponse:

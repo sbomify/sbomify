@@ -176,11 +176,11 @@ DJANGO_VITE = {
 # Ensure WhiteNoise is configured
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "sbomify.apps.core.backend_unavailable.BackendUnavailableMiddleware",
     "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
     "sbomify.apps.access_tokens.throttling.RateLimitHeadersMiddleware",
     "sbomify.apps.core.middleware.DynamicHostValidationMiddleware",
-    "sbomify.apps.core.middleware.StaticFilesMiddleware",
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",

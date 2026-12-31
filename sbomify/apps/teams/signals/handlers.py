@@ -22,12 +22,7 @@ from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.teams.broadcasts import broadcast_invitation_updated, broadcast_member_updated
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.queries import invitation_email
-from sbomify.apps.teams.utils import (
-    forget_static_hosts,
-    get_user_teams,
-    update_user_teams_session,
-    user_seat,
-)
+from sbomify.apps.teams.utils import get_user_teams, update_user_teams_session, user_seat
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +348,6 @@ def forget_hosts_of_changed_workspace(sender: type, instance: Workspace, **kwarg
     """Whether a host is served depends on the plan, the domain and the visibility, so any change counts."""
     from sbomify.apps.core.stale_cache import forget_outage_copies_of
 
-    transaction.on_commit(lambda: forget_static_hosts(instance))
     forget_outage_copies_of(instance)
 
 
