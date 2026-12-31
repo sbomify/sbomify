@@ -7,6 +7,7 @@ from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.teams.branding import DEFAULT_ACCENT_COLOR, DEFAULT_BRAND_COLOR, build_branding_context
 from sbomify.apps.teams.models import Member
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
@@ -146,3 +147,53 @@ def test_branding_form_removal_keeps_a_key_from_elsewhere(sample_team_with_owner
     team.refresh_from_db()
     assert team.branding_info["icon"] == ""
     assert storage == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("brand_color", True),
+        ("accent_color", True),
+        ("brand_color", "blue"),
+        ("accent_color", "#" + "1" * 5000),
+        ("prefer_logo_over_icon", "maybe"),
+    ],
+)
+def test_patch_refuses_a_value_the_branding_cannot_hold(sample_team_with_owner_member, owner_client, field, value):
+    """One stored value of the wrong kind takes every branding page down with it."""
+    team = sample_team_with_owner_member.team
+    _set_branding(team, brand_color="#123456")
+    url = f"/api/v1/workspaces/{team.key}/branding"
+
+    response = owner_client.patch(f"{url}/{field}", {"value": value}, content_type="application/json")
+
+    assert response.status_code == 400
+    team.refresh_from_db()
+    assert team.branding_info["brand_color"] == "#123456"
+    assert owner_client.get(url).status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field", "value", "answer"),
+    [
+        ("brand_color", "#abc", "#abc"),
+        ("brand_color", None, DEFAULT_BRAND_COLOR),
+        ("accent_color", "", DEFAULT_ACCENT_COLOR),
+        ("prefer_logo_over_icon", True, True),
+        ("prefer_logo_over_icon", None, False),
+    ],
+)
+def test_patch_keeps_the_rest_of_the_branding(sample_team_with_owner_member, owner_client, field, value, answer):
+    team = sample_team_with_owner_member.team
+    _set_branding(team, logo=f"team_{team.key}_logo_existing.png", branding_enabled=True)
+
+    response = owner_client.patch(
+        f"/api/v1/workspaces/{team.key}/branding/{field}", {"value": value}, content_type="application/json"
+    )
+
+    assert response.status_code == 200
+    assert response.json()[field] == answer
+    team.refresh_from_db()
+    assert build_branding_context(team)["brand_image"].endswith("_logo_existing.png")

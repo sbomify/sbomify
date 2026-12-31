@@ -16,7 +16,7 @@ from django.http import HttpRequest
 from ninja import File, Router
 from ninja.files import UploadedFile
 from ninja.security import django_auth
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.access_tokens.throttling import OnDemandTLSRateThrottle
@@ -27,6 +27,7 @@ from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.utils import token_to_number
+from sbomify.apps.teams.branding import sanitize_hex_color
 from sbomify.apps.teams.models import (
     ContactEntity,
     ContactProfile,
@@ -258,15 +259,23 @@ def update_team_branding_field(
             except Exception as e:
                 logger.warning(f"Failed to delete old {field} file {old_filename}: {e}")
         update_data[field] = ""
+    elif field in ["brand_color", "accent_color"] and data.value and not sanitize_hex_color(str(data.value), ""):
+        return 400, {
+            "detail": f"Send {field} as a hex color such as #4263EB.",
+            "error_code": ErrorCode.VALIDATION_ERROR,
+        }
     else:
         update_data[field] = data.value
 
-    team.branding_info = update_data
+    # Everything that reads the branding rebuilds it from what is stored, so only what fits is stored.
+    updated_branding_data = _normalize_branding_payload(update_data)
+    try:
+        updated_branding = BrandingInfo(**updated_branding_data)
+    except ValidationError:
+        return 400, {"detail": f"Invalid value for {field}.", "error_code": ErrorCode.VALIDATION_ERROR}
+    team.branding_info = updated_branding.model_dump()
     team.save()
 
-    # Create a new BrandingInfo object with the updated data to get correct URLs
-    updated_branding_data = _normalize_branding_payload(team.branding_info)
-    updated_branding = BrandingInfo(**updated_branding_data)
     response_data = {
         **updated_branding_data,
         "icon_url": updated_branding.brand_icon_url,
