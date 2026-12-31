@@ -711,6 +711,9 @@ def create_export(request: HttpRequest, assessment_id: str) -> _Response:
     if unanswered > 0:
         return 400, ErrorResponse(error=f"{unanswered} control(s) still unanswered", error_code="controls_unanswered")
 
+    if problems := result.eu_representation_problems:
+        return 400, ErrorResponse(error=" ".join(problems), error_code="eu_representation_incomplete")
+
     from .services.document_generation_service import regenerate_all
     from .services.export_service import build_export_package, export_lock
 

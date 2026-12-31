@@ -460,7 +460,8 @@ class TestCreateExport:
 
         # Mark steps 1-4 complete and answer all findings (required for export)
         assessment_with_contacts.completed_steps = [1, 2, 3, 4]
-        assessment_with_contacts.save(update_fields=["completed_steps"])
+        assessment_with_contacts.is_eu_established = True
+        assessment_with_contacts.save(update_fields=["completed_steps", "is_eu_established"])
 
         from sbomify.apps.compliance.models import OSCALFinding
 
@@ -488,11 +489,12 @@ class TestCreateExport:
 
 @patch("sbomify.apps.compliance.services.export_service.build_export_package")
 @patch("sbomify.apps.compliance.services.document_generation_service.regenerate_all", return_value=ServiceResult.success())
-class TestOneExportAtATime:
+class TestStartingAnExport:
     @pytest.fixture
     def export(self, authenticated_api_client, assessment):
         assessment.completed_steps = [1, 2, 3, 4]
-        assessment.save(update_fields=["completed_steps"])
+        assessment.is_eu_established = True
+        assessment.save(update_fields=["completed_steps", "is_eu_established"])
         OSCALFinding.objects.filter(assessment_result=assessment.oscal_assessment_result).update(status="satisfied")
         client, token = authenticated_api_client
         client.raise_request_exception = False
@@ -506,6 +508,25 @@ class TestOneExportAtATime:
         assert response.json()["error_code"] == "export_running"
         regenerate.assert_not_called()
         build.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("answer", "representative", "refused"),
+        [(None, "", True), (False, "EU Rep GmbH", True), (False, "", False)],
+        ids=["unanswered", "half-entered", "no representative"],
+    )
+    def test_the_eu_representation_must_be_complete(
+        self, regenerate, build, export, assessment, answer, representative, refused
+    ):
+        """What the Step 5 page asks for. A representative is optional, but not half of one."""
+        build.return_value = ServiceResult.failure("built", status_code=502)
+        assessment.is_eu_established, assessment.authorized_rep_name = answer, representative
+        assessment.save(update_fields=["is_eu_established", "authorized_rep_name"])
+
+        response = export()
+
+        assert response.json()["error"] == (" ".join(assessment.eu_representation_problems) if refused else "built")
+        assert response.status_code == (400 if refused else 502)
+        assert build.called is not refused
 
     def test_another_assessment_is_not_held_up(self, regenerate, build, export):
         build.return_value = ServiceResult.failure("built", status_code=502)
