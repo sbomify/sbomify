@@ -98,6 +98,12 @@ interface ArtifactVulnerabilities {
     url: string;
 }
 
+/** What the API did with each artifact of one request. */
+interface AddedArtifacts {
+    added: string[];
+    errors: { id: string; detail: string }[];
+}
+
 interface ReleaseArtifactsParams {
     routes: ArtifactRoutes;
     releaseId: string;
@@ -110,6 +116,12 @@ interface ReleaseArtifactsParams {
 
 // Remote pins have their own routes, so the release artifact API keeps its shapes.
 const REMOTE_PINS = '/api/v1/tea-subscriptions/releases';
+
+// The most artifacts the API adds to a release in one request.
+const MAX_ARTIFACTS_PER_REQUEST = 100;
+
+// How many failures a message spells out before it only counts them.
+const MAX_ERRORS_SHOWN = 10;
 
 function formatSbomDisplay(format?: string, version?: string): string {
     const normalizedFormat = format || 'unknown';
@@ -127,6 +139,10 @@ export function registerReleaseArtifacts() {
         isLatest = false,
         vulnerabilitiesScriptId = ''
     }: ReleaseArtifactsParams) => {
+        // The picker's list and what it was made from. Every binding on the picker
+        // reads it, so it is filtered and sorted once per change, not per binding.
+        let picker: { from: unknown[]; rows: AvailableArtifact[] } = { from: [], rows: [] };
+
         return {
             artifacts: initialArtifacts as Artifact[],
             availableArtifacts: [] as AvailableArtifact[],
@@ -167,7 +183,15 @@ export function registerReleaseArtifacts() {
             availableSortColumn: 'name' as 'type' | 'name' | 'component' | 'format' | 'version' | 'created',
             availableSortDirection: 'asc' as 'asc' | 'desc',
 
+            // Modal paging. The filters, the counts and the selection cover every page.
+            availablePage: 1,
+            availablePageSize: 25,
+
             init() {
+                for (const field of ['availableSearch', 'availableTypeFilter', 'availableComponentFilter',
+                    'availableSortColumn', 'availableSortDirection']) {
+                    this.$watch(field, () => { this.availablePage = 1; });
+                }
                 if (initialArtifacts.length === 0) {
                     this.loadArtifacts();
                 }
@@ -370,6 +394,24 @@ export function registerReleaseArtifacts() {
             },
 
             get filteredAvailableArtifacts(): AvailableArtifact[] {
+                const from = [this.availableArtifacts, this.availableSearch, this.availableTypeFilter,
+                    this.availableComponentFilter, this.availableSortColumn, this.availableSortDirection];
+                if (from.some((value, i) => value !== picker.from[i])) {
+                    picker = { from, rows: this.filterAvailableArtifacts() };
+                }
+                return picker.rows;
+            },
+
+            get availableTotalPages(): number {
+                return Math.ceil(this.filteredAvailableArtifacts.length / this.availablePageSize);
+            },
+
+            get paginatedAvailableArtifacts(): AvailableArtifact[] {
+                const start = (this.availablePage - 1) * this.availablePageSize;
+                return this.filteredAvailableArtifacts.slice(start, start + this.availablePageSize);
+            },
+
+            filterAvailableArtifacts(): AvailableArtifact[] {
                 let filtered = this.availableArtifacts;
 
                 if (this.availableSearch.trim()) {
@@ -713,6 +755,7 @@ export function registerReleaseArtifacts() {
                 this.availableSortDirection = 'asc';
                 this.availableTypeFilter = '';
                 this.availableComponentFilter = '';
+                this.availablePage = 1;
                 this.showAddModal = true;
             },
 
@@ -765,34 +808,32 @@ export function registerReleaseArtifacts() {
 
                 this.isSubmitting = true;
                 try {
-                    const artifactIds = Array.from(this.selectedArtifacts);
+                    const available = new Map(this.availableArtifacts.map((a: AvailableArtifact) => [a.id, a]));
+                    const chosen = Array.from(this.selectedArtifacts).flatMap(id => available.get(id) ?? []);
                     let addedCount = 0;
                     const errors: string[] = [];
 
-                    for (const artifactId of artifactIds) {
-                        const artifact = this.availableArtifacts.find((a: AvailableArtifact) => a.id === artifactId);
-                        if (!artifact) continue;
-
+                    for (let start = 0; start < chosen.length; start += MAX_ARTIFACTS_PER_REQUEST) {
+                        const batch = chosen.slice(start, start + MAX_ARTIFACTS_PER_REQUEST);
+                        const idsOf = (type: AvailableArtifact['artifact_type']) =>
+                            batch.filter(a => a.artifact_type === type).map(a => a.id);
                         try {
-                            if (artifact.artifact_type === 'remote') {
-                                await $axios.post(`${REMOTE_PINS}/${this.releaseId}/pins`, { remote_artifact_id: artifactId });
-                                addedCount++;
-                                continue;
-                            }
-                            let payload: { sbom_id: string } | { document_id: string };
-                            if (artifact.artifact_type === 'sbom') {
-                                payload = { sbom_id: artifactId };
-                            } else if (artifact.artifact_type === 'document') {
-                                payload = { document_id: artifactId };
-                            } else {
-                                errors.push(`${artifact.name}: Unknown artifact type`);
-                                continue;
-                            }
-                            await $axios.post(`/api/v1/releases/${this.releaseId}/artifacts`, payload);
-                            addedCount++;
+                            const { data } = await $axios.post<AddedArtifacts>(
+                                `/api/v1/releases/${this.releaseId}/artifacts/bulk`,
+                                {
+                                    sbom_ids: idsOf('sbom'),
+                                    document_ids: idsOf('document'),
+                                    remote_artifact_ids: idsOf('remote'),
+                                }
+                            );
+                            addedCount += data.added.length;
+                            errors.push(...data.errors.map(e => `${available.get(e.id)?.name ?? e.id}: ${e.detail}`));
                         } catch (err: unknown) {
+                            // The answer never came, so the refreshed table is what says how far it got.
                             const axiosErr = err as { response?: { data?: { detail?: string } } };
-                            errors.push(`${artifact.name}: ${axiosErr.response?.data?.detail || 'Failed'}`);
+                            const detail = axiosErr.response?.data?.detail;
+                            errors.push(typeof detail === 'string' ? detail : 'The request failed. Check the table before you try again.');
+                            break;
                         }
                     }
 
@@ -800,7 +841,9 @@ export function registerReleaseArtifacts() {
                         showSuccess(`${addedCount} artifact(s) added to release`);
                     }
                     if (errors.length > 0) {
-                        showError(`Failed to add some artifacts:\n${errors.join('\n')}`);
+                        const more = errors.length - MAX_ERRORS_SHOWN;
+                        const shown = errors.slice(0, MAX_ERRORS_SHOWN).join('\n');
+                        showError(`Failed to add some artifacts:\n${shown}${more > 0 ? `\nand ${more} more` : ''}`);
                     }
 
                     this.closeAddModal();
