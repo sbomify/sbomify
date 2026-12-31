@@ -208,12 +208,13 @@ LISTING_CACHE_SECONDS = 300
 def _keep_listing(key: str, rows: list[dict[str, Any]], unavailable: int) -> None:
     """Keep a listing for its later pages, in blocks, so a page reads its own rows and not every row.
 
-    The blocks carry an id of their own, so a page never mixes two listings.
+    A new listing is written over the one before it, so a caller who asks for the first page again
+    and again leaves one behind. Each block names its listing, so a page never mixes two.
     """
     listing = uuid4().hex
     cache.set_many(
         {
-            f"{key}:{listing}:{start // MAX_PAGE_SIZE}": rows[start : start + MAX_PAGE_SIZE]
+            f"{key}:{start // MAX_PAGE_SIZE}": (listing, rows[start : start + MAX_PAGE_SIZE])
             for start in range(0, len(rows), MAX_PAGE_SIZE)
         },
         LISTING_CACHE_SECONDS,
@@ -233,12 +234,13 @@ def _kept_page(key: str, team: Any, start: int, size: int) -> tuple[list[dict[st
         return None
     listing, total, unavailable = kept
     end = min(start + size, total)
-    keys = [f"{key}:{listing}:{block}" for block in range(start // MAX_PAGE_SIZE, -(-end // MAX_PAGE_SIZE))]
-    blocks = cache.get_many(keys)
+    keys = [f"{key}:{block}" for block in range(start // MAX_PAGE_SIZE, -(-end // MAX_PAGE_SIZE))]
+    held = cache.get_many(keys)
+    blocks = [held[block][1] for block in keys if block in held and held[block][0] == listing]
     if len(blocks) != len(keys):
         return None
     offset = start % MAX_PAGE_SIZE
-    rows = [row for block in keys for row in blocks[block]][offset : offset + size]
+    rows = [row for block in blocks for row in block][offset : offset + size]
     component_ids = {row["component_id"] for row in rows}
     if Component.objects.filter(team=team, id__in=component_ids).count() != len(component_ids):
         return None
