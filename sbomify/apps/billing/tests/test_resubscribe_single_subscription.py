@@ -31,7 +31,12 @@ from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.billing import billing_processing
-from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeError, StripeResourceMissingError
+from sbomify.apps.billing.stripe_client import (
+    BillingEventTooEarlyError,
+    BillingRetryableError,
+    StripeError,
+    StripeResourceMissingError,
+)
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.teams.models import Workspace
 
@@ -320,6 +325,54 @@ def test_an_older_live_subscription_never_replaces_a_newer_one(
     assert Workspace.objects.filter(pk=team.pk).values().get() == before
     cancelled = [call.args for call in stripe_client.cancel_subscription.call_args_list]
     assert cancelled == ([("sub_new",)] if checkout == "webhook" else [])
+
+
+def _first_invoice() -> stripe.Invoice:
+    return stripe.Invoice.construct_from(
+        {
+            "id": "in_new",
+            "object": "invoice",
+            "subscription": "sub_new",
+            "customer": "cus_test123",
+            "billing_reason": "subscription_create",
+            "amount_paid": 19900,
+            "currency": "usd",
+            "created": CREATED["sub_new"],
+        },
+        "sk_test_x",
+    )
+
+
+def test_the_first_invoice_of_a_superseded_checkout_is_acknowledged_once_it_ended(
+    stripe_client, team_with_business_plan
+):
+    """Its checkout never stores the subscription, so asking Stripe to send the invoice again would never help."""
+    team = team_with_business_plan
+    _set_limits(team, stripe_subscription_id="sub_newer", subscription_status="active")
+    before = Workspace.objects.filter(pk=team.pk).values().get()
+    live = {"sub_newer": _subscription("sub_newer", "active")}
+    _stripe_has(stripe_client, sub_new=_subscription("sub_new", "active"), **live)
+
+    with patch("sbomify.apps.billing.billing_processing.notify_billing_managers") as notify:
+        with pytest.raises(BillingEventTooEarlyError):
+            billing_processing.handle_payment_succeeded(_first_invoice(), event=_event("evt_paid"))
+
+        billing_processing.handle_checkout_completed(_checkout_session(team))
+        stripe_client.cancel_subscription.assert_called_once_with("sub_new")
+        _stripe_has(stripe_client, sub_new=_subscription("sub_new", "canceled"), **live)
+
+        billing_processing.handle_payment_succeeded(_first_invoice(), event=_event("evt_paid"))
+
+    assert Workspace.objects.filter(pk=team.pk).values().get() == before
+    notify.assert_not_called()
+
+
+def test_the_first_invoice_is_retried_while_stripe_cannot_say_whether_it_ended(stripe_client, team_with_business_plan):
+    _set_limits(team_with_business_plan, stripe_subscription_id="sub_newer", subscription_status="active")
+    _stripe_has(stripe_client, sub_new=BillingRetryableError("Stripe is unavailable"))
+
+    with pytest.raises(BillingRetryableError):
+        billing_processing.handle_payment_succeeded(_first_invoice(), event=_event("evt_paid"))
 
 
 def test_the_webhook_retries_when_the_superseded_subscription_cannot_be_cancelled(

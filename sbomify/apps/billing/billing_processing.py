@@ -784,14 +784,15 @@ def _invoice_subscription_id(invoice: Any) -> str | None:
     return subscription_id
 
 
-def _team_for_paid_invoice(invoice: Any, subscription_id: str) -> Workspace:
-    """The workspace holding the subscription a paid invoice bills.
+def _team_for_paid_invoice(invoice: Any, subscription_id: str) -> Workspace | None:
+    """The workspace holding the subscription a paid invoice bills, or None if none ever will.
 
     A checkout's first invoice (``billing_reason`` ``subscription_create``) can arrive
     before ``checkout.session.completed`` has stored the new subscription. When the
     customer still leads to a workspace, raise ``BillingEventTooEarlyError`` so Stripe
     redelivers the invoice once the checkout has landed, instead of reporting the
-    workspace as gone.
+    workspace as gone. A subscription that has ended is never stored: a newer checkout
+    superseded it, or it ended before its own checkout landed.
     """
     try:
         return Workspace.objects.get(billing_plan_limits__stripe_subscription_id=subscription_id)
@@ -800,6 +801,8 @@ def _team_for_paid_invoice(invoice: Any, subscription_id: str) -> Workspace:
             raise
 
     team, _ = _resolve_team_from_subscription(SimpleNamespace(id=subscription_id, customer=invoice.customer))
+    if stripe_client.get_subscription(subscription_id).status in TERMINAL_SUBSCRIPTION_STATUSES:
+        return None
     raise BillingEventTooEarlyError(f"Workspace {team.key} has not stored the subscription for this invoice yet")
 
 
@@ -896,6 +899,9 @@ def handle_payment_succeeded(invoice: Any, event: Any = None) -> None:
 
     try:
         team = _team_for_paid_invoice(invoice, subscription_id)
+        if team is None:
+            logger.info("Ignoring the first payment of a subscription that has ended and is not stored")
+            return
         billing_limits = team.billing_plan_limits or {}
 
         webhook_id = getattr(event, "id", None) or f"inv_succ_{invoice.id}_{invoice.created}"
