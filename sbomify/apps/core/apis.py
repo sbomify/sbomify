@@ -3248,14 +3248,7 @@ def _release_internal_readers(request: HttpRequest) -> Callable[[Product], bool]
     from sbomify.apps.oidc.permissions import is_authorised_for_product
 
     allowed = _workspace_can(request)
-    by_product: dict[Any, bool] = {}
-
-    def reads(product: Product) -> bool:
-        if product.pk not in by_product:
-            by_product[product.pk] = allowed("release:read", product) and is_authorised_for_product(request, product)
-        return by_product[product.pk]
-
-    return reads
+    return lambda product: allowed("release:read", product) and is_authorised_for_product(request, product)
 
 
 def _release_lifecycle_fields(release: Release, *, internal: bool) -> dict[str, Any]:

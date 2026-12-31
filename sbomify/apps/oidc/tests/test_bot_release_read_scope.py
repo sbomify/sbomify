@@ -14,7 +14,9 @@ import json
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact, ReleaseLink
 from sbomify.apps.oidc.models import OIDCBinding
@@ -299,6 +301,50 @@ def test_bot_sees_why_a_release_was_withdrawn_only_on_a_product_it_publishes_to(
     assert listed(f"/api/v1/releases?product_id={public_other_release.product_id}")[public_other_release.id] is None
     assert listed(f"/api/v1/components/{bound_component.id}/releases")[own_release.id] == "compromised"
     assert listed(f"/api/v1/components/{other_component.id}/releases")[public_other_release.id] is None
+
+
+def test_more_products_take_a_bot_no_more_queries_and_each_still_answers_for_itself(
+    bot_token, bound_component, other_component
+):
+    """One page mixes products the bot publishes to with others, and asks the binding once for all of them."""
+    from sbomify.apps.core.services.release_lifecycle import set_release_state
+
+    Component.objects.filter(pk=bound_component.pk).update(visibility=Component.Visibility.PUBLIC)
+    sboms = {
+        component: SBOM.objects.create(name="s", component=component, format="cyclonedx", format_version="1.6")
+        for component in (bound_component, other_component)
+    }
+    withdrawn: dict[Component, set[str]] = {component: set() for component in sboms}
+
+    def add_products(count: int) -> None:
+        for i in range(count * 2):
+            for component, sbom in sboms.items():
+                product = Product.objects.create(
+                    name=f"{component.name} {len(withdrawn[component])}", team=component.team, is_public=bool(i % 2)
+                )
+                product.components.add(component)
+                release = Release.objects.create(product=product, name="v1")
+                ReleaseArtifact.objects.create(release=release, sbom=sbom)
+                assert set_release_state(release, "withdraw", reason="compromised").ok
+                withdrawn[component].add(release.id)
+
+    def read(url: str) -> tuple[int, dict[str, str | None]]:
+        _get(url, bot_token)  # the first read may create what the later ones only find
+        with CaptureQueriesContext(connection) as captured:
+            response = _get(url, bot_token)
+        return len(captured), {item["id"]: item["withdrawn_reason"] for item in response.json()["items"]}
+
+    urls = ("/api/v1/releases?page_size=-1", f"/api/v1/components/{bound_component.id}/releases?page_size=-1")
+    add_products(1)
+    before = [read(url)[0] for url in urls]
+    add_products(4)
+    after = [read(url) for url in urls]
+
+    assert [queries for queries, _ in after] == before
+    told = {pk: reason for _, reasons in after for pk, reason in reasons.items() if reason}
+    assert told == dict.fromkeys(withdrawn[bound_component], "compromised")
+    assert withdrawn[bound_component] | withdrawn[other_component] <= after[0][1].keys()
+    assert withdrawn[bound_component] <= after[1][1].keys()
 
 
 def test_bot_reads_the_vdr_of_a_release_of_a_product_it_publishes_to(bot_token, own_release):
