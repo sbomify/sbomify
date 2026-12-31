@@ -884,7 +884,7 @@ def public_controls_summary(request: HttpRequest, workspace_key: str) -> HttpRes
     except Workspace.DoesNotExist:
         return 404, ErrorResponse(detail="Workspace not found")
 
-    if not team.is_public:
+    if team.key != workspace_key or not team.is_public:
         return 404, ErrorResponse(detail="Workspace not found")
 
     result = get_public_controls(team)
@@ -936,7 +936,7 @@ def public_product_controls_summary(
     except Workspace.DoesNotExist:
         return 404, ErrorResponse(detail="Workspace not found")
 
-    if not team.is_public:
+    if team.key != workspace_key or not team.is_public:
         return 404, ErrorResponse(detail="Workspace not found")
 
     try:

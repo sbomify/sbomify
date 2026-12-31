@@ -233,6 +233,10 @@ def test_public_json_uses_the_same_passing_only_projection(public_team, version,
     assert "Private note" not in response.content.decode()
     assert response["Cache-Control"] == "public, max-age=60"
 
+    # The first eight characters of a key are random, the rest encode its number.
+    other_key = f"AAAAAAAA{public_team.key[8:]}"
+    assert Client().get(f"/api/{version}/controls/public/{other_key}/{suffix}").status_code == 404
+
 
 @pytest.mark.parametrize(
     "status,sync_status,age,expected",
