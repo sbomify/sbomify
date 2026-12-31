@@ -295,7 +295,7 @@ def get_user_and_token_record(
 
     Tokens with ``expires_at IS NULL`` (never-expiring) skip step 4
     entirely; PATs with a chosen expiry and OIDC tokens both pass
-    through it. A background sweep of expired rows is optional —
+    through it. ``purge_expired_oidc_tokens`` only tidies up later:
     step 4 is the source of truth.
 
     Returns:
