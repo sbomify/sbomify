@@ -30,7 +30,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from sbomify.apps.plugins.announce import announce_assessment_settled
-from sbomify.apps.plugins.latest import BACKGROUND_REFRESHES
+from sbomify.apps.plugins.latest import BACKGROUND_REFRESHES, shown_runs
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.logging import getLogger
@@ -63,14 +63,14 @@ _STRANDED_MESSAGE = (
 
 
 def is_run_in_progress(sbom_id: str, plugin_name: str) -> bool:
-    """Whether a run of the plugin on the SBOM is queued or running. A stranded one is neither.
+    """Whether a page shows a run of the plugin on the SBOM as queued or running, and it is not stranded.
 
-    A queued background refresh does not count: no page shows it, so refusing a re-run because
-    of it would name a run nobody can see.
+    A background refresh does not count, not even at work or waiting for its retry, which can
+    take hours: refusing a re-run because of it would name a run nobody can see.
     """
-    return (
-        AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=plugin_name, status__in=_UNSETTLED)
-        .exclude(run_reason__in=BACKGROUND_REFRESHES, started_at=None)
+    return bool(
+        shown_runs()
+        .filter(sbom_id=sbom_id, plugin_name=plugin_name, status__in=_UNSETTLED)
         .annotate(since=_SINCE)
         .filter(since__gte=timezone.now() - STRANDED_AFTER)
         .exists()

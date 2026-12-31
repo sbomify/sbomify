@@ -197,13 +197,16 @@ def test_a_broker_that_fails_stops_the_scheduled_scan(workspace, send) -> None:
     assert send.call_count == 1
 
 
-def test_a_waiting_refresh_does_not_refuse_a_rerun(workspace, send) -> None:
+@pytest.mark.parametrize(("status", "started"), [("pending", False), ("running", True), ("pending", True)])
+def test_a_refresh_does_not_refuse_a_rerun(workspace, send, status, started) -> None:
     """No page shows the refresh, so nobody could tell what the re-run is waiting for."""
     sbom = upload(workspace)
     enqueue_assessment(sbom.id, DT, RunReason.SCHEDULED_REFRESH)
+    AssessmentRun.objects.update(status=status, started_at=timezone.now() if started else None)
+
     assert not is_run_in_progress(sbom.id, DT)
 
-    AssessmentRun.objects.update(status="running", started_at=timezone.now())
+    AssessmentRun.objects.update(run_reason="manual")
     assert is_run_in_progress(sbom.id, DT)
 
 
