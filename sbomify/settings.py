@@ -874,6 +874,7 @@ DRAMATIQ_BROKER = {
         "dramatiq.middleware.Retries",
         "dramatiq.middleware.TimeLimit",
         "django_dramatiq.middleware.DbConnectionsMiddleware",
+        "dramatiq.middleware.CurrentMessage",
         "sbomify.dramatiq_middleware.BackendOutageMiddleware",
     ],
 }
