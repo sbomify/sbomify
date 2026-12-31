@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import re
@@ -23,7 +22,11 @@ from sbomify.apps.teams.models import ContactEntity, ContactProfile, Workspace
 
 pytestmark = pytest.mark.django_db
 
-PNG = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nink").decode()
+# A 1x1 PNG.
+PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII="
+)
 
 
 @pytest.fixture

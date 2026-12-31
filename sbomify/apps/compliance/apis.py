@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 from typing import Any
 
 from django.http import HttpRequest, HttpResponse
@@ -520,11 +521,6 @@ def download_document_pdf(request: HttpRequest, assessment_id: str, kind: str) -
 _SIGNATURE_FIELD_MAX = 255
 _SIGNATURE_IMAGE_MAX_BYTES = 64 * 1024  # ~64 KB ceiling for the canvas PNG payload.
 _SIGNATURE_DATA_URL_PREFIX = "data:image/png;base64,"
-# PNG signature — every valid PNG starts with these 8 bytes (ISO/IEC 15948).
-# Used to reject payloads that pass the data-URL prefix check but carry
-# something other than an actual PNG (a transposed JPEG, a hand-crafted
-# blob with the right header, base64-encoded HTML, etc.).
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 @router.get(
@@ -581,6 +577,9 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
     from datetime import datetime, timezone
 
     from django.db import transaction
+    from PIL import Image
+
+    from .services.pdf_service import MAX_IMAGE_PIXELS
 
     result = _get_assessment_or_error(request, assessment_id, require_mutable=True)
     if not isinstance(result, CRAAssessment):
@@ -604,17 +603,8 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
                 error_code="signature_field_too_long",
             )
 
-    # Image validation runs in four stages so a payload that survives
-    # the prefix check can't slip past as malformed bytes:
-    #   1. data-URL prefix gate
-    #   2. strict base64 decode (rejects whitespace / invalid alphabet)
-    #   3. PNG magic-byte check on the decoded payload
-    #   4. decoded-byte size cap (the previous version capped the
-    #      base64 string length, which over-counted by ~33%)
-    # We don't decode the IDAT or count non-blank pixels — the front
-    # end already enforces ``pad.isEmpty()``, and a bytes-level PNG
-    # check is sufficient to keep the DoC renderer / WeasyPrint from
-    # blowing up on garbage server-side.
+    # Prefix, strict base64, then the PNG header, read by Pillow. The size in
+    # pixels has its own limit, because a small file can hold a huge image.
     image = payload.image
     if not image.startswith(_SIGNATURE_DATA_URL_PREFIX):
         return 400, ErrorResponse(
@@ -635,12 +625,15 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             error="Signature image must be valid base64.",
             error_code="signature_invalid_image",
         )
-    if not decoded.startswith(_PNG_MAGIC):
+    try:
+        with Image.open(io.BytesIO(decoded), formats=["PNG"]) as png:
+            pixels = png.width * png.height
+    except Exception:  # Pillow has no common base for what a damaged file raises
         return 400, ErrorResponse(
             error="Signature image must be a valid PNG.",
             error_code="signature_invalid_image",
         )
-    if len(decoded) > _SIGNATURE_IMAGE_MAX_BYTES:
+    if len(decoded) > _SIGNATURE_IMAGE_MAX_BYTES or pixels > MAX_IMAGE_PIXELS:
         return 400, ErrorResponse(
             error="Signature image is too large.",
             error_code="signature_image_too_large",

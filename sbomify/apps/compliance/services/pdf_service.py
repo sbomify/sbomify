@@ -155,6 +155,9 @@ def _wrap_html(body_html: str, *, title: str) -> str:
     )
 
 
+# The signature pad is at most 1024 x 160 CSS pixels, so this fits it on any screen, and decodes to some 32 MB.
+MAX_IMAGE_PIXELS = 8_000_000
+
 _PDF_IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 
 
@@ -185,6 +188,8 @@ def _raster_only_url_fetcher() -> Any:
             finally:
                 response.close()
             with Image.open(io.BytesIO(body), formats=list(_PDF_IMAGE_TYPES)) as image:
+                if image.width * image.height > MAX_IMAGE_PIXELS:
+                    raise ValueError("The image has too many pixels")
                 mime_type = _PDF_IMAGE_TYPES[image.format or ""]
             return URLFetcherResponse(response.url, body, {"Content-Type": mime_type}, response.status)
 

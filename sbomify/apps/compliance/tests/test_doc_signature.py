@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -24,6 +25,7 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from freezegun import freeze_time
+from PIL import Image
 
 from sbomify.apps.compliance.models import (
     CRAAssessment,
@@ -296,6 +298,22 @@ class TestSignaturePut:
         )
         assert status == 400
         assert body["error_code"] == "signature_invalid_image"
+
+    @pytest.mark.parametrize(
+        ("size", "expected"),
+        [
+            ((5120, 800), None),  # the pad at five times its CSS size
+            ((13000, 13000), "signature_image_too_large"),  # some 20 KB of file
+        ],
+    )
+    def test_limits_the_image_in_pixels(self, assessment, web_client, size, expected):
+        png = io.BytesIO()
+        Image.new("1", size).save(png, "PNG")
+        image = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode("ascii")
+        status, body = _put(
+            web_client, assessment.id, {"place": "Berlin", "name": "Rana", "function": "Maintainer", "image": image}
+        )
+        assert (status, body.get("error_code")) == (400 if expected else 200, expected)
 
     def test_rejects_non_png_bytes(self, assessment, web_client):
         """Valid base64 of arbitrary bytes (e.g. JPEG, HTML, plain

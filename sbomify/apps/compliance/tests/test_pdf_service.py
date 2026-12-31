@@ -158,6 +158,16 @@ class TestRasterOnlyUrlFetcher:
         with pytest.raises(UnidentifiedImageError):
             _raster_only_url_fetcher()(url)
 
+    def test_refuses_an_image_with_too_many_pixels(self):
+        from PIL import Image
+
+        from sbomify.apps.compliance.services.pdf_service import _raster_only_url_fetcher
+
+        png = io.BytesIO()
+        Image.new("1", (4001, 2000)).save(png, "PNG")
+        with pytest.raises(ValueError, match="too many pixels"):
+            _raster_only_url_fetcher()("data:image/png;base64," + base64.b64encode(png.getvalue()).decode("ascii"))
+
     def test_refuses_file_urls(self):
         from sbomify.apps.compliance.services.pdf_service import _raster_only_url_fetcher
 
