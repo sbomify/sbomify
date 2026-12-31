@@ -535,6 +535,20 @@ def _hide_cut_short(text: str, secrets: set[str]) -> str:
     return f"{kept[:-cut]}[redacted]..." if cut else text
 
 
+#: Actors whose message holds what a visitor typed into a form.
+PERSONAL_DATA_ACTORS = frozenset({"send_enterprise_inquiry_email", "report_unsent_enterprise_inquiry"})
+
+
+def _without_personal_data(event: Any) -> Any:
+    """Keep only what names the message of ``PERSONAL_DATA_ACTORS``. The SDK adds all of it to every report."""
+    contexts = event.get("contexts") or {}
+    message = (contexts.get("dramatiq") or {}).get("data")
+    if not isinstance(message, dict) or message.get("actor_name") not in PERSONAL_DATA_ACTORS:
+        return event
+    kept = {key: message.get(key) for key in ("queue_name", "actor_name", "message_id")}
+    return {**event, "contexts": {**contexts, "dramatiq": {**contexts["dramatiq"], "data": kept}}}
+
+
 def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:
     """Sentry hook: remove credentials, and the secret part of links that work like one.
 
@@ -550,6 +564,8 @@ def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:
     values, and its recursive mode writes into the live objects of the request
     being reported. By the time this hook runs the event is a plain copy.
     """
+    event = _without_personal_data(event)
+
     linked: set[str] = set()
     request = event.get("request") or {}
     url, query = request.get("url"), request.get("query_string")

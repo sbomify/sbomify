@@ -8,6 +8,8 @@ import dramatiq
 from django.conf import settings
 from django.core.mail import EmailMessage
 from django.utils import timezone
+from dramatiq.errors import Retry
+from dramatiq.middleware import Interrupt
 
 from sbomify.logging import getLogger
 from sbomify.task_utils import record_task_breadcrumb
@@ -76,7 +78,7 @@ def deliver_billing_email(
     render_and_send_billing_email(team, member, subject, template_name, extra_context)
 
 
-@dramatiq.actor(queue_name="default", max_retries=3)
+@dramatiq.actor(queue_name="default", max_retries=3, on_retry_exhausted="report_unsent_enterprise_inquiry")
 def send_enterprise_inquiry_email(
     form_data: dict[str, Any],
     user_email: str | None = None,
@@ -87,15 +89,14 @@ def send_enterprise_inquiry_email(
 ) -> None:
     """
     Send enterprise inquiry emails asynchronously.
+
+    The message holds what somebody typed into the form, so no log line and no
+    error raised here may carry it: see ``sentry_config.PERSONAL_DATA_ACTORS``.
     """
     from ..billing_helpers import check_rate_limit, mask_email
 
     try:
-        record_task_breadcrumb(
-            "send_enterprise_inquiry_email",
-            "start",
-            data={"company_name": form_data.get("company_name"), "is_public": is_public},
-        )
+        record_task_breadcrumb("send_enterprise_inquiry_email", "start", data={"is_public": is_public})
         company_name = form_data.get("company_name")
 
         # Construct subject
@@ -217,23 +218,30 @@ You can reply to this email and we'll receive your message at {settings.ENTERPRI
         if not check_rate_limit(f"enterprise_confirmation:{address}", limit=1, period=24 * 60 * 60):
             confirmation_email.send(fail_silently=True)
 
-        logger.info("Successfully processed enterprise inquiry from %s for %s", mask_email(str(email)), company_name)
-        record_task_breadcrumb(
-            "send_enterprise_inquiry_email",
-            "sent",
-            data={"company_name": company_name, "email": mask_email(str(email))},
-        )
+        logger.info("Successfully processed enterprise inquiry from %s", mask_email(str(email)))
+        record_task_breadcrumb("send_enterprise_inquiry_email", "sent", data={"email": mask_email(str(email))})
 
-    except (SMTPException, ConnectionError, TimeoutError, OSError) as e:
-        # Transient network/SMTP errors - let Dramatiq retry
-        logger.warning("Transient error sending enterprise inquiry email: %s", e)
+    except (SMTPException, ConnectionError, TimeoutError, OSError, Interrupt) as e:
+        # Transient network/SMTP errors - let Dramatiq retry. For anything but a Retry
+        # its worker logs the whole message, and Sentry gets the variables above.
+        logger.warning("Transient error sending enterprise inquiry email: %s", type(e).__name__)
         record_task_breadcrumb("send_enterprise_inquiry_email", "retryable_error", level="warning")
-        raise
+        raise Retry("The enterprise inquiry could not be sent") from e
     except Exception as e:
         # Permanent errors (e.g., invalid email format, configuration issues)
         # Log and don't retry to avoid infinite loops
-        logger.error("Permanent error processing enterprise inquiry email: %s", e, exc_info=True)
-        record_task_breadcrumb("send_enterprise_inquiry_email", "error", level="error", data={"error": str(e)})
+        logger.error("Permanent error processing enterprise inquiry email: %s", type(e).__name__)
+        record_task_breadcrumb("send_enterprise_inquiry_email", "error", level="error")
+
+
+@dramatiq.actor(queue_name="default", max_retries=3)
+def report_unsent_enterprise_inquiry(message: dict[str, Any], retry_info: dict[str, Any]) -> None:
+    """Say that an inquiry never reached the sales team, for ``on_retry_exhausted``."""
+    logger.critical(
+        "Enterprise inquiry %s was not sent after %s retries. Its message is in the dead letter queue.",
+        message["message_id"],
+        retry_info["max_retries"],
+    )
 
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
