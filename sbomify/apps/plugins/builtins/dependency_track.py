@@ -200,7 +200,7 @@ class DependencyTrackPlugin(AssessmentPlugin):
             team = sbom.component.team
         except Exception as e:
             logger.error("[DT] Failed to look up SBOM %s: %s", sbom_id, e)
-            return self._create_error_result(f"Failed to look up SBOM: {e}")
+            return self._create_error_result("sbomify could not look up this SBOM, and tries again at the next scan.")
 
         # Check team has DT provider enabled
         if not self._team_has_dt_enabled(team):
@@ -324,7 +324,10 @@ class DependencyTrackPlugin(AssessmentPlugin):
             raise RetryLaterError("Dependency Track lost this SBOM; it is being uploaded again")
         except Exception as e:
             logger.error("[DT] Failed to poll results for SBOM %s: %s", sbom_id, e)
-            return self._create_error_result(f"Failed to poll DT results: {e}")
+            # The exception names the server, which the workspace is not shown.
+            return self._create_error_result(
+                "sbomify could not read the results from Dependency Track, and tries again at the next scan."
+            )
         # The tree may have put another SBOM in the project while this one was read.
         if not type(holder).objects.filter(pk=holder.pk, sbom_id=sbom.id).exists():
             raise RetryLaterError("Dependency Track's project moved on to another SBOM while it was read")

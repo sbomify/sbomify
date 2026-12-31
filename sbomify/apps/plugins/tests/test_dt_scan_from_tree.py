@@ -290,6 +290,18 @@ class TestScanFromTheTree:
         assert result.findings[0].id == "dependency-track:unsupported-spec-version"
         assert result.metadata.get("unsupported_input") is True
 
+    def test_a_failed_read_does_not_name_the_server(self, scan):
+        client = _client()
+        client.get_project_vulnerabilities.side_effect = DependencyTrackAPIError(
+            "Request failed: HTTPConnectionPool(host='dt-internal.example.com', port=8081): Max retries exceeded"
+        )
+
+        result = _assess(scan, client)
+
+        assert result.findings[0].id == "dependency-track:error"
+        assert "could not read the results from Dependency Track" in result.findings[0].description
+        assert "dt-internal.example.com" not in json.dumps(result.to_dict())
+
     @pytest.mark.parametrize("imported, noted", [("CycloneDX 1.6", True), ("CycloneDX 1.7", False), (None, False)])
     def test_the_result_says_when_a_converted_copy_was_scanned(self, scan, imported, noted):
         scan.path.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1}))
