@@ -5,8 +5,10 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connection
 from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import ResolverMatch
 
 from sbomify.apps.core.context_processors import (
@@ -17,6 +19,7 @@ from sbomify.apps.core.context_processors import (
     version_context,
 )
 from sbomify.apps.core.models import User
+from sbomify.apps.documents.access_models import AccessRequest
 from sbomify.apps.teams.models import Member, Workspace
 
 
@@ -81,6 +84,26 @@ def test_request_context_follows_user_changes(sample_team_with_owner_member: Mem
     context = app_context(request)
     assert not context["can_manage"]
     assert not context["can_administer"]
+
+
+@pytest.mark.django_db
+def test_access_request_count_reuses_the_workspace_and_role(
+    sample_team_with_owner_member: Member, guest_user: User
+) -> None:
+    member = sample_team_with_owner_member
+    AccessRequest.objects.create(team=member.team, user=guest_user)
+
+    with CaptureQueriesContext(connection) as queries:
+        context = app_context(_context_request(member))
+
+    assert context["pending_access_requests_count"] == 1
+    for model in (Workspace, Member):
+        reads = [query for query in queries if f'FROM "{model._meta.db_table}"' in query["sql"]]
+        assert len(reads) == 1, model.__name__
+
+    member.role = "member"
+    member.save(update_fields=["role"])
+    assert app_context(_context_request(member))["pending_access_requests_count"] == 0
 
 
 class TestVersionContext:
