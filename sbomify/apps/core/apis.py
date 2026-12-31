@@ -50,6 +50,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.url_utils import get_component_public_slug
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
+from sbomify.apps.sboms.models import ComponentAuthor, ComponentLicense, ComponentSupplierContact
 from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema, validation_summary
 from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.sboms.utils import get_product_sbom_package, get_release_sbom_package
@@ -2508,6 +2509,45 @@ def get_component_metadata(request: Any, component_id: str) -> Any:
     return comp_meta
 
 
+def _contact_rows(
+    model: Any, component: Component, label: str, contacts: list[dict[str, Any]]
+) -> list[tuple[str, Any]]:
+    """The unsaved contact or author rows for a metadata request, each with its name in it."""
+    return [
+        (
+            f"{label}[{order}]",
+            model(
+                component=component,
+                name=contact["name"],
+                email=contact.get("email"),
+                phone=contact.get("phone"),
+                bom_ref=contact.get("bom_ref"),
+                order=order,
+            ),
+        )
+        for order, contact in enumerate(contacts)
+        if contact.get("name")  # Only create if name is provided
+    ]
+
+
+def _metadata_refusal(component: Component, replacements: dict[str, list[tuple[str, Any]]]) -> str | None:
+    """Why the database would refuse this metadata, naming the field, or ``None``."""
+    for label, row in [("", component), *(entry for rows in replacements.values() for entry in rows)]:
+        for field in row._meta.concrete_fields:
+            value = getattr(row, field.attname)
+            if isinstance(value, str) and field.max_length and len(value) > field.max_length:
+                # The columns carry a prefix the request does not: supplier_name, license_url.
+                name = field.name.replace("supplier_", "supplier.").removeprefix("license_")
+                return f"{f'{label}.{name}' if label else name} must be {field.max_length} characters or fewer"
+
+    for relation in ("supplier_contacts", "authors"):
+        seen: dict[tuple[str, str], str] = {}
+        for label, row in replacements.get(relation, []):
+            if row.email is not None and (first := seen.setdefault((row.name, row.email), label)) != label:
+                return f"{label} repeats the name and email of {first}"
+    return None
+
+
 @router.patch(
     "/components/{component_id}/metadata",
     response={
@@ -2538,6 +2578,9 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
     try:
         # Convert incoming metadata to dict, excluding unset fields
         meta_dict = metadata.model_dump(exclude_unset=True)
+        # The rows that replace the component's own, by relation, each with its name in the request
+        replacements: dict[str, list[tuple[str, Any]]] = {}
+        replaced_profile: ContactProfile | None = None
 
         if "contact_profile_id" in meta_dict:
             profile_id = meta_dict["contact_profile_id"]
@@ -2553,7 +2596,7 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                 # If switching from a component-private profile to a workspace profile,
                 # delete the old component-private profile
                 if old_profile and old_profile.is_component_private:
-                    old_profile.delete()
+                    replaced_profile = old_profile
 
                 component.contact_profile = profile
             else:
@@ -2566,42 +2609,20 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
         # Legacy supplier/authors handling for backward API compatibility
         # Note: New FormSet-based custom contact management doesn't use these fields
         if "supplier" in meta_dict:
-            supplier_data = meta_dict["supplier"]
+            supplier_data = meta_dict["supplier"] or {}
             component.supplier_name = supplier_data.get("name")
             component.supplier_address = supplier_data.get("address")
             component.supplier_url = supplier_data.get("url") or []
 
             # Update supplier contacts (legacy)
             if "contacts" in supplier_data:
-                # Clear existing contacts
-                component.supplier_contacts.all().delete()
-
-                # Create new contacts
-                for order, contact_data in enumerate(supplier_data["contacts"]):
-                    if contact_data.get("name"):  # Only create if name is provided
-                        component.supplier_contacts.create(
-                            name=contact_data["name"],
-                            email=contact_data.get("email"),
-                            phone=contact_data.get("phone"),
-                            bom_ref=contact_data.get("bom_ref"),
-                            order=order,
-                        )
+                replacements["supplier_contacts"] = _contact_rows(
+                    ComponentSupplierContact, component, "supplier.contacts", supplier_data["contacts"]
+                )
 
         # Update authors information (legacy)
         if "authors" in meta_dict:
-            # Clear existing authors
-            component.authors.all().delete()
-
-            # Create new authors
-            for order, author_data in enumerate(meta_dict["authors"]):
-                if author_data.get("name"):  # Only create if name is provided
-                    component.authors.create(
-                        name=author_data["name"],
-                        email=author_data.get("email"),
-                        phone=author_data.get("phone"),
-                        bom_ref=author_data.get("bom_ref"),
-                        order=order,
-                    )
+            replacements["authors"] = _contact_rows(ComponentAuthor, component, "authors", meta_dict["authors"] or [])
 
         # Update lifecycle phase
         if "lifecycle_phase" in meta_dict:
@@ -2624,10 +2645,12 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
 
         # Handle licenses using native fields
         if "licenses" in meta_dict:
-            # Clear existing licenses
-            component.licenses.all().delete()
+            replacements["licenses"] = []
 
-            # Create new licenses
+            def add_license(order: int, **fields: Any) -> None:
+                row = ComponentLicense(component=component, order=order, **fields)
+                replacements["licenses"].append((f"licenses[{order}]", row))
+
             licenses = meta_dict.get("licenses", [])
             if licenses is None:
                 licenses = []
@@ -2638,13 +2661,13 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                     from sbomify.apps.core.licensing_utils import is_license_expression
 
                     if is_license_expression(license_data):
-                        component.licenses.create(
+                        add_license(
                             license_type="expression",
                             license_id=license_data,
                             order=order,
                         )
                     else:
-                        component.licenses.create(
+                        add_license(
                             license_type="spdx",
                             license_id=license_data,
                             order=order,
@@ -2652,7 +2675,7 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                 elif isinstance(license_data, dict):
                     # Handle custom licenses
                     if "name" in license_data:
-                        component.licenses.create(
+                        add_license(
                             license_type="custom",
                             license_name=license_data["name"],
                             license_url=license_data.get("url"),
@@ -2662,15 +2685,27 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                         )
                     elif "id" in license_data:
                         # Handle SPDX license objects
-                        component.licenses.create(
+                        add_license(
                             license_type="spdx",
                             license_id=license_data["id"],
                             bom_ref=license_data.get("bom_ref"),
                             order=order,
                         )
 
+        if refusal := _metadata_refusal(component, replacements):
+            return 400, {"detail": refusal, "error_code": ErrorCode.VALIDATION_ERROR}
+
         log.debug(f"Final component to be saved: {component.__dict__}")
-        component.save()
+        with transaction.atomic():
+            # Two updates at once would each delete the old rows and both keep their new ones.
+            Component.objects.select_for_update(no_key=True).get(pk=component.pk)
+            if replaced_profile:
+                replaced_profile.delete()
+            for relation, rows in replacements.items():
+                manager = getattr(component, relation)
+                manager.all().delete()
+                manager.bulk_create([row for _, row in rows])
+            component.save()
         _broadcast_component_updated(component)
         return 204, None
     except ValidationError as ve:
