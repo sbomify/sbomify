@@ -459,9 +459,9 @@ jobs:
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             TAGS="$GITHUB_IMAGE_ID:pr-${{ github.event.number }}"
           # Determine tags based on trigger for pushes/releases
-          elif [[ "${{ github.ref }}" == "refs/tags/v"* ]]; then
+          elif [[ "$GITHUB_REF" == "refs/tags/v"* ]]; then
             # For git tags, use the version number (keep 'v' prefix)
-            VERSION=$(echo "${{ github.ref }}" | sed -e 's,refs/tags/,,')
+            VERSION=$(echo "$GITHUB_REF" | sed -e 's,refs/tags/,,')
             TAGS="$GITHUB_IMAGE_ID:$VERSION,$DOCKER_HUB_IMAGE_ID:$VERSION"
           else
             # For master branch pushes, use latest
@@ -483,18 +483,18 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           # Determine version and ref type
-          if [[ "${{ github.ref }}" == "refs/tags/v"* ]]; then
-            VERSION=$(echo "${{ github.ref }}" | sed -e 's,refs/tags/,,')
+          if [[ "$GITHUB_REF" == "refs/tags/v"* ]]; then
+            VERSION=$(echo "$GITHUB_REF" | sed -e 's,refs/tags/,,')
             GIT_REF="${VERSION}"
             BUILD_TYPE="release"
-          elif [[ "${{ github.ref }}" == "refs/heads/"* ]]; then
-            BRANCH=$(echo "${{ github.ref }}" | sed -e 's,refs/heads/,,')
+          elif [[ "$GITHUB_REF" == "refs/heads/"* ]]; then
+            BRANCH=$(echo "$GITHUB_REF" | sed -e 's,refs/heads/,,')
             VERSION="${BRANCH}-${GIT_COMMIT_SHORT}"
             GIT_REF="${BRANCH}"
             BUILD_TYPE="branch"
           else
             VERSION="${GIT_COMMIT_SHORT}"
-            GIT_REF="${{ github.ref }}"
+            GIT_REF="$GITHUB_REF"
             BUILD_TYPE="other"
           fi
 
@@ -560,12 +560,14 @@ jobs:
 
       - name: Add deployment summary
         if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           echo "## Docker Images Published" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Published Images:" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
+          echo "$TAGS" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "All images have been attested with GitHub build provenance for supply chain security." >> $GITHUB_STEP_SUMMARY

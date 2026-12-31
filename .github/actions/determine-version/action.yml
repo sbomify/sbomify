@@ -24,9 +24,9 @@ runs:
 
         if [[ "${{ github.ref_type }}" == "tag" ]]; then
           # Production: use tag name as version
-          echo "version=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+          echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
           # Use tag name as docker tag
-          DOCKER_TAG="${{ github.ref_name }}"
+          DOCKER_TAG="${GITHUB_REF_NAME}"
           echo "docker_tag=${DOCKER_TAG}" >> $GITHUB_OUTPUT
         else
           # Staging: use short SHA as version, 'latest' as docker tag
