@@ -2032,7 +2032,7 @@ class BSICompliancePlugin(AssessmentPlugin):
     def _exempt_details(self, logical: list[str], concealed: list[str]) -> list[str]:
         """Who may leave out the fields of a file, and the section that says so."""
         return [
-            f"{reason}: {', '.join(names[:5])}{f' and {len(names) - 5} more' if len(names) > 5 else ''}"
+            f"{reason}: {', '.join(map(str, names[:5]))}{f' and {len(names) - 5} more' if len(names) > 5 else ''}"
             for reason, names in (
                 ("Not required of logical components (§3.2.2)", logical),
                 ("Not required of the parts of an unstructured component (§3.2.1)", concealed),

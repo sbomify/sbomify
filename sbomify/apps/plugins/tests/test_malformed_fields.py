@@ -38,7 +38,11 @@ def _cyclonedx() -> dict[str, Any]:
     document = cyclonedx(
         externalReferences=[{"type": "vcs", "url": GITHUB}], vulnerabilities=[{"id": "CVE-1"}], extensions=[{}]
     )
-    document["metadata"]["supplier"] = {"name": "Acme", "url": ["https://acme.example"]}
+    document["metadata"].update(
+        supplier={"name": "Acme", "url": ["https://acme.example"]},
+        # BSI excuses this one from the fields of a file, and names it.
+        component={"type": "application", "name": "widget", "bom-ref": "widget"},
+    )
     document["components"][0].update(
         properties=[{"name": "cdx:cle:supportStatus", "value": "active"}],
         externalReferences=[{"type": "vcs", "url": GITHUB}],
