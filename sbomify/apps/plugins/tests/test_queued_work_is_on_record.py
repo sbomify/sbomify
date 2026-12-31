@@ -205,3 +205,20 @@ def test_a_waiting_refresh_does_not_refuse_a_rerun(workspace, send) -> None:
 
     AssessmentRun.objects.update(status="running", started_at=timezone.now())
     assert is_run_in_progress(sbom.id, DT)
+
+
+def test_an_upload_reads_its_sbom_once_for_all_its_checks(workspace, send) -> None:
+    """The person uploading waits for these queries."""
+    from django.test.utils import CaptureQueriesContext
+
+    from sbomify.apps.plugins.tasks import enqueue_assessments_for_sbom
+
+    sbom = upload(workspace)
+    enable(workspace, NTIA, CISA)
+
+    with CaptureQueriesContext(connection) as queries:
+        assert enqueue_assessments_for_sbom(sbom.id, str(workspace.id), RunReason.ON_UPLOAD) == [NTIA, CISA]
+
+    reads = [query["sql"] for query in queries if query["sql"].startswith("SELECT")]
+    assert len([sql for sql in reads if 'FROM "sboms_sboms"' in sql]) == 1
+    assert len([sql for sql in reads if 'FROM "plugins_registered_plugins"' in sql]) == 1

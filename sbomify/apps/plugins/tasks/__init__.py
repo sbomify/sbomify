@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import batched
 from typing import Any, TypedDict
@@ -869,6 +869,8 @@ def _create_pending_assessment_run(
 class _Batch:
     """What the assessments queued together for one SBOM share."""
 
+    sbom: Any = None
+    registered: dict[str, Any] = field(default_factory=dict)
     announced: bool = False
     broker_down: bool = False
 
@@ -941,20 +943,21 @@ def enqueue_assessment(
 
     from ..models import RegisteredPlugin
 
-    sbom = SBOM.objects.select_related("component__team").filter(id=sbom_id).first()
+    batch = _batch or _Batch()
+    sbom = batch.sbom or SBOM.objects.select_related("component__team").filter(id=sbom_id).first()
     if sbom is None:
         logger.info(f"[PLUGIN] Skipped {plugin_name}: SBOM {sbom_id} not found")
         return False
+    batch.sbom = sbom
     if plugin_plan_requirement(plugin_name) is not None and not team_has_plugin_access(
         sbom.component.team, plugin_name
     ):
         logger.info(f"[PLUGIN] Skipped {plugin_name} for SBOM {sbom_id}: the workspace's plan does not include it")
         return False
-    registered = RegisteredPlugin.objects.filter(name=plugin_name).first()
+    registered = batch.registered.get(plugin_name) or RegisteredPlugin.objects.filter(name=plugin_name).first()
     if registered is not None and not _runs_on(registered, sbom):
         logger.debug(f"[PLUGIN] Skipped {plugin_name} for SBOM {sbom_id}: it does not assess {sbom.bom_type} artifacts")
         return False
-    batch = _batch or _Batch()
     workspace_key = sbom.component.team.key
 
     # Capture values at call time for the closure, as on_commit callbacks execute after this function returns
@@ -1431,8 +1434,8 @@ def enqueue_assessments_for_sbom(
         return []
 
     # Filter to only enabled plugins in the registry and get their categories
-    available_plugins: dict[str, _PluginInfo] = {
-        p.name: {"category": p.category}
+    available_plugins = {
+        p.name: p
         for p in RegisteredPlugin.objects.filter(
             is_enabled=True,
             name__in=enabled_plugins,
@@ -1440,14 +1443,13 @@ def enqueue_assessments_for_sbom(
     }
 
     enqueued = []
-    batch = _Batch()
+    batch = _Batch(registered=available_plugins)
     for plugin_name in enabled_plugins:
         if plugin_name not in available_plugins:
             logger.warning(f"[PLUGIN] Plugin '{plugin_name}' enabled for team {team_id} but not available in registry")
             continue
 
-        plugin_info = available_plugins[plugin_name]
-        plugin_category = plugin_info["category"]
+        plugin_category = available_plugins[plugin_name].category
 
         # Filter by category when only_categories is specified
         if only_categories is not None and plugin_category not in only_categories:
