@@ -239,6 +239,36 @@ with **Public repositories (read-only)** access and no permissions. The
 attestations it reads belong to public repositories, so it needs nothing more.
 The worker is the service that uses it.
 
+### Database connections and slow queries
+
+Each web request that uses the database opens a connection of its own. Two
+limits keep a slow database from collecting requests until PostgreSQL has no
+connection left:
+
+| Variable | Default | What it limits |
+| --- | --- | --- |
+| `WEB_MAX_CONCURRENT_REQUESTS` | 12 | Requests one web process works on at once. The rest wait up to 10 seconds for a turn, then get a 503 with `Retry-After`. A request counts from when its body is in until its answer starts, so slow uploads and long downloads do not count, nor do websockets and the liveness path. `/mcp` has its own limit, `MCP_MAX_CONCURRENT_REQUESTS` (8). |
+| `WEB_STATEMENT_TIMEOUT_SECONDS` | 120 | How long one SQL statement of a web request may run before PostgreSQL cancels it. `0` turns it off. Workers, the scheduler, migrations, management commands and the audit log export have no limit. |
+
+A `statement_timeout` you set yourself, on the database role or in
+`DATABASE_URL`, is kept and applies in place of the second.
+
+A web process therefore opens at most 12 + 8 connections, and one for its
+websockets. Each worker thread and the scheduler has one. The Compose defaults
+run 4 web processes and 8 worker threads, 93 connections, inside PostgreSQL's
+default `max_connections` of 100. An audit log export has one more for as long as
+it streams. Before you raise a limit, or run more replicas, check that your
+`max_connections` allows the sum.
+
+`DATABASE_CONN_MAX_AGE` (seconds, default 0) keeps connections open for reuse in
+the workers. It does nothing for web requests, where a connection ends with its
+request, so leave it unset for the web service.
+
+With PgBouncer, use session pooling. Under transaction pooling a setting made for
+a web request can stay on a connection that a worker gets next, so set
+`WEB_STATEMENT_TIMEOUT_SECONDS=0` there and put the timeout on the web service's
+database role.
+
 ## Common Tasks
 
 ### Update Version

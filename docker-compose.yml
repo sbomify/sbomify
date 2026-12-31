@@ -77,6 +77,9 @@ x-common-env: &common-env
   MCP_MAX_UPLOAD_BYTES: ${MCP_MAX_UPLOAD_BYTES:-}
   REQUEST_BODY_SECONDS: ${REQUEST_BODY_SECONDS:-}
   REQUEST_BODY_LARGE_SLOTS: ${REQUEST_BODY_LARGE_SLOTS:-}
+  # What a slow database may cost the web server (docs/deployment.md).
+  WEB_MAX_CONCURRENT_REQUESTS: ${WEB_MAX_CONCURRENT_REQUESTS:-}
+  WEB_STATEMENT_TIMEOUT_SECONDS: ${WEB_STATEMENT_TIMEOUT_SECONDS:-}
 
 services:
   sbomify-db:

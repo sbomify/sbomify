@@ -14,9 +14,10 @@ from contextlib import AsyncExitStack
 from typing import Any, Awaitable, Callable
 from weakref import WeakValueDictionary
 
-from asgiref.sync import ThreadSensitiveContext
+from asgiref.sync import ThreadSensitiveContext, sync_to_async
 from django.conf import settings
 from django.core.asgi import get_asgi_application
+from django.db import connections
 from starlette.types import Receive, Scope, Send
 
 # The apps composed below come from three libraries (Django, channels, starlette)
@@ -34,6 +35,7 @@ django_application = get_asgi_application()
 from channels.routing import ProtocolTypeRouter, URLRouter  # noqa: E402
 
 from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
+from sbomify.apps.core.statement_timeout import limit_statements_of_this_process  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
 from sbomify.apps.mcp import oauth  # noqa: E402
 from sbomify.apps.mcp.auth import (  # noqa: E402
@@ -51,6 +53,10 @@ from sbomify.apps.mcp.server import MCP_PATH_PREFIX, build_app, mcp  # noqa: E40
 # Calling this also creates the StreamableHTTPSessionManager that
 # LifespanApp starts below — ``mcp.session_manager`` raises until it has.
 mcp_application = build_app()
+
+# Only the web server imports this module: workers, migrations and management
+# commands run their statements for as long as they take.
+limit_statements_of_this_process()
 
 # How long an MCP request waits for a free slot before it is told to retry.
 MCP_SLOT_WAIT_SECONDS = 5.0
@@ -77,6 +83,11 @@ MCP_UPLOAD_BODY_SECONDS = 300.0
 # caller gets the edge's 504 in place of the 503, for an upload that may
 # still be stored.
 BODY_SLOT_WAIT_SECONDS = 10.0
+
+# How long a request waits for its turn (WEB_MAX_CONCURRENT_REQUESTS) before it
+# is told to retry. An upload that has waited for a slot may wait for this too,
+# which together is still inside those 30 seconds.
+REQUEST_WAIT_SECONDS = 10.0
 
 # How long, and how long without a byte, the door goes on reading a body it
 # has refused before it closes the connection. See ``_refuse``.
@@ -406,6 +417,7 @@ class MCPRouter:
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
         # Each credential's share of those two, kept only while one of its calls holds or awaits it.
         self.own_slots: WeakValueDictionary[tuple[str, bool], asyncio.Semaphore] = WeakValueDictionary()
+        self.request_slots = asyncio.Semaphore(settings.WEB_MAX_CONCURRENT_REQUESTS)
         self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
         # How many of those bodies with no token of ours may hold at once. See _to_django.
         self.stranger_body_slots = asyncio.Semaphore(max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2))
@@ -529,6 +541,17 @@ class MCPRouter:
         ``BODY_SLOT_GRACE_SECONDS`` in all waiting for the client to take it.
         Past that the rest of the answer is dropped, Django finishes at once
         and the server closes the connection.
+
+        Each request Django works on has a thread and a database connection of
+        its own, so ``WEB_MAX_CONCURRENT_REQUESTS`` of them run at once in this
+        process. The rest wait for a turn, ``REQUEST_WAIT_SECONDS`` at most,
+        then get a 503. A turn starts once the whole body is in and ends when
+        the answer starts, so a slow upload, a long download and a streamed
+        export take none, however long they run. The connection is closed with
+        it, or a client that is slow to read would keep it. An answer that
+        reads the database while it streams opens another. Websockets never
+        come here, and the liveness path skips the wait: a busy process is not
+        a dead one.
         """
         cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
         stated = dict(scope.get("headers") or []).get(b"content-length")
@@ -536,6 +559,19 @@ class MCPRouter:
             await _refuse(receive, send, 413, f"Request body over {cap} bytes.", linger_bytes=2 * cap)
             return
         held: list[asyncio.Semaphore] = []
+        turn: list[asyncio.Semaphore] = []
+        needs_turn = scope.get("path") != f"{settings.HEALTH_CHECK_PATH}live/"
+        no_turn = False
+
+        async def receive_then_take_turn() -> Any:
+            nonlocal needs_turn, no_turn
+            message = await body.receive()
+            if needs_turn and body.body_done:
+                needs_turn = False
+                if not await _take([self.request_slots], turn, REQUEST_WAIT_SECONDS):
+                    no_turn = True
+                    return {"type": "http.disconnect"}
+            return message
 
         async def admit() -> bool:
             wanted = [self.body_slots] if _carries_signed_token(scope) else [self.stranger_body_slots, self.body_slots]
@@ -550,6 +586,11 @@ class MCPRouter:
 
         async def send_while_held(message: Any) -> None:
             nonlocal waited, abandoned
+            if turn:
+                # In the request's own thread, whose connection no other request can use.
+                await sync_to_async(connections.close_all)()
+                while turn:
+                    turn.pop().release()
             if not held:
                 await send(message)
                 return
@@ -581,7 +622,7 @@ class MCPRouter:
                 admit_grace=BODY_SLOT_GRACE_SECONDS,
             )
             try:
-                await self.django_app(scope, body.receive, body.send)
+                await self.django_app(scope, receive_then_take_turn, body.send)
             except Exception:
                 # The app may raise on the hang-up it was told about.
                 if not body.cut:
@@ -594,12 +635,17 @@ class MCPRouter:
                 refusal = (413, f"Request body over {cap} bytes.", None)
             elif body.unadmitted:
                 refusal = (503, "The server is busy with other large uploads. Retry in a moment.", 5)
+            elif no_turn:
+                refusal = (503, "The server is busy. Retry in a moment.", 5)
         finally:
             while held:
                 held.pop().release()
+            while turn:
+                turn.pop().release()
         if refusal is not None:
             status, detail, retry_after = refusal
-            await _refuse(receive, send, status, detail, linger_bytes=2 * cap, retry_after=retry_after)
+            linger = 0 if body.body_done else 2 * cap
+            await _refuse(receive, send, status, detail, linger_bytes=linger, retry_after=retry_after)
 
 
 class LifespanApp:

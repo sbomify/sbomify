@@ -1,0 +1,300 @@
+"""What a slow database may cost the web server: so many requests at once, and so long for each statement."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+
+import pytest
+from django.core.handlers.asgi import ASGIHandler
+from django.db import OperationalError, connection, transaction
+from django.http import HttpRequest, HttpResponse
+from django.test import override_settings
+from django.urls import path
+
+import sbomify.asgi  # noqa: F401  importing it is what sets the statement timeout
+from sbomify.apps.audit.services import AuditFilters, export_csv
+from sbomify.apps.core import statement_timeout
+from sbomify.apps.core.tests.test_request_body_limits import _Answer, _chunks, _scope
+from sbomify.asgi import MCPRouter
+
+# --------------------------------------------------------------------------
+# Requests at once
+# --------------------------------------------------------------------------
+
+
+class _Views:
+    """A stand-in Django that reads the body and answers when it is told to."""
+
+    def __init__(self) -> None:
+        self.finish = asyncio.Event()
+        self.running = self.peak = 0
+
+    async def __call__(self, scope, receive, send):
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if not message.get("more_body"):
+                break
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            if scope["path"] == "/fails":
+                raise RuntimeError
+            if scope["path"] == "/quick":
+                await asyncio.sleep(0.01)
+            elif scope["path"] == "/slow":
+                await self.finish.wait()
+        finally:
+            self.running -= 1
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        if scope["path"] == "/streams":
+            await self.finish.wait()
+        await send({"type": "http.response.body", "body": b"ok"})
+
+
+async def _stalled_body():
+    await asyncio.Event().wait()
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def limit(settings, monkeypatch):
+    monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", 0.1)
+
+    def _limit(requests: int) -> tuple[_Views, MCPRouter]:
+        settings.WEB_MAX_CONCURRENT_REQUESTS = requests
+        views = _Views()
+        return views, MCPRouter(views, None)
+
+    return _limit
+
+
+async def _ask(router: MCPRouter, path: str, receive=None) -> _Answer:
+    answer = _Answer()
+    await router(_scope(target=path), receive or _chunks(b"x"), answer)
+    return answer
+
+
+async def _begin(router: MCPRouter, path: str, receive=None) -> asyncio.Task:
+    """A request that has got as far as it will."""
+    request = asyncio.create_task(_ask(router, path, receive))
+    await asyncio.sleep(0.02)
+    return request
+
+
+@pytest.mark.anyio
+async def test_a_burst_runs_a_few_at_a_time_and_is_answered_in_full(anyio_backend, limit) -> None:
+    views, router = limit(2)
+
+    answers = await asyncio.gather(*(_ask(router, "/quick") for _ in range(10)))
+
+    assert [answer.status for answer in answers] == [200] * 10
+    assert views.peak == 2
+
+
+@pytest.mark.anyio
+async def test_a_request_that_gets_no_turn_is_told_to_retry(anyio_backend, limit) -> None:
+    views, router = limit(1)
+    slow = await _begin(router, "/slow")
+
+    refused = await asyncio.wait_for(_ask(router, "/quick"), timeout=2)
+    views.finish.set()
+
+    assert (refused.status, json.loads(refused.body)) == (503, {"detail": "The server is busy. Retry in a moment."})
+    assert (b"retry-after", b"5") in refused.headers
+    assert (await slow).status == 200
+    assert (await _ask(router, "/quick")).status == 200
+
+
+@pytest.mark.anyio
+async def test_slow_uploads_and_long_downloads_take_no_turn(anyio_backend, limit) -> None:
+    views, router = limit(1)
+    upload = await _begin(router, "/quick", _stalled_body)
+    download = await _begin(router, "/streams")
+
+    assert (await _ask(router, "/quick")).status == 200
+
+    views.finish.set()
+    assert (await download).body == b"ok"
+    upload.cancel()
+
+
+@pytest.mark.anyio
+async def test_a_busy_process_still_says_it_is_alive(anyio_backend, limit, settings) -> None:
+    views, router = limit(1)
+    slow = await _begin(router, "/slow")
+
+    assert (await _ask(router, f"{settings.HEALTH_CHECK_PATH}live/")).status == 200
+    assert (await _ask(router, settings.HEALTH_CHECK_PATH)).status == 503
+
+    views.finish.set()
+    await slow
+
+
+@pytest.mark.anyio
+async def test_the_turn_is_given_back_however_the_request_ends(anyio_backend, limit) -> None:
+    _, router = limit(1)
+
+    with pytest.raises(RuntimeError):
+        await _ask(router, "/fails")
+    running = await _begin(router, "/slow")
+    waiting = await _begin(router, "/slow")
+    for request in (waiting, running):
+        request.cancel()
+    await asyncio.gather(waiting, running, return_exceptions=True)
+
+    assert router.request_slots._value == 1
+
+
+
+# --------------------------------------------------------------------------
+# With the real Django in place of the stand-in
+# --------------------------------------------------------------------------
+
+held = threading.Event()
+opened: list[object] = []
+
+
+@transaction.non_atomic_requests
+def _uses_the_database(request: HttpRequest) -> HttpResponse:
+    connection.ensure_connection()
+    opened.append(connection.connection)
+    if request.path == "/held":
+        held.wait(5)
+    return HttpResponse("ok")
+
+
+urlpatterns = [path("held", _uses_the_database), path("page", _uses_the_database)]
+
+
+@pytest.fixture
+def django_router(db, settings, monkeypatch):
+    settings.WEB_MAX_CONCURRENT_REQUESTS = 1
+    monkeypatch.setattr("sbomify.asgi.REQUEST_WAIT_SECONDS", 0.1)
+    held.clear()
+    opened.clear()
+    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[], ALLOWED_HOSTS=["*"]):
+        yield MCPRouter(ASGIHandler(), None)
+    held.set()
+
+
+@pytest.mark.anyio
+async def test_a_client_that_hangs_up_keeps_its_turn_until_its_query_ends(anyio_backend, django_router) -> None:
+    """The query goes on without its client, so letting others in would add connections with every hang-up."""
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+    hung_up = asyncio.Event()
+
+    async def hangs_up():
+        if (message := next(messages, None)) is not None:
+            return message
+        while not opened:  # the view has not begun
+            await asyncio.sleep(0.01)
+        hung_up.set()
+        return {"type": "http.disconnect"}
+
+    gone = asyncio.create_task(_ask(django_router, "/held", hangs_up))
+    await asyncio.wait_for(hung_up.wait(), timeout=5)
+    await asyncio.sleep(0.1)
+
+    assert (await _ask(django_router, "/page")).status == 503
+    held.set()
+    await gone
+    assert (await _ask(django_router, "/page")).status == 200
+
+
+@pytest.mark.anyio
+async def test_a_client_that_does_not_read_its_answer_keeps_no_connection(anyio_backend, django_router) -> None:
+    reads = asyncio.Event()
+
+    async def slow_reader(message) -> None:
+        if message["type"] == "http.response.body":
+            await reads.wait()
+
+    reading = asyncio.create_task(django_router(_scope(target="/page"), _chunks(b"x"), slow_reader))
+    await asyncio.sleep(0.2)
+
+    assert [connection.closed for connection in opened] == [1]
+    assert (await _ask(django_router, "/page")).status == 200
+    reads.set()
+    await reading
+
+
+# --------------------------------------------------------------------------
+# Time for each statement
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def connect(db, monkeypatch):
+    """A new connection to the test database, as a web request opens one."""
+    opened = []
+
+    def _connect(**options):
+        fresh = connection.copy()
+        fresh.settings_dict["OPTIONS"] = {**fresh.settings_dict.get("OPTIONS", {}), **options}
+        opened.append(fresh)
+        monkeypatch.setattr(statement_timeout, "default_connection", fresh)
+        return fresh
+
+    yield _connect
+    for fresh in opened:
+        fresh.close()
+
+
+def _timeout_of(connection) -> str:
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW statement_timeout")
+        return cursor.fetchone()[0]
+
+
+def test_a_web_request_gets_two_minutes_for_each_statement(connect) -> None:
+    assert _timeout_of(connect()) == "2min"
+
+
+def test_a_statement_past_the_limit_is_cancelled_and_the_connection_lives(connect, settings) -> None:
+    settings.WEB_STATEMENT_TIMEOUT_SECONDS = 1
+    fresh = connect()
+
+    with pytest.raises(OperationalError, match="statement timeout"), fresh.cursor() as cursor:
+        cursor.execute("SELECT pg_sleep(5)")
+
+    assert _timeout_of(fresh) == "1s"
+
+
+def test_zero_turns_the_limit_off(connect, settings) -> None:
+    settings.WEB_STATEMENT_TIMEOUT_SECONDS = 0
+
+    assert _timeout_of(connect()) == "0"
+
+
+def test_a_limit_the_operator_set_is_kept(connect) -> None:
+    fresh = connect(options="-c statement_timeout=7s")
+    assert _timeout_of(fresh) == "7s"
+
+    statement_timeout.lift_statement_timeout()
+    assert _timeout_of(fresh) == "7s"
+
+
+def test_a_lifted_limit_is_gone_for_that_connection_only(connect) -> None:
+    fresh = connect()
+    statement_timeout.lift_statement_timeout()
+
+    assert _timeout_of(fresh) == "0"
+    assert _timeout_of(connect()) == "2min"
+
+
+@pytest.mark.django_db
+def test_the_audit_export_runs_without_the_limit() -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '7s'")
+
+    list(export_csv(0, AuditFilters()))
+
+    assert _timeout_of(connection) != "7s"

@@ -56,6 +56,8 @@ app:
   #    value: "300"
   #  - name: REQUEST_BODY_LARGE_SLOTS  # bodies over 2.5 MB one worker takes in at once; see web.tmpSizeLimit
   #    value: "4"
+  #  - name: WEB_MAX_CONCURRENT_REQUESTS  # requests one worker works on at once, a database connection each
+  #    value: "12"
   # Extra envFrom sources (ConfigMap/Secret refs) applied to every sbomify workload.
   extraEnvFrom: []
   #  - secretRef:

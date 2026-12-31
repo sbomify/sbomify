@@ -239,6 +239,15 @@ REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
 # is finished, which is when its files go.
 REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
 
+# How many requests one worker process works on at once, /mcp aside (below).
+# Each has its own thread and its own database connection, so without a limit
+# a slow database gathers requests until PostgreSQL has no connection left for
+# anyone, the workers included. The default compose stack runs four processes,
+# each with one more for its websockets, and nine worker threads:
+# 4 x (12 + 8 + 1) + 9 is inside PostgreSQL's default of 100. See MCPRouter in
+# sbomify/asgi.py for what counts and what does not.
+WEB_MAX_CONCURRENT_REQUESTS = max(1, int(_env_positive_float(os.environ.get("WEB_MAX_CONCURRENT_REQUESTS"), 12.0)))
+
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -580,6 +589,13 @@ else:
         db_config_dict["OPTIONS"] = db_options
 
 
+# How long one SQL statement of a web request may run before PostgreSQL cancels
+# it, so a request nobody waits for any more gives its connection back. Four
+# times what the edge waits for an answer. Set by the web server alone: see
+# sbomify/apps/core/statement_timeout.py for who does not get it. 0 turns it off.
+WEB_STATEMENT_TIMEOUT_SECONDS = int(os.environ.get("WEB_STATEMENT_TIMEOUT_SECONDS") or 120)
+
+
 def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """Add connection resilience to a database config, in place.
 
@@ -593,7 +609,9 @@ def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """
     # Defaults to 0 — a connection per request, which is what this has always
     # done. Raising it is an operational decision about the Postgres connection
-    # budget, so it is left to the environment rather than changed here.
+    # budget, so it is left to the environment rather than changed here. It
+    # helps the workers only: a web request runs on a thread of its own, and a
+    # connection belongs to its thread, so the next request cannot reuse it.
     config["CONN_MAX_AGE"] = int(os.environ.get("DATABASE_CONN_MAX_AGE", "0"))
     # Only does anything once CONN_MAX_AGE is non-zero, and then it is what
     # makes a reused connection safe: Django pings it at the start of a request
