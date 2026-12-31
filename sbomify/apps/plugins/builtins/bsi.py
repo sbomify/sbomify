@@ -59,6 +59,7 @@ from typing import Any
 from packaging import version as pkg_version
 
 from sbomify.apps.plugins.builtins._components import (
+    dict_entries,
     fail_when_nothing_is_listed,
     files_beside_components,
     lists_only_files,
@@ -76,6 +77,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
     spdx3_refs,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
+    iter_spdx3_elements,
     spdx2_reference_type,
     spdx2_yocto_source_downloads,
     spdx3_document_subjects,
@@ -120,19 +122,14 @@ def _is_sha512(value: Any) -> bool:
     return isinstance(value, str) and bool(SHA512_HEX.fullmatch(value))
 
 
-def _dict_entries(value: Any) -> list[dict[str, Any]]:
-    """The dicts of a list, and nothing for any other shape an uploaded document can hold."""
-    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
-
-
-def _is_valid_email(value: str) -> bool:
+def _is_valid_email(value: Any) -> bool:
     """Check if value is a valid email address."""
-    return bool(EMAIL_PATTERN.match(value))
+    return isinstance(value, str) and bool(EMAIL_PATTERN.match(value))
 
 
-def _is_valid_url(value: str) -> bool:
+def _is_valid_url(value: Any) -> bool:
     """Check if value is a valid URL."""
-    return bool(URL_PATTERN.match(value))
+    return isinstance(value, str) and bool(URL_PATTERN.match(value))
 
 
 def _first_valid_url(url: Any) -> str | None:
@@ -479,7 +476,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         """
         # Check for SPDX (legacy format with spdxVersion at root)
         if "spdxVersion" in sbom_data:
-            version = sbom_data.get("spdxVersion", "")
+            version = str(sbom_data.get("spdxVersion") or "")
             # SPDX version format: "SPDX-X.Y" or "SPDX-X.Y.Z"
             if version.upper().startswith("SPDX-"):
                 version = version[5:]
@@ -488,14 +485,12 @@ class BSICompliancePlugin(AssessmentPlugin):
         # SPDX 3, through the one shared detector rather than a private copy.
         if is_spdx3(sbom_data):
             # Extract version from CreationInfo in graph
-            for elem in sbom_data.get("@graph", []):
-                if not isinstance(elem, dict):
-                    continue
+            for elem in dict_entries(sbom_data.get("@graph")):
                 if elem.get("type") == "CreationInfo" and elem.get("specVersion"):
-                    return self.FORMAT_SPDX, elem["specVersion"]
+                    return self.FORMAT_SPDX, str(elem["specVersion"])
                 ci = elem.get("creationInfo")
                 if isinstance(ci, dict) and ci.get("specVersion"):
-                    return self.FORMAT_SPDX, ci["specVersion"]
+                    return self.FORMAT_SPDX, str(ci["specVersion"])
             # No element stated a version. Read the line off the @context
             # rather than assuming 3.0.1, which would pass the BSI floor on a
             # version the document never claimed.
@@ -503,10 +498,10 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # Check for CycloneDX
         if isinstance(sbom_data.get("bomFormat"), str) and sbom_data["bomFormat"].lower() == "cyclonedx":
-            return self.FORMAT_CYCLONEDX, sbom_data.get("specVersion", "")
+            return self.FORMAT_CYCLONEDX, str(sbom_data.get("specVersion") or "")
         elif "specVersion" in sbom_data and "components" in sbom_data:
             # CycloneDX without explicit bomFormat
-            return self.FORMAT_CYCLONEDX, sbom_data.get("specVersion", "")
+            return self.FORMAT_CYCLONEDX, str(sbom_data.get("specVersion") or "")
 
         return self.FORMAT_UNKNOWN, ""
 
@@ -650,7 +645,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         original_licences_warnings: list[str] = []
 
         for i, component in enumerate(components):
-            component_name = component.get("name", f"Component {i + 1}")
+            component_name = component.get("name") or f"Component {i + 1}"
 
             # Skip type=file components (e.g., lockfiles) for BSI per-component
             # checks. BSI TR-03183-2 §5.2.2 fields apply to software components
@@ -987,9 +982,9 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         # SPDX 3.x has an "elements" array with different types. The nested
         # spdxDocument.elements shape predates the shared helper and is kept.
-        elements = data.get("@graph", data.get("spdxDocument", {}).get("elements", []))
-        if not elements:
-            elements = data.get("elements", [])
+        nested = data.get("spdxDocument")
+        nested = nested if isinstance(nested, dict) else {}
+        elements = dict_entries(data.get("@graph") or nested.get("elements") or data.get("elements"))
 
         # One extraction, shared with the other plugins — a private routing
         # copy here is how SoftwareAgent suppliers scored two findings worse
@@ -1050,7 +1045,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         original_licences_warnings: list[str] = []
 
         for i, package in enumerate(packages):
-            pkg_name = package.get("name", f"Package {i + 1}")
+            pkg_name = package.get("name") or f"Package {i + 1}"
 
             # 1. Component name
             if not package.get("name"):
@@ -1437,7 +1432,7 @@ class BSICompliancePlugin(AssessmentPlugin):
                 spdx2_reference_type(ref) in ("purl", "cpe22Type", "cpe23Type") for ref in external_refs
             )
             if not has_id:
-                identifier_warnings.append(pkg.get("name", f"Package {i}"))
+                identifier_warnings.append(pkg.get("name") or f"Package {i}")
 
         findings.append(
             self._create_finding(
@@ -1466,7 +1461,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         for i, pkg in enumerate(packages):
             if i in files:
                 continue
-            pkg_name = pkg.get("name", f"Package {i}")
+            pkg_name = pkg.get("name") or f"Package {i}"
             if not self._spdx2_has_source_code_uri(pkg):
                 source_code_warnings.append(pkg_name)
             if not self._spdx2_has_deployable_uri(pkg):
@@ -1565,8 +1560,8 @@ class BSICompliancePlugin(AssessmentPlugin):
         """
         # Check manufacturer (primary BSI expectation)
         for source_key in ("manufacturer", "supplier"):
-            source = metadata.get(source_key, {})
-            if not source:
+            source = metadata.get(source_key)
+            if not isinstance(source, dict):
                 continue
             if url := _first_valid_url(source.get("url")):
                 return url
@@ -1720,10 +1715,10 @@ class BSICompliancePlugin(AssessmentPlugin):
         Returns:
             "sha512" if SHA-512 hash found, "other" if other hash found, "none" if no hash.
         """
-        hashes = _dict_entries(component.get("hashes"))
-        for ext_ref in _dict_entries(component.get("externalReferences")):
+        hashes = dict_entries(component.get("hashes"))
+        for ext_ref in dict_entries(component.get("externalReferences")):
             if ext_ref.get("type") == "distribution":
-                hashes += _dict_entries(ext_ref.get("hashes"))
+                hashes += dict_entries(ext_ref.get("hashes"))
         if any(str(h.get("alg")).upper() == "SHA-512" and _is_sha512(h.get("content")) for h in hashes):
             return "sha512"
         return "other" if hashes else "none"
@@ -1740,7 +1735,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         file, and has to state them all.
         """
         return (
-            (combines or not lists_only_files(_dict_entries(component.get("components"))))
+            (combines or not lists_only_files(dict_entries(component.get("components"))))
             and self._is_logical_type(component.get("type"))
             and self._check_component_hash(component) == "none"
             and not any(
@@ -1968,7 +1963,7 @@ class BSICompliancePlugin(AssessmentPlugin):
                 # bare string.
                 if isinstance(locators, str):
                     locators = [locators]
-                if any(isinstance(loc, str) and loc.strip() for loc in locators):
+                if isinstance(locators, list) and any(isinstance(loc, str) and loc.strip() for loc in locators):
                     return True
 
         # Documents stored before this fix carry a not-in-vocabulary
@@ -2020,7 +2015,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         try:
             datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             return True
-        except (ValueError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             return False
 
     def _format_failure_details(self, failures: list[str], max_shown: int = 5) -> str:
@@ -2030,8 +2025,8 @@ class BSICompliancePlugin(AssessmentPlugin):
         """
         total = len(failures)
         if total <= max_shown:
-            return f"Missing for: {', '.join(failures)}"
-        shown = ", ".join(failures[:max_shown])
+            return f"Missing for: {', '.join(map(str, failures))}"
+        shown = ", ".join(map(str, failures[:max_shown]))
         return f"Missing for: {shown} ({total} total; {total - max_shown} more)"
 
     def _exempt_details(self, logical: list[str], concealed: list[str]) -> list[str]:
@@ -2063,11 +2058,14 @@ class BSICompliancePlugin(AssessmentPlugin):
             Finding for vulnerability check.
         """
         # Check for vulnerabilities array (CycloneDX 1.4+)
-        vulnerabilities = data.get("vulnerabilities", [])
+        vulnerabilities = data.get("vulnerabilities") or []
+        if not isinstance(vulnerabilities, list):
+            vulnerabilities = [vulnerabilities]
         has_vulnerabilities = len(vulnerabilities) > 0
 
         # Also check for vulnerability-related extensions
-        extensions = data.get("extensions", [])
+        extensions = data.get("extensions")
+        extensions = extensions if isinstance(extensions, list) else []
         vuln_extensions = [e for e in extensions if "vuln" in str(e).lower()]
 
         if has_vulnerabilities:
@@ -2110,20 +2108,17 @@ class BSICompliancePlugin(AssessmentPlugin):
             Finding for vulnerability check.
         """
         # Check for SPDX 3.x vulnerability elements
-        elements = data.get("elements", data.get("@graph", []))
         vuln_elements = [
             e
-            for e in elements
+            for e in iter_spdx3_elements(data)
             if "Vulnerability" in str(e.get("type", e.get("@type", "")))
             or "VulnAssessment" in str(e.get("type", e.get("@type", "")))
         ]
 
         # Check for SPDX 2.x vulnerability annotations/comments
-        packages = data.get("packages", [])
         vuln_annotations = []
-        for pkg in packages:
-            annotations = pkg.get("annotations", [])
-            for ann in annotations:
+        for pkg in dict_entries(data.get("packages")):
+            for ann in dict_entries(pkg.get("annotations")):
                 if "vuln" in str(ann).lower() or "cve" in str(ann).lower():
                     vuln_annotations.append(ann)
 

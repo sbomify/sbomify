@@ -223,11 +223,11 @@ def extract_spdx3_elements(
             relationships.append(element)
         elif bare_type in _AGENT_TYPES:
             spdx_id = element.get("spdxId", element.get("@id", ""))
-            if spdx_id:
+            if isinstance(spdx_id, str) and spdx_id:
                 agents[spdx_id] = element
         elif "Tool" in elem_type:
             spdx_id = element.get("spdxId", element.get("@id", ""))
-            if spdx_id:
+            if isinstance(spdx_id, str) and spdx_id:
                 tools[spdx_id] = element
 
     # Fall back to root-level creationInfo for legacy SPDX 3.x documents

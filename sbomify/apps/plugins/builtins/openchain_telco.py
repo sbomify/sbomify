@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import dict_entries
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import (
@@ -207,7 +208,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         return findings
 
     def _packages(self, sbom: dict[str, Any]) -> list[Finding]:
-        packages = [p for p in (sbom.get("packages") or []) if isinstance(p, dict)]
+        packages = dict_entries(sbom.get("packages"))
         if not packages:
             return [
                 self._finding(
@@ -268,8 +269,8 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
 
     @staticmethod
     def _has_purl(package: dict[str, Any]) -> bool:
-        for ref in package.get("externalRefs") or []:
-            if isinstance(ref, dict) and str(ref.get("referenceType", "")).lower() == "purl":
+        for ref in dict_entries(package.get("externalRefs")):
+            if str(ref.get("referenceType", "")).lower() == "purl":
                 return True
         return False
 
@@ -289,7 +290,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
             return self._finding(clause, slug, field, "pass", f"All {total} packages carry {field}.")
         # Name a handful rather than every package: the list is for orienting the
         # reader, and a thousand-package SBOM would otherwise produce a wall.
-        sample = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        sample = ", ".join(map(str, missing[:5])) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         word = "RECOMMENDED" if recommended else "REQUIRED"
         return self._finding(
             clause,
@@ -301,9 +302,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         )
 
     def _relationships(self, sbom: dict[str, Any]) -> Finding:
-        kinds = {
-            str(r.get("relationshipType", "")).upper() for r in (sbom.get("relationships") or []) if isinstance(r, dict)
-        }
+        kinds = {str(r.get("relationshipType", "")).upper() for r in dict_entries(sbom.get("relationships"))}
         missing = [k for k in ("DESCRIBES", "CONTAINS") if k not in kinds]
         if not missing:
             return self._finding("3.2", "relationships", "Relationships", "pass", "DESCRIBES and CONTAINS present.")
@@ -322,7 +321,8 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         # of the check is to report the document as non-conformant.
         raw_creation_info = sbom.get("creationInfo")
         creation_info = raw_creation_info if isinstance(raw_creation_info, dict) else {}
-        creators = [str(c) for c in (creation_info.get("creators") or [])]
+        raw_creators = creation_info.get("creators")
+        creators = [c for c in raw_creators if isinstance(c, str)] if isinstance(raw_creators, list) else []
         # The tag-value format's CreatorComment is the "comment" of creationInfo in SPDX JSON.
         comment = str(creation_info.get("comment") or "").strip()
         findings = []

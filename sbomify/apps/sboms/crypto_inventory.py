@@ -29,7 +29,8 @@ CRYPTO_ASSET_TYPE = "cryptographic-asset"
 # CBOMkit / sonar-cryptography releases emitted; upstreamed into 1.6 as
 # ``cryptographic-asset``.
 LEGACY_CRYPTO_ASSET_TYPE = "crypto-asset"
-_CRYPTO_ASSET_TYPES = frozenset({CRYPTO_ASSET_TYPE, LEGACY_CRYPTO_ASSET_TYPE})
+# A tuple: a document can put a list or an object where the type belongs, and a set cannot be asked for those.
+_CRYPTO_ASSET_TYPES = (CRYPTO_ASSET_TYPE, LEGACY_CRYPTO_ASSET_TYPE)
 
 
 def is_crypto_asset(component: Any) -> TypeGuard[dict[str, Any]]:

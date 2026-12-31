@@ -10,6 +10,11 @@ from sbomify.apps.plugins.builtins._spdx_shared import spdx2_root_spdxid
 from sbomify.apps.plugins.sdk.results import Finding
 
 
+def dict_entries(value: Any) -> list[dict[str, Any]]:
+    """The dicts of a list, and nothing for any other shape an uploaded document can hold."""
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
 def is_file_entry(entry: dict[str, Any]) -> bool:
     """A file a generator lists beside the components it found, such as a lockfile.
 
@@ -72,12 +77,12 @@ def fail_when_nothing_is_listed(
 MAX_NAMES = 100
 
 
-def missing_for(names: Sequence[str]) -> str | None:
+def missing_for(names: Sequence[Any]) -> str | None:
     """The detail of a finding for the components that lack a field, or None when none does."""
     if not names:
         return None
     more = f" and {len(names) - MAX_NAMES} more" if len(names) > MAX_NAMES else ""
-    return f"Missing for: {', '.join(names[:MAX_NAMES])}{more}"
+    return f"Missing for: {', '.join(map(str, names[:MAX_NAMES]))}{more}"
 
 
 def cyclonedx_components(data: dict[str, Any]) -> list[dict[str, Any]]:

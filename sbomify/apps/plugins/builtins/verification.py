@@ -52,6 +52,7 @@ from urllib.parse import urlparse
 import requests
 from django.conf import settings
 
+from sbomify.apps.plugins.builtins._components import dict_entries
 from sbomify.apps.plugins.builtins._spdx3_helpers import extract_spdx3_elements, is_spdx3, spdx3_refs
 from sbomify.apps.plugins.builtins._spdx_shared import (
     iter_spdx3_elements,
@@ -1035,11 +1036,10 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return resolved
 
     def _extract_vcs_info_cyclonedx(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        for path in (
-            sbom_data.get("metadata", {}).get("component", {}).get("externalReferences", []),
-            sbom_data.get("externalReferences", []),
-        ):
-            url = self._find_vcs_url_cyclonedx(path)
+        metadata = sbom_data.get("metadata")
+        subject = metadata.get("component") if isinstance(metadata, dict) else None
+        for owner in dict_entries([subject, sbom_data]):
+            url = self._find_vcs_url_cyclonedx(owner.get("externalReferences"))
             if url:
                 parsed = self._parse_github_url(url)
                 if parsed:
@@ -1049,8 +1049,8 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         # difference matters to anything that puts the name in front of a
         # reader: this is somebody else's project, and advice to go and change
         # that workflow is advice about a repository they do not own.
-        for comp in sbom_data.get("components", []):
-            url = self._find_vcs_url_cyclonedx(comp.get("externalReferences", []))
+        for comp in dict_entries(sbom_data.get("components")):
+            url = self._find_vcs_url_cyclonedx(comp.get("externalReferences"))
             if url:
                 parsed = self._parse_github_url(url)
                 if parsed:
@@ -1083,20 +1083,18 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             if parsed:
                 return parsed
 
-        for ref in element.get("externalRef", []):
+        for ref in dict_entries(element.get("externalRef")):
             if str(ref.get("externalRefType", "")).lower() != "vcs":
                 continue
             locators = ref.get("locator") or []
-            if isinstance(locators, str):
-                locators = [locators]
-            for locator in locators:
+            for locator in locators if isinstance(locators, list) else [locators]:
                 parsed = self._parse_github_url(locator) if locator else None
                 if parsed:
                     return parsed
         return None
 
     def _extract_vcs_info_spdx(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        packages = sbom_data.get("packages", [])
+        packages = dict_entries(sbom_data.get("packages"))
         if not packages:
             return None
 
@@ -1107,7 +1105,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         # with no GitHub reference names no repository: packages[0] would be a
         # dependency, whose repository never attests this SBOM.
         if (root := spdx2_root_spdxid(sbom_data)) is not None:
-            subject = next((pkg for pkg in packages if isinstance(pkg, dict) and pkg.get("SPDXID") == root), None)
+            subject = next((pkg for pkg in packages if pkg.get("SPDXID") == root), None)
             parsed = self._vcs_info_of_spdx_package(subject) if subject is not None else None
             return {**parsed, "source": "document"} if parsed else None
         return self._vcs_info_of_spdx_package(packages[0])
@@ -1121,7 +1119,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 if parsed:
                     return parsed
 
-        for ref in main_pkg.get("externalRefs", []):
+        for ref in dict_entries(main_pkg.get("externalRefs")):
             if str(ref.get("referenceType", "")).lower() == "vcs":
                 locator = ref.get("referenceLocator", "")
                 parsed = self._parse_github_url(locator) if locator else None
@@ -1130,16 +1128,16 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return None
 
     @staticmethod
-    def _parse_spdx_download_location(download_location: str) -> str | None:
-        if not download_location.startswith("git+"):
+    def _parse_spdx_download_location(download_location: Any) -> str | None:
+        if not isinstance(download_location, str) or not download_location.startswith("git+"):
             return None
         url_part = download_location[4:]
         if "@" in url_part:
             url_part = url_part.rsplit("@", 1)[0]
         return url_part
 
-    def _find_vcs_url_cyclonedx(self, external_refs: list[dict[str, Any]]) -> str | None:
-        for ref in external_refs:
+    def _find_vcs_url_cyclonedx(self, external_refs: Any) -> str | None:
+        for ref in dict_entries(external_refs):
             ref_type = str(ref.get("type", "")).lower()
             url = str(ref.get("url", ""))
             if ref_type in ("vcs", "git") and self._is_github_url(url):
@@ -1168,7 +1166,9 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return None
 
     @staticmethod
-    def _parse_github_url(url: str) -> dict[str, str] | None:
+    def _parse_github_url(url: Any) -> dict[str, str] | None:
+        if not isinstance(url, str):
+            return None
         # ``removesuffix`` (PEP 616) strips the literal ``.git`` extension.
         # The previously-used ``rstrip('.git')`` was a longstanding bug:
         # ``rstrip`` treats its argument as a *charset*, so "widget" → "widge".

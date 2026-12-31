@@ -373,7 +373,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
 
         # Check each package for required elements
         for i, package in enumerate(packages):
-            package_name = package.get("name", f"Package {i + 1}")
+            package_name = package.get("name") or f"Package {i + 1}"
 
             # 3. Component name — applies to every entry including file pkgs.
             if not package.get("name"):
@@ -910,7 +910,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
 
         # Check each component for required elements
         for i, component in enumerate(components):
-            component_name = component.get("name", f"Component {i + 1}")
+            component_name = component.get("name") or f"Component {i + 1}"
 
             # Skip type=file components (lockfiles, config files, etc.) —
             # they're input metadata, not software packages. The per-component
@@ -1186,7 +1186,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         try:
             datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             return True
-        except (ValueError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             return False
 
     def _create_finding(

@@ -76,6 +76,7 @@ from typing import Any
 
 from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
+    dict_entries,
     fail_when_nothing_is_listed,
     files_beside_components,
     missing_for,
@@ -360,7 +361,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         # Check each package for required elements
         for i, package in enumerate(packages):
-            package_name = package.get("name", f"Package {i + 1}")
+            package_name = package.get("name") or f"Package {i + 1}"
 
             # Skip file-type packages (e.g., lockfiles) — they're input metadata,
             # not software packages. Detected by SPDXID containing "-File-".
@@ -534,8 +535,8 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         read of every annotation.
         """
         ids: set[str] = set()
-        for annotation in data.get("annotations") or []:
-            if isinstance(annotation, dict) and self._parse_spdx_support_status_annotation(annotation):
+        for annotation in dict_entries(data.get("annotations")):
+            if self._parse_spdx_support_status_annotation(annotation):
                 referenced_id = annotation.get("spdxElementId", "")
                 if isinstance(referenced_id, str):
                     ids.add(referenced_id)
@@ -558,7 +559,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         package_spdxid = package.get("SPDXID", "")
         if isinstance(package_spdxid, str) and package_spdxid in supported_ids:
             return True
-        return any(self._parse_spdx_support_status_annotation(a) for a in package.get("annotations", []))
+        return any(self._parse_spdx_support_status_annotation(a) for a in dict_entries(package.get("annotations")))
 
     def _spdx_doc_has_cle_token(self, data: dict[str, Any], token: str, root_spdxid: str | None) -> bool:
         """Check if any top-level OTHER annotation describing the document
@@ -909,7 +910,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         # Check each component for required elements
         for i, component in enumerate(components):
-            component_name = component.get("name", f"Component {i + 1}")
+            component_name = component.get("name") or f"Component {i + 1}"
 
             # Skip type=file components (e.g., lockfiles) — they're input metadata,
             # not software packages, so FDA/NTIA per-component fields don't apply.
@@ -1164,9 +1165,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
     def _cyclonedx_has_legacy_status_property(self, component: dict[str, Any]) -> bool:
         """Recognise the deprecated cdx:cle:supportStatus property for
         backward compatibility. Value must be a valid CLE status enum."""
-        for prop in component.get("properties") or []:
-            if not isinstance(prop, dict):
-                continue
+        for prop in dict_entries(component.get("properties")):
             if prop.get("name") != self._LEGACY_STATUS_PROP:
                 continue
             value = prop.get("value", "")
@@ -1177,9 +1176,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
     def _cyclonedx_has_legacy_eos_property(self, component: dict[str, Any]) -> bool:
         """Recognise the deprecated cdx:cle:endOfSupport property for
         backward compatibility. Any non-empty value counts."""
-        for prop in component.get("properties") or []:
-            if not isinstance(prop, dict):
-                continue
+        for prop in dict_entries(component.get("properties")):
             if prop.get("name") != self._LEGACY_EOS_PROP:
                 continue
             value = prop.get("value", "")
@@ -1201,7 +1198,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         try:
             datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             return True
-        except (ValueError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             return False
 
     def _create_finding(
