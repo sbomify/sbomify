@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.orchestrator import PluginOrchestrator
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
 from sbomify.apps.plugins.tasks import run_assessment_task, run_scheduled_assessment_task
 from sbomify.apps.sboms.models import SBOM
@@ -151,19 +152,21 @@ def test_a_run_that_brought_its_workers_down_is_not_sent_again(sbom, send) -> No
     send.assert_not_called()
 
 
-def test_a_run_a_worker_took_during_the_sweep_is_left_to_it(sbom, send) -> None:
-    """The sweep reads its rows in batches, and sending one can take as long as a broker that is slow to answer."""
-    first, second = lost(sbom), lost(sbom, status="running")
+def test_a_run_a_worker_took_during_the_sweep_is_left_to_it(sbom, mocker) -> None:
+    """The sweep reads its rows in batches and in any order, and settling one can take a while."""
+    for _ in range(2):
+        lost(sbom, status="running")
+    settle = PluginOrchestrator.finalize_stranded
 
-    def taken(**kwargs: Any) -> None:
-        AssessmentRun.objects.filter(id=second.id).update(retry_at=timezone.now() + timedelta(minutes=8))
+    def settle_while_the_other_is_taken(self: PluginOrchestrator, run_id: str, reason: str) -> AssessmentRun | None:
+        AssessmentRun.objects.exclude(id=run_id).update(retry_at=timezone.now() + timedelta(minutes=8))
+        return settle(self, run_id, reason)
 
-    send.side_effect = taken
+    mocker.patch.object(PluginOrchestrator, "finalize_stranded", settle_while_the_other_is_taken)
 
-    assert sweep_stranded_runs() == 0
+    assert sweep_stranded_runs() == 1
 
-    second.refresh_from_db()
-    assert second.status == "running"
+    assert sorted(AssessmentRun.objects.values_list("status", flat=True)) == ["completed", "running"]
 
 
 @pytest.mark.parametrize(
