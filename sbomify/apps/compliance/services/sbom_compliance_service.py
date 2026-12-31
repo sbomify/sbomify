@@ -326,9 +326,12 @@ def _build_bsi_assessment_dict(run: AssessmentRun, sbom: SBOM | None = None) -> 
     # wizard whether this is an operator action or a known tooling
     # limitation; ``guidance_url`` points at the sbomify-action docs
     # covering the remediation path.
+    #
+    # An error is a check that did not finish, so it counts as failing too. A run
+    # with nothing else in it would otherwise read as one without a failure.
     failing_checks: list[dict[str, str]] = []
     for f in raw_findings:
-        if f.get("status") == "fail":
+        if f.get("status") in ("fail", "error"):
             # Coerce non-string ids to "" so a malformed/corrupted
             # run payload (list, dict, int stored in the JSON blob)
             # can't raise ``TypeError: unhashable type`` when
@@ -346,7 +349,8 @@ def _build_bsi_assessment_dict(run: AssessmentRun, sbom: SBOM | None = None) -> 
                     "remediation": f.get("remediation", ""),
                     "remediation_type": remediation_type,
                     "guidance_url": guidance_url,
-                    "human_summary": human_summary,
+                    # An error describes itself, and no gap in the SBOM explains it.
+                    "human_summary": human_summary if f.get("status") == "fail" else "",
                 }
             )
 
@@ -363,7 +367,7 @@ def _build_bsi_assessment_dict(run: AssessmentRun, sbom: SBOM | None = None) -> 
     return {
         "status": run.status,
         "pass_count": summary.get("pass_count", 0),
-        "fail_count": summary.get("fail_count", 0),
+        "fail_count": summary.get("fail_count", 0) + summary.get("error_count", 0),
         "warning_count": summary.get("warning_count", 0),
         "assessed_at": run.created_at.isoformat() if run.created_at else None,
         "failing_checks": failing_checks,
@@ -479,7 +483,8 @@ def check_sbom_gate(product: Product) -> ServiceResult[bool]:
     """Check whether the product passes the SBOM compliance gate.
 
     At least one component must have a passing BSI assessment.
-    Passing means AssessmentRun with status=completed and fail_count=0.
+    Passing means AssessmentRun with status=completed and no check that failed
+    or did not finish.
     """
     result = get_bsi_assessment_status(product)
     if not result.ok:

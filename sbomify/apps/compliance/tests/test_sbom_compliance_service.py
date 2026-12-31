@@ -530,3 +530,24 @@ class TestCheckSbomGate:
         result = check_sbom_gate(product)
         assert result.ok
         assert result.value is False
+
+    def test_a_check_that_did_not_finish_passes_neither_gate(self, sample_team_with_owner_member, sample_user):
+        """It is stored as completed with no failure, only an error."""
+        from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment, get_step_context
+        from sbomify.apps.plugins.orchestrator import PluginOrchestrator
+
+        team = sample_team_with_owner_member.team
+        product, component = _create_product_with_component(team, component_name="gate-unfinished")
+        run = _create_assessment_run(_create_sbom(component), status="running")
+        PluginOrchestrator().finalize_stranded(str(run.id), "This assessment never finished.")
+        assessment = get_or_create_assessment(product.id, sample_user, team).value
+
+        assert check_sbom_gate(product).value is False
+        step = get_step_context(assessment, 2).value
+        assert step["summary"]["overall_gate"] is False
+        # The step says why, and an unfinished check is nothing to waive.
+        [check] = step["components"][0]["bsi_assessment"]["failing_checks"]
+        assert (check["description"], check["remediation_type"]) == (
+            "This assessment never finished.",
+            "operator_action",
+        )
