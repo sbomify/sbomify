@@ -83,6 +83,17 @@ class TestAnAbortedScanIsAnError:
 
         assert result["summary"]["error_count"] == 1
 
+    @pytest.mark.parametrize("stdout", ["", '{"results": [', "{}", '{"results": [{"packages": []}]}'])
+    def test_vulnerabilities_that_cannot_be_read_back_are_not_a_clean_result(
+        self, plugin: OSVPlugin, sbom_file, stdout: str
+    ) -> None:
+        """Exit 1 says there are vulnerabilities, so no finding means the output was not read."""
+        with patch("subprocess.run", return_value=_scanner_exiting(1, stdout=stdout)):
+            result = _as_dict(plugin.assess("test-sbom", sbom_file))
+
+        assert result["summary"]["error_count"] == 1
+        assert "could not be read" in result["findings"][0]["description"]
+
 
 class TestTheSuccessPathIsUntouched:
     """The regression that would hurt most: real scans have to keep working."""

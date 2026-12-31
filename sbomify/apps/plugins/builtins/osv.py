@@ -400,6 +400,15 @@ class OSVPlugin(AssessmentPlugin):
             # Parse results into findings
             findings = _as_the_sbom_wrote_them(self._parse_scan_output(stdout, returncode), go_spellings)
 
+            # Exit code 1 says the scanner found vulnerabilities. If none can be
+            # read, the output is at fault, and the SBOM is not clean.
+            if returncode == 1 and not findings:
+                logger.error("[OSV] Scan of SBOM %s found vulnerabilities, but none could be read", sbom_id)
+                return self._create_error_result(
+                    "osv-scanner found vulnerabilities, but its output could not be read. "
+                    "No vulnerability result can be inferred from this run."
+                )
+
             # No findings can mean two opposite things: nothing was vulnerable,
             # or nothing was recognised. A Yocto SPDX document carries
             # ``pkg:yocto/...`` PURLs, which osv-scanner rejects as invalid and
