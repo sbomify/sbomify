@@ -937,9 +937,11 @@ DRAMATIQ_RESULT_BACKEND = {
 # `redis.Redis.from_url(url)` with no API for `ssl_ca_certs` — that fails
 # SSL handshake against private-CA Redis (rediss:// + REDIS_CA_CERTS), which
 # is how prod is deployed. Without REDIS_URL the package falls back to
-# FakeLock; brief overlap during rolling deploys is safe because every
-# scheduled actor is either idempotent (scans, purges, health checks) or
-# has actor-level dedup (OnboardingEmail unique_together for drip emails).
+# FakeLock, so nothing stops a second scheduler. A brief overlap during a
+# deploy loses nothing: scans, purges and health checks can run twice, and
+# drip emails are deduplicated (OnboardingEmail unique_together). The daily
+# digest and a token expiry warning can go out twice. The warning is marked as
+# sent only once it has been: the other order could let a token expire unsaid.
 
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators

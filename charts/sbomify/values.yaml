@@ -367,9 +367,9 @@ worker:
 # ---------------------------------------------------------------------------
 # Cron scheduler (dramatiq-crontab)
 # ---------------------------------------------------------------------------
-# Singleton by design: dramatiq-crontab takes a Redis lock, and any extra
-# instance exits with "Another scheduler is already running." The chart pins
-# replicas to 1 and uses the Recreate strategy so a rollout never overlaps.
+# One instance only. Nothing in the app stops a second one, and it would queue
+# every scheduled job again. So the chart pins replicas to 1 and uses the
+# Recreate strategy, and a rollout never overlaps.
 scheduler:
   enabled: true
   terminationGracePeriodSeconds: 60

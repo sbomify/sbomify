@@ -539,9 +539,9 @@ The app answers that path since v26.11.1, so this chart needs that image or a
 newer one: with an older `image.tag` no web pod becomes Ready. To go back
 further, use `helm rollback`, which brings back the chart that fits the image.
 
-**The scheduler is a singleton with a `Recreate` strategy.** `dramatiq-crontab`
-takes a Redis lock and a second instance exits immediately. A rolling update
-would surge a second pod that CrashLoops until the old one finally exited.
+**The scheduler is a singleton with a `Recreate` strategy.** Nothing in the app
+stops a second instance, and it would queue every scheduled job again. A rolling
+update would run two of them side by side, so do not scale or surge it.
 
 **Workers get a long grace period.** 300s by default, because a Dramatiq worker
 stops consuming on `SIGTERM` and then drains in-flight messages, and a

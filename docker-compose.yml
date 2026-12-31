@@ -260,8 +260,8 @@ services:
         BUILD_ENV: ${BUILD_ENV:-production}
     pull_policy: ${SBOMIFY_PULL_POLICY:-always}
     restart: ${SBOMIFY_RESTART_POLICY:-always}
-    # Replicas pinned to 1: dramatiq-crontab uses a Redis lock so any extra
-    # instance exits with "Another scheduler is already running."
+    # Keep this at 1. Nothing else stops a second scheduler: the app sets no
+    # lock for it, and each one would queue every scheduled job again.
     deploy:
       replicas: 1
     environment:
