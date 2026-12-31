@@ -5,9 +5,11 @@ import pytest
 from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.messages import get_messages
+from django.core.mail import EmailMessage
 from django.http import HttpResponse
 from django.test import Client, override_settings
 from django.urls import reverse
+from pytest_mock import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
 
@@ -435,6 +437,32 @@ def test_login_required_redirect_lands_on_the_login_route_directly(client: Clien
     response = client.get(reverse("core:support_contact"), follow=False)
     assert response.status_code == 302
     assert response["Location"].startswith(f"{reverse('core:keycloak_login')}?next=")
+
+
+@pytest.mark.django_db
+def test_support_confirmation_goes_to_the_account_and_replies_to_the_typed_address(
+    client: Client, sample_user: AbstractBaseUser, mailoutbox: list[EmailMessage], mocker: MockerFixture
+) -> None:
+    mocker.patch("sbomify.apps.core.forms.post_form").return_value.json.return_value = {"success": True}
+    client.force_login(sample_user)
+
+    response = client.post(
+        reverse("core:support_contact"),
+        {
+            "first_name": "A",
+            "last_name": "B",
+            "email": "somebody.else@example.com",
+            "support_type": "bug",
+            "subject": "Subject",
+            "message": "A message that is long enough",
+            "cf_turnstile_response": "token",
+        },
+    )
+
+    assert response["Location"] == reverse("core:support_contact_success")
+    request, confirmation = mailoutbox
+    assert request.reply_to == ["somebody.else@example.com"]
+    assert confirmation.to == [sample_user.email]
 
 
 @pytest.mark.django_db

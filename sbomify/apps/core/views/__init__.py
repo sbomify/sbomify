@@ -738,11 +738,12 @@ Original message:
 {form.cleaned_data["message"]}
 """
 
+                # To the account's own address: the typed one is unchecked and could be anybody's.
                 confirmation_email = EmailMessage(
                     subject=confirmation_subject,
                     body=confirmation_message,
                     from_email=settings.DEFAULT_FROM_EMAIL,
-                    to=[form.cleaned_data["email"]],
+                    to=[user_email],
                     reply_to=["hello@sbomify.com"],
                 )
                 confirmation_email.send(fail_silently=False)
