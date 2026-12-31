@@ -7,7 +7,7 @@ Deploy sbomify using Docker Compose with cryptographic image verification.
 **Tools:**
 
 - Docker & Docker Compose
-- cosign v2.0.0+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
+- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
 
 **External Services:**
 
@@ -108,6 +108,15 @@ The deploy script:
 3. Cleans up unused resources
 
 > **Production:** Use a reverse proxy (nginx/Caddy) for SSL termination. App runs on port 8000.
+
+The script asks Compose which image it would run, checks the signature of the
+digest the registry has for it, and starts every sbomify service on that digest.
+It stops when cosign is missing or the check fails. An image you built or
+mirrored yourself carries no signature of ours. To deploy one anyway:
+
+```bash
+DEPLOY_UNVERIFIED_IMAGE=yes ./deploy.sh
+```
 
 ## Reverse Proxy (Caddy)
 
@@ -235,13 +244,13 @@ The worker is the service that uses it.
 ### Update Version
 
 ```bash
-DOCKER_TAG=v1.3.0 ./deploy.sh
+SBOMIFY_TAG=v1.3.0 ./deploy.sh
 ```
 
 ### Rollback
 
 ```bash
-DOCKER_TAG=v1.2.0 ./deploy.sh
+SBOMIFY_TAG=v1.2.0 ./deploy.sh
 ```
 
 ### View Logs
@@ -410,7 +419,7 @@ docker compose -f docker-compose.yml -f docker-compose.pki.yml --env-file overri
 ### Signature Verification Fails
 
 ```bash
-# Check cosign version (need v2.0.0+)
+# Check cosign version (need v2.6.6+)
 cosign version
 
 # Test network access
@@ -418,6 +427,7 @@ curl -I https://rekor.sigstore.dev
 ```
 
 Common causes: outdated cosign, network issues, unsigned image (only master/tags are signed).
+`deploy.sh` prints what cosign said.
 
 ### Container Won't Start
 
