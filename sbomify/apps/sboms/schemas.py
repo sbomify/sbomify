@@ -4,6 +4,7 @@ import logging
 import re
 from datetime import date, datetime
 from enum import Enum
+from functools import cache
 from types import ModuleType
 from typing import Annotated, Any
 
@@ -18,6 +19,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic_core import SchemaValidator, core_schema
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.core.utils import set_values_if_not_empty
@@ -242,6 +244,47 @@ def validation_summary(error: ValueError) -> str:
     return summary[:_SUMMARY_MAX_CHARS]
 
 
+def _let_go(_item: Any) -> None:
+    """What a list keeps of an item it has checked."""
+
+
+def _with_hollow_lists(schema: Any, definitions: list[Any]) -> Any:
+    """A copy of a pydantic core schema whose lists check every item and keep None in its place."""
+    if isinstance(schema, list | tuple):
+        return type(schema)(_with_hollow_lists(item, definitions) for item in schema)
+    if not isinstance(schema, dict):
+        return schema
+    copied = {key: _with_hollow_lists(value, definitions) for key, value in schema.items()}
+    if copied.get("type") == "list" and "items_schema" in copied:
+        copied["items_schema"] = core_schema.no_info_after_validator_function(_let_go, copied["items_schema"])
+    elif copied.get("type") == "union":
+        # An error inside a union names the branch it came from, and the name of
+        # a list spells out its items. Keep the name the model gives it.
+        copied["choices"] = [
+            (hollow, SchemaValidator(core_schema.definitions_schema(choice, definitions)).title)
+            if isinstance(choice, dict) and choice["type"] == "list"
+            else hollow
+            for choice, hollow in zip(schema["choices"], copied["choices"], strict=True)
+        ]
+    return copied
+
+
+@cache
+def _cyclonedx_validator(spec_version: CycloneDXSupportedVersion) -> SchemaValidator:
+    """The version's model as a check that does not build the document a second time.
+
+    The rules are the model's own core schema, so it accepts, refuses and
+    reports what the model does. Only what it keeps differs: the model holds an
+    object for every component, hash and licence until the last one is checked,
+    about nine times the document's size, and an upload needs none of them.
+    """
+    model = get_cyclonedx_module(spec_version).CyclonedxSoftwareBillOfMaterialsStandard
+    schema = model.__pydantic_core_schema__
+    # Without the flag a nested model's own finished validator is used in place
+    # of the copied schema, and keeps its lists.
+    return SchemaValidator(_with_hollow_lists(schema, schema.get("definitions", [])), _use_prebuilt=False)
+
+
 def validate_cyclonedx_sbom(
     sbom_data: dict[str, Any],
 ) -> tuple[
@@ -254,6 +297,11 @@ def validate_cyclonedx_sbom(
 ]:
     """
     Validate a CycloneDX SBOM and return the validated payload and spec version.
+
+    The payload is for the fields that describe the document, such as
+    ``metadata.component``. Its lists are hollow: every item was checked, and
+    None stands where it was (see ``_cyclonedx_validator``). Read components
+    from ``sbom_data``.
 
     Args:
         sbom_data: Dictionary containing the SBOM data
@@ -274,11 +322,7 @@ def validate_cyclonedx_sbom(
         supported = ", ".join(get_supported_cyclonedx_versions())
         raise ValueError(f"Unsupported CycloneDX specVersion: {spec_version}. Supported versions: {supported}")
 
-    # Get the appropriate module and validate
-    module = get_cyclonedx_module(version_enum)
-    payload = module.CyclonedxSoftwareBillOfMaterialsStandard(**sbom_data)
-
-    return payload, spec_version
+    return _cyclonedx_validator(version_enum).validate_python(sbom_data), spec_version
 
 
 class BaseLicenseSchema(BaseModel):

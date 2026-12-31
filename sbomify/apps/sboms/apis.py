@@ -1465,6 +1465,7 @@ def sbom_upload_file(
             sha256.update(chunk)
             buffer.extend(chunk)
         file_content = bytes(buffer)
+        del buffer  # the parse that follows needs the room
         sha256_hash = sha256.hexdigest()
         if not fits_parse_budget(file_content):
             return 400, {"detail": over_budget_detail(file_content), "error_code": ErrorCode.VALIDATION_ERROR}
