@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
-from collections.abc import Iterator
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Literal
 
 from mcp.server.fastmcp.exceptions import ToolError
@@ -242,6 +246,54 @@ def _iter_packages(payload: dict[str, Any], artifact_format: str) -> Iterator[di
             )
 
 
+def _packed_packages(payload: dict[str, Any], artifact_format: str) -> bytes:
+    """What ``_iter_packages`` yields, one JSON line for each package, compressed as it is walked."""
+    packed = io.BytesIO()
+    with gzip.GzipFile(fileobj=packed, mode="wb", compresslevel=1) as lines:
+        for pkg in _iter_packages(payload, artifact_format):
+            lines.write(json.dumps(pkg).encode() + b"\n")
+    return packed.getvalue()
+
+
+class _PackageLists:
+    """The package lists this process read last, so that paging through one artifact parses it once.
+
+    An artifact never changes, so nothing here goes stale; the caller is
+    authorized before it asks. One artifact is read at a time: parsing holds the
+    GIL, so two at once are no faster, and a page asked for meanwhile finds the
+    list ready.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._packed: OrderedDict[str, bytes] = OrderedDict()
+        self._reading = threading.Lock()
+        self._changing = threading.Lock()
+
+    def _get(self, key: str) -> bytes | None:
+        with self._changing:
+            if key in self._packed:
+                self._packed.move_to_end(key)
+            return self._packed.get(key)
+
+    def rows(self, key: str, read: Callable[[], bytes]) -> Iterator[bytes]:
+        """The JSON line of each package of ``key``, from ``read`` when it is not held."""
+        packed = self._get(key)
+        if packed is None:
+            with self._reading:
+                packed = self._get(key)
+                if packed is None:
+                    packed = read()
+                    with self._changing:
+                        self._packed[key] = packed
+                        while sum(map(len, self._packed.values())) > self._max_bytes:
+                            self._packed.popitem(last=False)
+        return iter(gzip.GzipFile(fileobj=io.BytesIO(packed)))
+
+
+_package_lists = _PackageLists(max_bytes=16 * 1024 * 1024)
+
+
 def register_tools(mcp: FastMCP) -> None:
     @mcp_tool(mcp, "list_artifacts", "sbom:read")
     async def list_artifacts(
@@ -339,54 +391,57 @@ def register_tools(mcp: FastMCP) -> None:
             from sbomify.apps.sboms.utils import SBOMDataError, get_sbom_data_bytes
 
             obj = _get_artifact(principal, artifact_id)
-            try:
-                # Size first, from a HEAD against the store. Checking only the
-                # downloaded bytes made the cap advisory: a multi-hundred-MB
-                # artifact still cost its full transfer and its full place in
-                # memory before anything refused it, which is the OOM the cap
-                # exists to prevent.
-                raw: bytes | None = None
-                if obj.sbom_filename:
-                    store = object_store.StorageClient("SBOMS")
-                    try:
-                        stored_size = store.get_sbom_size(obj.sbom_filename)
-                    except (ClientError, BotoCoreError):
-                        # A store that cannot answer a HEAD (a least-privilege
-                        # policy granting GetObject only, a backend without one)
-                        # still answers a ranged GET. One byte past the ceiling
-                        # tells an oversized artifact apart without fetching it
-                        # whole, and anything under the ceiling is the whole
-                        # document, so it is not fetched twice.
-                        raw = store.get_sbom_data_prefix(obj.sbom_filename, MAX_ARTIFACT_PARSE_BYTES + 1)
-                    else:
-                        enforce_stored_size(stored_size, artifact_id=artifact_id)
-                if raw is None:
-                    _, raw = get_sbom_data_bytes(artifact_id)
-                # Still checked after the fetch: the store is the authority on
-                # what it holds, but a key rewritten between the two calls, or a
-                # backend that cannot answer a HEAD, must not slip past.
-                enforce_parse_size(raw, artifact_id=artifact_id)
-                if not raw:
-                    raise ToolError(f"Could not read artifact {artifact_id}: it is empty.")
-                payload = json.loads(raw)
-            except SBOMDataError as exc:
-                raise ToolError(f"Could not read artifact {artifact_id}: {exc}") from exc
-            except (ClientError, BotoCoreError) as exc:
-                # get_sbom_data_bytes wraps most failure modes in SBOMDataError,
-                # but the S3 fetch itself re-raises botocore errors. Without
-                # this they hit the wrapper's generic handler, which audits with
-                # no detail — the agent would see an opaque internal error for
-                # what is a retryable storage fault. Message kept generic: a
-                # botocore message can carry bucket names and key paths.
-                raise ToolError(f"Could not read artifact {artifact_id}: artifact storage is unavailable.") from exc
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ToolError(f"Artifact {artifact_id} is not valid JSON: {exc}") from exc
 
-            if not isinstance(payload, dict):
-                # A stored artifact whose top level is a list/string/null —
-                # reachable via the non-validating upload paths. Without this,
-                # payload.get below raises and the agent sees an opaque error.
-                raise ToolError(f"Artifact {artifact_id} is not a JSON object; cannot list its packages.")
+            def read() -> bytes:
+                try:
+                    # Size first, from a HEAD against the store. Checking only the
+                    # downloaded bytes made the cap advisory: a multi-hundred-MB
+                    # artifact still cost its full transfer and its full place in
+                    # memory before anything refused it, which is the OOM the cap
+                    # exists to prevent.
+                    raw: bytes | None = None
+                    if obj.sbom_filename:
+                        store = object_store.StorageClient("SBOMS")
+                        try:
+                            stored_size = store.get_sbom_size(obj.sbom_filename)
+                        except (ClientError, BotoCoreError):
+                            # A store that cannot answer a HEAD (a least-privilege
+                            # policy granting GetObject only, a backend without one)
+                            # still answers a ranged GET. One byte past the ceiling
+                            # tells an oversized artifact apart without fetching it
+                            # whole, and anything under the ceiling is the whole
+                            # document, so it is not fetched twice.
+                            raw = store.get_sbom_data_prefix(obj.sbom_filename, MAX_ARTIFACT_PARSE_BYTES + 1)
+                        else:
+                            enforce_stored_size(stored_size, artifact_id=artifact_id)
+                    if raw is None:
+                        _, raw = get_sbom_data_bytes(artifact_id)
+                    # Still checked after the fetch: the store is the authority on
+                    # what it holds, but a key rewritten between the two calls, or a
+                    # backend that cannot answer a HEAD, must not slip past.
+                    enforce_parse_size(raw, artifact_id=artifact_id)
+                    if not raw:
+                        raise ToolError(f"Could not read artifact {artifact_id}: it is empty.")
+                    payload = json.loads(raw)
+                except SBOMDataError as exc:
+                    raise ToolError(f"Could not read artifact {artifact_id}: {exc}") from exc
+                except (ClientError, BotoCoreError) as exc:
+                    # get_sbom_data_bytes wraps most failure modes in SBOMDataError,
+                    # but the S3 fetch itself re-raises botocore errors. Without
+                    # this they hit the wrapper's generic handler, which audits with
+                    # no detail, and the agent would see an opaque internal error for
+                    # what is a retryable storage fault. Message kept generic: a
+                    # botocore message can carry bucket names and key paths.
+                    raise ToolError(f"Could not read artifact {artifact_id}: artifact storage is unavailable.") from exc
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    raise ToolError(f"Artifact {artifact_id} is not valid JSON: {exc}") from exc
+
+                if not isinstance(payload, dict):
+                    # A stored artifact whose top level is a list, string or null,
+                    # reachable via the non-validating upload paths. Without this,
+                    # payload.get below raises and the agent sees an opaque error.
+                    raise ToolError(f"Artifact {artifact_id} is not a JSON object; cannot list its packages.")
+                return _packed_packages(payload, obj.format)
 
             safe_page, safe_size = clamp_page(page, page_size, default_size=50)
             start = (safe_page - 1) * safe_size
@@ -398,11 +453,11 @@ def register_tools(mcp: FastMCP) -> None:
             # of one per package in the artifact.
             window: list[dict[str, Any]] = []
             total = 0
-            for pkg in _iter_packages(payload, obj.format):
-                if needle is not None and needle not in (pkg.get("name") or "").casefold():
+            for row in _package_lists.rows(obj.id, read):
+                if needle is not None and needle not in (json.loads(row).get("name") or "").casefold():
                     continue
                 if start <= total < start + safe_size:
-                    window.append(pkg)
+                    window.append(json.loads(row))
                 total += 1
 
             if response_format == "concise":
