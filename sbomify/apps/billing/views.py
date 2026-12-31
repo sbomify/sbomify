@@ -356,6 +356,10 @@ class SelectPlanView(LoginRequiredMixin, View):
             messages.error(request, error_msg)
             return redirect("core:dashboard")
 
+        # Where Stripe sends somebody who leaves the checkout without paying.
+        if request.GET.get("checkout_cancelled") == "1":
+            release_checkout_lock(workspace_key)
+
         stripe_pricing_data = pricing_service.get_all_plans_pricing(force_refresh=False)
 
         sync_subscription_from_stripe(team, force_refresh=False)
@@ -558,7 +562,8 @@ class SelectPlanView(LoginRequiredMixin, View):
             success_url = (
                 request.build_absolute_uri(reverse("billing:billing_return")) + "?session_id={CHECKOUT_SESSION_ID}"
             )
-            cancel_url = request.build_absolute_uri(reverse("core:dashboard"))
+            plan_url = reverse("billing:select_plan", kwargs={"workspace_key": workspace_key})
+            cancel_url = request.build_absolute_uri(plan_url + "?checkout_cancelled=1")
             user_email: str = getattr(request.user, "email", "") or ""
             session = pricing_service.create_checkout_session(
                 team=team,
