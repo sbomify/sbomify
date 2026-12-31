@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
-from django.db.models import F
+from django.db.models import F, QuerySet
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from dramatiq.middleware import TimeLimitExceeded
@@ -233,39 +233,24 @@ class PluginOrchestrator:
             return None
         config_hash = compute_config_hash(plugin.config)
 
-        # The row can be gone: the stranded sweep removes a re-run whose message took over an hour to arrive.
-        claimed = self._claim(existing_run_id, sbom_id, metadata, config_hash) if existing_run_id else None
-        if claimed is not None:
-            assessment_run, first_attempt = claimed
-            logger.info(
-                f"[PLUGIN] Reusing existing run {assessment_run.id} for SBOM {sbom_id} "
-                f"with plugin {metadata.name} v{metadata.version}"
-            )
-        else:
-            # Under the scan-once-per-SBOM model, releases are attached via the M2M
-            # at run completion (see _sync_run_releases), not at creation
-            # time. The ``release_id`` argument threaded through callers
-            # is kept only as an informational hint for plugins via
-            # ``SBOMContext.release_id`` and is not written to a FK here.
-            now = timezone.now()
-            first_attempt = True
-            assessment_run = AssessmentRun.objects.create(
-                sbom_id=sbom_id,
-                plugin_name=metadata.name,
-                plugin_version=metadata.version,
-                plugin_config_hash=config_hash,
-                category=metadata.category.value,
-                run_reason=run_reason.value,
-                status=RunStatus.RUNNING.value,
-                started_at=now,
-                retry_at=now + CLAIM_LASTS,
-                triggered_by_user=triggered_by_user,
-                triggered_by_token=triggered_by_token,
-            )
-            logger.info(
-                f"[PLUGIN] Created run {assessment_run.id} for SBOM {sbom_id} "
-                f"with plugin {metadata.name} v{metadata.version}"
-            )
+        # Under the scan-once-per-SBOM model, releases are attached via the M2M
+        # at run completion (see _sync_run_releases), not at creation
+        # time. The ``release_id`` argument threaded through callers
+        # is kept only as an informational hint for plugins via
+        # ``SBOMContext.release_id`` and is not written to a FK here.
+        assessment_run, first_attempt = self._claim(
+            existing_run_id,
+            metadata,
+            sbom_id=sbom_id,
+            plugin_config_hash=config_hash,
+            run_reason=run_reason.value,
+            triggered_by_user=triggered_by_user,
+            triggered_by_token=triggered_by_token,
+        )
+        logger.info(
+            f"[PLUGIN] Claimed run {assessment_run.id} for SBOM {sbom_id} "
+            f"with plugin {metadata.name} v{metadata.version}"
+        )
 
         try:
             # Build SBOMContext with pre-computed metadata from database
@@ -493,7 +478,11 @@ class PluginOrchestrator:
             # written. Neither says anything about the SBOM, so the task layer
             # tries the whole run again.
             connection.close_if_unusable_or_obsolete()
-            self._release(assessment_run, unstarted=first_attempt)
+            if existing_run_id is None:
+                # The message names no run, so its next delivery would make another beside this one.
+                self._held(assessment_run).delete()
+            else:
+                self._release(assessment_run, unstarted=first_attempt)
             raise
 
         except Exception as e:
@@ -539,22 +528,41 @@ class PluginOrchestrator:
                 _large_document.release()
 
     def _claim(
-        self, run_id: str, sbom_id: str, metadata: PluginMetadata, config_hash: str
-    ) -> tuple[AssessmentRun, bool] | None:
+        self, run_id: str | None, metadata: PluginMetadata, *, sbom_id: str, plugin_config_hash: str, **asked_by: Any
+    ) -> tuple[AssessmentRun, bool]:
         """Take a queued run for this worker and commit that, so that no other starts it too.
 
-        Returns the run and whether this is its first attempt, or None when the
-        row is gone. A run left behind by a worker that died is taken over once
-        its claim has run out. Never waits on a lock: whoever holds the row is
-        at work on it.
+        Returns the run and whether this is its first attempt. A run left behind
+        by a worker that died is taken over once its claim has run out. Never
+        waits on a lock: whoever holds the row is at work on it.
+
+        The row can be gone: the stranded sweep removes a re-run whose message
+        did not come for a day. It is made again under the id the message names,
+        so that every copy of the message finds the same run.
         """
         now = timezone.now()
         with transaction.atomic():
-            run = AssessmentRun.objects.select_for_update(skip_locked=True, no_key=True).filter(id=run_id).first()
+            run = (
+                AssessmentRun.objects.select_for_update(skip_locked=True, no_key=True).filter(id=run_id).first()
+                if run_id
+                else None
+            )
             if run is None:
-                if AssessmentRun.objects.filter(id=run_id).exists():
+                if run_id and AssessmentRun.objects.filter(id=run_id).exists():
                     raise RunTakenError(run_id, now + CLAIM_LASTS)
-                return None
+                run = AssessmentRun.objects.create(
+                    **({"id": run_id} if run_id else {}),
+                    sbom_id=sbom_id,
+                    plugin_name=metadata.name,
+                    plugin_version=metadata.version,
+                    plugin_config_hash=plugin_config_hash,
+                    category=metadata.category.value,
+                    status=RunStatus.RUNNING.value,
+                    started_at=now,
+                    retry_at=now + CLAIM_LASTS,
+                    **asked_by,
+                )
+                return run, True
             # Validate that the existing run matches the current parameters
             if run.sbom_id != sbom_id:
                 raise PluginOrchestratorError(
@@ -583,7 +591,7 @@ class PluginOrchestrator:
             # plugin instance hadn't been resolved yet. Fill it in now so
             # the run carries the same auditable provenance whether it
             # came through the eager or lazy creation path.
-            run.plugin_config_hash = run.plugin_config_hash or config_hash
+            run.plugin_config_hash = run.plugin_config_hash or plugin_config_hash
             # The eager row took its version from the registry. Record the code
             # that is actually producing the result, since the page compares it
             # against the current version to mark a result out of date.
@@ -592,11 +600,15 @@ class PluginOrchestrator:
         return run, first_attempt
 
     @staticmethod
-    def _release(assessment_run: AssessmentRun, *, unstarted: bool = False) -> bool:
-        """Put a claimed run back for its next attempt. Returns False when this worker no longer holds it."""
-        released = AssessmentRun.objects.filter(
+    def _held(assessment_run: AssessmentRun) -> QuerySet[AssessmentRun]:
+        """The run, for as long as this worker still has the claim it took."""
+        return AssessmentRun.objects.filter(
             id=assessment_run.id, status=RunStatus.RUNNING.value, retry_at=assessment_run.retry_at
-        ).update(
+        )
+
+    def _release(self, assessment_run: AssessmentRun, *, unstarted: bool = False) -> bool:
+        """Put a claimed run back for its next attempt. Returns False when this worker no longer holds it."""
+        released = self._held(assessment_run).update(
             status=RunStatus.PENDING.value,
             retry_at=timezone.now(),
             started_at=None if unstarted else assessment_run.started_at,

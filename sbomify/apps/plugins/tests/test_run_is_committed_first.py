@@ -235,6 +235,31 @@ def test_a_worker_that_lost_its_claim_cannot_fail_the_run(sbom, queued) -> None:
     assert late and seen_by_others() == ["completed"]
 
 
+def test_a_database_fault_leaves_no_run_behind_that_its_message_does_not_name(sbom) -> None:
+    """A message from before runs were recorded names none, so its next delivery makes another."""
+    faults: list[Exception | None] = [OperationalError("server closed the connection")] * 3 + [None]
+
+    def fault_three_times() -> None:
+        if fault := faults.pop(0):
+            raise fault
+
+    with working(fault_three_times):
+        assert deliver(sbom)["status"] == "completed"
+
+    assert seen_by_others() == ["completed"]
+
+
+def test_copies_of_a_message_whose_run_is_gone_run_once(sbom, queued) -> None:
+    run_id = queued.id
+    AssessmentRun.objects.all().delete()
+    queued.id = run_id
+
+    assert deliver(sbom, queued)["assessment_run_id"] == str(run_id)
+    assert deliver(sbom, queued)["status"] == "skipped"
+
+    assert WatchedPlugin.attempts == 1
+
+
 def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, queued, mocker) -> None:
     def busy() -> None:
         raise RetryLaterError("busy")
