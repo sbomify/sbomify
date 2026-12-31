@@ -677,7 +677,7 @@ def _check_billing_limits(team_id: str, resource_type: str) -> tuple[bool, str, 
             billing_limits.pop("scheduled_downgrade_plan", None)
             invalidate_subscription_cache(stripe_subscription_id, team.key)
             team.billing_plan_limits = billing_limits
-            team.save()
+            team.save(update_fields=["billing_plan_limits"])
             log.info(f"User reactivated subscription for team {team.key}, cleared scheduled downgrade")
         else:
             # Still scheduled, check against target plan limits
