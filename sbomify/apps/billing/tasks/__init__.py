@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from smtplib import SMTPException
 from typing import Any
 
@@ -87,6 +88,8 @@ def send_enterprise_inquiry_email(
     """
     Send enterprise inquiry emails asynchronously.
     """
+    from ..billing_helpers import check_rate_limit, mask_email
+
     try:
         record_task_breadcrumb(
             "send_enterprise_inquiry_email",
@@ -167,11 +170,9 @@ Submitted at: {submitted_at}
         )
         sales_email.send(fail_silently=False)
 
-        # Send confirmation email to the user
+        # Send confirmation email to the user. Anybody can enter any address, so it holds
+        # nothing that was typed into the form and goes to an address once a day.
         confirmation_subject = "Thank you for your Enterprise inquiry"
-
-        # Build confirmation message with proper line length
-        greeting = f"Dear {first_name},"
 
         if is_public:
             intro = (
@@ -179,8 +180,8 @@ Submitted at: {submitted_at}
                 "We've received your inquiry and our sales team will reach out to you within 1-2 business days."
             )
             body = (
-                f"Our team will review your requirements and discuss how sbomify "
-                f"Enterprise can meet {company_name}'s specific needs."
+                "Our team will review your requirements and discuss how sbomify "
+                "Enterprise can meet your specific needs."
             )
         else:
             intro = (
@@ -188,11 +189,11 @@ Submitted at: {submitted_at}
                 "We have received your inquiry and will get back to you within 1-2 business days."
             )
             body = (
-                f"Our sales team will review your requirements and reach out to discuss how sbomify "
-                f"Enterprise can meet {company_name}'s specific needs."
+                "Our sales team will review your requirements and reach out to discuss how sbomify "
+                "Enterprise can meet your specific needs."
             )
 
-        confirmation_message = f"""{greeting}
+        confirmation_message = f"""Hello,
 
 {intro}
 
@@ -212,9 +213,9 @@ You can reply to this email and we'll receive your message at {settings.ENTERPRI
             to=[str(email)],
             reply_to=[settings.ENTERPRISE_SALES_EMAIL],
         )
-        confirmation_email.send(fail_silently=True)
-
-        from ..billing_helpers import mask_email
+        address = hashlib.sha256(str(email).lower().encode()).hexdigest()
+        if not check_rate_limit(f"enterprise_confirmation:{address}", limit=1, period=24 * 60 * 60):
+            confirmation_email.send(fail_silently=True)
 
         logger.info("Successfully processed enterprise inquiry from %s for %s", mask_email(str(email)), company_name)
         record_task_breadcrumb(

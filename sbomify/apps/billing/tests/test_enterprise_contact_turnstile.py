@@ -3,8 +3,11 @@ from unittest.mock import MagicMock
 
 import pytest
 from django.conf import settings
+from django.core import mail
+from django.core.cache import cache
 from django.urls import reverse
 
+from sbomify.apps.billing.tasks import send_enterprise_inquiry_email
 from sbomify.apps.billing.tests.fixtures import *
 
 
@@ -112,16 +115,8 @@ class TestEnterpriseContactTurnstile:
                 assert mock_task.send.called
 
 
-@pytest.mark.django_db
-def test_enterprise_inquiry_replies_to_submitter(settings):
-    """The sales-team notification must reply to the inquirer, not to ourselves,
-    so a reply reaches the prospect instead of the sales inbox."""
-    from django.core import mail
-
-    from sbomify.apps.billing.tasks import send_enterprise_inquiry_email
-
-    mail.outbox = []
-    form_data = {
+def _inquiry(**fields):
+    return {
         "company_name": "Acme",
         "company_size_display": "50-100",
         "industry": "Tech",
@@ -131,9 +126,55 @@ def test_enterprise_inquiry_replies_to_submitter(settings):
         "primary_use_case_display": "Compliance",
         "message": "We need enterprise.",
         "newsletter_signup": False,
+        **fields,
     }
 
-    send_enterprise_inquiry_email(form_data, is_public=True)
+
+@pytest.fixture(autouse=True)
+def _no_earlier_confirmation():
+    cache.clear()
+
+
+@pytest.mark.parametrize("is_public", [True, False])
+def test_the_confirmation_holds_nothing_the_visitor_typed(is_public):
+    """It goes to whatever address was entered, so the text must be ours alone."""
+    typed = {
+        "first_name": "Typedfirst",
+        "last_name": "Typedlast",
+        "company_name": "Typedcompany",
+        "message": "Typedmessage",
+        "email": "someone@example.com",
+    }
+
+    send_enterprise_inquiry_email(_inquiry(**typed), is_public=is_public)
+
+    to_sales, confirmation = mail.outbox
+    assert "Typedfirst" in to_sales.body
+    assert confirmation.to == ["someone@example.com"]
+    assert "Typed" not in confirmation.subject + confirmation.body
+
+
+def test_an_address_gets_one_confirmation_a_day_and_sales_every_inquiry(settings):
+    for email in ("jane@example.com", "Jane@Example.com", "sam@example.com"):
+        send_enterprise_inquiry_email(_inquiry(email=email), is_public=True)
+
+    sales = settings.ENTERPRISE_SALES_EMAIL
+    assert [message.to for message in mail.outbox] == [
+        [sales],
+        ["jane@example.com"],
+        [sales],
+        [sales],
+        ["sam@example.com"],
+    ]
+
+
+@pytest.mark.django_db
+def test_enterprise_inquiry_replies_to_submitter(settings):
+    """The sales-team notification must reply to the inquirer, not to ourselves,
+    so a reply reaches the prospect instead of the sales inbox."""
+    mail.outbox = []
+
+    send_enterprise_inquiry_email(_inquiry(), is_public=True)
 
     assert len(mail.outbox) == 2
     sales_notification, user_confirmation = mail.outbox[0], mail.outbox[1]
