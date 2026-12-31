@@ -8,7 +8,7 @@ from django.urls import reverse
 from sbomify.apps.controls.models import ControlCatalog, ControlStatus
 from sbomify.apps.controls.services.catalog_service import activation_refusal
 from sbomify.apps.controls.services.cra_sync import answered_control_ids, product_summaries
-from sbomify.apps.controls.services.status_service import get_controls_detail
+from sbomify.apps.controls.services.status_service import edit_refusal, get_controls_detail
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.services.results import ServiceResult
@@ -54,7 +54,8 @@ def controls_table_context(
         "categories": categories,
         "total": sum(len(category["controls"]) for category in categories),
         "product": product,
-        "can_edit": can(request, "workspace:administer", catalog.team) and not catalog.is_assessment_owned,
+        "can_edit": bool(can(request, "workspace:administer", catalog.team))
+        and edit_refusal(catalog, for_product=product is not None) is None,
         "status_url": status_url,
         "bulk_url": reverse("controls:bulk_category_update", args=[catalog.team.key]),
         "statuses": ControlStatus.Status.choices,

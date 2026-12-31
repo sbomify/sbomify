@@ -631,6 +631,8 @@ class TestTrustCenter:
         catalog.refresh_from_db()
         assert catalog.is_active
         assert not catalog.is_published
+        html = client.get(reverse("workspaces:team_settings_tab", args=[team.key, "controls"])).content.decode()
+        assert "Synced from Vanta" in html
 
 
 def _title(control_id: str) -> str:

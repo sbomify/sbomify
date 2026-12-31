@@ -6,6 +6,7 @@ from django.db import transaction
 
 from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus, ControlStatusLog
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.integrations.models import Integration
 
 if TYPE_CHECKING:
     from sbomify.apps.core.models import Product, User
@@ -14,8 +15,23 @@ if TYPE_CHECKING:
 _VALID_STATUSES = {choice[0] for choice in ControlStatus.Status.choices}
 
 
-def _assessment_owned_error(catalog: ControlCatalog) -> str:
-    """Why a control a CRA assessment sets cannot be edited here, and what the user can do instead."""
+def edit_refusal(catalog: ControlCatalog, *, for_product: bool) -> str | None:
+    """Why a status in this catalog cannot be edited here, and what the user can do instead. None if it can.
+
+    A connected provider sets the workspace's statuses only, so a product's own
+    status in a synced catalog stays editable, and so does the whole catalog
+    once the provider is disconnected.
+    """
+    if (
+        catalog.is_integration_owned
+        and not for_product
+        and Integration.objects.filter(team=catalog.team_id, provider=catalog.source).exists()
+    ):
+        source = catalog.get_source_display()
+        return f"This control is synced from {source}. Change it in {source}, or disconnect {source} to edit it here."
+    if not catalog.is_assessment_owned:
+        return None
+
     from sbomify.apps.compliance.permissions import check_cra_access
 
     if check_cra_access(catalog.team):
@@ -152,8 +168,8 @@ def upsert_status(
             status_code=400,
         )
 
-    if control.catalog.is_assessment_owned:
-        return ServiceResult.failure(_assessment_owned_error(control.catalog), status_code=409)
+    if refusal := edit_refusal(control.catalog, for_product=product is not None):
+        return ServiceResult.failure(refusal, status_code=409)
 
     # Capture old status before the upsert
     old_status = ""
@@ -216,8 +232,8 @@ def bulk_update_statuses(
                     control = Control.objects.select_related("catalog").get(**filter_kwargs)
                 except Control.DoesNotExist:
                     raise ValueError(f"Control '{update['control_id']}' not found")
-                if control.catalog.is_assessment_owned:
-                    raise ValueError(_assessment_owned_error(control.catalog))
+                if refusal := edit_refusal(control.catalog, for_product=bool(update.get("product_id"))):
+                    raise ValueError(refusal)
 
                 product = None
                 product_id = update.get("product_id")
