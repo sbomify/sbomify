@@ -66,6 +66,7 @@ from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
     fail_when_nothing_is_listed,
     files_beside_components,
+    missing_for,
 )
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
@@ -424,7 +425,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add supplier field to packages. Use 'Organization: <name>' format.",
             )
         )
@@ -434,7 +435,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all packages.",
             )
         )
@@ -444,7 +445,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add versionInfo field. Use file creation date if version is unknown.",
             )
         )
@@ -454,7 +455,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation="Add externalRefs with at least one identifier (PURL or CPE preferred).",
             )
         )
@@ -464,7 +465,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add checksums field with cryptographic hash (SHA-256 recommended).",
             )
         )
@@ -474,7 +475,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add licenseConcluded or licenseDeclared field with SPDX license expression.",
             )
         )
@@ -680,7 +681,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add originatedBy reference to Person/Organization element.",
             )
         )
@@ -690,7 +691,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all software_Package elements.",
             )
         )
@@ -700,7 +701,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add software_packageVersion field to packages.",
             )
         )
@@ -710,7 +711,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation=(
                     "Add software_packageUrl to each package, or an externalIdentifier "
                     "of type packageUrl, cpe23 or swid."
@@ -723,7 +724,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add verifiedUsing with Hash element to packages.",
             )
         )
@@ -733,7 +734,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add a hasDeclaredLicense or hasConcludedLicense Relationship "
                 "pointing at a LicenseExpression element.",
             )
@@ -961,7 +962,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add publisher field or supplier.name to components.",
             )
         )
@@ -971,7 +972,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all components.",
             )
         )
@@ -981,7 +982,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add version field. Use file creation date if version is unknown.",
             )
         )
@@ -991,7 +992,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation="Add at least one identifier: purl (preferred), cpe, or swid.",
             )
         )
@@ -1001,7 +1002,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add hashes field with cryptographic hash (SHA-256 recommended).",
             )
         )
@@ -1011,7 +1012,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add licenses field with license information.",
             )
         )

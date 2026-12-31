@@ -201,6 +201,20 @@ class TestEveryComponentIsChecked:
         assert finding.status == "fail"
         assert f"Missing for: {name}" in finding.description
 
+    @pytest.mark.parametrize("plugin", FIVE)
+    @pytest.mark.parametrize("count", [100, 3000])
+    def test_a_finding_names_so_many_and_counts_the_rest(self, plugin: type, count: int, tmp_path: Path) -> None:
+        """The text is stored and shown with every run, so it does not grow with the document."""
+        document = _document()
+        document["components"] = [{"type": "library", "name": f"part-{i}"} for i in range(count)]
+        found = _results(plugin, document, tmp_path)
+        version = next(f for element, f in found.items() if element in {"version", "component_version"})
+        assert version.status == "fail"
+        assert "part-0" in version.description
+        assert len(version.description) < 2000
+        if count == 3000:
+            assert version.description.rstrip(")").endswith("more")
+
     @pytest.mark.parametrize("plugin", FOUR)
     def test_a_component_nested_in_the_primary_is_checked(self, plugin: type, tmp_path: Path) -> None:
         document = _document()

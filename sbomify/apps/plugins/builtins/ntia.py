@@ -36,6 +36,7 @@ from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
     fail_when_nothing_is_listed,
     files_beside_components,
+    missing_for,
 )
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
@@ -305,7 +306,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add supplier field to packages. Use 'NOASSERTION' if supplier is unknown.",
             )
         )
@@ -314,7 +315,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all packages.",
             )
         )
@@ -323,7 +324,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add versionInfo field to packages. Use 'NOASSERTION' if version is unknown.",
             )
         )
@@ -332,7 +333,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add externalRefs with PURL, CPE, or other identifiers.",
             )
         )
@@ -428,7 +429,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add originatedBy reference to Person/Organization element.",
             )
         )
@@ -437,7 +438,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all software_Package elements.",
             )
         )
@@ -446,7 +447,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add software_packageVersion field to packages.",
             )
         )
@@ -455,7 +456,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation=(
                     "Add software_packageUrl to each package, or an externalIdentifier "
                     "of type packageUrl, cpe23 or swid."
@@ -566,7 +567,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add publisher field or supplier.name to components.",
             )
         )
@@ -575,7 +576,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all components.",
             )
         )
@@ -584,7 +585,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add version field to components.",
             )
         )
@@ -593,7 +594,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add purl, cpe, or swid to components.",
             )
         )

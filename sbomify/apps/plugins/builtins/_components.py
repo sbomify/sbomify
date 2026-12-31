@@ -68,6 +68,18 @@ def fail_when_nothing_is_listed(
     ]
 
 
+#: Names listed in one finding. The text is stored and shown with every run.
+MAX_NAMES = 100
+
+
+def missing_for(names: Sequence[str]) -> str | None:
+    """The detail of a finding for the components that lack a field, or None when none does."""
+    if not names:
+        return None
+    more = f" and {len(names) - MAX_NAMES} more" if len(names) > MAX_NAMES else ""
+    return f"Missing for: {', '.join(names[:MAX_NAMES])}{more}"
+
+
 def cyclonedx_components(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Every component a CycloneDX document describes, each of them once.
 

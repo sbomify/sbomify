@@ -78,6 +78,7 @@ from sbomify.apps.plugins.builtins._components import (
     cyclonedx_components,
     fail_when_nothing_is_listed,
     files_beside_components,
+    missing_for,
 )
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
@@ -416,7 +417,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "supplier_name",
                 is_ntia=True,
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add supplier field to packages. Use 'NOASSERTION' if supplier is unknown.",
             )
         )
@@ -426,7 +427,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "component_name",
                 is_ntia=True,
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all packages.",
             )
         )
@@ -436,7 +437,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "version",
                 is_ntia=True,
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add versionInfo field to packages. Use 'NOASSERTION' if version is unknown.",
             )
         )
@@ -446,7 +447,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "unique_identifiers",
                 is_ntia=True,
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add externalRefs with PURL, CPE, or other identifiers.",
             )
         )
@@ -502,7 +503,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "support_status",
                 is_ntia=False,
                 status="fail" if support_status_failures else "pass",
-                details=f"Missing for: {', '.join(support_status_failures)}" if support_status_failures else None,
+                details=missing_for(support_status_failures),
                 remediation=(
                     "Add CLE support status via annotation with comment 'cle:supportStatus=<status>' "
                     "where status is one of: active, deprecated, eol, abandoned, unknown. "
@@ -516,7 +517,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "end_of_support",
                 is_ntia=False,
                 status="fail" if end_of_support_failures else "pass",
-                details=f"Missing for: {', '.join(end_of_support_failures)}" if end_of_support_failures else None,
+                details=missing_for(end_of_support_failures),
                 remediation=(
                     "Add validUntilDate field to packages with ISO-8601 date. "
                     "Use sbomify GitHub Action to inject CLE data."
@@ -703,7 +704,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "supplier_name",
                 is_ntia=True,
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add originatedBy reference to Person/Organization element.",
             )
         )
@@ -713,7 +714,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "component_name",
                 is_ntia=True,
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all software_Package elements.",
             )
         )
@@ -723,7 +724,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "version",
                 is_ntia=True,
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add software_packageVersion field to packages.",
             )
         )
@@ -733,7 +734,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "unique_identifiers",
                 is_ntia=True,
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation=(
                     "Add software_packageUrl to each package, or an externalIdentifier "
                     "of type packageUrl, cpe23 or swid."
@@ -789,7 +790,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "support_status",
                 is_ntia=False,
                 status="fail" if support_status_failures else "pass",
-                details=f"Missing for: {', '.join(support_status_failures)}" if support_status_failures else None,
+                details=missing_for(support_status_failures),
                 remediation=(
                     "Add CLE support status via Annotation element with statement "
                     "'cle:supportStatus=<status>' where status is one of: active, deprecated, "
@@ -803,7 +804,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "end_of_support",
                 is_ntia=False,
                 status="fail" if end_of_support_failures else "pass",
-                details=f"Missing for: {', '.join(end_of_support_failures)}" if end_of_support_failures else None,
+                details=missing_for(end_of_support_failures),
                 remediation=(
                     "Add validUntilTime to each package, as a UTC timestamp of the form "
                     "YYYY-MM-DDTHH:MM:SSZ. Use the sbomify GitHub Action to inject CLE data."
@@ -982,7 +983,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "supplier_name",
                 is_ntia=True,
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add publisher field or supplier.name to components.",
             )
         )
@@ -992,7 +993,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "component_name",
                 is_ntia=True,
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all components.",
             )
         )
@@ -1002,7 +1003,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "version",
                 is_ntia=True,
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add version field to components.",
             )
         )
@@ -1012,7 +1013,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "unique_identifiers",
                 is_ntia=True,
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add purl, cpe, or swid to components.",
             )
         )
@@ -1066,7 +1067,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "support_status",
                 is_ntia=False,
                 status="fail" if support_status_failures else "pass",
-                details=f"Missing for: {', '.join(support_status_failures)}" if support_status_failures else None,
+                details=missing_for(support_status_failures),
                 remediation=(
                     "Add a lifecycle milestone to each component under the sanctioned "
                     "cdx:lifecycle:milestone:* taxonomy (e.g. "
@@ -1082,7 +1083,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
                 "end_of_support",
                 is_ntia=False,
                 status="fail" if end_of_support_failures else "pass",
-                details=f"Missing for: {', '.join(end_of_support_failures)}" if end_of_support_failures else None,
+                details=missing_for(end_of_support_failures),
                 remediation=(
                     "Add the sanctioned component property 'cdx:lifecycle:milestone:endOfSupport' "
                     "with an ISO-8601 date value. Use sbomify GitHub Action to inject this data."
