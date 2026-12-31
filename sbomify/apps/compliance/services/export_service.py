@@ -79,6 +79,15 @@ _DOC_CRA_REF: dict[str, str] = {
 # SBOM format → file extension for ZIP packaging
 _FORMAT_EXT_MAP: dict[str, str] = {"cyclonedx": "cdx.json", "spdx": "spdx.json"}
 
+# What sboms/README.md says of a component that has no SBOM here. A document
+# component never holds one, so it is not named.
+_WITHOUT_SBOM: dict[str, str] = {
+    Component.ComponentType.BOM: "**no SBOM**",
+    Component.ComponentType.TEA_SUBSCRIPTION: (
+        "**no SBOM in this package**. sbomify follows this component on another server, which keeps its files."
+    ),
+}
+
 # Single source of truth for the bundle's manifest schema version.
 # Bump here; the integrity README and the manifest body both read from
 # this constant so they can't drift. 1.0 was the original CRA export
@@ -400,9 +409,8 @@ def _build_export_package(assessment: CRAAssessment, user: User, folder: Path) -
         for component in components:
             component_label = _sanitize(component.name, escape_markdown=True)
             if not component.latest_sbom_id:
-                # A document component never holds an SBOM, so it is not one without.
-                if component.component_type == Component.ComponentType.BOM:
-                    sbom_lines.append(f"- {component_label}: **no SBOM**")
+                if component.component_type in _WITHOUT_SBOM:
+                    sbom_lines.append(f"- {component_label}: {_WITHOUT_SBOM[component.component_type]}")
                 continue
             if time.monotonic() > give_up_at:
                 logger.error("Reading the files of the CRA package for %s took too long", assessment.pk)

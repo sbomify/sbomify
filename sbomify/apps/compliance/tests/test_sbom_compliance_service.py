@@ -95,6 +95,19 @@ class TestGetBsiAssessmentStatus:
         assert comp["bsi_assessment"] is None
         assert data["summary"]["overall_gate"] is False
 
+    def test_a_component_followed_on_another_server_is_not_assessed(self, sample_team_with_owner_member):
+        team = sample_team_with_owner_member.team
+        product, _component = _create_product_with_component(team)
+        followed = Component.objects.create(
+            name="Vendor radio", team=team, component_type=Component.ComponentType.TEA_SUBSCRIPTION
+        )
+        product.components.add(followed)
+
+        data = get_bsi_assessment_status(product).value
+
+        assert [comp["component_name"] for comp in data["components"]] == ["comp-1"]
+        assert data["summary"]["total_components"] == 1
+
     def test_sbom_without_bsi_assessment(self, sample_team_with_owner_member):
         """Component with SBOM but no BSI assessment should have bsi_assessment=None."""
         team = sample_team_with_owner_member.team

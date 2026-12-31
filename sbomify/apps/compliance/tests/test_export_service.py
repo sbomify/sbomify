@@ -563,9 +563,11 @@ class TestBuildExportPackage:
         result = build_export_package(assessment_with_docs, sample_user)
 
         readme = _bundle_files(captured["bytes"], "/sboms/")["README.md"].decode()
-        assert readme.splitlines()[-2:] == [
+        assert readme.splitlines()[-3:] == [
             "- Bootloader: **no SBOM**",
             f"- Firmware: `firmware-{parts['Firmware'].id}.spdx.json`",
+            "- Vendor radio: **no SBOM in this package**. "
+            "sbomify follows this component on another server, which keeps its files.",
         ]
         assert any(f["path"].endswith("/sboms/README.md") for f in result.value.manifest["files"])
 
