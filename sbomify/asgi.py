@@ -88,9 +88,12 @@ MCP_UPLOAD_BODY_SECONDS = 300.0
 BODY_SLOT_WAIT_SECONDS = 10.0
 
 # How long a request waits for its turn (WEB_MAX_CONCURRENT_REQUESTS) before it
-# is told to retry. An upload that has waited for a slot may wait for this too,
-# which together is still inside those 30 seconds.
-REQUEST_WAIT_SECONDS = 10.0
+# is told to retry. Longer than a connection attempt takes to fail
+# (DATABASE_CONNECT_TIMEOUT), so in an outage where connecting hangs, the wait
+# ends after the first failure is known and the visitor gets the stored page.
+# An upload that has waited for a slot may wait for this too, which together is
+# still inside those 30 seconds.
+REQUEST_WAIT_SECONDS = 12.0
 
 # How long, and how long without a byte, the door goes on reading a body it
 # has refused before it closes the connection. See ``_refuse``.

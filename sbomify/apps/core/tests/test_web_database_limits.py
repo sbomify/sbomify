@@ -22,7 +22,8 @@ from sbomify.apps.audit.services import AuditFilters, export_csv
 from sbomify.apps.core import backend_unavailable, stale_cache, statement_timeout
 from sbomify.apps.core.middleware import CustomDomainContextMiddleware
 from sbomify.apps.core.tests.test_request_body_limits import _Answer, _chunks, _scope
-from sbomify.asgi import MCPRouter, _caller_of
+from sbomify.asgi import BODY_SLOT_WAIT_SECONDS, REQUEST_WAIT_SECONDS, MCPRouter, _caller_of
+from sbomify.settings import apply_db_resilience
 
 # --------------------------------------------------------------------------
 # Requests at once
@@ -217,6 +218,13 @@ def test_a_token_is_one_caller_however_it_is_written() -> None:
     spellings = [f"{signed}.{signature}", f"{signed}.{signature}=", f" {signed}.{signature}"]
 
     assert {_caller_of({"type": "http", **_from("203.0.113.7", token=token)}) for token in spellings} == {signed}
+
+
+def test_the_wait_for_a_turn_outlasts_a_failed_connection_and_fits_the_edge() -> None:
+    """Ending with the first failed attempt, it gave a 503 to visitors whose stored page was about to be allowed."""
+    config = apply_db_resilience({"ENGINE": "django.db.backends.postgresql"})
+    assert REQUEST_WAIT_SECONDS > config["OPTIONS"]["connect_timeout"]
+    assert BODY_SLOT_WAIT_SECONDS + REQUEST_WAIT_SECONDS < 30
 
 
 # --------------------------------------------------------------------------
