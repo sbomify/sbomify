@@ -77,6 +77,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
     has_spdx3_supplier,
     is_spdx3,
     spdx3_licensed_elements,
+    spdx3_unlicensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
@@ -630,7 +631,9 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         """
         findings: list[Finding] = []
         creation_info, packages, relationships, persons_orgs, tools = extract_spdx3_elements(data)
-        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
+        licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, licenses)
+        unknown_licence, no_licence = spdx3_unlicensed_elements(relationships, licenses)
         ci_fields = get_spdx3_creation_info_fields(creation_info, persons_orgs, tools)
 
         # Track element-level failures across all packages
@@ -669,10 +672,16 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # is the producer's own declaration, which is what the element
             # asks for, and hasConcludedLicense is the author's determination.
             # The relationship must also resolve to a licensing element, since
-            # an edge pointing at nothing carries no licence.
-            if not any(
-                has_spdx3_package_license(package, licensed, kind)
-                for kind in ("hasDeclaredLicense", "hasConcludedLicense")
+            # an edge pointing at nothing carries no licence. An unknown licence
+            # is an answer, as NOASSERTION is in the SPDX 2 branch.
+            package_id = str(package.get("spdxId") or package.get("@id"))
+            if (
+                not any(
+                    has_spdx3_package_license(package, licensed, kind)
+                    for kind in ("hasDeclaredLicense", "hasConcludedLicense")
+                )
+                and package_id not in unknown_licence
+                and package_id not in no_licence
             ):
                 license_failures.append(pkg_name)
 

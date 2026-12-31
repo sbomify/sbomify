@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_licenses,
     has_spdx3_package_license,
@@ -327,3 +329,63 @@ class TestThePackageIdIsReadHonestly:
     def test_an_id_that_is_not_a_string_resolves_to_nothing(self):
         rels, lics, package = self._graph({"spdxId": {"nested": "urn:pkg"}})
         assert not has_spdx3_package_license(package, spdx3_licensed_elements(rels, lics), "hasDeclaredLicense")
+
+
+IRI = "https://spdx.org/rdf/3.0.1/terms/"
+
+
+class TestAnUnknownLicenceIsAnAnswer:
+    """The licence of an SPDX 3 package scores like the same statement in SPDX 2."""
+
+    def _status(self, plugin: Any, document: dict[str, Any]) -> str:
+        findings = plugin._validate_spdx3(document)
+        return next(f.status for f in findings if (f.metadata or {}).get("element") in {"license", "component_license"})
+
+    def _document(self, *targets: Any, elements: tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:
+        return _graph(
+            {"type": "software_Package", "spdxId": "urn:pkg", "name": "app"},
+            {
+                "type": "Relationship",
+                "from": "urn:pkg",
+                "relationshipType": "hasDeclaredLicense",
+                "to": list(targets),
+            },
+            *elements,
+        )
+
+    @pytest.mark.parametrize(
+        ("target", "elements", "cisa_2025", "cisa_2026"),
+        [
+            ("urn:acme:noassert", (NOASSERTION,), "pass", "warning"),
+            (f"{IRI}Licensing/NoAssertion", (), "pass", "warning"),
+            (f"{IRI}ExpandedLicensing/NoAssertionLicense", (), "pass", "warning"),
+            ("expandedlicensing_NoAssertionLicense", (), "pass", "warning"),
+            ({"type": "expandedlicensing_NoAssertionLicense"}, (), "pass", "warning"),
+            ("urn:no", ({"type": "expandedlicensing_NoneLicense", "spdxId": "urn:no"},), "pass", "pass"),
+            (f"{IRI}Licensing/None", (), "pass", "pass"),
+            ("urn:acme:none", (), "fail", "fail"),
+            ("urn:acme:noassertion", (), "fail", "fail"),
+            (7, (), "fail", "fail"),
+        ],
+    )
+    def test_what_each_check_makes_of_it(
+        self, target: Any, elements: tuple[dict[str, Any], ...], cisa_2025: str, cisa_2026: str
+    ) -> None:
+        from sbomify.apps.plugins.builtins.bsi import BSICompliancePlugin
+        from sbomify.apps.plugins.builtins.cisa_2025 import CISA2025MinimumElementsPlugin
+        from sbomify.apps.plugins.builtins.cisa_2026 import CISAMinimumElementsPlugin
+
+        document = self._document(target, elements=elements)
+
+        assert self._status(CISA2025MinimumElementsPlugin(), document) == cisa_2025
+        assert self._status(CISAMinimumElementsPlugin(), document) == cisa_2026
+        # BSI asks for the licence itself, and "unknown" is not one.
+        bsi = BSICompliancePlugin()._validate_spdx3(document)
+        assert {f.status for f in bsi if f.metadata.get("element") == "distribution_licences"} == {"fail"}
+
+    def test_a_licence_beside_it_still_counts(self) -> None:
+        from sbomify.apps.plugins.builtins.cisa_2026 import CISAMinimumElementsPlugin
+
+        document = self._document("urn:acme:noassert", "urn:acme:lic1", elements=(NOASSERTION, EXPRESSION))
+
+        assert self._status(CISAMinimumElementsPlugin(), document) == "pass"

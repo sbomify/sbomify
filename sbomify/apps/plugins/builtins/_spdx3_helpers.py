@@ -31,6 +31,7 @@ Reading rules that keep old documents scoring:
       object — Agent_derived allows all three.
 """
 
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -595,6 +596,34 @@ def spdx3_licensed_elements(
                 licensed.add((source, kind))
                 break
     return licensed
+
+
+#: The two values that stand in place of a licence, as an IRI of the
+#: specification (".../Licensing/NoAssertion") or as an element type.
+_LICENSE_INDIVIDUAL = re.compile(r"(?:^|licensing[/:_])(noassertion|none)(?:license)?$", re.IGNORECASE)
+
+
+def spdx3_unlicensed_elements(
+    relationships: list[dict[str, Any]], licenses: dict[str, dict[str, Any]]
+) -> tuple[set[str], set[str]]:
+    """Ids of the elements stated to have an unknown licence, and of those stated to have none.
+
+    ``spdx3_licensed_elements`` counts neither, since neither is a licence. A
+    check that accepts "unknown" as an answer needs to tell them from an
+    element about which the document says nothing.
+    """
+    unknown: set[str] = set()
+    none: set[str] = set()
+    for rel in relationships:
+        source, kind = rel.get("from"), rel.get("relationshipType")
+        if not isinstance(source, str) or kind not in ("hasConcludedLicense", "hasDeclaredLicense"):
+            continue
+        for target in spdx3_refs(rel.get("to")):
+            element = licenses.get(target) if isinstance(target, str) else target
+            stated = _license_element_type(element) if isinstance(element, dict) else str(target)
+            if match := _LICENSE_INDIVIDUAL.search(stated):
+                (none if match[1].lower() == "none" else unknown).add(source)
+    return unknown, none
 
 
 def has_spdx3_package_license(package: dict[str, Any], licensed: set[tuple[str, str]], relationship_type: str) -> bool:

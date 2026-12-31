@@ -63,6 +63,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
     iter_spdx3_external_identifiers,
     spdx3_licensed_elements,
     spdx3_refs,
+    spdx3_unlicensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     spdx2_annotation_targets_document,
@@ -291,7 +292,7 @@ class _Tally:
 class CISAMinimumElementsPlugin(AssessmentPlugin):
     """Scores an SBOM against the seventeen CISA 2026 minimum data fields."""
 
-    VERSION = "2.1.0"
+    VERSION = "2.2.0"
     STANDARD_NAME = "2026 Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2026-07"
     STANDARD_URL = "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom"
@@ -1231,7 +1232,9 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
+        licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, licenses)
+        unknown_licence, no_licence = spdx3_unlicensed_elements(relationships, licenses)
         licence_subjects = self._spdx3_licensed_packages(packages, licensed)
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
         for index, package in enumerate(packages):
@@ -1254,7 +1257,11 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
                 name,
                 stated=any(_normalise_algorithm(h.get("algorithm")) in HASH_ALGORITHMS for h in hashes),
             )
-            tallies["component_license"].note(name, stated=package_id in licence_subjects)
+            tallies["component_license"].note(
+                name,
+                stated=package_id in licence_subjects or package_id in no_licence,
+                unknown=package_id in unknown_licence,
+            )
 
         remediations = {
             "component_producer": "Point originatedBy at a Person or Organization element for every package.",
@@ -1265,7 +1272,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             "component_hash_value": "Add verifiedUsing with a Hash carrying hashValue.",
             "component_hash_algorithm": "Name the algorithm in the Hash element, such as sha256.",
             "component_license": "Add a hasDeclaredLicense relationship, which is what the producer declares, "
-            "or hasConcludedLicense.",
+            "or hasConcludedLicense. Point it at NoAssertionLicense when the license is unknown.",
             "component_dependency_relationship": "Add a Relationship of type dependsOn or contains.",
         }
         for element in self.COMPONENT_ELEMENTS:
