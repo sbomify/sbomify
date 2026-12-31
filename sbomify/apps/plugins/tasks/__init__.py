@@ -107,7 +107,7 @@ FAILURE_BACKOFF_HOURS = (0, 2, 4, 8, 24)
 # five-deep streak spans a day or two even once the waits are stretching it. A
 # slower sweep puts its failures further apart, but it is also the sweep this
 # backoff cannot affect: the ladder tops out at 24 hours and
-# ``weekly_osv_scan_task`` already skips anything scanned in the last 168, so
+# ``weekly_osv_scan_task`` already skips anything scanned in the last 144, so
 # whatever this returned for it would be a subset of what its own window
 # excludes. If the ceiling ever grows past a sweep's ``skip_hours``, this
 # horizon has to grow with it.
@@ -1717,7 +1717,9 @@ def _queue_scheduled_scans(
     Args:
         plugin_name: Registered plugin slug (e.g. "osv", "dependency-track").
         plan_filter: Callable(team) -> bool selecting teams for this cadence.
-        skip_hours: Skip SBOMs scanned within this many hours.
+        skip_hours: Skip SBOMs scanned within this many hours. Shorter than the time
+            between two sweeps by more than a scan waits in the queue: it counts from
+            when the scan began, so one that is due at the next sweep is not skipped.
         task_name: Short label used in log messages.
         only_cyclonedx: If True, restrict to CycloneDX SBOMs (required for DT).
         workspace_key: Only this workspace.
@@ -1901,7 +1903,7 @@ def weekly_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False
     """Weekly OSV vulnerability scan for Community teams.
 
     Scans eligible SBOMs (with at least one release association) for Community-plan
-    teams. Skips SBOMs with an OSV run within 7 days.
+    teams. Skips SBOMs with an OSV run within 6 days.
 
     Returns:
         Dictionary with scan statistics.
@@ -1909,7 +1911,7 @@ def weekly_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False
     return _run_scheduled_security_scans(
         plugin_name="osv",
         plan_filter=_is_community_team,
-        skip_hours=168,  # 7 days
+        skip_hours=144,  # 6 days
         task_name="weekly_osv_scan",
         workspace_key=workspace_key,
         dry_run=dry_run,
@@ -1933,7 +1935,7 @@ def daily_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False)
     """Daily OSV vulnerability scan for Business/Enterprise teams.
 
     Scans eligible SBOMs (with at least one release association) for paid teams.
-    Skips SBOMs with an OSV run within 24 hours.
+    Skips SBOMs with an OSV run within 20 hours.
 
     Returns:
         Dictionary with scan statistics.
@@ -1941,7 +1943,7 @@ def daily_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False)
     return _run_scheduled_security_scans(
         plugin_name="osv",
         plan_filter=_is_paid_team,
-        skip_hours=24,
+        skip_hours=20,
         task_name="daily_osv_scan",
         workspace_key=workspace_key,
         dry_run=dry_run,

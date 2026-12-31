@@ -22,10 +22,12 @@ from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPlu
 from sbomify.apps.plugins.sdk.enums import RunReason
 from sbomify.apps.plugins.stranded import is_run_in_progress, sweep_stranded_runs
 from sbomify.apps.plugins.tasks import (
+    daily_osv_scan_task,
     enqueue_assessment,
     hourly_dt_scan_task,
     run_assessment_task,
     run_scheduled_assessment_task,
+    weekly_osv_scan_task,
 )
 from sbomify.apps.sboms.models import SBOM
 
@@ -161,6 +163,28 @@ def test_a_scan_that_waits_is_not_queued_again(workspace, send, waited_hours) ->
     assert hourly_dt_scan_task.fn()["assessments_enqueued"] == 0
 
     assert sorted(sent(send)) == sorted(rows())
+
+
+@pytest.mark.parametrize(
+    ("sweep", "plan", "period"),
+    [(daily_osv_scan_task, "business", timedelta(days=1)), (weekly_osv_scan_task, "community", timedelta(days=7))],
+    ids=["daily", "weekly"],
+)
+def test_a_scan_is_due_at_every_tick(workspace, send, sweep, plan, period) -> None:
+    """It begins some time after the tick that queued it, so it is younger than the period at the next one."""
+    workspace.billing_plan = plan
+    workspace.save()
+    upload(workspace)
+    enable(workspace, "osv")
+    assert sweep.fn()["assessments_enqueued"] == 1
+
+    began = timezone.now() - period + timedelta(hours=3)
+    AssessmentRun.objects.update(status="completed", created_at=began, completed_at=began)
+    assert sweep.fn(dry_run=True)["assessments_enqueued"] == 1
+
+    # What an upload or a re-run scanned since is not scanned again.
+    AssessmentRun.objects.update(created_at=timezone.now() - period / 2)
+    assert sweep.fn(dry_run=True)["assessments_enqueued"] == 0
 
 
 def test_two_schedulers_queue_a_scan_once(workspace, send) -> None:
