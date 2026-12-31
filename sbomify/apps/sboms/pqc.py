@@ -194,6 +194,10 @@ def _oid_words(oid: str | None) -> str:
     return ""
 
 
+# OpenSSL 3 names the family as well: SHA2-384 is SHA-384.
+_SHA2_RE = re.compile(r"sha[-_ ]?2[-_ ]?(?=(?:224|256|384|512)(?![0-9]))")
+
+
 def _haystack(asset: CryptoAsset) -> str:
     parts = [
         asset.name,
@@ -205,7 +209,7 @@ def _haystack(asset: CryptoAsset) -> str:
         asset.normalized_curve,
         _oid_words(asset.oid),
     ]
-    return " ".join(p for p in parts if isinstance(p, str) and p).lower()
+    return _SHA2_RE.sub("sha-", " ".join(p for p in parts if isinstance(p, str) and p).lower())
 
 
 def _tokens(haystack: str) -> set[str]:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from sbomify.apps.plugins.builtins.cnsa2 import Cnsa2Plugin
 from sbomify.apps.plugins.sdk import AssessmentCategory
 
@@ -56,6 +58,35 @@ def test_undersized_parameters_fail(tmp_path: Path):
     assert _one(_crypto("SHA-256"), tmp_path).status == "fail"
     assert _one(_crypto("ML-KEM-768"), tmp_path).status == "fail"
     assert _one(_crypto("ML-DSA-65"), tmp_path).status == "fail"
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [
+        ("SHA2-384", "pass"),
+        ("SHA2-512", "pass"),
+        ("sha2_512", "pass"),
+        ("HMAC-SHA2-384", "pass"),
+        ("SHA2-256", "fail"),
+        # The suite has SHA-384 and SHA-512, not SHA-512 cut to 256 bits.
+        ("SHA2-512/256", "fail"),
+        ("SHA-512/256", "fail"),
+        ("SHA512withRSA-3072", "warning"),
+        ("SHAwithRSA-3072", "fail"),
+    ],
+)
+def test_a_sha2_hash_is_judged_by_its_output_size(name: str, status: str, tmp_path: Path):
+    assert _one(_crypto(name), tmp_path).status == status
+
+
+def test_a_family_and_a_size_are_one_hash(tmp_path: Path):
+    asset = _crypto("digest", algorithmFamily="SHA-2", parameterSetIdentifier="384")
+    assert _one(asset, tmp_path).status == "pass"
+
+
+@pytest.mark.parametrize("name", ["pre-shared key", "Shamir"])
+def test_a_word_with_sha_in_it_is_not_a_hash(name: str, tmp_path: Path):
+    assert _one(_crypto(name), tmp_path).status == "info"
 
 
 def test_slh_dsa_not_in_cnsa(tmp_path: Path):

@@ -191,8 +191,9 @@ def test_sha256_is_safe_not_review():
     assert classify_crypto_asset(_algo("SHA-256")).status is PqcStatus.SAFE
 
 
-def test_sha512_is_safe():
-    assert classify_crypto_asset(_algo("SHA-512")).status is PqcStatus.SAFE
+@pytest.mark.parametrize("name", ["SHA-512", "SHA2-512", "SHA2-256"])
+def test_sha2_is_safe(name: str):
+    assert classify_crypto_asset(_algo(name)).status is PqcStatus.SAFE
 
 
 @pytest.mark.parametrize("name", ["MD5", "SHA-1"])

@@ -81,6 +81,8 @@ def test_sha224_family_deprecated_sha256_approved(tmp_path: Path):
     assert _one(_crypto("SHA3-224"), tmp_path).status == "warning"
     assert _one(_crypto("SHA-256"), tmp_path).status == "pass"
     assert _one(_crypto("SHA-384"), tmp_path).status == "pass"
+    assert _one(_crypto("SHA2-224"), tmp_path).status == "warning"
+    assert _one(_crypto("SHA2-256"), tmp_path).status == "pass"
 
 
 def test_rsa_strength_thresholds(tmp_path: Path):

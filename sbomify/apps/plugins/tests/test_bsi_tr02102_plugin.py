@@ -79,6 +79,8 @@ def test_hashes(tmp_path: Path):
     assert _one(_crypto("SHA-256"), tmp_path).status == "pass"
     assert _one(_crypto("SHA-1"), tmp_path).status == "fail"
     assert _one(_crypto("SHA-224"), tmp_path).status == "fail"
+    assert _one(_crypto("SHA2-256"), tmp_path).status == "pass"
+    assert _one(_crypto("SHA2-224"), tmp_path).status == "fail"
 
 
 def test_legacy_ciphers_fail(tmp_path: Path):

@@ -48,7 +48,10 @@ _REMEDIATION_TRANSITIONAL = (
 
 _TRANSITIONAL = "CNSA 1.0 transitional"
 
-_SHA_DIGITS_RE = re.compile(r"sha3?[-_ ]?(\d{3})")
+# The digits are the output size, which is the second number of SHA-512/256.
+_SHA_DIGITS_RE = re.compile(r"sha3?[-_ ]?(?:512[/_-](?=(?:224|256)(?!\d)))?(\d{3})")
+# A hash, and not the start of a word such as "shared".
+_SHA_RE = re.compile(r"sha(?![a-z])|shake|shawith")
 _LEGACY = ("md5", "md4", "md2", "rc4", "rc2", "arcfour", "skipjack")
 
 
@@ -97,7 +100,7 @@ def _classify_cnsa_facets(asset: CryptoAsset) -> list[Verdict]:
         else:
             facets.append(Verdict("warning", "Key size unclear", "Declare the key size; CNSA 2.0 requires AES-256"))
 
-    if "sha" in hay:
+    if _SHA_RE.search(hay):
         if sha_digits and sha_digits <= {384, 512}:
             facets.append(Verdict("pass", "CNSA 2.0", "SHA-384/SHA-512 are the CNSA 2.0 hash functions"))
         else:
@@ -159,7 +162,7 @@ class Cnsa2Plugin(CryptoInventoryPlugin):
     """Grade crypto assets against the NSA CNSA 2.0 algorithm suite."""
 
     PLUGIN_NAME = _PLUGIN_NAME
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "NSA CNSA 2.0"
     STANDARD_VERSION = "September 2022 advisory"
     STANDARD_URL = "https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF"

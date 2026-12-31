@@ -189,7 +189,7 @@ class Sp800131aPlugin(CryptoInventoryPlugin):
     """Flag algorithms that SP 800-131A has transitioned out of approved use."""
 
     PLUGIN_NAME = _PLUGIN_NAME
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "NIST SP 800-131A Transitions"
     STANDARD_VERSION = "Rev 2 (Rev 3 draft sunsets)"
     STANDARD_URL = "https://csrc.nist.gov/pubs/sp/800/131/a/r2/final"

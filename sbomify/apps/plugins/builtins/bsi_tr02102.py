@@ -162,7 +162,7 @@ class BsiTr02102Plugin(CryptoInventoryPlugin):
     """Grade crypto mechanisms against BSI TR-02102 recommendations."""
 
     PLUGIN_NAME = _PLUGIN_NAME
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "BSI TR-02102 Cryptographic Mechanisms"
     STANDARD_VERSION = "TR-02102-1/-2 (2026-01)"
     STANDARD_URL = (
