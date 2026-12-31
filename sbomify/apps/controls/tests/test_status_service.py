@@ -184,10 +184,15 @@ class TestSyncedCatalog:
         assert bulk_update_statuses([update], sample_user).ok
         assert can_edit(product) is True
 
-    def test_a_disconnected_catalog_can_be_edited_again(
-        self, connection, can_edit, sample_controls, sample_user
+    @pytest.mark.parametrize("needs_reconnecting", [False, True])
+    def test_a_catalog_nothing_syncs_can_be_edited_again(
+        self, connection, can_edit, sample_controls, sample_user, needs_reconnecting
     ) -> None:
-        connection.delete()
+        if needs_reconnecting:
+            connection.status = connection.Status.REVOKED
+            connection.save()
+        else:
+            connection.delete()
 
         assert upsert_status(sample_controls[0], None, "compliant", sample_user).ok
         assert can_edit() is True

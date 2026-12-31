@@ -45,7 +45,7 @@ messages.
         {% if framework.catalog.source == 'custom' %}<c-badges.secondary>Imported</c-badges.secondary>{% endif %}
         {% if framework.catalog.source == 'cra' %}<c-badges.secondary>From CRA assessments</c-badges.secondary>{% endif %}
         {% if framework.catalog.is_integration_owned %}
-            <c-badges.secondary>Synced from {{ framework.catalog.get_source_display }}</c-badges.secondary>
+            <c-badges.secondary>From {{ framework.catalog.get_source_display }}</c-badges.secondary>
         {% endif %}
         {% if framework.needs_plan %}<c-badges.warning>Needs a Business plan</c-badges.warning>{% endif %}
         </c-tables.cell>

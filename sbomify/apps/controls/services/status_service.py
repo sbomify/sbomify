@@ -20,12 +20,14 @@ def edit_refusal(catalog: ControlCatalog, *, for_product: bool) -> str | None:
 
     A connected provider sets the workspace's statuses only, so a product's own
     status in a synced catalog stays editable, and so does the whole catalog
-    once the provider is disconnected.
+    once the provider is disconnected or needs reconnecting.
     """
     if (
         catalog.is_integration_owned
         and not for_product
-        and Integration.objects.filter(team=catalog.team_id, provider=catalog.source).exists()
+        and Integration.objects.filter(
+            team=catalog.team_id, provider=catalog.source, status=Integration.Status.CONNECTED
+        ).exists()
     ):
         source = catalog.get_source_display()
         return f"This control is synced from {source}. Change it in {source}, or disconnect {source} to edit it here."
