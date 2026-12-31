@@ -16,6 +16,7 @@ from django.core.exceptions import DisallowedHost
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
+from whitenoise.middleware import WhiteNoiseMiddleware
 
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.schemas import ErrorCode
@@ -266,9 +267,11 @@ class CustomDomainContextMiddleware:
     the associated Team to the request.
 
     Performance:
-    - Uses Redis caching similar to DynamicHostValidationMiddleware
-    - Cache hit: microseconds (no DB query)
-    - Cache miss: Single DB query to fetch Team, cached for 24 hours
+    - The app's own hosts: in-memory comparison (no cache/DB hit)
+    - Every other host: the cache only knows which workspace a host belongs to,
+      for 24 hours. The workspace itself is read on every request, so that one
+      that was deleted, turned private or changed its domain is gone at once.
+      StaticFilesMiddleware spares static files that query.
 
     Attributes added to request:
     - request.is_custom_domain: Boolean indicating if on a custom domain
@@ -340,6 +343,10 @@ class CustomDomainContextMiddleware:
 
         return self.get_response(request)
 
+    def is_app_host(self, host: str) -> bool:
+        """Whether the host is one of the app's own, which belong to no workspace."""
+        return host == self._app_host or host in ("sbomify-backend", "localhost", "127.0.0.1", "testserver")
+
     def _is_custom_domain(self, host: str) -> bool:
         """
         Check if the host is a custom domain (not the main app domain).
@@ -347,13 +354,7 @@ class CustomDomainContextMiddleware:
         Returns:
             bool: True if this is a custom domain, False if it's the main app domain
         """
-        # If it's the main app host, it's not a custom domain
-        if self._app_host and host == self._app_host:
-            return False
-
-        # Static hosts are not custom domains
-        static_hosts = frozenset(["sbomify-backend", "localhost", "127.0.0.1", "testserver"])
-        if host in static_hosts:
+        if self.is_app_host(host):
             return False
 
         # If we get here, it could be a custom domain
@@ -474,6 +475,37 @@ class CustomDomainContextMiddleware:
             )
         except Exception as e:
             logger.warning(f"Failed to reset verification backoff for {host}: {e}")
+
+
+class StaticFilesMiddleware(WhiteNoiseMiddleware):  # type: ignore[misc]
+    """
+    Serve static files on the hosts CustomDomainContextMiddleware lets through,
+    without reading the workspace again for each of them.
+
+    A public page loads a dozen files that are the same on every host, so all
+    that matters here is whether the host is served. That is asked once and kept
+    for 24 hours, which also carries the files through a database outage beside
+    the stored pages. A change to the workspace drops it (see
+    ``forget_static_hosts``), so its static files go when its pages do.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        super().__init__(get_response)
+        self._hosts = CustomDomainContextMiddleware(lambda request: HttpResponse())
+
+    def serve(self, static_file: Any, request: HttpRequest) -> HttpResponse:
+        from django.core.cache import cache
+
+        from sbomify.apps.teams.utils import static_host_cache_key
+
+        host = normalize_host(request.get_host())
+        cache_key = static_host_cache_key(host)
+        if not self._hosts.is_app_host(host) and not cache.get(cache_key):
+            answer = self._hosts(request)
+            if answer.status_code != 200:
+                return answer
+            cache.set(cache_key, True, 86400)
+        return super().serve(static_file, request)  # type: ignore[no-any-return]
 
 
 class RealIPMiddleware(MiddlewareMixin):

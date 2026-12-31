@@ -22,7 +22,7 @@ from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.teams.broadcasts import broadcast_invitation_updated, broadcast_member_updated
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.queries import invitation_email
-from sbomify.apps.teams.utils import get_user_teams, update_user_teams_session, user_seat
+from sbomify.apps.teams.utils import forget_static_hosts, get_user_teams, update_user_teams_session, user_seat
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +341,11 @@ def invalidate_pending_invites_on_save(sender: type, instance: Invitation, **kwa
 @receiver(post_delete, sender=Invitation)
 def invalidate_pending_invites_on_delete(sender: type, instance: Invitation, **kwargs: Any) -> None:
     _invalidate_pending_invites_cache(instance.email)
+
+
+@receiver([post_save, post_delete], sender=Workspace)
+def forget_static_hosts_of_changed_workspace(sender: type, instance: Workspace, **kwargs: Any) -> None:
+    transaction.on_commit(lambda: forget_static_hosts(instance))
 
 
 @receiver(user_logged_in)
