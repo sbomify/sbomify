@@ -68,6 +68,28 @@ class TestKeepRule:
 
         assert newest.id not in prunable_run_ids(keep_per_plugin=1, min_age_days=30)
 
+    @pytest.mark.parametrize(
+        "later",
+        [
+            {"status": RunStatus.FAILED.value},
+            {"result_skipped": True},
+            {"result_summary": {"error_count": 1}},
+        ],
+        ids=["failed", "skipped", "completed with an error"],
+    )
+    def test_the_last_known_result_outlives_later_runs_without_one(self, sample_sbom, later):
+        """Its findings go with it, so the artifact would show nothing instead of what was last known."""
+        older = _run(sample_sbom, "osv", days_ago=201)
+        last_known = _run(sample_sbom, "osv", days_ago=200)
+        for age in range(100, 105):
+            AssessmentRun.objects.filter(pk=_run(sample_sbom, "osv", days_ago=age).pk).update(**later)
+
+        doomed = prunable_run_ids(keep_per_plugin=3, min_age_days=30)
+
+        assert last_known.id not in doomed
+        assert older.id in doomed
+        assert len(doomed) == 3
+
 
 class TestTtlFloor:
     def test_nothing_recent_is_touched_however_many_there_are(self, sample_sbom):

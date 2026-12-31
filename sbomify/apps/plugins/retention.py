@@ -17,6 +17,8 @@ Two rules, deliberately both:
 A run is deleted only when *both* rules agree, so the pair is a floor rather
 than a race. The newest run per (sbom, plugin) can never qualify whatever its
 age, because deleting it would empty a card with no newer result to replace it.
+Neither can the newest completed one, nor the newest that scanned: when every
+later run failed or was skipped, it is the last known result.
 """
 
 from __future__ import annotations
@@ -57,11 +59,16 @@ def prunable_run_ids(
     ones prunable, while a pair with few runs keeps them however old they are.
     That is why the age test wraps the ranked query instead of joining its
     filter, where Django would apply it before ranking.
+
+    ``outcome_rank`` ranks the runs of a pair among those with the same outcome:
+    its status, whether it was skipped and its count of errors, NULL in a run
+    from before those columns, which reads as a scan.
     """
     from django.db.models import F, Window
     from django.db.models.functions import RowNumber
 
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.sdk.enums import RunStatus
 
     # A quota of 0 would make rank>=0 true for the newest run, contradicting the
     # guarantee above; a negative floor would push the cutoff into the future
@@ -79,9 +86,21 @@ def prunable_run_ids(
                 RowNumber(),
                 partition_by=[F("sbom_id"), F("plugin_name")],
                 order_by=[F("created_at").desc(), F("id").desc()],
-            )
+            ),
+            outcome_rank=Window(
+                RowNumber(),
+                partition_by=[
+                    F("sbom_id"),
+                    F("plugin_name"),
+                    F("status"),
+                    F("result_skipped"),
+                    F("result_summary__error_count"),
+                ],
+                order_by=[F("created_at").desc(), F("id").desc()],
+            ),
         )
         .filter(rank__gt=keep_per_plugin)
+        .exclude(status=RunStatus.COMPLETED.value, outcome_rank=1)
         .values("id")
     )
     return list(
