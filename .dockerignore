@@ -2,7 +2,6 @@ fly.toml
 .git/
 *.sqlite3
 .venv/
-.env
 localstack-volume/
 test_env
 sboms/tests/test_data/osv-scanner.toml
@@ -19,6 +18,13 @@ screencasts/
 # The Dockerfile does `COPY . .`, so anything not listed here ends up inside
 # the runtime image.
 #
+# Settings and keys of whoever builds the image, override.env among them.
+**/.env*
+**/*.env
+**/*.pem
+**/*.key
+certs/
+
 # Deployment artifacts: consumed by Helm/kubectl, never by the application.
 # Shipping them bloats the image and puts deployment topology in every pulled
 # container.
