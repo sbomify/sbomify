@@ -689,27 +689,27 @@ def create_version_object(version: Any) -> Any:
         return cdx16.Version(str(version))
 
 
-def create_external_reference(sbom_id: str, user: Any = None) -> Any:
+def create_external_reference(sbom: str | SBOM, user: Any = None) -> Any:
     """Create an external reference for the SBOM with proper validation and signed URLs for private components.
 
+    ``sbom`` is its id, or the row itself with its component, which is not read again.
     It carries the SHA-256 recorded for the file at upload, or no hash when none was recorded.
     """
     cdx16 = _get_cyclonedx_model()
     if cdx16 is None:
         return None
 
+    sbom_id = sbom if isinstance(sbom, str) else sbom.id
     # Validate the API endpoint exists
-    if not validate_api_endpoint(sbom_id):
+    if isinstance(sbom, str) and not validate_api_endpoint(sbom):
         log.warning(f"Creating external reference for potentially invalid SBOM endpoint: {sbom_id}")
 
     # Get the SBOM instance to check if it's private and generate appropriate URL
     digest = None
     try:
-        from sbomify.apps.sboms.models import SBOM
-
-        sbom = SBOM.objects.select_related("component").get(id=sbom_id)
-        download_url = get_download_url_for_sbom(sbom, user, settings.APP_BASE_URL)
-        digest = sbom.sha256_hash
+        row = SBOM.objects.select_related("component").get(id=sbom) if isinstance(sbom, str) else sbom
+        download_url = get_download_url_for_sbom(row, user, settings.APP_BASE_URL)
+        digest = row.sha256_hash
     except Exception as e:
         log.warning(f"Failed to get SBOM {sbom_id} for URL generation: {e}")
         # Fallback to regular URL
