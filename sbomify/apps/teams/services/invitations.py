@@ -32,7 +32,10 @@ logger = getLogger(__name__)
 # Guests are invited from the Trust Center tab, by invite_guest.
 MEMBER_INVITE_ROLES = tuple(role for role, _label in settings.WORKSPACE_INVITABLE_ROLES if role != ROLE_GUEST)
 
+# A canceled invitation gives its seat back but not its place here. The number
+# for members leaves room to bring a whole company in on one day.
 GUEST_INVITES_PER_DAY = 100
+MEMBER_INVITES_PER_DAY = 500
 
 
 def list_invitations(team: Workspace) -> ServiceResult[list[Invitation]]:
@@ -135,8 +138,8 @@ def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) 
     """Invite ``email`` to ``team`` as ``role`` and send the invitation.
 
     Fails with 400 for an address or role the members page would not take, 409
-    while a live invitation exists, 403 when the plan has no seat left, and 502
-    when the email could not be sent.
+    while a live invitation exists, 403 when the plan has no seat left, 429 past
+    the day's number, and 502 when the email could not be sent.
     """
     email = email.strip()
     try:
@@ -145,6 +148,9 @@ def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) 
         return ServiceResult.failure("Enter a valid email address", status_code=400)
     if role not in MEMBER_INVITE_ROLES:
         return ServiceResult.failure(f"Role must be one of: {', '.join(MEMBER_INVITE_ROLES)}", status_code=400)
+
+    if check_rate_limit(f"member_invites:{team.pk}", limit=MEMBER_INVITES_PER_DAY, period=24 * 60 * 60):
+        return ServiceResult.failure("Too many invitations sent today. Try again tomorrow.", status_code=429)
 
     inviter = cast(User, request.user)
     existing = Invitation.objects.filter(team=team, email=email).first()

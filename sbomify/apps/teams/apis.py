@@ -1862,6 +1862,7 @@ def list_workspace_invitations(request: HttpRequest, team_key: str) -> tuple[int
         403: ErrorResponse,
         404: ErrorResponse,
         409: ErrorResponse,
+        429: ErrorResponse,
         502: ErrorResponse,
     },
 )

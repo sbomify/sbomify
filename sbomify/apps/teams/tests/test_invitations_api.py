@@ -13,6 +13,7 @@ from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.teams.models import Invitation, Member, Workspace
+from sbomify.apps.teams.services import invitations as invitation_service
 
 
 @pytest.fixture
@@ -130,6 +131,20 @@ class TestInvitationsApi:
 
         assert replaced.status_code == 201
         assert list(Invitation.objects.filter(team=team).values_list("pk", flat=True)) == [replaced.json()["id"]]
+
+    def test_no_more_than_the_daily_number_however_many_are_revoked(self, team, make_member, monkeypatch):
+        monkeypatch.setattr(invitation_service, "MEMBER_INVITES_PER_DAY", 2)
+        client = _client(make_member(team, "inv-owner10", "owner"))
+        for number in range(2):
+            invited = _invite(client, team, email=f"{number}@example.com")
+            assert invited.status_code == 201
+            assert client.delete(_url(team, invited.json()["id"])).status_code == 204
+
+        refused = _invite(client, team)
+
+        assert refused.status_code == 429
+        assert refused.json()["detail"] == "Too many invitations sent today. Try again tomorrow."
+        assert len(mail.outbox) == 2
 
     def test_an_email_that_fails_leaves_no_invitation(self, team, make_member, mocker):
         """It would hold a seat, and the next try would answer that one was sent."""
