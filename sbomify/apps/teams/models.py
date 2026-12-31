@@ -396,17 +396,18 @@ class Workspace(models.Model):
         from django.conf import settings
 
         from sbomify.apps.billing.config import is_billing_enabled
+        from sbomify.apps.billing.stripe_client import PAYMENT_FAILED_STATUSES
 
         if not is_billing_enabled():
             return False
 
         limits = self.billing_plan_limits or {}
-        if limits.get("subscription_status") != "past_due":
+        if limits.get("subscription_status") not in PAYMENT_FAILED_STATUSES:
             return False
 
         failed_at_str = limits.get("payment_failed_at")
         if not failed_at_str:
-            # If past_due but no date, assume grace period (safe default vs lockout)
+            # If payment failed but no date, assume grace period (safe default vs lockout)
             return True
 
         try:
@@ -422,12 +423,13 @@ class Workspace(models.Model):
     def is_payment_restricted(self) -> bool:
         """Check if team is restricted due to payment failure (past grace period)."""
         from sbomify.apps.billing.config import is_billing_enabled
+        from sbomify.apps.billing.stripe_client import PAYMENT_FAILED_STATUSES
 
         if not is_billing_enabled():
             return False
 
         limits = self.billing_plan_limits or {}
-        if limits.get("subscription_status") != "past_due":
+        if limits.get("subscription_status") not in PAYMENT_FAILED_STATUSES:
             return False
         return not self.is_in_grace_period
 

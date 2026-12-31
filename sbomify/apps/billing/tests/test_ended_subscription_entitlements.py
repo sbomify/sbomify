@@ -13,6 +13,7 @@ by hand and keep their plan.
 from __future__ import annotations
 
 import contextlib
+from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -62,6 +63,24 @@ def _subscription(status: str, *, sub_id: str = "sub_test123", customer: str = "
     subscription.metadata = {"plan_key": "business"}
     subscription.items.data = [MagicMock(price=MagicMock(id=business.stripe_price_monthly_id))]
     return subscription
+
+
+def _sync_from_stripe(team: Workspace, status: str) -> None:
+    # A real StripeObject: the sync caches what it fetched, and a MagicMock does not pickle.
+    subscription = stripe.Subscription.construct_from(
+        {
+            "id": "sub_test123",
+            "customer": "cus_test123",
+            "status": status,
+            "cancel_at_period_end": False,
+            "cancel_at": None,
+            "current_period_end": int(timezone.now().timestamp()),
+            "items": {"data": [{"price": {"id": "price_x", "recurring": {"interval": "month"}}}]},
+        },
+        "sk_test",
+    )
+    with patch.object(stripe_sync.stripe_client, "get_subscription", return_value=subscription):
+        assert stripe_sync.sync_subscription_from_stripe(team, force_refresh=True)
 
 
 def _event(event_id: str) -> MagicMock:
@@ -159,23 +178,35 @@ def test_updated_event_with_a_recoverable_status_keeps_the_workspace_as_it_was(p
 @pytest.mark.parametrize("status", RECOVERABLE_STATUSES)
 def test_stripe_sync_of_a_recoverable_status_keeps_the_workspace_as_it_was(paid_workspace, status):
     product = Product.objects.create(name="private-product", team=paid_workspace)
-    subscription = stripe.Subscription.construct_from(
-        {
-            "id": "sub_test123",
-            "customer": "cus_test123",
-            "status": status,
-            "cancel_at_period_end": False,
-            "cancel_at": None,
-            "current_period_end": int(timezone.now().timestamp()),
-            "items": {"data": [{"price": {"id": "price_x", "recurring": {"interval": "month"}}}]},
-        },
-        "sk_test",
-    )
-    with patch.object(stripe_sync.stripe_client, "get_subscription", return_value=subscription):
-        assert stripe_sync.sync_subscription_from_stripe(paid_workspace, force_refresh=True)
+    _sync_from_stripe(paid_workspace, status)
 
     _assert_still_on_the_paid_plan(paid_workspace, product)
     assert paid_workspace.billing_plan_limits["subscription_status"] == status
+
+
+def test_a_restricted_workspace_stays_restricted_when_stripe_stops_retrying(paid_workspace):
+    failed_at = (timezone.now() - timedelta(days=30)).isoformat()
+    paid_workspace.billing_plan_limits |= {"subscription_status": "past_due", "payment_failed_at": failed_at}
+    paid_workspace.save()
+
+    _sync_from_stripe(paid_workspace, "unpaid")
+    paid_workspace.refresh_from_db()
+    assert paid_workspace.billing_plan_limits["payment_failed_at"] == failed_at
+    assert paid_workspace.is_payment_restricted
+
+    _sync_from_stripe(paid_workspace, "active")
+    paid_workspace.refresh_from_db()
+    assert "payment_failed_at" not in paid_workspace.billing_plan_limits
+    assert not paid_workspace.is_payment_restricted
+
+
+def test_a_workspace_first_seen_unpaid_still_gets_its_grace_period(paid_workspace):
+    _sync_from_stripe(paid_workspace, "unpaid")
+
+    paid_workspace.refresh_from_db()
+    assert paid_workspace.billing_plan_limits["payment_failed_at"]
+    assert paid_workspace.is_in_grace_period
+    assert not paid_workspace.is_payment_restricted
 
 
 def test_stripe_sync_of_an_ended_subscription_moves_to_community(paid_workspace):

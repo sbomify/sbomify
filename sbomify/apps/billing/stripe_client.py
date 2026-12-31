@@ -26,6 +26,10 @@ LIVE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing", "past_due", "incom
 # Statuses Stripe never moves a subscription out of.
 TERMINAL_SUBSCRIPTION_STATUSES = frozenset({"canceled", "incomplete_expired"})
 
+# Statuses of a subscription that is owed for: past_due while Stripe still tries to
+# collect, unpaid once it stopped trying and the account keeps the subscription.
+PAYMENT_FAILED_STATUSES = frozenset({"past_due", "unpaid"})
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 

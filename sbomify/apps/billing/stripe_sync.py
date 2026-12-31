@@ -18,7 +18,13 @@ from sbomify.logging import getLogger
 
 from .billing_helpers import downgrade_ended_subscription, parse_cancel_at
 from .stripe_cache import get_cached_subscription, invalidate_subscription_cache, set_cached_subscription
-from .stripe_client import TERMINAL_SUBSCRIPTION_STATUSES, StripeError, StripeResourceMissingError, get_stripe_client
+from .stripe_client import (
+    PAYMENT_FAILED_STATUSES,
+    TERMINAL_SUBSCRIPTION_STATUSES,
+    StripeError,
+    StripeResourceMissingError,
+    get_stripe_client,
+)
 
 logger = getLogger(__name__)
 
@@ -223,14 +229,14 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
             needs_update = True
             updated_fields.append("subscription_status")
 
-            # If status changed to past_due, set payment_failed_at if not already set
-            if real_sub_status == "past_due" and not billing_limits.get("payment_failed_at"):
+            # If payment failed, set payment_failed_at if not already set
+            if real_sub_status in PAYMENT_FAILED_STATUSES and not billing_limits.get("payment_failed_at"):
                 billing_limits["payment_failed_at"] = timezone.now().isoformat()
                 updated_fields.append("payment_failed_at")
                 logger.info("Payment failure detected, setting payment_failed_at")
 
-            # If status changed from past_due to active/trialing, clear payment_failed_at
-            elif current_sub_status == "past_due" and real_sub_status in ["active", "trialing"]:
+            # If payment was restored, clear payment_failed_at
+            elif current_sub_status in PAYMENT_FAILED_STATUSES and real_sub_status in ["active", "trialing"]:
                 billing_limits.pop("payment_failed_at", None)
                 updated_fields.append("payment_failed_at (cleared)")
                 logger.info("Payment restored, clearing payment_failed_at")
@@ -333,15 +339,15 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
                     if field == "subscription_status":
                         billing_limits["subscription_status"] = real_sub_status
                         # Also handle payment_failed_at when status changes
-                        if real_sub_status == "past_due" and not billing_limits.get("payment_failed_at"):
+                        if real_sub_status in PAYMENT_FAILED_STATUSES and not billing_limits.get("payment_failed_at"):
                             billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                            logger.debug("Set payment_failed_at due to past_due status")
+                            logger.debug("Set payment_failed_at due to failed payment")
                         elif real_sub_status in ["active", "trialing"] and billing_limits.get("payment_failed_at"):
                             billing_limits.pop("payment_failed_at", None)
                             logger.debug("Cleared payment_failed_at due to restored status")
                     elif field == "payment_failed_at":
                         # Set payment_failed_at (already set above, but ensure it's in transaction)
-                        if real_sub_status == "past_due":
+                        if real_sub_status in PAYMENT_FAILED_STATUSES:
                             billing_limits["payment_failed_at"] = timezone.now().isoformat()
                     elif field == "payment_failed_at (cleared)":
                         # Clear payment_failed_at
