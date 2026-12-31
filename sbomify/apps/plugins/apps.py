@@ -122,6 +122,11 @@ class PluginsConfig(AppConfig):
                 "is_beta": True,
                 "is_builtin": True,
                 "default_config": {},
+                "dependencies": {
+                    "requires_one_of": [
+                        {"type": "plugin", "value": "sbom-verification"},
+                    ],
+                },
             },
         )
 

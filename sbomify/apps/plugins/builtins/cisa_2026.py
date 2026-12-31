@@ -43,7 +43,9 @@ direction the 2021 "Supplier Name" element was renamed for.
 The SBOM Author Signature element has no in-document home in SPDX, and
 CycloneDX carries one only in its own JSF ``signature`` block. The standard
 says implementations should use existing signing infrastructure, so a
-signature stored alongside the artifact satisfies the element for any format.
+signature stored alongside the artifact satisfies the element for any format
+once the SBOM Verification plugin has verified the SBOM. Until then all that is
+known is that a file is attached, which reports as a warning.
 """
 
 import json
@@ -430,13 +432,14 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         if not isinstance(data, dict):
             return self._error_result("The document is valid JSON but not an object")
 
+        signature = self._stored_signature(context, dependency_status)
         sbom_format = self._detect_format(data)
         if sbom_format == "spdx3":
-            findings = self._validate_spdx3(data, context)
+            findings = self._validate_spdx3(data, signature)
         elif sbom_format == "spdx":
-            findings = self._validate_spdx2(data, context)
+            findings = self._validate_spdx2(data, signature)
         elif sbom_format == "cyclonedx":
-            findings = self._validate_cyclonedx(data, context)
+            findings = self._validate_cyclonedx(data, signature)
         else:
             logger.warning("[CISA-2026] Unknown SBOM format for %s", sbom_id)
             return self._error_result("Unable to detect SBOM format (expected SPDX or CycloneDX)")
@@ -573,11 +576,25 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         remaining = len(names) - limit
         return f"{shown} and {remaining} more" if remaining > 0 else shown
 
-    def _signature_finding(self, *, in_document: bool, context: SBOMContext | None, note: str) -> Finding:
-        """SBOM Author Signature, which a stored detached signature can satisfy for any format."""
-        stored = bool(context and context.signature_blob_key)
-        if in_document or stored:
+    @staticmethod
+    def _stored_signature(context: SBOMContext | None, dependency_status: dict[str, Any] | None) -> str:
+        """What stands for the signature stored beside the artifact: "pass", "warning", or "" for none."""
+        if not (context and context.signature_blob_key):
+            return ""
+        verification = (dependency_status or {}).get("requires_one_of") or {}
+        return "pass" if verification.get("satisfied") else "warning"
+
+    def _signature_finding(self, *, in_document: bool, stored: str, note: str) -> Finding:
+        """SBOM Author Signature, which a verified detached signature can satisfy for any format."""
+        if in_document or stored == "pass":
             return self._finding("sbom_author_signature", "pass")
+        if stored:
+            return self._finding(
+                "sbom_author_signature",
+                "warning",
+                "A signature is attached to the artifact, but SBOM Verification has not confirmed it.",
+                "Enable SBOM Verification and see what it reports for this artifact.",
+            )
         return self._finding(
             "sbom_author_signature",
             "fail",
@@ -608,7 +625,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # CycloneDX
     # ------------------------------------------------------------------
 
-    def _validate_cyclonedx(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_cyclonedx(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score a CycloneDX document."""
         metadata = data.get("metadata")
         metadata = metadata if isinstance(metadata, dict) else {}
@@ -624,7 +641,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=self._cyclonedx_has_signature(data),
-                context=context,
+                stored=signature,
                 note="The document carries no signature block.",
             ),
             self._document_finding(
@@ -930,7 +947,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # SPDX 2.x
     # ------------------------------------------------------------------
 
-    def _validate_spdx2(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_spdx2(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score an SPDX 2.x document."""
         creation_info = data.get("creationInfo")
         creation_info = creation_info if isinstance(creation_info, dict) else {}
@@ -955,7 +972,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=False,
-                context=context,
+                stored=signature,
                 note="SPDX carries no in-document signature, and no signature is stored for this artifact.",
             ),
             self._document_finding(
@@ -1158,7 +1175,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # SPDX 3.x
     # ------------------------------------------------------------------
 
-    def _validate_spdx3(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_spdx3(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score an SPDX 3.x document."""
         creation_info, packages, relationships, agents, tools = extract_spdx3_elements(data)
         creation_info = creation_info if isinstance(creation_info, dict) else {}
@@ -1173,7 +1190,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=False,
-                context=context,
+                stored=signature,
                 note="SPDX carries no in-document signature, and no signature is stored for this artifact.",
             ),
             self._document_finding(

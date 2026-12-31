@@ -852,10 +852,11 @@ class TestSPDXTestFixtures:
             json.dump(spdx_sbom_cisa_compliant, f)
             f.flush()
             # SPDX has no in-document signature, so the stored one is the only
-            # way this document can satisfy SBOM Author Signature.
+            # way this document can satisfy SBOM Author Signature, once verified.
             result = plugin.assess(
                 "test-sbom-id",
                 Path(f.name),
+                dependency_status={"requires_one_of": {"satisfied": True}},
                 context=SBOMContext(signature_blob_key="signatures/test.sig", signature_type="cosign-bundle"),
             )
 
