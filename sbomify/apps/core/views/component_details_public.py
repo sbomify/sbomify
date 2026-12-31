@@ -15,7 +15,6 @@ from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
-    get_back_url_from_referrer,
     get_component_public_slug,
     get_public_path,
     get_workspace_public_url,
@@ -73,7 +72,7 @@ class ComponentDetailsPublicView(View):
         assessment_status = get_component_assessment_status(component_obj)
         passing_assessments = passing_assessments_to_dict(assessment_status.passing_assessments)
 
-        # Find the parent product (via direct M2M) for the back link fallback
+        # Find the parent product (via direct M2M) for the back link
         is_custom_domain = getattr(request, "is_custom_domain", False)
         parent_product = None
         parent_product_url = None
@@ -93,12 +92,6 @@ class ComponentDetailsPublicView(View):
 
         # Generate workspace URL based on context
         workspace_public_url = get_workspace_public_url(request, team)
-
-        # Calculate fallback URL for back link (parent product or workspace)
-        fallback_url = parent_product_url or workspace_public_url
-
-        # Get back URL from referrer, with fallback to parent product or workspace
-        back_url = get_back_url_from_referrer(request, team, fallback_url)
 
         # Check access using centralized access control
         from sbomify.apps.core.services.access_control import check_component_access
@@ -225,8 +218,6 @@ class ComponentDetailsPublicView(View):
             "has_passing_assessments": assessment_status.all_pass,
             "parent_product": parent_product,
             "parent_product_url": parent_product_url,
-            "back_url": back_url,
-            "fallback_url": fallback_url,
             "user_has_gated_access": user_has_gated_access,
             "access_request_status": access_request_status,
             "pending_request_needs_nda": pending_request_needs_nda,

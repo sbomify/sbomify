@@ -16,7 +16,6 @@ from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     build_custom_domain_url,
     custom_domain_redirect,
-    get_back_url_from_referrer,
     get_component_public_slug,
     get_public_path,
     get_workspace_public_url,
@@ -224,11 +223,8 @@ class ProductDetailsPublicView(View):
         brand = build_branding_context(team)
         is_custom_domain = getattr(request, "is_custom_domain", False)
 
-        # Get workspace public URL for breadcrumbs and back link fallback
+        # Get workspace public URL for breadcrumbs and the back link
         workspace_public_url = get_workspace_public_url(request, team)
-
-        # Get back URL from referrer, with fallback to workspace
-        back_url = get_back_url_from_referrer(request, team, workspace_public_url)
 
         # Prepare server-side data for Django templates
         from sbomify.apps.core.authz import can
@@ -317,9 +313,6 @@ class ProductDetailsPublicView(View):
             "has_passing_assessments": assessment_status.all_pass,
             # Workspace URL for breadcrumbs
             "workspace_public_url": workspace_public_url,
-            # Back URL from referrer or fallback
-            "back_url": back_url,
-            "fallback_url": workspace_public_url,
             # VDP availability
             "has_vdp": has_vdp,
             # Declaration of Conformity availability (CRA Annex V)
