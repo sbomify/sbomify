@@ -490,8 +490,12 @@ class TestHiddenItems:
         assert client.get("/", HTTP_HOST=HOST).status_code == 500
 
 
+def writes(queries: CaptureQueriesContext) -> list[str]:
+    return [q["sql"] for q in queries if q["sql"].startswith(("INSERT", "UPDATE", "DELETE"))]
+
+
 class TestAnonymousVisits:
-    """Crawlers and uptime checks read these pages, so a visit leaves nothing behind."""
+    """Crawlers and uptime checks read these pages, so a visit leaves nothing behind, with one exception below."""
 
     PAGES = ["home", "product", "releases", "release", "component", "component item", "advisory", "vdp", "declaration"]
 
@@ -506,7 +510,20 @@ class TestAnonymousVisits:
 
         assert response.status_code == (403 if (page, visibility) == ("component item", "gated") else 200)
         assert not response.cookies
-        assert [q["sql"] for q in queries if q["sql"].startswith(("INSERT", "UPDATE", "DELETE"))] == []
+        assert writes(queries) == []
+
+    def test_only_the_first_visit_of_a_product_without_artifacts_writes(self, client, trust_center):
+        """The exception: reading a product creates the "latest" release its pages show, where no upload has yet."""
+        Product.objects.create(team=trust_center, name="Widget", is_public=True)
+
+        with CaptureQueriesContext(connection) as first:
+            assert client.get("/product/widget/", HTTP_HOST=HOST).status_code == 200
+        with CaptureQueriesContext(connection) as second:
+            assert client.get("/product/widget/", HTTP_HOST=HOST).status_code == 200
+
+        assert writes(first)
+        assert all('"core_releases"' in sql for sql in writes(first))
+        assert writes(second) == []
 
     @pytest.mark.parametrize("page", PAGES)
     def test_the_page_says_nothing_about_who_asked(self, client, pages, page):
