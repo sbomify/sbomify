@@ -8,9 +8,10 @@ import re
 from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import uuid4
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.core import signing
 from django.db import DatabaseError, IntegrityError, OperationalError
@@ -23,6 +24,9 @@ from sbomify.apps.core.models import Component, Product
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.sbom_format_schemas import cyclonedx_1_6 as cdx16
 from sbomify.apps.teams.models import ContactProfile
+
+if TYPE_CHECKING:
+    from sbomify.apps.core.object_store import StorageClient
 
 log = logging.getLogger(__name__)
 
@@ -383,25 +387,9 @@ def sbom_was_generated_by_sbomify_action(sbom: SBOM) -> bool:
     return result
 
 
-def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
-    """
-    Fetch SBOM instance and raw bytes data for services that need bytes.
-
-    This function is similar to get_sbom_data() but returns the raw bytes
-    instead of parsed JSON, useful for services that need the original bytes.
-
-    Args:
-        sbom_id: The SBOM ID to fetch
-
-    Returns:
-        Tuple of (SBOM instance, raw bytes data)
-
-    Raises:
-        SBOMDataError: If any step fails with descriptive error message
-    """
-    # 1) Fetch SBOM from database
+def _sbom_row(sbom_id: str) -> SBOM:
     try:
-        sbom_instance = SBOM.objects.select_related("component").get(id=sbom_id)
+        return SBOM.objects.select_related("component").get(id=sbom_id)
     except SBOM.DoesNotExist:
         raise SBOMDataError(f"SBOM with ID {sbom_id} not found")
     except (DatabaseError, OperationalError) as db_err:
@@ -426,19 +414,63 @@ def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
             log.error(f"Database error fetching SBOM {sbom_id}: {db_err}")
             raise SBOMDataError(f"Failed to fetch SBOM data for {sbom_id}: database error")
 
-    if not sbom_instance.sbom_filename:
-        raise SBOMContentMissingError(f"SBOM {sbom_id} has no stored file")
 
-    # 2) Download SBOM data from S3
+_FIRST_READ_BYTES = 4 * 1024 * 1024
+"""How much of a stored SBOM is read before its size is asked for. Most are smaller, and need the one request."""
+
+
+def _stored_bytes_within(store: StorageClient, filename: str, max_bytes: int) -> bytes | None:
+    """The stored file, or ``SBOMDataError`` once it is known to be larger than ``max_bytes``."""
+    first_read = min(_FIRST_READ_BYTES, max_bytes + 1)
+    data = store.get_sbom_data_prefix(filename, first_read)
+    if data is None or len(data) < first_read:
+        return data
+    try:
+        size = store.get_sbom_size(filename)
+    except (ClientError, BotoCoreError):
+        size = None  # A store that will not tell still answers the bounded read below.
+    if size is None or size <= max_bytes:
+        data = store.get_sbom_data_prefix(filename, max_bytes + 1)
+        if data is None or len(data) <= max_bytes:
+            return data
+    raise SBOMDataError(f"SBOM {filename} is larger than {max_bytes} bytes")
+
+
+def get_sbom_data_bytes(sbom: str | SBOM, max_bytes: int | None = None) -> tuple[SBOM, bytes]:
+    """
+    Fetch SBOM instance and raw bytes data for services that need bytes.
+
+    This function is similar to get_sbom_data() but returns the raw bytes
+    instead of parsed JSON, useful for services that need the original bytes.
+
+    Args:
+        sbom: The SBOM ID to fetch, or the row itself, which is not read again
+        max_bytes: The most the caller can use. A larger file is refused
+            without being downloaded
+
+    Returns:
+        Tuple of (SBOM instance, raw bytes data)
+
+    Raises:
+        SBOMDataError: If any step fails with descriptive error message
+    """
+    sbom_instance = _sbom_row(sbom) if isinstance(sbom, str) else sbom
+    if not sbom_instance.sbom_filename:
+        raise SBOMContentMissingError(f"SBOM {sbom_instance.id} has no stored file")
+
+    # Download SBOM data from S3
     from sbomify.apps.core.object_store import StorageClient
 
     s3_client = StorageClient(bucket_type="SBOMS")
-    sbom_bytes = s3_client.get_sbom_data(sbom_instance.sbom_filename)
+    if max_bytes is None:
+        sbom_bytes = s3_client.get_sbom_data(sbom_instance.sbom_filename)
+    else:
+        sbom_bytes = _stored_bytes_within(s3_client, sbom_instance.sbom_filename, max_bytes)
 
     if not sbom_bytes:
         raise SBOMContentMissingError(f"Failed to download SBOM {sbom_instance.sbom_filename} from S3 (empty data)")
 
-    # 3) Validate that it's valid data (basic check without parsing)
+    # Validate that it's valid data (basic check without parsing)
     try:
         sbom_bytes.decode("utf-8")
     except UnicodeDecodeError as e:
