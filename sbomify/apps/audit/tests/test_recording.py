@@ -133,6 +133,8 @@ def test_refused_write_is_recorded_as_denied(client, enterprise, member_user):
         # An HTMX form answers with a toast, any other with a message on the page it returns to.
         ("audit:retention", {"retention_days": "soon"}, 200, Outcome.FAILURE),
         ("controls:status_update", {}, 302, Outcome.FAILURE),
+        # This one comes back with the reason beside the field.
+        ("workspaces:invite_user", {"email": "not-an-email", "role": "member"}, 400, Outcome.FAILURE),
         ("audit:retention", {"retention_days": "365"}, 200, Outcome.SUCCESS),
     ],
 )
