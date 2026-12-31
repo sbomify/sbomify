@@ -316,8 +316,10 @@ class TestAddresses:
 
         assert not stored_copies()
 
-    @pytest.mark.parametrize("path", ["/accounts/confirm-email/anything/", "/api/v2/plugins/registered"])
-    def test_a_path_no_page_vouches_for_is_not(self, client, trust_center, path):
+    @pytest.mark.parametrize("path", ["/product/acme-widget/", "/api/v2/plugins/registered"])
+    def test_a_path_no_page_vouches_for_is_not(self, client, pages, path, mocker):
+        mocker.patch("sbomify.apps.core.views.product_details_public.keep_outage_copy")
+
         assert client.get(path, HTTP_HOST=HOST).status_code == 200
 
         assert not stored_copies()
