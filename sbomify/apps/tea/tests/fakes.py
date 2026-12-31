@@ -5,8 +5,21 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from libtea.exceptions import TeaNotFoundError
+import requests
+from libtea._http import TeaHttpClient
+from libtea.exceptions import TeaNotFoundError, TeaRequestError
 from libtea.models import CLE, Artifact, Collection, Component, Release
+
+
+def too_many_requests() -> TeaRequestError:
+    """What libtea raises for a 429. Made by libtea, because only its message says which status it was."""
+    response = requests.Response()
+    response.status_code = 429
+    try:
+        TeaHttpClient._raise_for_status(response)
+    except TeaRequestError as exc:
+        return exc
+    raise AssertionError("libtea accepts a 429")
 
 
 def artifact(uuid: str, version: int = 1, sha: str = "a") -> dict[str, Any]:

@@ -5,14 +5,17 @@ This module provides URL patterns for the TEA API endpoints.
 The actual API routes are handled by Django Ninja router.
 """
 
+import math
+
 from django.http import HttpRequest, HttpResponse
 from django.urls import NoReverseMatch, path, reverse
 from ninja import NinjaAPI
-from ninja.errors import ValidationError
+from ninja.errors import Throttled, ValidationError
 from ninja.openapi.docs import Swagger
 from ninja.types import DictStrAny
 
 from sbomify.apis import UTCZRenderer
+from sbomify.apps.access_tokens.throttling import TeaRateThrottle
 from sbomify.apps.tea.apis import router
 from sbomify.apps.tea.mappers import TEA_API_VERSION
 from sbomify.backend_outage import unavailable_backend
@@ -65,6 +68,8 @@ class MountAwareNinjaAPI(NinjaAPI):
 # Create a dedicated NinjaAPI instance for TEA
 # This allows TEA to have its own OpenAPI docs
 tea_api = MountAwareNinjaAPI(
+    # Every route is anonymous, so there is no token to limit by.
+    throttle=[TeaRateThrottle()],
     renderer=UTCZRenderer(),
     title="Transparency Exchange API (TEA)",
     version=TEA_API_VERSION,
@@ -110,6 +115,16 @@ def tea_invalid_request(request: HttpRequest, exc: ValidationError) -> HttpRespo
     """Answer a malformed request with TEA 1.0.0's error body, not ninja's 422."""
     message = "; ".join(f"{'.'.join(map(str, error['loc'][1:]))}: {error['msg']}" for error in exc.errors)
     return tea_api.create_response(request, {"error": "INVALID_REQUEST", "message": message}, status=400)
+
+
+@tea_api.exception_handler(Throttled)
+def tea_too_many_requests(request: HttpRequest, exc: Throttled) -> HttpResponse:
+    """Answer a throttled request in TEA 1.0.0's error shape, saying when to retry. Ninja's own answer drops that."""
+    body = {"error": "TOO_MANY_REQUESTS", "message": "Too many requests."}
+    response = tea_api.create_response(request, body, status=429)
+    if exc.wait is not None:
+        response["Retry-After"] = str(max(1, math.ceil(exc.wait)))
+    return response
 
 
 tea_api.add_router("/", router)

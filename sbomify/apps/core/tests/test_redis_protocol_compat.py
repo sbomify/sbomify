@@ -1,4 +1,4 @@
-"""The cache, task broker and channel layer work against Valkey and against Redis.
+"""The cache, rate limiter, task broker and channel layer work against Valkey and against Redis.
 
 sbomify ships with Valkey and supports Redis, and the two have diverged since
 Valkey forked: different RDB formats, different release lines, scripting
@@ -13,7 +13,11 @@ each image (``REDIS_IMAGE`` in ``docker-compose.tests.yml``).
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -22,6 +26,9 @@ import pytest
 import redis
 from channels_redis.core import RedisChannelLayer
 from django.conf import settings
+from django.core.cache.backends.base import BaseCache
+from django.core.cache.backends.locmem import LocMemCache
+from django.test import RequestFactory
 from django_redis.cache import RedisCache
 from dramatiq import Worker
 from dramatiq.results import Results
@@ -30,6 +37,8 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from sbomify import settings as production_settings
+from sbomify.apps.access_tokens import throttling
+from sbomify.apps.access_tokens.throttling import AnonymousIPRateThrottle
 from sbomify.dramatiq_broker import RedisBroker
 
 
@@ -69,21 +78,21 @@ def test_reports_which_server_it_ran_against(server: dict[str, Any], record_prop
     assert int(str(version).split(".")[0]) >= 7
 
 
-class TestCache:
-    @pytest.fixture
-    def caches(self, server: dict[str, Any], namespace: str) -> Iterator[dict[str, RedisCache]]:
-        built = production_settings.build_redis_caches(settings.REDIS_CACHE_URL)
-        caches = {
-            alias: RedisCache(config["LOCATION"], {**config, "KEY_PREFIX": namespace})
-            for alias, config in built.items()
-        }
-        try:
-            yield caches
-        finally:
-            for cache in caches.values():
-                cache.close()
-            _purge(settings.REDIS_CACHE_URL, namespace)
+@pytest.fixture
+def caches(server: dict[str, Any], namespace: str) -> Iterator[dict[str, RedisCache]]:
+    built = production_settings.build_redis_caches(settings.REDIS_CACHE_URL)
+    caches = {
+        alias: RedisCache(config["LOCATION"], {**config, "KEY_PREFIX": namespace}) for alias, config in built.items()
+    }
+    try:
+        yield caches
+    finally:
+        for cache in caches.values():
+            cache.close()
+        _purge(settings.REDIS_CACHE_URL, namespace)
 
+
+class TestCache:
     def test_every_operation_the_app_uses(self, caches: dict[str, RedisCache]) -> None:
         cache = caches["default"]
 
@@ -101,13 +110,99 @@ class TestCache:
         assert cache.incr("counter") == 2
         assert cache.incr("counter", 5) == 7
 
-        cache.set_many({"tea:a": 1, "tea:b": 2, "other": 3}, timeout=60)
-        assert cache.delete_pattern("tea:*") == 2
-        assert cache.get_many(["tea:a", "tea:b", "other"]) == {"other": 3}
+        assert cache.get_or_set("generation", lambda: "first", timeout=60) == "first"
+        assert cache.get_or_set("generation", lambda: "second", timeout=60) == "first"
+        assert cache.delete("generation") is True
+        assert cache.get_or_set("generation", lambda: "second", timeout=60) == "second"
+
+        cache.set_many({"a": 1, "b": 2}, timeout=60)
+        assert cache.get_many(["a", "b", "missing"]) == {"a": 1, "b": 2}
 
     def test_throttle_alias_shares_the_store(self, caches: dict[str, RedisCache]) -> None:
         caches["throttle"].set("window", 3, timeout=60)
         assert caches["default"].get("window") == 3
+
+
+class TestRateLimit:
+    """The limiter counts in a script on the server, which no test on the in-memory cache reaches."""
+
+    @pytest.fixture(autouse=True)
+    def _use_the_server(self, caches: dict[str, RedisCache], monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(throttling, "caches", caches)
+        monkeypatch.setattr(AnonymousIPRateThrottle, "_backend_refusal_until", 0.0)
+
+    @staticmethod
+    def _request() -> Any:
+        return RequestFactory().get("/api/v1/anything", REMOTE_ADDR="203.0.113.7")
+
+    def test_a_burst_from_one_caller_gets_its_limit_and_no_more(self) -> None:
+        throttle = AnonymousIPRateThrottle(rate="10/min")
+        together = Barrier(40)
+
+        def send(_: int) -> bool:
+            together.wait(timeout=10)
+            return throttle.allow_request(self._request())
+
+        with ThreadPoolExecutor(40) as pool:
+            allowed = list(pool.map(send, range(40)))
+
+        assert allowed.count(True) == 10
+
+    def test_the_window_slides_as_the_in_memory_one_does(
+        self, caches: dict[str, RedisCache], namespace: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def answers(cache: BaseCache) -> list[tuple[bool, tuple[int, int, int], float | None]]:
+            monkeypatch.setattr(throttling, "caches", {"throttle": cache})
+            throttle = AnonymousIPRateThrottle(rate="2/min")
+            seen = []
+            for now in (1000.25, 1030.5, 1040.25, 1060.25, 1061.0, 1090.5):
+                clock = SimpleNamespace(time=lambda now=now: now, monotonic=time.monotonic)
+                monkeypatch.setattr(throttling, "time", clock)
+                request = self._request()
+                allowed = throttle.allow_request(request)
+                seen.append((allowed, request._access_token_ratelimit, throttle.wait()))
+            return seen
+
+        expected = [
+            (True, (2, 1, 1061), None),
+            (True, (2, 0, 1061), None),
+            (False, (2, 0, 1061), 20.0),
+            (True, (2, 0, 1091), None),
+            (False, (2, 0, 1091), 29.5),
+            (True, (2, 0, 1121), None),
+        ]
+        assert answers(LocMemCache(namespace, {})) == expected
+        assert answers(caches["throttle"]) == expected
+
+    def test_an_idle_callers_window_expires(self, caches: dict[str, RedisCache]) -> None:
+        AnonymousIPRateThrottle(rate="2/min").allow_request(self._request())
+
+        client = caches["throttle"].client.get_client()
+        (key,) = client.scan_iter(caches["throttle"].make_key("*"))
+        assert 0 < client.ttl(key) <= 60
+
+    def test_a_window_an_earlier_release_wrote_does_not_get_in_the_way(self, caches: dict[str, RedisCache]) -> None:
+        """Both releases run during a rollout, and the earlier one keeps a pickled list."""
+        earlier = [time.time()]
+        caches["throttle"].set("throttle_anon_ip_203.0.113.7", earlier, 60)
+
+        assert AnonymousIPRateThrottle(rate="2/min").allow_request(self._request()) is True
+        assert caches["throttle"].get("throttle_anon_ip_203.0.113.7") == earlier
+
+    def test_an_error_from_the_server_is_a_refusal(
+        self, caches: dict[str, RedisCache], monkeypatch: pytest.MonkeyPatch, mocker: Any
+    ) -> None:
+        """Here a key of the wrong type. A full or read-only server answers with the same class of error."""
+        logged = mocker.patch.object(throttling, "logger")
+        throttle = AnonymousIPRateThrottle(rate="2/min")
+        assert throttle.allow_request(self._request()) is True
+        client = caches["throttle"].client.get_client()
+        (key,) = client.scan_iter(caches["throttle"].make_key("*"))
+        client.set(key, "not a window")
+
+        assert throttle.allow_request(self._request()) is False
+        assert throttle.wait() == 5.0
+        assert logged.exception.call_count == 1
 
 
 class TestTaskBroker:

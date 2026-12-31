@@ -42,7 +42,7 @@ from sbomify.apps.core.services.release_lifecycle import _surviving, broadcast_r
 from sbomify.apps.sboms.models import CLEEventType
 from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription, TeaSubscriptionEvent
 from sbomify.apps.tea.pins import repoint_latest_pins
-from sbomify.apps.tea.services.remote import RemoteServer, identifiers
+from sbomify.apps.tea.services.remote import RemoteServer, identifiers, is_busy
 
 log = logging.getLogger(__name__)
 
@@ -238,6 +238,9 @@ def fetch(subscription: TeaSubscription, client: TeaClient, now: datetime) -> Fe
         raise CheckFailed(TeaSubscription.Status.UNREACHABLE, "The server did not answer.") from exc
     except TeaError as exc:
         log.info("TEA subscription %s: answer refused: %s", subscription.pk, exc)
+        if is_busy(exc):
+            message = "The server is busy. sbomify will check again later."
+            raise CheckFailed(TeaSubscription.Status.UNREACHABLE, message) from exc
         raise CheckFailed(TeaSubscription.Status.ERROR, "The server's answer is not valid TEA 1.0.") from exc
     _refuse_oversized(fetched)
     return fetched

@@ -36,6 +36,7 @@ from sbomify.apps.compliance.views._public_helpers import (
     markdown_to_html,
     remove_signature_place_for_public,
 )
+from sbomify.apps.core.stale_cache import keep_outage_copy
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ class ProductDoCPublicView(View):
         # Safe: markdown_to_html escapes all input via html.escape() before adding markup.
         doc_html = mark_safe(markdown_to_html(content))  # nosec B703 B308  # noqa: S308
 
+        keep_outage_copy(request)
         return render(
             request,
             "compliance/doc_public.html.j2",

@@ -43,7 +43,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import get_download_url_for_document, get_download_url_for_sbom
-from sbomify.apps.tea.cache import TEA_TEAM_ATTR, hash_key_part, tea_cached
+from sbomify.apps.tea.cache import TEA_TEAM_ATTR, tea_cached
 from sbomify.apps.tea.mappers import (
     TEA_API_VERSION,
     TEA_IDENTIFIER_TYPE_MAPPING,
@@ -544,14 +544,24 @@ def _invalid(message: str, error: ErrorType = ErrorType.INVALID_REQUEST) -> tupl
     return 400, TEAErrorResponse(error=error, message=message)
 
 
-def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def _cached(
+    key_builder: Callable[..., tuple[str, ...] | None],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``tea_cached``, keyed under the TEA version too, with its 400 body in the TEA error shape.
 
     The version keeps a response the 0.4.0 API cached under the same names from being served here.
     """
 
+    def versioned_key(**kwargs: Any) -> tuple[str, ...] | None:
+        # UUID() takes any case and dashes anywhere, so one object has countless spellings. Only its own is cached.
+        uuid = kwargs.get("uuid")
+        parts = key_builder(**kwargs)
+        if parts is None or (uuid is not None and uuid != str(UUID(uuid))):
+            return None
+        return (TEA_API_VERSION, *parts)
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        cached = tea_cached(lambda **kwargs: (TEA_API_VERSION, *key_builder(**kwargs)))(func)
+        cached = tea_cached(versioned_key)(func)
 
         @wraps(func)
         def wrapper(request: HttpRequest, **kwargs: Any) -> Any:
@@ -572,8 +582,16 @@ def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[.
     return decorator
 
 
-def _page_key(name: str) -> Callable[..., tuple[str, ...]]:
-    """Cache key for a paginated endpoint: every parameter that changes its response."""
+# The page sizes worth caching: this API's default, and the maximum, which libtea asks for.
+_CACHED_PAGE_SIZES = (25, 100)
+
+
+def _page_key(name: str) -> Callable[..., tuple[str, ...] | None]:
+    """Cache key for a paginated endpoint: the first page, unfiltered, in each order.
+
+    An identifier is free text, and a page token is signed with the time it was
+    made, so neither has a bounded number of values.
+    """
 
     def key(
         uuid: str = "",
@@ -584,10 +602,10 @@ def _page_key(name: str) -> Callable[..., tuple[str, ...]]:
         idType: str | None = None,
         idValue: str | None = None,
         **_: Any,
-    ) -> tuple[str, ...]:
-        token = hash_key_part(pageToken) if pageToken is not None else ""
-        id_value = hash_key_part(idValue) if idValue else ""
-        return (name, uuid, f"size={pageSize}&token={token}&sort={sortField}:{sortOrder}&id={idType}:{id_value}")
+    ) -> tuple[str, ...] | None:
+        if pageToken is not None or idType is not None or idValue is not None or pageSize not in _CACHED_PAGE_SIZES:
+            return None
+        return (name, uuid, f"size={pageSize}&sort={sortField}:{sortOrder}")
 
     return key
 
@@ -617,11 +635,16 @@ def _page(
 ) -> tuple[int, Any]:
     """Answer one page of ``rows``.
 
-    The page token is signed and carries the next offset plus ``state``, the
-    request path and every parameter that selects or orders the results, so a
-    token used with a different query is rejected, as TEA 1.0.0 requires.
+    The page token is signed and carries the next offset plus the query: the
+    workspace, the endpoint, the object and ``state``, every parameter that
+    selects or orders the results. A token used with a different query is
+    rejected, as TEA 1.0.0 requires. The path is left out. One query has many,
+    and a cached page is served to all of them.
     """
-    query = [request.path, *state]
+    match = request.resolver_match
+    assert match is not None  # Set for every request that reaches an endpoint.
+    uuid = match.kwargs.get("uuid")
+    query = [getattr(request, TEA_TEAM_ATTR).key, match.url_name, str(UUID(uuid)) if uuid else None, *state]
     offset = 0
     if page_token is not None:
         try:
@@ -675,7 +698,8 @@ _COMPONENT_RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "created_
     description="Resolves a TEI, in either the tei:// or the urn:tei: form, or a PURL to product release UUIDs. "
     "Give exactly one of tei and purl.",
 )
-@_cached(lambda tei=None, purl=None, **_: ("discovery", hash_key_part(f"tei={tei}&purl={purl}")))
+# Not cached: the identifier is the caller's text, and many spell one release (a TEI's domain is not checked).
+@_cached(lambda **_: None)
 def discovery(
     request: HttpRequest,
     tei: str | None = Query(None, max_length=2048, description="Transparency Exchange Identifier (TEI)"),  # type: ignore[type-arg]

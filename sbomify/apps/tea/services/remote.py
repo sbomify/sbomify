@@ -21,7 +21,14 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from libtea import TeaClient
 from libtea.discovery import fetch_well_known, parse_tei, select_best_endpoint
-from libtea.exceptions import TeaConnectionError, TeaDiscoveryError, TeaError, TeaNotFoundError, TeaServerError
+from libtea.exceptions import (
+    TeaConnectionError,
+    TeaDiscoveryError,
+    TeaError,
+    TeaNotFoundError,
+    TeaRequestError,
+    TeaServerError,
+)
 from libtea.models import Collection, Identifier
 
 from sbomify.apps.core.domain.exceptions import ExternalServiceError, NotFoundError, ValidationError
@@ -128,6 +135,11 @@ def _from_domain(domain: str) -> RemoteServer:
     return RemoteServer(base_url, best.matched_version)
 
 
+def is_busy(error: TeaError) -> bool:
+    """Whether the server answered 429: too many requests, for now. libtea gives the status only in its message."""
+    return isinstance(error, TeaRequestError) and str(error).startswith("Client error: HTTP 429")
+
+
 def read(call: Callable[[], _T]) -> _T:
     """Run one remote read, turning libtea's errors into ones a page or the API can answer with."""
     try:
@@ -139,6 +151,8 @@ def read(call: Callable[[], _T]) -> _T:
         raise ExternalServiceError("The server did not answer. Try again later.", service="tea") from exc
     except TeaError as exc:
         log.info("TEA server answer refused: %s", exc)
+        if is_busy(exc):
+            raise ExternalServiceError("The server is busy. Try again in a minute.", service="tea") from exc
         raise ExternalServiceError("The server's answer is not valid TEA 1.0.", service="tea") from exc
 
 
