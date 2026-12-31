@@ -1212,6 +1212,8 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 except Member.DoesNotExist:
                     # Guest member doesn't exist, nothing to remove
                     pass
+                # An invitation from before the revocation must not let them back in
+                Invitation.objects.filter(team=team, email__iexact=access_request.user.email, role=ROLE_GUEST).delete()
 
             elif action == "clear_rejection":
                 # Check status inside transaction after locking

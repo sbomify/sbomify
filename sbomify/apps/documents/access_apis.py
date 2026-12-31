@@ -17,7 +17,7 @@ from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
-from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.models import Invitation, Member, Workspace
 
 from .access_models import AccessRequest, NDASignature
 from .access_schemas import (
@@ -698,6 +698,10 @@ def revoke_access_request(request: HttpRequest, request_id: str) -> Any:
         except Member.DoesNotExist:
             # Guest member doesn't exist, nothing to remove
             pass
+        # An invitation from before the revocation must not let them back in
+        Invitation.objects.filter(
+            team=access_request.team, email__iexact=access_request.user.email, role=ROLE_GUEST
+        ).delete()
 
     # Cache invalidation outside transaction
     # Invalidate cache after transaction commits
