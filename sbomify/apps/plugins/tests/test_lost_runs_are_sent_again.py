@@ -124,12 +124,22 @@ def test_a_plugin_the_workspace_no_longer_runs_is_not_started(sbom, send, change
 
 
 def test_a_run_is_given_up_on_after_a_day(sbom, send) -> None:
-    lost(sbom, age=timedelta(hours=25))
+    lost(sbom, age=timedelta(hours=25), retry_at=timezone.now() - timedelta(minutes=61))
 
     assert sweep_stranded_runs() == 1
 
     send.assert_not_called()
     assert AssessmentRun.objects.get().status == "completed"
+
+
+def test_a_run_nobody_could_look_after_is_sent_before_it_is_given_up_on(sbom, send) -> None:
+    """The workers were down all day, and the sweep with them."""
+    lost(sbom, age=timedelta(hours=30))
+
+    assert sweep_stranded_runs() == 0
+
+    send.assert_called_once()
+    assert AssessmentRun.objects.get().status == "pending"
 
 
 def test_a_run_that_brought_its_workers_down_is_not_sent_again(sbom, send) -> None:
@@ -170,6 +180,7 @@ def test_a_refresh_nobody_finished_does_not_replace_the_result(sbom, send, run_r
         run_reason=run_reason,
         status=status,
         started_at=started if status == "running" else None,
+        retry_at=timezone.now() - timedelta(minutes=61),
     )
 
     assert sweep_stranded_runs() == 1

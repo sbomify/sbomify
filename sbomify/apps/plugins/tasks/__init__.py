@@ -661,7 +661,7 @@ def run_assessment_task(
             # message bound how many workers one artifact can bring down.
             wait = max(e.free_at - timezone.now(), timedelta())
             raise dramatiq.Retry(str(e), delay=int(wait.total_seconds() * 1000) + 1000) from e
-        _announce_settled_again(_existing_run_id)
+        _announce_settled_again(e.run_id)
         return {"status": "skipped", "reason": str(e), "sbom_id": sbom_id, "task": "run_assessment"}
 
     except SBOMGoneError as e:
@@ -704,7 +704,7 @@ def assessment_actor(run_reason: str) -> Any:
     return run_scheduled_assessment_task if run_reason == RunReason.SCHEDULED_REFRESH else run_assessment_task
 
 
-def _announce_settled_again(run_id: str | None) -> None:
+def _announce_settled_again(run_id: str) -> None:
     """Repeat what follows a settled run, for a worker that died after the result was committed.
 
     Safe to repeat: pages only repaint, and a dependent that has seen the result is not run again.
@@ -712,7 +712,7 @@ def _announce_settled_again(run_id: str | None) -> None:
     from ..models import AssessmentRun
     from ..signals import enqueue_dependents_for_completion
 
-    run = AssessmentRun.objects.defer("result").filter(id=run_id).first() if run_id else None
+    run = AssessmentRun.objects.defer("result").filter(id=run_id).first()
     if run is not None and run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
         announce_assessment_settled(str(run.sbom_id), run.plugin_name, run.status)
         enqueue_dependents_for_completion(run)

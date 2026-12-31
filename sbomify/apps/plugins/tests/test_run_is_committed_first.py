@@ -20,6 +20,7 @@ from django.utils import timezone
 from dramatiq.middleware import TimeLimitExceeded
 
 from sbomify.apps.core.models import Component
+from sbomify.apps.plugins.latest import latest_run_ids
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.orchestrator import PluginOrchestrator, RunTakenError
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError
@@ -258,6 +259,21 @@ def test_copies_of_a_message_whose_run_is_gone_run_once(sbom, queued) -> None:
     assert deliver(sbom, queued)["status"] == "skipped"
 
     assert WatchedPlugin.attempts == 1
+
+
+def test_a_check_given_up_on_before_its_message_came_still_runs_once(sbom, queued) -> None:
+    """The message waited behind a long queue. The result it was given up with stays as it is."""
+    AssessmentRun.objects.update(created_at=timezone.now() - timedelta(hours=30))
+    assert sweep_stranded_runs() == 1
+    given_up_with = AssessmentRun.objects.values().get(id=queued.id)
+
+    assert deliver(sbom, queued)["status"] == "completed"
+    assert deliver(sbom, queued)["status"] == "skipped"
+
+    assert WatchedPlugin.attempts == 1
+    assert AssessmentRun.objects.values().get(id=queued.id) == given_up_with
+    [latest] = latest_run_ids(AssessmentRun.objects.all(), [sbom.id])
+    assert latest != queued.id
 
 
 def test_a_run_waiting_for_its_retry_is_not_started_by_another_message(sbom, queued, mocker) -> None:

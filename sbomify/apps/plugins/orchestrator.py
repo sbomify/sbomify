@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
+from uuid import uuid5
 
 from django.db import IntegrityError, InterfaceError, OperationalError, connection, transaction
 from django.db.models import F, QuerySet
@@ -146,6 +147,7 @@ class RunTakenError(Exception):
         super().__init__(
             f"AssessmentRun {run_id} is " + (f"claimed until {free_at}" if free_at else "already dealt with")
         )
+        self.run_id = str(run_id)
         self.free_at = free_at
 
 
@@ -573,6 +575,17 @@ class PluginOrchestrator:
                     f"AssessmentRun '{run_id}' belongs to plugin '{run.plugin_name}', not '{metadata.name}'"
                 )
             if run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+                if run.started_at is None:
+                    # The sweep gave up on it while its message was still in the queue. What it
+                    # was closed with stays, and the work gets a run of its own, the same one
+                    # for every copy of the message.
+                    return self._claim(
+                        str(uuid5(run.id, "late")),
+                        metadata,
+                        sbom_id=sbom_id,
+                        plugin_config_hash=plugin_config_hash,
+                        **asked_by,
+                    )
                 raise RunTakenError(run_id)
             if run.status == RunStatus.RUNNING.value and run.retry_at is not None and run.retry_at > now:
                 raise RunTakenError(run_id, run.retry_at)

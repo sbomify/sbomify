@@ -46,6 +46,8 @@ STRANDED_AFTER = timedelta(hours=1)
 
 #: How old a waiting run may be and still be sent again. Each run is sent at most once per
 #: STRANDED_AFTER, and a message that was only slow finds its run dealt with and does nothing.
+#: One the sweep did not get to for twice that long is sent whatever its age: the workers were
+#: down or far behind, and the sweep with them, so it had no chance yet.
 SEND_AGAIN_FOR = timedelta(hours=24)
 
 _UNSETTLED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
@@ -143,7 +145,7 @@ def sweep_stranded_runs() -> int:
                 continue
             if (
                 waiting.status == RunStatus.PENDING.value
-                and waiting.created_at > now - SEND_AGAIN_FOR
+                and (waiting.created_at > now - SEND_AGAIN_FOR or waiting.since < cutoff - STRANDED_AFTER)
                 and _send_again(waiting)
             ):
                 sent_again += 1
