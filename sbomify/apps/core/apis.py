@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Q, QuerySet, Value
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -4555,60 +4555,25 @@ def list_release_artifacts(
             )
         )
 
-        available_artifacts = []
-
-        # Add available SBOMs
-        available_sboms = (
-            SBOM.objects.filter(component__in=product_components)
-            .exclude(id__in=existing_sbom_ids)
-            .order_by("-created_at")
+        available_sboms = SBOM.objects.filter(component__in=product_components).exclude(id__in=existing_sbom_ids)
+        available_documents = Document.objects.filter(component__in=product_components).exclude(
+            id__in=existing_document_ids
         )
 
-        for sbom in available_sboms:
-            available_artifacts.append(
-                {
-                    "id": str(sbom.id),
-                    "artifact_type": "sbom",
-                    "name": sbom.name,
-                    "component": {
-                        "id": str(sbom.component.id),
-                        "name": sbom.component.name,
-                    },
-                    "format": sbom.format,
-                    "format_version": sbom.format_version,
-                    "version": sbom.version or "",
-                    "bom_type": sbom.bom_type,
-                    "created_at": sbom.created_at.isoformat(),
-                }
+        # Both kinds as one list of ids, most recent first and an SBOM before a
+        # document of the same moment. The database pages it, so only the rows
+        # of the page asked for are read.
+        available: Any = (
+            available_sboms.order_by()
+            .annotate(kind=Value("sbom"))
+            .values_list("kind", "id", "created_at")
+            .union(
+                available_documents.order_by().annotate(kind=Value("document")).values_list("kind", "id", "created_at"),
+                all=True,
             )
-
-        # Add available Documents
-        available_documents = (
-            Document.objects.filter(component__in=product_components)
-            .exclude(id__in=existing_document_ids)
-            .order_by("-created_at")
+            .order_by("-created_at", "-kind", "id")
         )
-
-        for document in available_documents:
-            available_artifacts.append(
-                {
-                    "id": str(document.id),
-                    "artifact_type": "document",
-                    "name": document.name,
-                    "component": {
-                        "id": str(document.component.id),
-                        "name": document.component.name,
-                    },
-                    "document_type": document.document_type,
-                    "version": document.version or "",
-                    "created_at": document.created_at.isoformat(),
-                }
-            )
-
-        # Sort by created_at descending (most recent first)
-        available_artifacts.sort(key=lambda x: x["created_at"], reverse=True)  # type: ignore[arg-type, return-value]
-        # Apply pagination manually
-        total_items = len(available_artifacts)
+        total_items = available.count()
 
         # Extract pagination parameters properly
         page_num = page if isinstance(page, int) else int(request.GET.get("page", 1))
@@ -4622,12 +4587,59 @@ def list_release_artifacts(
             # list, and leaving page_num alone would report page 2 of 1.
             page_num = 1
             page_size_num = total_items
-            paginated_artifacts = available_artifacts
         else:
             page_size_num = min(max(1, page_size_num), 100)  # Ensure page_size is between 1 and 100
-            start_index = (page_num - 1) * page_size_num
-            end_index = start_index + page_size_num
-            paginated_artifacts = available_artifacts[start_index:end_index]
+        start_index = (page_num - 1) * page_size_num
+        # A page past the end is empty, and its offset may be more than the database can count to.
+        rows = available[start_index : start_index + page_size_num] if start_index < total_items else []
+        on_page = [(kind, pk) for kind, pk, _ in rows]
+
+        listed = ("name", "version", "created_at", "component", "component__name")
+        sboms = (
+            SBOM.objects.select_related("component")
+            .only("format", "format_version", "bom_type", *listed)
+            .in_bulk([pk for kind, pk in on_page if kind == "sbom"])
+        )
+        documents = (
+            Document.objects.select_related("component")
+            .only("document_type", *listed)
+            .in_bulk([pk for kind, pk in on_page if kind == "document"])
+        )
+
+        available_artifacts: list[dict[str, Any]] = []
+        for kind, pk in on_page:
+            if kind == "sbom" and (sbom := sboms.get(pk)):
+                available_artifacts.append(
+                    {
+                        "id": str(sbom.id),
+                        "artifact_type": "sbom",
+                        "name": sbom.name,
+                        "component": {
+                            "id": str(sbom.component.id),
+                            "name": sbom.component.name,
+                        },
+                        "format": sbom.format,
+                        "format_version": sbom.format_version,
+                        "version": sbom.version or "",
+                        "bom_type": sbom.bom_type,
+                        "created_at": sbom.created_at.isoformat(),
+                    }
+                )
+            elif kind == "document" and (document := documents.get(pk)):
+                available_artifacts.append(
+                    {
+                        "id": str(document.id),
+                        "artifact_type": "document",
+                        "name": document.name,
+                        "component": {
+                            "id": str(document.component.id),
+                            "name": document.component.name,
+                        },
+                        "document_type": document.document_type,
+                        "version": document.version or "",
+                        "created_at": document.created_at.isoformat(),
+                    }
+                )
 
         # Create pagination metadata
         from sbomify.apps.core.schemas import PaginationMeta
@@ -4645,7 +4657,7 @@ def list_release_artifacts(
             has_next=page_num < total_pages,
         )
 
-        return {"items": paginated_artifacts, "pagination": pagination_meta}
+        return {"items": available_artifacts, "pagination": pagination_meta}
 
 
 @router.post(
