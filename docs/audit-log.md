@@ -121,6 +121,10 @@ removed, and old entries removed while still inside retention. A gap that
 retention made is not reported. Sequence numbers never restart, even after
 every event of a workspace has expired.
 
+`verify_audit_chains` checks every workspace on Sundays at 04:00 UTC and logs
+an `audit_chain_broken` error for each one that does not verify. Alert on that
+line.
+
 Each row records the hash format it was sealed with (`hash_version`). Changing
 what the hash covers means adding `audit_events_canonical_v2`, never editing v1.
 

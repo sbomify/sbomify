@@ -33,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from django.db import connection
+from django.db import connection, transaction
 
 # Every statement below is a literal: table names and the retention bounds are
 # written out rather than formatted in, so nothing assembled at runtime ever
@@ -321,7 +321,8 @@ def verify_chain(workspace_id: int) -> ChainReport:
     last_seq: int | None = None
     last_hash = ""
     checked = 0
-    with connection.cursor() as cursor:
+    # Read in chunks: a chain holds up to ten years of events.
+    with transaction.atomic(), connection.chunked_cursor() as cursor:
         head = None
         cursor.execute(VERIFY_SQL, [workspace_id, workspace_id])
         for (
@@ -334,7 +335,7 @@ def verify_chain(workspace_id: int) -> ChainReport:
             entry_hash,
             expected_prev,
             previous_seq,
-        ) in cursor.fetchall():
+        ) in cursor:
             if head_seq is not None:
                 head = (head_seq, head_hash, purged_through)
             if seq is None:
