@@ -281,9 +281,10 @@ web:
     # (the Kubernetes default) can leave a broken tier undrainable.
     unhealthyPodEvictionPolicy: AlwaysAllow
 
-  # Probe tuning. The startup probe is what tolerates a slow cold start; the
-  # liveness probe stays fast and cheap so a slow dependency cannot cause a
-  # restart storm.
+  # Probe tuning. The startup probe is what tolerates a slow cold start. All
+  # three ask only whether the process answers HTTP (caddy.healthPath + live/),
+  # so a pod stays Ready and is not restarted while the database is down.
+  # Point your monitoring at caddy.healthPath itself, which checks the database.
   probes:
     startup:
       failureThreshold: 30
@@ -535,7 +536,8 @@ caddy:
 
   # Path of the Django health endpoint, exempt from the HTTPS redirect.
   # Passed to the app as HEALTH_CHECK_PATH and used by the Caddyfile, the
-  # probes and the edge test, so changing it here moves all of them together.
+  # probes (which add live/ to it) and the edge test, so changing it here moves
+  # all of them together.
   # Must be one segment between slashes, e.g. /my-health/.
   healthPath: "/UuPha8mu/"
 

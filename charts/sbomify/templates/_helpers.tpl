@@ -452,12 +452,15 @@ checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha25
 {{- end }}
 
 {{/*
-HTTP probe against the Django health endpoint. The explicit Host header is
-required: DynamicHostValidationMiddleware rejects requests whose Host is not a
-known hostname, and kubelet probes default to sending the pod IP.
+HTTP probe of whether a web pod answers at all. Not the health endpoint itself,
+which writes to the database: a database outage would take every pod out of the
+Service and then restart it, when the app could still have answered with cached
+pages and a 503. The explicit Host header is required:
+DynamicHostValidationMiddleware rejects requests whose Host is not a known
+hostname, and kubelet probes default to sending the pod IP.
 */}}
-{{- define "sbomify.healthProbeHttpGet" -}}
-path: {{ .Values.caddy.healthPath }}
+{{- define "sbomify.livenessProbeHttpGet" -}}
+path: {{ .Values.caddy.healthPath }}live/
 port: http
 httpHeaders:
   - name: Host

@@ -178,3 +178,14 @@ jobs:
               || { echo "::error::response_header_timeout ${seconds}s is under three times the ${wait}s wait for a body slot"; exit 1; }
           done
           echo "ok - response_header_timeout ($timeouts s) against a ${wait}s wait for a body slot"
+
+      - name: The web probes ask the path that skips the database
+        run: |
+          # On caddy.healthPath itself, one database outage takes every web pod
+          # out of the Service and restarts it. Rendered with a path of the
+          # operator's own, which the probes have to follow.
+          paths="$(helm template sbomify "$CHART" --values "$CHART/values-local.yaml" \
+            --set caddy.healthPath=/own-check/ | sed -n 's|^ *path: \(/own-check/.*\)$|\1|p' | sort | uniq -c | xargs)"
+          test "$paths" = "3 /own-check/live/" \
+            || { echo "::error::expected three probes on /own-check/live/, got: ${paths:-none}"; exit 1; }
+          echo "ok - $paths"

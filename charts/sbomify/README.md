@@ -525,6 +525,16 @@ rejects requests whose `Host` it does not recognise, and kubelet probes default
 to the pod IP, which would return `400`, not `200`. Every probe therefore sets
 `Host: localhost`, one of the app's statically allowed hosts.
 
+**Ready means the pod answers HTTP, not that the database is up.** All three
+probes ask `caddy.healthPath` + `live/`, which touches nothing else. Every pod
+shares the one database, so a probe that checked it could only take all of them
+out at once: a failover would leave the edge with no upstream and then restart
+the pods, while the app still has cached Trust Center pages and a `503` with
+`Retry-After` to answer with. What stops a release that cannot reach the
+database is the migration Job, which runs before any pod is replaced. To be told
+that the database is down, point your monitoring at `caddy.healthPath` itself,
+which writes to it.
+
 **The scheduler is a singleton with a `Recreate` strategy.** `dramatiq-crontab`
 takes a Redis lock and a second instance exits immediately. A rolling update
 would surge a second pod that CrashLoops until the old one finally exited.
