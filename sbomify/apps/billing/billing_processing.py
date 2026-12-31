@@ -938,6 +938,10 @@ def handle_payment_succeeded(invoice: Any, event: Any = None) -> None:
                 logger.info("Recording a payment for a canceled subscription, status unchanged")
             elif _is_older_than_applied(billing_limits, created):
                 logger.info("Recording a payment older than the last event applied, status unchanged")
+            elif not invoice.amount_paid:
+                # A trial opens with an invoice for zero that counts as paid. It proves
+                # nothing about the status, which the subscription's own events carry.
+                logger.info("Recording an invoice for zero, status unchanged")
             else:
                 billing_limits["subscription_status"] = "active"
                 # Payment recovered — clear the failure marker so the grace window resets for any
@@ -961,13 +965,14 @@ def handle_payment_succeeded(invoice: Any, event: Any = None) -> None:
 
         _best_effort("invoice cache invalidation", invalidate_subscription_cache, subscription_id, team.key)
 
-        _best_effort(
-            "payment succeeded notification",
-            notify_billing_managers,
-            team,
-            email_notifications.notify_payment_succeeded,
-        )
-        logger.info("Payment successful notification sent")
+        if invoice.amount_paid:
+            _best_effort(
+                "payment succeeded notification",
+                notify_billing_managers,
+                team,
+                email_notifications.notify_payment_succeeded,
+            )
+            logger.info("Payment successful notification sent")
 
         from sbomify.apps.core.posthog_service import capture
 
