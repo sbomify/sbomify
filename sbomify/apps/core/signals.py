@@ -230,7 +230,10 @@ def update_latest_release_on_product_components_changed(
     else:
         product_ids = list(pk_set or ())
 
-    if not product_ids:
+    # The components that came or went. None when a product lost all of them: nothing names them then.
+    component_ids = pk_set if reverse else {instance.pk}
+
+    if not product_ids or component_ids == set():
         return
 
     # Single query for all affected products instead of one .get() per id —
@@ -242,7 +245,7 @@ def update_latest_release_on_product_components_changed(
             continue
         try:
             latest_release = Release.get_or_create_latest_release(product)
-            latest_release.refresh_latest_artifacts()
+            latest_release.refresh_latest_artifacts(component_ids)
             _schedule_latest_release_updated(latest_release, product)
             logger.info(
                 "Refreshed latest release %s for product %s after component changes",

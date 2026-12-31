@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextvars
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -496,11 +497,13 @@ class Release(models.Model):
         return latest_release
 
     @transaction.atomic
-    def refresh_latest_artifacts(self) -> None:
+    def refresh_latest_artifacts(self, component_ids: Collection[Any] | None = None) -> None:
         """Refresh this release to contain the latest artifacts from all components in the product.
 
         This method should only be called on releases marked as is_latest=True.
         It replaces all current artifacts with the latest ones from each component.
+        With ``component_ids`` only the pins of those components are replaced: each
+        pin removed or added has receivers of its own, scan tasks among them.
 
         Suppresses collection versioning signals during the bulk delete+re-add
         to prevent N*2 version bumps, then bumps once at the end.
@@ -513,17 +516,25 @@ class Release(models.Model):
 
         from sbomify.apps.core.signals import releases_told_together
 
+        stale = self.artifacts.all()
+        # Get all components that belong to this product. Query via the
+        # core.Component proxy (rather than self.product.components, which
+        # returns sboms.Component) so methods like
+        # get_latest_sboms_by_format remain accessible.
+        components = Component.objects.filter(products=self.product).order_by("id").distinct()
+        if component_ids is not None:
+            stale = stale.filter(
+                Q(sbom__component__in=component_ids)
+                | Q(document__component__in=component_ids)
+                | Q(remote_artifact__release__subscription__component__in=component_ids)
+            )
+            components = components.filter(id__in=component_ids)
+
         token = _suppress_collection_signals.set(True)
         try:
             with releases_told_together():
                 # Clear existing artifacts
-                self.artifacts.all().delete()
-
-                # Get all components that belong to this product. Query via the
-                # core.Component proxy (rather than self.product.components, which
-                # returns sboms.Component) so methods like
-                # get_latest_sboms_by_format remain accessible.
-                components = Component.objects.filter(products=self.product).order_by("id").distinct()
+                stale.delete()
 
                 for component in components:
                     # Add latest artifacts from each component

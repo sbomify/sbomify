@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
@@ -772,6 +773,54 @@ def test_component_products_clear_refreshes_previous_products_latest_releases(
     # The pre_clear snapshot must have been consumed (deleted) so a stale
     # value can't survive a subsequent reload of the same instance.
     assert not hasattr(component, "_sbomify_pending_clear_product_ids")
+
+
+@pytest.mark.django_db
+def test_a_component_coming_or_going_leaves_the_pins_of_the_others(sample_product: Product):  # noqa: F811
+    latest = Release.get_or_create_latest_release(sample_product)
+
+    def _component(number: int) -> Component:
+        component = Component.objects.create(name=f"component {number}", team=sample_product.team)
+        SBOM.objects.create(component=component, format="cyclonedx", name="SBOM", version="1.0")
+        Document.objects.create(component=component, name="Licence", document_type="license")
+        return component
+
+    def _pins(components: list[Component]) -> set[str]:
+        return {
+            pin.id
+            for pin in latest.artifacts.select_related("sbom", "document")
+            if (pin.sbom or pin.document).component_id in {component.id for component in components}
+        }
+
+    def _come_and_go(number: int) -> list[int]:
+        component, counts = _component(number), []
+        for change in (
+            lambda: sample_product.components.add(component),
+            lambda: sample_product.components.remove(component),
+            lambda: component.products.add(sample_product),
+            lambda: component.products.clear(),
+        ):
+            with CaptureQueriesContext(connection) as queries:
+                change()
+            counts.append(len(queries))
+            assert len(_pins([component])) == (2 if component.products.exists() else 0)
+            assert _pins(others) == kept
+        return counts
+
+    others = [_component(0)]
+    sample_product.components.add(*others)
+    kept = _pins(others)
+    with_one = _come_and_go(1)
+
+    more = [_component(number) for number in range(2, 8)]
+    sample_product.components.add(*more)
+    others += more
+    kept = _pins(others)
+    assert len(kept) == 14
+    assert _come_and_go(9) == with_one
+
+    sample_product.components.clear()
+    assert not latest.artifacts.exists()
 
 
 def _failing_statement(*args, **kwargs):
