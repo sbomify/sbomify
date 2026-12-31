@@ -378,10 +378,12 @@ def register_tools(mcp: FastMCP) -> None:
 
         Narrow with `product_id` or `component_id` on a large workspace: the
         first page folds every open finding in scope across providers. The
-        pages after it continue that list for a few minutes; ask for page 1
-        again to see what changed since. `sboms_unavailable`, when present,
-        counts SBOMs whose scans report findings that cannot be listed yet, so
-        they are not in the list.
+        pages after it continue that list for a few minutes. Ask for page 1
+        again to see what changed since. That starts a new list, so go on with
+        its page 2, not with the page that was next, or rows are skipped. Calls
+        with the same token and filters share one list. `sboms_unavailable`,
+        when present, counts SBOMs whose scans report findings that cannot be
+        listed yet, so they are not in the list.
         """
 
         def query() -> dict[str, Any]:
