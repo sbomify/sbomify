@@ -265,17 +265,22 @@ SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 # just log violations to their console. Set it to make the rollout actionable.
 CSP_ENFORCE = _env_bool(os.environ.get("CSP_ENFORCE"), default=False)
 CSP_REPORT_URI = os.environ.get("CSP_REPORT_URI", "")
+POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
+POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# Where a page loads posthog-js from. The slash covers every path below the host.
+_posthog_assets = POSTHOG_HOST.strip().rstrip("/").replace(".i.posthog.com", "-assets.i.posthog.com") + "/"
 CONTENT_SECURITY_POLICY = os.environ.get(
     "CONTENT_SECURITY_POLICY",
     "; ".join(
         [
             "default-src 'self'",
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com",
-            "style-src 'self' 'unsafe-inline'",
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://challenges.cloudflare.com"
+            + (f" {_posthog_assets}" if POSTHOG_API_KEY else ""),
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "img-src 'self' data: blob: https:",
-            "font-src 'self' data:",
+            "font-src 'self' data: https://fonts.gstatic.com",
             "connect-src 'self' https: wss: ws:",
-            "frame-src 'self' https://js.stripe.com https://hooks.stripe.com",
+            "frame-src 'self' https://js.stripe.com https://hooks.stripe.com https://challenges.cloudflare.com",
             "frame-ancestors 'self'",
             "base-uri 'self'",
             "object-src 'none'",
@@ -1604,9 +1609,7 @@ CLOUDFLARE_DCV_HOSTNAME = os.environ.get("CLOUDFLARE_DCV_HOSTNAME", "")
 # Enterprise sales contact email
 ENTERPRISE_SALES_EMAIL = os.environ.get("ENTERPRISE_SALES_EMAIL", "hello@sbomify.com")
 
-# PostHog analytics
-POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
-POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# PostHog analytics (its key and host are above, with the content policy)
 # Where PostHog's own links and toolbar open. Empty derives it from POSTHOG_HOST: the US app
 # for t.sbomify.com, the matching app for a PostHog Cloud host, and nothing for any other
 # host, where posthog-js falls back to api_host.

@@ -1,6 +1,13 @@
 import gzip
+import os
+import pathlib
+import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
+import pytest
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.test import override_settings
 
@@ -36,6 +43,50 @@ def test_csp_middleware_enforced_when_enabled():
 
     assert response["Content-Security-Policy"] == "default-src 'self'; object-src 'none'"
     assert "Content-Security-Policy-Report-Only" not in response
+
+
+def _default_policy(**environment: str) -> dict[str, list[str]]:
+    """The policy settings build under this environment, by directive."""
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith(("CONTENT_SECURITY", "POSTHOG_"))}
+    result = subprocess.run(
+        [sys.executable, "-c", "import sbomify.settings as s; print(s.CONTENT_SECURITY_POLICY)"],
+        capture_output=True,
+        text=True,
+        env=child_env | environment,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    return {name: hosts for name, *hosts in map(str.split, result.stdout.splitlines()[-1].split(";"))}
+
+
+def test_the_default_policy_allows_what_the_templates_load():
+    """Otherwise turning CSP_ENFORCE on breaks the page that loads it."""
+    pages = "".join(
+        path.read_text(encoding="utf-8") for path in pathlib.Path(settings.BASE_DIR, "sbomify").rglob("*.html.j2")
+    )
+    scripts = set(re.findall(r'<script[^>]+src="(https://[^/"]+)', pages))
+    styles = set(re.findall(r'<link[^>]+href="(https://[^/"]+)/[^"]*"[^>]+rel="stylesheet"', pages))
+    assert scripts and styles
+
+    policy = _default_policy()
+
+    assert scripts <= set(policy["script-src"])
+    assert styles <= set(policy["style-src"])
+    # What those two load in turn: the challenge's frame and the font files.
+    assert "https://challenges.cloudflare.com" in policy["frame-src"]
+    assert "https://fonts.gstatic.com" in policy["font-src"]
+
+
+@pytest.mark.parametrize(
+    "host, source",
+    [
+        ("https://us.i.posthog.com", "https://us-assets.i.posthog.com/"),
+        ("https://proxy.example.com/ingest/", "https://proxy.example.com/ingest/"),
+    ],
+)
+def test_the_default_policy_allows_posthog_only_where_it_is_used(host, source):
+    assert source in _default_policy(POSTHOG_HOST=host, POSTHOG_API_KEY="phc_x")["script-src"]
+    assert source not in _default_policy(POSTHOG_HOST=host)["script-src"]
 
 
 @override_settings(CONTENT_SECURITY_POLICY="default-src 'self'")
