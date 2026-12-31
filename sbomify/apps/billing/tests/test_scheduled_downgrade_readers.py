@@ -8,7 +8,7 @@ import stripe
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.notifications import check_downgrade_limit_exceeded
 from sbomify.apps.core.apis import _check_billing_limits
-from sbomify.apps.teams.models import Invitation
+from sbomify.apps.teams.models import Invitation, Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -84,6 +84,27 @@ def test_reactivation_still_clears_the_schedule(mock_cache, reader, scheduled_te
 
     scheduled_team.refresh_from_db()
     assert "scheduled_downgrade_plan" not in scheduled_team.billing_plan_limits
+
+
+@pytest.mark.parametrize("reader", READERS)
+@patch("sbomify.apps.billing.stripe_cache.get_cached_subscription")
+def test_a_webhook_during_the_stripe_request_is_kept(mock_cache, reader, scheduled_team):
+    from_webhook = {"max_products": 99, "subscription_status": "past_due", "cancel_at_period_end": False}
+
+    def webhook_lands(*args):
+        Workspace.objects.filter(pk=scheduled_team.pk).update(
+            billing_plan="enterprise",
+            billing_plan_limits={**from_webhook, "scheduled_downgrade_plan": "community"},
+        )
+        return _subscription(**REACTIVATED)
+
+    mock_cache.side_effect = webhook_lands
+
+    reader(scheduled_team)
+
+    scheduled_team.refresh_from_db()
+    assert scheduled_team.billing_plan == "enterprise"
+    assert scheduled_team.billing_plan_limits == from_webhook
 
 
 @patch("sbomify.apps.billing.stripe_cache.get_cached_subscription")
