@@ -263,7 +263,15 @@ web:
     limits:
       # CPU limits are deliberately omitted: throttling a latency-sensitive web
       # tier hurts more than it helps. Set one if your platform requires it.
-      memory: 1Gi
+      #
+      # Room for the largest upload in every worker process at once. A process
+      # grows to about 450 MiB by itself, and works on uploads of
+      # DATA_UPLOAD_MAX_MEMORY_SIZE_MB (100) together at a time, which takes up
+      # to ten times that while they are parsed. So keep this above
+      # workers x (450 MiB + 10 x the upload ceiling), and raise it with either.
+      # A pod that runs out is killed with every request it is serving. The
+      # request above is what the pods use between large uploads.
+      memory: 3Gi
 
   autoscaling:
     enabled: false
