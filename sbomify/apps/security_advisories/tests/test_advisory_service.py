@@ -8,6 +8,8 @@ question unanswerable.
 from __future__ import annotations
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.security_advisories.models import (
@@ -21,8 +23,10 @@ from sbomify.apps.security_advisories.services.advisories import (
     advisory_counts,
     delete_advisories,
     delete_advisory,
+    edit_message,
     get_advisory,
     list_advisories,
+    post_update,
     publish_advisory,
     update_advisory,
 )
@@ -243,6 +247,32 @@ class TestSearchAndCounts:
         counts = advisory_counts(list_advisories(sample_team).value)
 
         assert counts == {"total": 3, "open": 1, "resolved": 2, "published": 1}
+
+
+    def test_the_list_counts_the_timeline_without_reading_it(self, sample_team, sample_user):
+        advisory = _advisory(sample_team)
+        for cve in ("CVE-2026-0001", "CVE-2026-0002"):
+            AdvisoryVulnerability.objects.create(advisory=advisory, cve_id=cve)
+        assert post_update(sample_team, sample_user, advisory.id, kind="update", note="Frist.").ok
+        update = advisory.events.get()
+        assert post_update(sample_team, sample_user, advisory.id, kind="resolved").ok
+        # An edit is not an entry of its own, and it is the newest change all the same.
+        assert edit_message(sample_team, sample_user, advisory.id, update.id, note="First.").ok
+
+        with CaptureQueriesContext(connection) as queries:
+            row = list_advisories(sample_team, "CVE-2026").value[0]
+
+        detail = get_advisory(sample_team, advisory.id).value
+        assert row["updates_count"] == 2
+        assert row == {key: detail[key] for key in row}
+        assert not [q for q in queries if '"security_advisories_events"."body"' in q["sql"]]
+
+    def test_an_advisory_with_no_timeline_was_updated_when_its_row_was(self, sample_team):
+        advisory = _advisory(sample_team)
+
+        row = list_advisories(sample_team).value[0]
+
+        assert (row["updates_count"], row["updated_at"]) == (0, advisory.updated_at)
 
 
 class TestLookup:

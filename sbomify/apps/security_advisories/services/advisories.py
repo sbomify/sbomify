@@ -17,7 +17,7 @@ from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Max, Prefetch, Q, QuerySet, Value
+from django.db.models import Count, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value
 from django.db.models.functions import Coalesce, Lower
 from django.http import HttpRequest
 from django.utils import timezone
@@ -452,19 +452,15 @@ def _event_projection(event: AdvisoryEvent, edit: AdvisoryEvent | None = None) -
     }
 
 
-def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) -> dict[str, Any]:
+def _advisory_projection(advisory: Any, *, detail: bool = False) -> dict[str, Any]:
+    """One advisory as the pages and the API show it, from a row ``_base_queryset`` read."""
     severity = worst_severity(advisory)
     best_cvss = worst_cvss(advisory)
     remediation = REMEDIATION_META.get(advisory.remediation_status, _UNKNOWN_EVENT)
-    all_events = list(advisory.events.all())
-    # An edit is shown in place of the message it edits, not as an entry of
-    # its own, but it still counts as the advisory being updated.
-    edits = latest_edits(all_events)
-    events = [e for e in all_events if e.event_type != AdvisoryEvent.EventType.MESSAGE_EDITED]
     vulnerabilities = list(advisory.vulnerabilities.all())
     references = list(advisory.references.all())
     advisory_type = _advisory_type(vulnerabilities, references)
-    updated_at = max((e.created_at for e in all_events), default=advisory.updated_at)
+    updated_at = advisory.newest_event_at or advisory.updated_at
 
     projection: dict[str, Any] = {
         # str() because the table's client-side search lowercases this. Both
@@ -502,7 +498,7 @@ def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) ->
         "vulnerability_id": next((v.cve_id for v in vulnerabilities if v.cve_id), ""),
         "type": advisory_type,
         "type_label": TYPE_LABELS[advisory_type],
-        "updates_count": len(events),
+        "updates_count": advisory.updates_count or 0,
         "created_at": advisory.created_at,
         "created_display": display_date(advisory.created_at),
         # "Updated" is the newest event of any kind, falling back to the row's
@@ -527,6 +523,10 @@ def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) ->
         ]
         projection["open_status_count"] = sum(1 for row in projection["statuses"] if row["is_open"])
         projection["references"] = [_reference_projection(r) for r in references]
+        all_events = list(advisory.events.select_related("actor").order_by("created_at"))
+        # An edit is shown in place of the message it edits, not as an entry of its own.
+        edits = latest_edits(all_events)
+        events = [e for e in all_events if e.event_type != AdvisoryEvent.EventType.MESSAGE_EDITED]
         # Newest first: the current state is the thing being looked for.
         newest_first = sorted(events, key=lambda e: (e.happened_at, e.created_at), reverse=True)
         projection["timeline"] = [_event_projection(e, edits.get(e.id)) for e in newest_first]
@@ -539,10 +539,14 @@ def _advisory_projection(advisory: SecurityAdvisory, *, detail: bool = False) ->
 def _base_queryset(team: Any) -> QuerySet[SecurityAdvisory]:
     """Advisories for one workspace, with the related rows the projection reads.
 
-    Prefetched rather than left lazy: the list renders products, vulnerabilities
-    and the newest event for every row, so without this each row costs three
-    more queries.
+    Prefetched rather than left lazy: the list renders products and
+    vulnerabilities for every row, so without this each row costs two more
+    queries. The timeline is the detail page's alone, so a row carries only its
+    newest time and its length. An edit is no entry of its own, but it still
+    counts as the advisory being updated.
     """
+    events = AdvisoryEvent.objects.filter(advisory=OuterRef("pk"))
+    entries = events.exclude(event_type=AdvisoryEvent.EventType.MESSAGE_EDITED).order_by()
     return (
         SecurityAdvisory.objects.filter(team=team)
         .prefetch_related(
@@ -552,7 +556,10 @@ def _base_queryset(team: Any) -> QuerySet[SecurityAdvisory]:
                 queryset=AdvisoryProduct.objects.select_related("product").prefetch_related("statuses__version_ranges"),
             ),
             Prefetch("references", queryset=AdvisoryReference.objects.order_by("reference_type")),
-            Prefetch("events", queryset=AdvisoryEvent.objects.select_related("actor").order_by("created_at")),
+        )
+        .annotate(
+            newest_event_at=Subquery(events.order_by("-created_at").values("created_at")[:1]),
+            updates_count=Subquery(entries.values("advisory").annotate(total=Count("pk")).values("total")),
         )
         .order_by("-created_at")
     )
@@ -589,8 +596,8 @@ def list_advisories_page(
 
     ``list_advisories`` projects every row because the page it was written for
     renders every row. A caller that shows twenty-five of two thousand should
-    not pay for the other 1975: the projection sorts events, computes the worst
-    severity and CVSS, and builds a timeline, on top of a four-way prefetch.
+    not pay for the other 1975: the projection computes the worst severity and
+    CVSS, on top of a three-way prefetch.
     Filtering and slicing happen in the database, and only the page is projected.
     """
     queryset = _filtered_queryset(team, search, status)
