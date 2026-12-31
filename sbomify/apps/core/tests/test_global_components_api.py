@@ -57,6 +57,28 @@ def test_create_component_with_sbom_type_is_rejected(authenticated_api_client, t
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_a_refused_update_leaves_the_component_in_its_products(
+    authenticated_api_client, team_with_business_plan, method
+):
+    client, access_token = authenticated_api_client
+    Component.objects.create(team=team_with_business_plan, name="Taken", component_type="document")
+    component = Component.objects.create(team=team_with_business_plan, name="Policy", component_type="document")
+    product = Product.objects.create(team=team_with_business_plan, name="Appliance")
+    component.products.add(product)
+
+    response = getattr(client, method)(
+        reverse(f"api-1:{'update' if method == 'put' else 'patch'}_component", args=[component.id]),
+        data=json.dumps({"name": "Taken", "component_type": "document", "is_global": True}),
+        content_type="application/json",
+        **get_api_headers(access_token),
+    )
+
+    assert response.status_code == 400
+    assert list(component.products.all()) == [product]
+
+
+@pytest.mark.django_db
 def test_create_global_bom_is_rejected(authenticated_api_client, team_with_business_plan):  # noqa: F811
     client, access_token = authenticated_api_client
     headers = get_api_headers(access_token)

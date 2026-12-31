@@ -2187,17 +2187,8 @@ def update_component(request: HttpRequest, component_id: str, payload: Component
             if "custom_metadata" in payload.model_fields_set:
                 component.custom_metadata = payload.custom_metadata or {}
 
-            # Enforce scope exclusivity: a workspace-scoped (global) component
-            # must not be attached to any product.
-            # Note: ``Component.save()`` ALSO detaches products when
-            # ``is_global=True`` (see sboms/models.py). Keeping this explicit
-            # clear is belt-and-suspenders so the M2M is empty *before* the
-            # save (full_clean/admin paths that introspect the relationship
-            # mid-update see the consistent state).
-            if component.is_global:
-                component.products.clear()
-
-            # Validate before saving (auto-clearing in save() handles invalid states gracefully)
+            # Validate before saving: save() clears what cannot stand together, and takes a
+            # workspace-wide component out of its products, so a refusal has changed nothing.
             try:
                 component.full_clean()
             except DjangoValidationError as ve:
@@ -2346,16 +2337,8 @@ def patch_component(request: HttpRequest, component_id: str, payload: ComponentP
                 if field not in ("nda_document_id", "is_public", "visibility"):  # Already handled above
                     setattr(component, field, value)
 
-            if component.is_global:
-                # Optimization: Only detach if there are actually products to detach from.
-                # Belt-and-suspenders: ``Component.save()`` ALSO detaches products
-                # when ``is_global=True`` (see sboms/models.py). Keeping this
-                # explicit clear here so the M2M is empty *before* save returns
-                # to callers that re-query the relationship post-PATCH.
-                if component.products.exists():
-                    component.products.clear()
-
-            # Validate before saving (auto-clearing in save() handles invalid states gracefully)
+            # Validate before saving: save() clears what cannot stand together, and takes a
+            # workspace-wide component out of its products, so a refusal has changed nothing.
             try:
                 component.full_clean()
             except DjangoValidationError as ve:
