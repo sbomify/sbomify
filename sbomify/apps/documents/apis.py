@@ -26,7 +26,7 @@ from .services.documents import (
     update_document_metadata,
     upload_document_file,
 )
-from .utils import document_version_exists, duplicate_document_detail, is_duplicate_document_error
+from .utils import document_version_exists, duplicate_document_detail, is_duplicate_document_error, metadata_error
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ def create_document(
                 subcategory_value = compliance_subcategory
 
             # Remove file extension if name not provided
-            document_name = form_name or name or (file_name or "document").rsplit(".", 1)[0]
+            document_name = form_name or name or (file_name or "document").rsplit(".", 1)[0] or str(file_name)
             version = form_version
             document_type = form_document_type
             description = form_description
@@ -136,6 +136,17 @@ def create_document(
             return 403, {"detail": "Forbidden"}
         if not is_authorised_for_component(request, component):
             return 403, {"detail": "Forbidden"}
+
+        # Before the upload, so nothing is stored for a row that cannot be written
+        invalid = metadata_error(
+            name=document_name,
+            version=version,
+            document_type=document_type,
+            description=description,
+            content_type=content_type,
+        )
+        if invalid:
+            return 400, {"detail": invalid}
 
         # A document is identified by name + version within its component, so a
         # re-upload of the same pair is a duplicate rather than a new artifact.

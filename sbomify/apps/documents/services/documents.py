@@ -18,6 +18,7 @@ from sbomify.apps.documents.utils import (
     document_version_exists,
     duplicate_document_detail,
     is_duplicate_document_error,
+    metadata_error,
 )
 
 log = logging.getLogger(__name__)
@@ -93,8 +94,16 @@ def update_document_metadata(
     if not can(request, "document:manage", document.component):
         return ServiceResult.failure("You don't have permission to update this document", status_code=403)
 
-    # Payload validation before the collision lookup: an unusable subcategory is
+    # Payload validation before the collision lookup: an unusable value is
     # answerable without asking the database anything.
+    invalid = metadata_error(
+        name=payload.name,
+        version=payload.version,
+        document_type=payload.document_type,
+        description=payload.description,
+    )
+    if invalid:
+        return ServiceResult.failure(invalid, status_code=400)
     if payload.compliance_subcategory and payload.compliance_subcategory not in Document.ComplianceSubcategory.values:
         return ServiceResult.failure("Invalid compliance subcategory", status_code=400)
 
