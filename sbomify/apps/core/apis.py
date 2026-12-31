@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -4880,17 +4880,21 @@ def add_many_artifacts_to_release(request: HttpRequest, release_id: str, payload
 
     from sbomify.apps.tea.subscriptions_api import PinIn, add_pin
 
-    def outcomes() -> Iterator[tuple[str, int, Any]]:
-        for pk in payload.sbom_ids:
-            yield pk, *add_artifacts_to_release(request, release_id, ReleaseArtifactCreateSchema(sbom_id=pk))
-        for pk in payload.document_ids:
-            yield pk, *add_artifacts_to_release(request, release_id, ReleaseArtifactCreateSchema(document_id=pk))
-        for pk in payload.remote_artifact_ids:
-            yield pk, *add_pin(request, release_id, PinIn(remote_artifact_id=pk))
-
+    each: list[tuple[str, Callable[..., Any], Any]] = [
+        *((pk, add_artifacts_to_release, ReleaseArtifactCreateSchema(sbom_id=pk)) for pk in payload.sbom_ids),
+        *((pk, add_artifacts_to_release, ReleaseArtifactCreateSchema(document_id=pk)) for pk in payload.document_ids),
+        *((pk, add_pin, PinIn(remote_artifact_id=pk)) for pk in payload.remote_artifact_ids),
+    ]
     added: list[str] = []
     errors: list[dict[str, Any]] = []
-    for pk, status_code, answer in outcomes():
+    for pk, add, artifact in each:
+        try:
+            status_code, answer = add(request, release_id, artifact)
+        except Exception:
+            # The ones before it are in the release by now, so the caller still gets the answer that says so.
+            log.exception(f"Error adding an artifact to release {release_id}")
+            status_code = 500
+            answer = {"detail": "Error processing artifact", "error_code": ErrorCode.INTERNAL_ERROR}
         if status_code == 201:
             added.append(pk)
         else:

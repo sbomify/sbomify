@@ -22,6 +22,35 @@ def _remote(subscription, uuid: str, version: int = 1) -> TeaRemoteArtifact:
     )
 
 
+def test_an_artifact_that_fails_outright_does_not_cost_the_answer_for_the_rest(
+    sample_team_with_owner_member,  # noqa: F811
+    make_subscription,
+):
+    member = sample_team_with_owner_member
+    client = Client()
+    setup_authenticated_client_session(client, member.team, member.user)
+    release = Release.objects.create(product=Product.objects.create(team=member.team, name="p"), name="1")
+    subscription = make_subscription(member.team)
+    first, last = _remote(subscription, "a"), _remote(subscription, "b")
+
+    # The database refuses to look up a NUL character, so this id raises where another would be not found.
+    response = client.post(
+        reverse("api-1:add_many_artifacts_to_release", args=[release.id]),
+        {"sbom_ids": ["\0"], "remote_artifact_ids": [first.id, "\0", last.id]},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "added": [first.id, last.id],
+        "errors": [
+            {"id": "\0", "detail": "Error processing SBOM", "error_code": "INTERNAL_ERROR"},
+            {"id": "\0", "detail": "Error processing artifact", "error_code": "INTERNAL_ERROR"},
+        ],
+    }
+    assert set(release.artifacts.values_list("remote_artifact_id", flat=True)) == {first.id, last.id}
+
+
 def test_remote_artifacts_are_pinned_or_refused_like_the_others(sample_team_with_owner_member, make_subscription):  # noqa: F811
     member = sample_team_with_owner_member
     client = Client()
