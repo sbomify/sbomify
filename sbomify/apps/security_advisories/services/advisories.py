@@ -736,6 +736,12 @@ def _messages(error: DjangoValidationError) -> str:
     return "; ".join(error.messages)
 
 
+def _title_problem(title: str) -> str:
+    if not title:
+        return "An advisory needs a title."
+    return "A title can have at most 255 characters." if len(title) > 255 else ""
+
+
 @transaction.atomic
 def create_advisory(
     team: Any,
@@ -772,6 +778,15 @@ def create_advisory(
     opening timeline entry and the vulnerability's discovery date say when it
     happened, while every recorded timestamp stays the real one.
     """
+    title = title.strip()
+    if problem := _title_problem(title):
+        return ServiceResult.failure(problem, status_code=400)
+    if severity and severity not in Severity.values:
+        return ServiceResult.failure("Unknown severity.", status_code=400)
+    if remediation_status and remediation_status not in SecurityAdvisory.RemediationStatus.values:
+        return ServiceResult.failure("Unknown remediation status.", status_code=400)
+    if cvss_score is not None and not 0 <= cvss_score <= 10:
+        return ServiceResult.failure("CVSS score must be a number from 0 to 10.", status_code=400)
     if _future_day(occurred_on):
         return ServiceResult.failure("The date cannot be in the future.", status_code=400)
     happened = occurred_at(occurred_on)
@@ -792,7 +807,7 @@ def create_advisory(
 
     advisory = SecurityAdvisory.objects.create(
         team=team,
-        title=title.strip(),
+        title=title,
         severity=severity,
         description=description.strip(),
         remediation_status=opening_status,
@@ -805,20 +820,25 @@ def create_advisory(
     is_cve = bool(CVE_ID_RE.match(identifier.upper()))
     if is_cve:
         identifier = identifier.upper()
-    vulnerability = AdvisoryVulnerability.objects.create(
-        advisory=advisory,
-        cve_id=identifier if is_cve else "",
-        title="" if is_cve else advisory.title,
-        cvss_scores=[cvss_entry(cvss_score, cvss_vector)] if cvss_score is not None else [],
-        discovery_date=happened,
-    )
-    if identifier and not is_cve:
-        is_url = identifier.lower().startswith(("http://", "https://"))
-        AdvisoryReference.objects.create(
+    try:
+        vulnerability = AdvisoryVulnerability.objects.create(
             advisory=advisory,
-            external_id="" if is_url else identifier,
-            url=identifier if is_url else "",
+            cve_id=identifier if is_cve else "",
+            title="" if is_cve else advisory.title,
+            cvss_scores=[cvss_entry(cvss_score, cvss_vector)] if cvss_score is not None else [],
+            discovery_date=happened,
         )
+        if identifier and not is_cve:
+            is_url = identifier.lower().startswith(("http://", "https://"))
+            AdvisoryReference.objects.create(
+                advisory=advisory,
+                external_id="" if is_url else identifier,
+                url=identifier if is_url else "",
+            )
+    except DjangoValidationError as error:
+        # The identifier is the one value here only the models can judge.
+        transaction.set_rollback(True)
+        return ServiceResult.failure(_messages(error), 400)
 
     status_by_product: dict[str, AdvisoryProductStatus] = {}
     for product in products or []:
@@ -920,8 +940,8 @@ def update_advisory(
         return ServiceResult.failure("Advisory not found", status_code=404)
 
     title = title.strip()
-    if not title:
-        return ServiceResult.failure("An advisory needs a title.", status_code=400)
+    if problem := _title_problem(title):
+        return ServiceResult.failure(problem, status_code=400)
 
     # ``None`` means the caller did not submit a severity, which is different
     # from submitting a blank one. A <select> always posts something, so an

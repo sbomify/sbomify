@@ -356,6 +356,14 @@ class TestUpdateAdvisory:
         advisory.refresh_from_db()
         assert advisory.title == "Keeps its title"
 
+    def test_a_title_too_long_to_store_is_refused(self, sample_team, sample_user):
+        advisory = _advisory(sample_team)
+
+        result = update_advisory(sample_team, sample_user, advisory.id, title="x" * 256)
+
+        assert result.status_code == 400
+        assert "at most 255 characters" in result.error
+
     def test_an_unknown_severity_is_refused(self, sample_team, sample_user):
         advisory = _advisory(sample_team, severity="low")
 
