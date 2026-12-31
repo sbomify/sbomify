@@ -110,6 +110,26 @@ def test_document_download_public_success(
 
 
 @pytest.mark.django_db
+def test_a_gated_download_from_the_public_page_explains_how_to_get_access(client: Client, public_document):
+    """The link carries the hint, so a refused visitor is told what to do, session or not."""
+    public_document.component.visibility = Component.Visibility.GATED
+    public_document.component.save()
+    table = client.get(
+        reverse("documents:documents_table_public", kwargs={"component_id": public_document.component_id}),
+        HTTP_HX_REQUEST="true",
+    )
+    assert "+ '?from_public=true'" in table.content.decode()
+
+    download_url = reverse("documents:document_download", kwargs={"document_id": public_document.id})
+    refused = client.get(download_url, {"from_public": "true"})
+
+    assert refused.status_code == 403
+    request_access = reverse("documents:request_access", kwargs={"workspace_key": public_document.component.team.key})
+    assert request_access in refused.content.decode()
+    assert request_access not in client.get(download_url).content.decode()
+
+
+@pytest.mark.django_db
 def test_document_download_not_found(
     client: Client,
     sample_user: AbstractBaseUser,  # noqa: F811

@@ -68,7 +68,9 @@
             </c-tables.cell>
             <c-tables.actions-cell>
             <c-actions-menu label="Document actions" width="w-56">
-            <c-dropdowns.item icon="fas fa-download" href="#" ::href="'{% url 'documents:document_download' 'DOC_ID' %}'.replace('DOC_ID', item.document.id)">
+            <c-dropdowns.item icon="fas fa-download" href="#" ::href="'{% url 'documents:document_download' 'DOC_ID' %}'.replace('DOC_ID', item.document.id)
+            {% if is_public_view %}+ '?from_public=true'{% endif %}
+            ">
             Download
             </c-dropdowns.item>
             {% if has_crud_permissions %}

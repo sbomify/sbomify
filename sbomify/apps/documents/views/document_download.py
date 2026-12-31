@@ -63,11 +63,8 @@ class DocumentDownloadView(View):
                 logger.exception(f"Error retrieving document {document.id}: {str(e)}")
                 return error_response(request, HttpResponse("Error retrieving document", status=500))
         else:
-            # Check if this is a request from a public page (via query param or session)
-            # Using query param is more reliable than HTTP_REFERER which can be spoofed/absent
-            is_from_public_page = request.GET.get("from_public") == "true" or request.session.get(
-                "viewing_public_component"
-            ) == str(component.id)
+            # The public pages add from_public=true to their download links.
+            is_from_public_page = request.GET.get("from_public") == "true"
 
             # Provide helpful error message for gated components
             from sbomify.apps.sboms.models import Component as ComponentModel

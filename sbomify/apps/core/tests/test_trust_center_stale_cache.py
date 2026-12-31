@@ -1,9 +1,13 @@
 """Public Trust Center pages keep loading from a stored copy while the database is down."""
 
 import pytest
+from django.contrib.messages import INFO
+from django.contrib.messages.storage.base import Message
+from django.contrib.messages.storage.cookie import CookieStorage
 from django.core.cache import cache
-from django.db import OperationalError
-from django.test import Client
+from django.db import OperationalError, connection
+from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from django.http import HttpResponse
@@ -268,6 +272,7 @@ def pages(trust_center, mocker):
         "product": ("/product/{}/", [product]),
         "releases": ("/product/{}/releases/", [product]),
         "release": ("/product/{}/release/{}/", [product, release]),
+        "component": ("/component/{}/", [component]),
         "component item": (f"/components/{{}}/sboms/{sbom.id}/", [component]),
         "advisory": ("/advisories/ACME-SA-1/", []),
         "vdp": (f"/compliance/public/product/{product.id}/vdp/", []),
@@ -281,7 +286,7 @@ class TestAddresses:
 
     @pytest.mark.parametrize("by", ["pk", "slug"])
     @pytest.mark.parametrize(
-        "page", ["product", "releases", "release", "component item", "advisory", "vdp", "declaration"]
+        "page", ["product", "releases", "release", "component", "component item", "advisory", "vdp", "declaration"]
     )
     def test_a_page_is_kept_under_its_own_address(self, client, pages, database_down, page, by):
         path, named = pages[page]
@@ -292,7 +297,7 @@ class TestAddresses:
 
         assert client.get(url, HTTP_HOST=HOST)["X-Cache"] == "STALE"
 
-    @pytest.mark.parametrize("page", ["product", "releases", "release", "component item"])
+    @pytest.mark.parametrize("page", ["product", "releases", "release", "component", "component item"])
     @pytest.mark.parametrize("spell", ["{0}!", "-{0}", " {0}", "{0}--"])
     def test_another_spelling_of_it_is_not(self, client, pages, page, spell):
         path, named = pages[page]
@@ -301,6 +306,13 @@ class TestAddresses:
         for n in range(len(slugs)):
             url = path.format(*slugs[:n], spell.format(slugs[n]), *slugs[n + 1 :])
             assert client.get(url, HTTP_HOST=HOST).status_code == 200
+
+        assert not stored_copies()
+
+    def test_a_gated_component_is_not(self, client, pages):
+        Component.objects.update(visibility=Component.Visibility.GATED)
+
+        assert client.get("/component/core-lib/", HTTP_HOST=HOST).status_code == 200
 
         assert not stored_copies()
 
@@ -318,6 +330,55 @@ class TestAddresses:
 
         assert client.get(pages["sbom download"][0], HTTP_HOST=HOST).status_code == 200
 
+        assert not stored_copies()
+
+
+class TestAnonymousVisits:
+    """Crawlers and uptime checks read these pages, so a visit leaves nothing behind."""
+
+    PAGES = ["home", "product", "releases", "release", "component", "component item", "advisory", "vdp", "declaration"]
+
+    @pytest.mark.parametrize("visibility", [Component.Visibility.PUBLIC, Component.Visibility.GATED])
+    @pytest.mark.parametrize("page", PAGES)
+    def test_a_visit_writes_nothing_and_sets_no_cookie(self, client, pages, page, visibility):
+        Component.objects.update(visibility=visibility)
+        path, named = {"home": ("/", []), **pages}[page]
+
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get(path.format(*(obj.slug for obj in named)), HTTP_HOST=HOST)
+
+        assert response.status_code == (403 if (page, visibility) == ("component item", "gated") else 200)
+        assert not response.cookies
+        assert [q["sql"] for q in queries if q["sql"].startswith(("INSERT", "UPDATE", "DELETE"))] == []
+
+    @pytest.mark.parametrize("page", PAGES)
+    def test_the_page_says_nothing_about_who_asked(self, client, pages, page):
+        path, named = {"home": ("/", []), **pages}[page]
+        url = path.format(*(obj.slug for obj in named))
+        plain = client.get(url, HTTP_HOST=HOST)
+
+        visitor = Client()
+        visitor.cookies["ph_session_id"] = "visitor-cookie"
+        marked = visitor.get(
+            url,
+            HTTP_HOST=HOST,
+            HTTP_REFERER=f"http://{HOST}/product/visitor-referer/",
+            HTTP_USER_AGENT="visitor-agent",
+            HTTP_ACCEPT_LANGUAGE="de",
+            HTTP_X_FORWARDED_FOR="203.0.113.7",
+        )
+
+        assert marked.content == plain.content
+
+    @pytest.mark.parametrize("page", PAGES)
+    def test_a_message_for_one_visitor_is_not_kept(self, client, pages, page):
+        path, named = {"home": ("/", []), **pages}[page]
+        storage = CookieStorage(RequestFactory().get("/"))
+        client.cookies[CookieStorage.cookie_name] = storage._encode([Message(INFO, "For your eyes only")])
+
+        response = client.get(path.format(*(obj.slug for obj in named)), HTTP_HOST=HOST)
+
+        assert "For your eyes only" in response.content.decode()
         assert not stored_copies()
 
 
