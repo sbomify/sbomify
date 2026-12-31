@@ -448,8 +448,8 @@ class BaseSBOMBuilder(ABC):
 
             sbom_path, _ = sbom_result
             try:
-                document = json.loads(sbom_path.read_text())
-            except (json.JSONDecodeError, Exception) as e:
+                document = json.loads(sbom_path.read_bytes())
+            except Exception as e:
                 log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
                 self.had_member_fetch_error = True
                 continue

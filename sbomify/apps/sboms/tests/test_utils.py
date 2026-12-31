@@ -979,11 +979,11 @@ def clear_sbomify_action_cache():
     cache.clear()
 
 
-def _mock_sbom_content(mocker, content: dict) -> None:
+def _mock_sbom_content(mocker, content: dict, encoding: str = "utf-8") -> None:
     """Stand in for an S3 fetch: returns ``content`` JSON-encoded for the
     one call site that matters (``StorageClient(...).get_sbom_data``)."""
     mock_client = mocker.MagicMock()
-    mock_client.get_sbom_data.return_value = json.dumps(content).encode()
+    mock_client.get_sbom_data.return_value = json.dumps(content).encode(encoding)
     mocker.patch("sbomify.apps.core.object_store.StorageClient", return_value=mock_client)
 
 
@@ -995,7 +995,14 @@ class TestSbomWasGeneratedBySbomifyAction:
     creators format it uses, and must fail safely on missing / corrupt
     blobs so the wizard never crashes on a bad upload."""
 
-    def test_legacy_cyclonedx_1_4_tools_array(self, mocker, sample_sbom: SBOM, clear_sbomify_action_cache):  # noqa: F811
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+    def test_legacy_cyclonedx_1_4_tools_array(
+        self,
+        mocker,
+        sample_sbom: SBOM,  # noqa: F811
+        clear_sbomify_action_cache,
+        encoding,
+    ):
         from sbomify.apps.sboms.utils import sbom_was_generated_by_sbomify_action
 
         sample_sbom.format = "cyclonedx"
@@ -1007,6 +1014,7 @@ class TestSbomWasGeneratedBySbomifyAction:
                 "specVersion": "1.4",
                 "metadata": {"tools": [{"vendor": "sbomify", "name": "sbomify-action", "version": "1.2.3"}]},
             },
+            encoding,
         )
 
         assert sbom_was_generated_by_sbomify_action(sample_sbom) is True

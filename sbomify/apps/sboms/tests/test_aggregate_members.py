@@ -18,7 +18,7 @@ from sbomify.apps.core.tests.shared_fixtures import team_with_business_plan  # n
 from sbomify.apps.sboms import builders
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.schemas import validate_cyclonedx_sbom, validate_spdx_sbom
-from sbomify.apps.sboms.utils import get_release_sbom_package
+from sbomify.apps.sboms.utils import get_release_sbom_package, get_sbom_data
 
 TEST_DATA_DIR = Path(__file__).parent / "test_data"
 OUTPUTS = [("cyclonedx", "1.6"), ("cyclonedx", "1.7"), ("spdx", "2.3"), ("spdx", "3.0")]
@@ -230,7 +230,7 @@ def test_a_member_is_fetched_and_parsed_once_for_every_build_of_every_release(
 ):
     documents = [_spdx2("one", []), _spdx3("two", {}), {**CDX, "serialNumber": "urn:uuid:1"}]
     release = _release(team_with_business_plan, s3_sboms_mock, documents)
-    texts = {json.dumps(document) for document in documents}
+    texts = {json.dumps(document).encode() for document in documents}
     parsed = []
     loads = json.loads
     monkeypatch.setattr(
@@ -324,3 +324,19 @@ def test_a_member_whose_metadata_is_null_is_read_as_one_without_any(
 
     assert b"board" in built
     assert built == _build(release, tmp_path, output)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_a_member_is_read_in_every_encoding_an_upload_takes(
+    tmp_path,
+    team_with_business_plan,
+    s3_sboms_mock,
+    encoding,  # noqa: F811
+):
+    release = _release(team_with_business_plan, s3_sboms_mock, [CDX])
+    member = SBOM.objects.get(sha256_hash=_digest(CDX))
+    s3_sboms_mock.uploaded_files[member.sbom_filename] = json.dumps(CDX).encode(encoding)
+
+    assert b"board" in _build(release, tmp_path, ("cyclonedx", "1.6"))
+    assert get_sbom_data(member.id)[1] == CDX

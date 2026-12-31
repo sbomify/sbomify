@@ -132,18 +132,13 @@ def get_sbom_data(sbom_id: str) -> tuple[SBOM, dict[str, Any]]:
     if not sbom_bytes:
         raise SBOMContentMissingError(f"Failed to download SBOM {sbom_instance.sbom_filename} from S3 (empty data)")
 
-    # 3) Decode and parse JSON
+    # 3) Parse JSON from the bytes, as the upload did: it took a byte order mark and UTF-16
     try:
-        sbom_text = sbom_bytes.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise SBOMDataError(f"SBOM {sbom_instance.sbom_filename} has encoding issues: {e}")
-
-    try:
-        sbom_data = json.loads(sbom_text)
-    except json.JSONDecodeError as e:
+        sbom_data = json.loads(sbom_bytes)
+    except ValueError as e:
         raise SBOMDataError(
             f"SBOM {sbom_instance.sbom_filename} content is not valid JSON. Error: {e}. "
-            f"First 200 chars: {sbom_text[:200]}"
+            f"First 200 bytes: {sbom_bytes[:200]!r}"
         )
 
     log.debug(f"SBOM {sbom_instance.sbom_filename} successfully fetched and parsed as JSON")
@@ -353,7 +348,7 @@ def sbom_was_generated_by_sbomify_action(sbom: SBOM) -> bool:
             # we couldn't read, so we should retry sooner than a day.
             _cache_set(False, _SBOMIFY_ACTION_NEGATIVE_CACHE_TTL)
             return False
-        sbom_data = json.loads(sbom_bytes.decode("utf-8"))
+        sbom_data = json.loads(sbom_bytes)
         if not isinstance(sbom_data, dict):
             # Valid JSON that is not an object (a top-level list, a string)
             # is a durable fact about the document, not a transient failure:
