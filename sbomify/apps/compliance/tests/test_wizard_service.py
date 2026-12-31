@@ -246,6 +246,14 @@ class TestSaveStepData:
         assert result.ok
         assert result.value.conformity_assessment_procedure == CRAAssessment.ConformityProcedure.MODULE_B_C
 
+    def test_step_1_keeps_the_procedure_a_save_does_not_send(self, assessment, sample_user):
+        module_h = CRAAssessment.ConformityProcedure.MODULE_H
+        save_step_data(
+            assessment, 1, {"product_category": "class_ii", "conformity_assessment_procedure": module_h}, sample_user
+        )
+        result = save_step_data(assessment, 1, {"intended_use": "A home router"}, sample_user)
+        assert result.value.conformity_assessment_procedure == module_h
+
     def test_step_1_critical_defaults_to_module_bc(self, assessment, sample_user):
         """Critical products default to Module B+C (CRA Art 32(3)); EUCC not yet mandated."""
         result = save_step_data(assessment, 1, {"product_category": "critical"}, sample_user)

@@ -940,9 +940,12 @@ def _save_step_1(
                 status_code=400,
             )
     else:
-        chosen = _CATEGORY_DEFAULT_PROCEDURE.get(
-            assessment.product_category, CRAAssessment.ConformityProcedure.MODULE_A
-        )
+        # Absent means unchanged, unless the category no longer allows the stored one.
+        chosen = assessment.conformity_assessment_procedure
+        if chosen not in allowed:
+            chosen = _CATEGORY_DEFAULT_PROCEDURE.get(
+                assessment.product_category, CRAAssessment.ConformityProcedure.MODULE_A
+            )
 
     # Class I + Module A requires harmonised standard (CRA Art 32(2))
     if (
