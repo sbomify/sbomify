@@ -49,7 +49,7 @@ from sbomify.logging import getLogger
 logger = getLogger(__name__)
 
 # §3.5: the six CISA SBOM types, expected in CreatorComment as "SBOM Type: xxx".
-_CISA_SBOM_TYPES = ("design", "source", "build", "analyzed", "deployed", "runtime")
+_CISA_SBOM_TYPES = frozenset({"design", "source", "build", "analyzed", "deployed", "runtime"})
 
 _SUPPORTED_SPDX_VERSIONS = ("SPDX-2.2", "SPDX-2.3")
 
@@ -69,7 +69,7 @@ def _where_to_fix(slug: str, field: str) -> str:
 class OpenChainTelcoPlugin(AssessmentPlugin):
     """OpenChain Telco SBOM Guide v1.1 conformance checks."""
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "OpenChain Telco SBOM Guide"
     STANDARD_VERSION = "1.1"
     STANDARD_URL = "https://github.com/OpenChain-Project/Telco-WG/blob/main/OpenChain-Telco-SBOM-Guide_EN.md"
@@ -323,7 +323,8 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         raw_creation_info = sbom.get("creationInfo")
         creation_info = raw_creation_info if isinstance(raw_creation_info, dict) else {}
         creators = [str(c) for c in (creation_info.get("creators") or [])]
-        comment = str(creation_info.get("creatorComment") or "")
+        # The tag-value format's CreatorComment is the "comment" of creationInfo in SPDX JSON.
+        comment = str(creation_info.get("comment") or "").strip()
         findings = []
 
         has_org = any(c.strip().lower().startswith("organization:") for c in creators)
@@ -367,16 +368,17 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
                 "CreatorComment is present."
                 if comment
                 else "§3.2 and §3.5 require CreatorComment, which carries the SBOM build information.",
-                "" if comment else "Populate CreatorComment.",
+                "" if comment else "Populate CreatorComment (creationInfo.comment in SPDX JSON).",
             )
         )
 
-        # A bare substring match, deliberately. "SBOM Type: Build" is only the
-        # recommended syntax; the Guide then says it requires no particular
+        # Any of the words will do, wherever it stands. "SBOM Type: Build" is only
+        # the recommended syntax; the Guide then says it requires no particular
         # format, "only ... that at least one of the words 'Design', 'Source',
         # 'Build', 'Analyzed', 'Deployed', 'Runtime' is present, regardless of
-        # the case". Demanding the label would fail documents the Guide accepts.
-        has_type = any(t in comment.lower() for t in _CISA_SBOM_TYPES)
+        # the case". Demanding the label would fail documents the Guide accepts,
+        # and a substring would find "source" in "resource".
+        has_type = not _CISA_SBOM_TYPES.isdisjoint(re.findall(r"[a-z]+", comment.lower()))
         findings.append(
             self._finding(
                 "3.5",

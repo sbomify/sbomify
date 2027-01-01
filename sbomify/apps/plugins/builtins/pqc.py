@@ -71,7 +71,7 @@ _REMEDIATION = {
 class PqcReadinessPlugin(AssessmentPlugin):
     """Classify a CBOM's cryptographic assets for post-quantum readiness."""
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "NIST Post-Quantum Cryptography Migration"
     STANDARD_VERSION = "NIST IR 8547"
     STANDARD_URL = "https://csrc.nist.gov/pubs/ir/8547/ipd"

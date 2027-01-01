@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from unittest.mock import patch
 
 import httpx
@@ -513,3 +513,31 @@ def test_a_rejection_is_read_from_the_answer_however_long(status, answer, tail, 
     from sbomify.apps.mcp.auth import _rejection
 
     assert _rejection(status, answer, tail) == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_an_upload_waits_less_for_memory_after_a_wait_at_the_door(
+    make_token, component_in_bound_workspace, monkeypatch, settings
+):
+    """Both run on the edge's clock, which answers for a call that takes longer."""
+    import sbomify.asgi
+    from sbomify.apps.core.upload_work import WORK_WAIT_SECONDS
+    from sbomify.apps.mcp.tools import publish
+
+    async def slowly(scope, authenticate=sbomify.asgi.authenticate_request):
+        await asyncio.sleep(0.1)
+        return await authenticate(scope)
+
+    waits = []
+    monkeypatch.setattr(sbomify.asgi, "authenticate_request", slowly)
+    monkeypatch.setattr(publish.upload_work, "turn", lambda *args: waits.append(args[-1]) or nullcontext(False))
+    settings.FILE_UPLOAD_MAX_MEMORY_SIZE = 1
+    token = await sync_to_async(make_token)(["artifact:publish"])
+    arguments = {"component_id": component_in_bound_workspace.id, "content": '{"bomFormat": "CycloneDX"}'}
+
+    async with _routed_mcp_client() as client:
+        await _post(client, _call("upload_artifact", arguments), token.encoded_token)
+
+    assert len(waits) == 1
+    assert 0 < waits[0] <= WORK_WAIT_SECONDS - 0.1

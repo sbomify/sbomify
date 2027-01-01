@@ -92,8 +92,8 @@ def release_maker(sample_team_with_owner_member, monkeypatch):
         ReleaseArtifact.objects.create(release=release, sbom=sbom)
         return release
 
-    def fake(sbom_id):
-        return SBOM.objects.get(id=sbom_id), json.dumps(docs[sbom_id]).encode()
+    def fake(sbom, max_bytes):
+        return sbom, json.dumps(docs[sbom.id]).encode()
 
     monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
     return team, product, make
@@ -399,12 +399,48 @@ class TestUnreadableArtifacts:
     def test_unreadable_pinned_sbom_is_reported_not_skipped(self, two_releases, monkeypatch):
         team, _, old, new = two_releases
 
-        def broken(sbom_id):
+        def broken(sbom, max_bytes):
             raise csv_exports.SBOMDataError("gone")
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
         diff = release_diff.diff_releases(team, old, new).value
         assert len(diff["unreadable_artifacts"]) == 2
+
+
+@pytest.mark.django_db
+def test_an_artifact_both_releases_pin_is_read_once(two_releases, monkeypatch):
+    team, product, old, new = two_releases
+    component = Component.objects.create(name="shared", team=team)
+    component.products.add(product)
+    for number in range(3):
+        sbom = SBOM.objects.create(
+            name=f"shared-{number}", version=str(number), format="cyclonedx", format_version="1.6", component=component
+        )
+        for release in (old, new):
+            ReleaseArtifact.objects.create(release=release, sbom=sbom)
+    unshared = {artifact.sbom_id for release in (old, new) for artifact in release.artifacts.all()} - set(
+        SBOM.objects.filter(component=component).values_list("id", flat=True)
+    )
+    read = []
+
+    def fake(sbom, max_bytes):
+        read.append(sbom.id)
+        if sbom.name == "shared-2":
+            raise csv_exports.SBOMDataError("gone")
+        packages = [("common", "1"), (sbom.name, "1")] if sbom.component_id == component.id else [(sbom.version, "1")]
+        return sbom, json.dumps(_doc(packages)).encode()
+
+    monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
+    diff = release_diff.diff_releases(team, old, new).value
+
+    assert len(read) == len(set(read)) == 5
+    assert unshared <= set(read)
+    assert diff["components"] == {
+        "added": [{"name": "1.5", "version": "1"}],
+        "removed": [{"name": "1.4", "version": "1"}],
+        "changed": [],
+    }
+    assert diff["unreadable_artifacts"] == ["shared (shared-2 2)"]
 
 
 @pytest.mark.django_db
@@ -432,7 +468,7 @@ class TestPerReleaseScans:
         monkeypatch.setattr(
             csv_exports,
             "get_sbom_data_bytes",
-            lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(_doc([("requests", "1")])).encode()),
+            lambda sbom, max_bytes: (sbom, json.dumps(_doc([("requests", "1")])).encode()),
         )
         before = Release.objects.create(product=product, name="v2.0")
         after = Release.objects.create(product=product, name="v2.0.1")
@@ -504,7 +540,7 @@ def one_component(sample_team_with_owner_member, monkeypatch):
     monkeypatch.setattr(
         csv_exports,
         "get_sbom_data_bytes",
-        lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(_doc([("requests", "1")])).encode()),
+        lambda sbom, max_bytes: (sbom, json.dumps(_doc([("requests", "1")])).encode()),
     )
     return team, product, component
 

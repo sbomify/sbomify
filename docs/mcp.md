@@ -109,7 +109,7 @@ MCP OAuth does not work there. Use a personal access token on that stack.
 | --- | --- |
 | `APP_BASE_URL` | Its hostname is added to the MCP `Host` allow-list |
 | `MCP_ALLOWED_HOSTS` | Comma-separated extra hostnames (staging aliases, extra CNAMEs) |
-| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: `DATA_UPLOAD_MAX_MEMORY_SIZE`, 100 MB) |
+| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: the artifact upload ceiling set by `DATA_UPLOAD_MAX_MEMORY_SIZE_MB`, 100 MB) |
 | `MCP_MAX_ARTIFACT_PARSE_BYTES` | Largest stored artifact `get_artifact_packages` will parse (default 25 MB). Parsing takes two to four times an SBOM's size in memory; a document built of so many small parts that it would take more than eight times this is refused too |
 | `MCP_MAX_RESPONSE_BYTES` | Ceiling on one tool's response (default 1 MB) |
 | `MCP_MAX_REQUEST_BYTES` | Largest request body from a caller that cannot upload artifacts; a larger one is refused before it is read (default 1 MiB) |
@@ -172,6 +172,11 @@ body was not read. A client that speaks MCP OAuth starts its sign-in from this 4
 **408 on a tool call**: the request body took longer than 30 seconds to arrive, or 300 seconds from a
 caller that may upload. A request holds one of the worker's slots while its body arrives, so the
 server stops waiting.
+
+**"The server is busy with other large uploads"**: a worker process gives the uploads it works on
+ten times `DATA_UPLOAD_MAX_MEMORY_SIZE_MB` of memory together, whether they came over MCP or REST. A
+document needs many times its size to be parsed, and more the more values it holds. One that found
+no room within 10 seconds is refused before anything is stored. Send it again.
 
 **"Extra inputs are not permitted" from a tool**: the call passed an argument the tool does not take,
 such as `query` where `search_licenses` takes `search`. Each tool's input schema sets

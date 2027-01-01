@@ -62,14 +62,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import (
+    cyclonedx_components,
+    fail_when_nothing_is_listed,
+    files_beside_components,
+)
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
     get_spdx3_creation_info_fields,
     get_spdx3_package_fields,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     has_spdx3_supplier,
     is_spdx3,
+    spdx3_licensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
@@ -162,7 +168,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "CISA 2025 Minimum Elements for a Software Bill of Materials (SBOM) - Public Comment Draft"
     STANDARD_VERSION = "2025-08-draft"  # August 2025 public comment draft
     STANDARD_URL = "https://www.cisa.gov/sites/default/files/2025-08/2025_CISA_SBOM_Minimum_Elements.pdf"
@@ -181,6 +187,16 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         "timestamp": "cisa-2025:timestamp",
         "generation_context": "cisa-2025:generation-context",
     }
+
+    #: The fields asked of each component, as against those of the document.
+    COMPONENT_ELEMENTS = (
+        "software_producer",
+        "component_name",
+        "component_version",
+        "software_identifiers",
+        "component_hash",
+        "license",
+    )
 
     # Human-readable titles for findings
     FINDING_TITLES = {
@@ -348,10 +364,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
 
         # Packages whose SPDXID signals they are file entries (not software
         # packages) are skipped from per-component checks other than Name.
-        # Parity with BSI's _is_file_pkg helper and with the CDX file-type
-        # skip above.
-        def _is_file_pkg(p: dict[str, Any]) -> bool:
-            return "-File-" in str(p.get("SPDXID") or "")
+        # Parity with BSI and with the CDX file-type skip.
+        files = files_beside_components(data, packages)
 
         source_downloads = spdx2_yocto_source_downloads(data)
 
@@ -363,7 +377,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             if not package.get("name"):
                 component_name_failures.append(f"Package at index {i}")
 
-            if _is_file_pkg(package):
+            if i in files:
                 continue
 
             # 2. Software Producer (was Supplier Name)
@@ -536,7 +550,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX document has generation context information.
@@ -612,7 +626,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         """
         findings: list[Finding] = []
         creation_info, packages, relationships, persons_orgs, tools = extract_spdx3_elements(data)
-        licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
         ci_fields = get_spdx3_creation_info_fields(creation_info, persons_orgs, tools)
 
         # Track element-level failures across all packages
@@ -652,8 +666,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # asks for, and hasConcludedLicense is the author's determination.
             # The relationship must also resolve to a licensing element, since
             # an edge pointing at nothing carries no licence.
-            if all(
-                get_spdx3_package_license(package, relationships, licenses, kind) is None
+            if not any(
+                has_spdx3_package_license(package, licensed, kind)
                 for kind in ("hasDeclaredLicense", "hasConcludedLicense")
             ):
                 license_failures.append(pkg_name)
@@ -785,7 +799,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx3_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX 3.0 document has generation context information.
@@ -872,10 +886,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             List of findings for each CISA element.
         """
         findings: list[Finding] = []
-        components = data.get("components") or []
-        if not isinstance(components, list):
-            components = []
-        components = [c for c in components if isinstance(c, dict)]
+        components = cyclonedx_components(data)
+        files = files_beside_components(data, components)
         dependencies = data.get("dependencies") or []
         if not isinstance(dependencies, list):
             dependencies = []
@@ -902,7 +914,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # to software components only. Parity with the BSI, NTIA, and
             # FDA plugins. Component Name is still checked because a missing
             # name on a file entry is still a data-quality issue.
-            is_file_type = str(component.get("type", "")).lower() == "file"
+            is_file_type = i in files
 
             # 3. Component name (applies to all component types)
             if not component.get("name"):
@@ -1071,7 +1083,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, components, self.COMPONENT_ELEMENTS)
 
     def _cyclonedx_has_tool(self, metadata: dict[str, Any]) -> bool:
         """Check if CycloneDX metadata has tool information.

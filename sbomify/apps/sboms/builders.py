@@ -33,8 +33,9 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from pathlib import Path
@@ -42,6 +43,7 @@ from typing import Any, Optional, Protocol
 from uuid import uuid4
 
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
 from sbomify.apps.sboms.sbom_format_schemas import cyclonedx_1_6 as cdx16
@@ -55,6 +57,14 @@ log = logging.getLogger(__name__)
 # download. Tune down on small boxes; tune up if release sizes and S3 latency make
 # the fetch the dominant cost.
 MAX_AGGREGATE_FETCH_WORKERS = 8
+
+# What the builders read of a member's document, kept under the hash of its
+# content, so it can never be out of date. Only a small one is kept: the cache
+# is shared, and its size is decided by what people upload.
+_OUTLINE_CACHE_PREFIX = "aggregate-member:v1:"
+_OUTLINE_CACHE_SECONDS = 7 * 24 * 3600
+_OUTLINE_CACHE_MAX_BYTES = 16 * 1024
+_CONTENT_NAME_RE = re.compile(r"[0-9a-f]{64}\.json\Z")
 
 
 class SBOMFormat(str, Enum):
@@ -129,6 +139,126 @@ def _spdx3_component_info(sbom_data: dict[str, Any]) -> tuple[str, str | None, s
     return pkg.get("name", "Unknown"), pkg.get("software_packageVersion"), None
 
 
+def member_outline(document: Any) -> dict[str, Any] | None:
+    """The few fields of a member's document that the builders below read, as a document of the same format.
+
+    Every builder reads the outline exactly as it reads the document, and it is
+    a few hundred bytes where the document can be megabytes. ``None`` for a
+    shape the builders do not plan for: they read that document whole, and what
+    comes of it stays as it is. Outlines are cached, so a change to what is kept
+    here needs a new ``_OUTLINE_CACHE_PREFIX``.
+    """
+    if not isinstance(document, dict):
+        return None
+    formats = (document.get("bomFormat") == "CycloneDX", "metadata" in document, "spdxVersion" in document)
+    try:
+        if formats == (True, True, False) or formats == (True, False, False):
+            return None if _is_spdx3(document) else _cyclonedx_outline(document)
+        if formats[:2] != (False, False):
+            return None
+        is_spdx2 = str(document.get("spdxVersion", "")).startswith("SPDX-2")
+        if _is_spdx3(document):
+            return None if is_spdx2 else _spdx3_outline(document)
+        return _spdx2_outline(document) if is_spdx2 else None
+    except (AttributeError, TypeError):
+        return None
+
+
+def _cyclonedx_outline(document: dict[str, Any]) -> dict[str, Any]:
+    from sbomify.apps.sboms.utils import extract_component_info
+
+    metadata = document.get("metadata", {})
+    component, supplier = metadata.get("component"), metadata.get("supplier")
+    kept: dict[str, Any] = {}
+    if component:
+        name, component_type, version = extract_component_info(component)
+        kept["component"] = {"name": name, "type": component_type, "version": version}
+    if supplier and isinstance(supplier, dict):
+        kept["supplier"] = {"name": supplier.get("name", "Unknown")}
+    return {"bomFormat": "CycloneDX", "metadata": kept}
+
+
+def _spdx2_outline(document: dict[str, Any]) -> dict[str, Any] | None:
+    from sbomify.apps.sboms.utils import _SPDX_LOCAL_REF_RE
+
+    packages, described = document.get("packages") or [], document.get("documentDescribes") or []
+    if not isinstance(packages, list) or not isinstance(described, list) or len(_dicts(packages)) != len(packages):
+        return None
+    subjects = [package for package in packages if described and package.get("SPDXID") == described[0]]
+
+    refs = _dicts(document.get("externalDocumentRefs"))
+    external = {ref["externalDocumentId"] for ref in refs if isinstance(ref.get("externalDocumentId"), str)}
+    describes: list[dict[str, Any]] = []
+    # One for each document depended on: all that is read of it is which document that is.
+    depends_on: dict[str, dict[str, Any]] = {}
+    for relationship in _dicts(document.get("relationships")):
+        kind, related = relationship.get("relationshipType"), relationship.get("relatedSpdxElement")
+        if not isinstance(related, str):
+            continue
+        source, target = relationship.get("spdxElementId"), related.split(":", 1)[0]
+        kept = {"spdxElementId": source, "relationshipType": kind, "relatedSpdxElement": related}
+        if kind == "DESCRIBES" and source == "SPDXRef-DOCUMENT" and _SPDX_LOCAL_REF_RE.fullmatch(related):
+            describes = describes or [kept]
+        elif kind == "DEPENDS_ON" and target != related and target in external:
+            depends_on.setdefault(target, kept)
+    return {
+        "spdxVersion": document["spdxVersion"],
+        "documentNamespace": document.get("documentNamespace"),
+        "documentDescribes": described[:1],
+        "packages": [
+            {key: package[key] for key in ("SPDXID", "name", "versionInfo", "supplier") if key in package}
+            for package in packages[:1] + subjects[:1]
+        ],
+        "relationships": describes + list(depends_on.values()),
+        "externalDocumentRefs": [
+            {"externalDocumentId": ref["externalDocumentId"], "checksum": ref.get("checksum")}
+            for ref in refs
+            if ref.get("externalDocumentId") in depends_on
+        ],
+    }
+
+
+def _spdx3_outline(document: dict[str, Any]) -> dict[str, Any] | None:
+    from sbomify.apps.sboms.utils import _spdx3_root_element_uri
+
+    elements = document.get("@graph", document.get("elements", []))
+    if not isinstance(elements, list):
+        return None
+    root_uri, component = _spdx3_root_element_uri(elements), _spdx3_component_info(document)
+
+    depends_on: dict[str, None] = {}
+    imports: list[dict[str, Any]] = []
+    for element in _dicts(elements):
+        if element.get("type") == "Relationship" and element.get("relationshipType") == "dependsOn":
+            to = element.get("to")
+            depends_on.update((uri, None) for uri in (to if isinstance(to, list) else [to]) if isinstance(uri, str))
+        elif element.get("type") == "SpdxDocument":
+            imports += [
+                {"externalSpdxId": entry["externalSpdxId"], "verifiedUsing": list(entry.get("verifiedUsing") or [])}
+                for entry in _dicts(element.get("import"))
+                if isinstance(entry.get("externalSpdxId"), str)
+            ]
+    imports = [entry for entry in imports if entry["externalSpdxId"] in depends_on]
+    imported = {entry["externalSpdxId"] for entry in imports}
+
+    graph: list[dict[str, Any]] = [
+        {"type": "SpdxDocument", "rootElement": [root_uri] if root_uri else [], "import": imports},
+        {"type": "Relationship", "relationshipType": "dependsOn", "to": [uri for uri in depends_on if uri in imported]},
+    ]
+    if component is not None:
+        name, version, _ = component
+        graph.append({"type": "software_Package", "spdxId": root_uri, "name": name, "software_packageVersion": version})
+    return {"@graph": graph}
+
+
+def _outline_key(sbom: Any) -> str:
+    return f"{_OUTLINE_CACHE_PREFIX}{sbom.sbom_filename}"
+
+
+def _dicts(items: Any) -> list[dict[str, Any]]:
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
 class SBOMBuilderProtocol(Protocol):
     """Protocol defining the interface for SBOM builders."""
 
@@ -173,6 +303,8 @@ class BaseSBOMBuilder(ABC):
         # Set when a member SBOM fetch fails (non-fatal — the member is skipped).
         # Callers use this to avoid caching an incomplete aggregate (#998).
         self.had_member_fetch_error: bool = False
+        # Outlines of members read before, by cache key. See _member_documents.
+        self._outlines: dict[str, str] = {}
 
     @property
     @abstractmethod
@@ -276,6 +408,8 @@ class BaseSBOMBuilder(ABC):
     def _members_with_files(self, release: Any) -> tuple[list[Any], dict[str, tuple[Path, str] | None]]:
         """Filtered release members paired with their concurrently-fetched files.
 
+        A member whose outline is cached is not fetched and has no entry.
+
         Centralizes the members, linked releases' included, the access-control
         filter (a public release hides non-public members) and the parallel prefetch
         shared by every release builder, so the rules can't drift between the
@@ -287,8 +421,50 @@ class BaseSBOMBuilder(ABC):
         members = aggregate_sbom_artifacts(
             release, include_non_public=self.include_non_public, readable_product_ids=self.readable_product_ids
         )
-        fetched = self._prefetch_member_files([artifact.sbom for artifact in members])
+        sboms = [artifact.sbom for artifact in members]
+        self._outlines = cache.get_many({_outline_key(sbom) for sbom in sboms})
+        fetched = self._prefetch_member_files([sbom for sbom in sboms if _outline_key(sbom) not in self._outlines])
         return members, fetched
+
+    def _member_documents(self, release: Any) -> Iterator[tuple[Any, dict[str, Any]]]:
+        """Each release member that can be read, with its document as far as the builders read it.
+
+        That is its ``member_outline``, so no more than one whole document is
+        held at a time, and a member read before costs no download and no parse.
+        """
+        members, fetched = self._members_with_files(release)
+        read: dict[str, str] = {}
+        for artifact in members:
+            sbom_instance = artifact.sbom
+            if (kept := self._outlines.get(_outline_key(sbom_instance))) is not None:
+                yield artifact, json.loads(kept)
+                continue
+
+            sbom_result = fetched.get(str(sbom_instance.id))
+            if sbom_result is None:
+                log.warning(f"SBOM for artifact {artifact.id} not found")
+                continue
+
+            sbom_path, _ = sbom_result
+            try:
+                document = json.loads(sbom_path.read_text())
+            except (json.JSONDecodeError, Exception) as e:
+                log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
+                continue
+
+            outline = member_outline(document)
+            if outline is None:
+                yield artifact, document
+                continue
+            del document
+            if _CONTENT_NAME_RE.fullmatch(sbom_instance.sbom_filename):
+                text = json.dumps(outline)
+                if len(text) <= _OUTLINE_CACHE_MAX_BYTES:
+                    read[_outline_key(sbom_instance)] = text
+            yield artifact, outline
+        # All at once: with the cache away each call waits for its own timeout.
+        if read:
+            cache.set_many(read, _OUTLINE_CACHE_SECONDS)
 
     def select_best_sbom(self, sboms: list[Any]) -> Any:
         """
@@ -440,23 +616,8 @@ class ReleaseCycloneDXBuilder(BaseCycloneDXBuilder):
 
         component_type_mapping = create_component_type_mapping()
 
-        members, fetched = self._members_with_files(release)
-
-        for artifact in members:
+        for artifact, sbom_data in self._member_documents(release):
             sbom_instance = artifact.sbom
-
-            sbom_result = fetched.get(str(sbom_instance.id))
-            if sbom_result is None:
-                log.warning(f"SBOM for artifact {artifact.id} not found")
-                continue
-
-            sbom_path, sbom_id = sbom_result
-
-            try:
-                sbom_data = json.loads(sbom_path.read_text())
-            except (json.JSONDecodeError, Exception) as e:
-                log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
-                continue
 
             # Extract component metadata
             component_dict = sbom_data.get("metadata", {}).get("component")
@@ -485,14 +646,14 @@ class ReleaseCycloneDXBuilder(BaseCycloneDXBuilder):
                     component.version = version_obj
 
                 # Add external reference to original SBOM
-                ext_ref = create_external_reference(sbom_path.name, sbom_id, self.user)
+                ext_ref = create_external_reference(sbom_instance, self.user)
                 if ext_ref:
                     component.externalReferences = [ext_ref]
 
                 sbom.components.append(component)
 
             except Exception as e:
-                log.warning(f"Failed to create component from SBOM {sbom_path.name}: {e}")
+                log.warning(f"Failed to create component from SBOM {sbom_instance.sbom_filename}: {e}")
                 continue
 
         return sbom
@@ -622,8 +783,6 @@ class ReleaseSPDXBuilder(BaseSPDXBuilder):
         )
 
         # Build component packages from release artifacts
-        members, fetched = self._members_with_files(release)
-
         from sbomify.apps.sboms.utils import spdx2_inbound_member_dependencies, spdx2_member_link
 
         package_index = 0
@@ -634,21 +793,8 @@ class ReleaseSPDXBuilder(BaseSPDXBuilder):
         # resolve to OTHER release members by digest.
         native_members: list[tuple[str, str, dict[str, Any]]] = []
         hash_to_related: dict[str, str] = {}
-        for artifact in members:
+        for artifact, sbom_data in self._member_documents(release):
             sbom_instance = artifact.sbom
-
-            sbom_result = fetched.get(str(sbom_instance.id))
-            if sbom_result is None:
-                log.warning(f"SBOM for artifact {artifact.id} not found")
-                continue
-
-            sbom_path, sbom_id = sbom_result
-
-            try:
-                sbom_data = json.loads(sbom_path.read_text())
-            except (json.JSONDecodeError, Exception) as e:
-                log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
-                continue
 
             # SPDX-native cross-document link (#357): for an SPDX 2.x member with a
             # documentNamespace + content hash, link to its real document instead
@@ -670,7 +816,7 @@ class ReleaseSPDXBuilder(BaseSPDXBuilder):
                 continue
 
             # Handle both CycloneDX and SPDX source SBOMs
-            component_info = self._extract_component_info_from_sbom(sbom_data, sbom_path.name)
+            component_info = self._extract_component_info_from_sbom(sbom_data, sbom_instance.sbom_filename)
             if component_info is None:
                 continue
 
@@ -696,8 +842,8 @@ class ReleaseSPDXBuilder(BaseSPDXBuilder):
                 package["supplier"] = supplier
 
             # Add external reference to original SBOM. ``sbom_instance`` is the
-            # select_related-loaded artifact.sbom (same row sbom_id points to),
-            # so re-fetching it per artifact is redundant (#998).
+            # select_related-loaded artifact.sbom, so re-fetching it per
+            # artifact is redundant (#998).
             from sbomify.apps.sboms.utils import get_download_url_for_sbom
 
             try:
@@ -710,7 +856,7 @@ class ReleaseSPDXBuilder(BaseSPDXBuilder):
                     }
                 ]
             except Exception as e:
-                log.warning(f"Failed to add external ref for SBOM {sbom_id}: {e}")
+                log.warning(f"Failed to add external ref for SBOM {sbom_instance.id}: {e}")
 
             sbom["packages"].append(package)
 
@@ -911,8 +1057,6 @@ class ReleaseSPDX3Builder(BaseSPDXBuilder):
         graph.append(main_pkg)
 
         # Process release artifacts
-        members, fetched = self._members_with_files(release)
-
         from sbomify.apps.sboms.utils import (
             get_download_url_for_sbom,
             spdx3_inbound_member_dependency_uris,
@@ -930,28 +1074,15 @@ class ReleaseSPDX3Builder(BaseSPDXBuilder):
         native3_members: list[tuple[str, str, dict[str, Any]]] = []
         hash_to_uri: dict[str, str] = {}
 
-        for artifact in members:
+        for artifact, sbom_data in self._member_documents(release):
             sbom_instance = artifact.sbom
-
-            sbom_result = fetched.get(str(sbom_instance.id))
-            if sbom_result is None:
-                log.warning(f"SBOM for artifact {artifact.id} not found")
-                continue
-
-            sbom_path, sbom_id = sbom_result
-
-            try:
-                sbom_data = json.loads(sbom_path.read_text())
-            except (json.JSONDecodeError, Exception) as e:
-                log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
-                continue
 
             # ``sbom_instance`` is the select_related-loaded artifact.sbom, so
             # re-fetching it per artifact is redundant (#998).
             try:
                 download_url: str | None = get_download_url_for_sbom(sbom_instance, self.user, settings.APP_BASE_URL)
             except Exception as e:
-                log.warning(f"Failed to build download URL for SBOM {sbom_id}: {e}")
+                log.warning(f"Failed to build download URL for SBOM {sbom_instance.id}: {e}")
                 download_url = None
 
             # SPDX-native import-map link (#357): for an SPDX 3.0 member with a
@@ -967,7 +1098,7 @@ class ReleaseSPDX3Builder(BaseSPDXBuilder):
                     hash_to_uri[sbom_instance.sha256_hash] = root_uri
                     continue
 
-            component_info = self._extract_component_info_from_sbom(sbom_data, sbom_path.name)
+            component_info = self._extract_component_info_from_sbom(sbom_data, sbom_instance.sbom_filename)
             if component_info is None:
                 continue
 
@@ -1046,7 +1177,7 @@ class ReleaseSPDX3Builder(BaseSPDXBuilder):
             "spdxId": doc_namespace,
             "creationInfo": creation_info_ref,
             "name": f"{release.product.name} - {release.name}",
-            "dataLicense": "CC0-1.0",
+            "dataLicense": "https://spdx.org/licenses/CC0-1.0",
             "profileConformance": ["core", "software"],
             "element": all_element_spdx_ids,
             "rootElement": [main_pkg_spdx_id],

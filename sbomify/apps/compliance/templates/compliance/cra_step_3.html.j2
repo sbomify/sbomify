@@ -71,13 +71,13 @@
                                     </div>
                                     <div class="ml-auto">{% include "compliance/components/finding_toggle.html.j2" %}</div>
                                 </div>
-                                <c-forms.textarea x-model="finding.notes" @input="debouncedPersist(finding)" rows="2" placeholder="Add notes..." />
+                                <c-forms.textarea x-model="finding.notes" @input="debouncedPersist(finding)" rows="2" maxlength="4000" placeholder="Add notes..." />
                                 {# Justification field for Part I controls marked not-applicable (CRA Art 13(4)) #}
                                 <c-feedback.callout variant="warning" class="mt-2" x-show="showJustificationField(finding)" x-cloak role="status" aria-live="polite">
                                 {% include "compliance/components/_callout_regulatory_header.html.j2" with icon="fa-scale-balanced" title="Justification required" pill_label="CRA Art 13(4)" pill_href=cra_oj_url|add:"#d1e47-68-1" description="Marking a Part I requirement as Not Applicable only holds up if the reasoning is documented. This text is copied verbatim into the technical documentation package and Declaration of Conformity." %}
                                 <c-feedback.callout-body>
                                 <label class="sr-only" :for="`just-${finding.finding_id}`">Justification</label>
-                                <c-forms.textarea x-model="finding.justification" @input="debouncedPersist(finding)" ::id="`just-${finding.finding_id}`" rows="3" placeholder="e.g., This requirement is incompatible with the nature of the product because..." />
+                                <c-forms.textarea x-model="finding.justification" @input="debouncedPersist(finding)" ::id="`just-${finding.finding_id}`" rows="3" maxlength="4000" placeholder="e.g., This requirement is incompatible with the nature of the product because..." />
                                 <div class="mt-1.5 flex items-center justify-between gap-3 text-[11px]">
                                     <span x-show="!finding.justification?.trim()"
                                           class="flex items-center gap-1 text-warning font-medium">
@@ -212,7 +212,7 @@
                 <div>
                     <c-forms.label for="ir-notes">Incident Response Notes</c-forms.label>
                     <p class="text-xs text-text-muted mb-2">Additional context about your incident handling process</p>
-                    <c-forms.textarea id="ir-notes" x-model="incidentResponseNotes" rows="3" placeholder="Additional notes..." />
+                    <c-forms.textarea id="ir-notes" x-model="incidentResponseNotes" rows="3" maxlength="4000" placeholder="Additional notes..." />
                 </div>
                 </c-cards.card>
             </div>
