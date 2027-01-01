@@ -172,6 +172,8 @@ filterwarnings = [
     # still uses the database check that its package has replaced.
     "ignore:csrf argument is deprecated:DeprecationWarning:sbomify",
     "ignore:.*health_check:DeprecationWarning",
+    # Two old migrations, which are never edited.
+    "ignore:CheckConstraint.check is deprecated:DeprecationWarning:sbomify.apps.compliance.migrations",
     # Third party. Drop an entry once the package has fixed it.
     "ignore::DeprecationWarning:allauth",
     # Also hides class Config in our own ninja schemas, which Pydantic reports there.
