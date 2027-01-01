@@ -9,7 +9,7 @@ import pytest
 from django.test import Client
 
 from sbomify.apis import api, api_v2
-from sbomify.apps.controls.models import ControlCatalog
+from sbomify.apps.controls.models import Control, ControlCatalog, ControlEvidence
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.tea.mappers import TEA_API_VERSION
@@ -290,3 +290,20 @@ class TestCatalogImport:
         assert response.status_code == 400, response.content
         assert response.json()["detail"] == "This is not a valid OSCAL catalog."
         assert not ControlCatalog.objects.exists()
+
+
+class TestControlEvidence:
+    @pytest.mark.parametrize("field,limit", [("title", 255), ("url", 200), ("document_id", 20)])
+    def test_a_value_is_held_to_the_length_of_its_column(self, call, team_with_business_plan, field, limit):
+        catalog = ControlCatalog.objects.create(team=team_with_business_plan, name="catalog", version="1")
+        control = Control.objects.create(catalog=catalog, control_id="1", title="control")
+        path = f"controls/controls/{control.pk}/evidence/"
+        body = {"evidence_type": "note", "title": "note"}
+
+        too_long = call("POST", path, body | {field: "x" * (limit + 1)})
+        assert too_long.status_code == 422, too_long.content
+        assert too_long.json()["detail"][0]["loc"][-1] == field
+        assert not ControlEvidence.objects.exists()
+
+        longest = call("POST", path, body | {field: "x" * limit})
+        assert longest.status_code == 201, longest.content
