@@ -292,6 +292,17 @@ def test_a_system_check_warns_until_there_is_a_key(keys) -> None:
     assert [warning.id for warning in credentials.check_encryption_key()] == ["sbomify.W001"]
 
 
+def test_sign_in_tokens_are_deleted_without_a_key_too(sample_team_with_owner_member, keys) -> None:  # noqa: F811
+    keys.CREDENTIAL_ENCRYPTION_KEY = ""
+    account = SocialAccount.objects.create(user=sample_team_with_owner_member.user, provider="keycloak", uid="1")
+    SocialToken.objects.create(account=account, token="access", token_secret="refresh")
+
+    with pytest.raises(CommandError, match="is not set"):
+        call_command("encrypt_credentials", stdout=StringIO())
+
+    assert not SocialToken.objects.exists()
+
+
 def test_stored_sign_in_tokens_are_deleted(sample_team_with_owner_member) -> None:  # noqa: F811
     account = SocialAccount.objects.create(user=sample_team_with_owner_member.user, provider="keycloak", uid="1")
     migration = import_module("sbomify.apps.access_tokens.migrations.0013_delete_sign_in_tokens")

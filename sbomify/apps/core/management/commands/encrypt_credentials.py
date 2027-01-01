@@ -29,14 +29,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
+        # Nothing reads these. A release that still saved them may have run
+        # again since the migration that deleted them, in a rollout or a rollback.
+        # Before the checks, so an installation without a key can delete them too.
+        SocialToken.objects.all().delete()
+
         if options["decrypt"] and settings.CREDENTIAL_ENCRYPTION_KEY:
             raise CommandError("Move CREDENTIAL_ENCRYPTION_KEY to CREDENTIAL_ENCRYPTION_KEY_FALLBACK before --decrypt.")
         if not options["decrypt"] and not settings.CREDENTIAL_ENCRYPTION_KEY:
             raise CommandError("CREDENTIAL_ENCRYPTION_KEY is not set.")
-
-        # Nothing reads these. A release that still saved them may have run
-        # again since the migration that deleted them, in a rollout or a rollback.
-        SocialToken.objects.all().delete()
 
         written = unreadable = 0
         for model in apps.get_models():
