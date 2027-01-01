@@ -19,8 +19,7 @@ screencasts/
 # the runtime image.
 #
 # Settings and keys of whoever builds the image, override.env among them.
-**/.env*
-**/*.env
+**/*.env*
 **/*.pem
 **/*.key
 certs/

@@ -426,16 +426,16 @@ jobs:
       - name: Build context excludes non-application files
         run: |
           set -e
-          touch override.env .env_prod
+          touch override.env override.env.bak .env_prod probe.pem probe.key
           printf 'FROM busybox:1.37.0\nCOPY . /code\n' > /tmp/probe.Dockerfile
           docker build -q -f /tmp/probe.Dockerfile -t probe:ci . >/dev/null
           docker run --rm probe:ci ls -1A /code > context.txt
           grep -qx sbomify context.txt || { echo "::error::probe is broken, the app is missing"; exit 1; }
           ! grep -qxE 'charts|deploy|\.github|docs' context.txt ||
             { echo "::error::deployment files are in the build context, add them to .dockerignore"; exit 1; }
-          ! grep -qE '\.env' context.txt ||
-            { echo "::error::settings files are in the build context, add them to .dockerignore"; exit 1; }
-          rm override.env .env_prod
+          ! grep -qE '\.env|^probe\.' context.txt ||
+            { echo "::error::settings files or keys are in the build context, add them to .dockerignore"; exit 1; }
+          rm override.env override.env.bak .env_prod probe.pem probe.key
 
       - name: Log in to GitHub Container Registry
         if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') }}
