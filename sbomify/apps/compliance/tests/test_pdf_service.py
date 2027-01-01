@@ -129,10 +129,10 @@ class TestMarkdownToPdf:
             def __init__(self, *_, **__):
                 raise RuntimeError("font config blew up")
 
-        # Patch the symbol the function imports lazily inside its
-        # try/except so the import succeeds but ``HTML(...)`` raises.
+        # Patch only the class. A stand-in for the whole module breaks the
+        # import of ``weasyprint.urls`` when no earlier test has loaded it.
         with patch.object(pdf_service, "markdown_to_html", lambda _: "<p>x</p>"):
-            with patch.dict("sys.modules", {"weasyprint": type("M", (), {"HTML": _BrokenHTML})}):
+            with patch("weasyprint.HTML", _BrokenHTML):
                 assert markdown_to_pdf("# x", title="x") is None
 
 
