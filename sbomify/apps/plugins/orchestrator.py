@@ -296,7 +296,9 @@ class PluginOrchestrator:
                 if dependency_status and sbom_context.signature_blob_key:
                     from .services.signature_status import get_signature_status
 
-                    signature = get_signature_status(sbom_id).value
+                    # A check at work is no answer. When it completes, this plugin runs
+                    # again; when it fails, the last completed one still counts.
+                    signature = get_signature_status(sbom_id, settled_only=True).value
                     sbom_context.signature_verified = signature is not None and signature.state == "verified"
 
                 # Execute the plugin with dependency status and context

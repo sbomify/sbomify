@@ -741,6 +741,31 @@ class TestTheSignature:
         statuses = {finding["metadata"]["element"]: finding["status"] for finding in cisa.result["findings"]}
         assert statuses["sbom_author_signature"] == expected
 
+    @pytest.mark.django_db
+    def test_a_check_that_runs_again_leaves_the_last_answer_in_place(self, sample_component: Component) -> None:
+        """If the new check fails, nothing runs this plugin again to take a warning back."""
+        PluginsConfig("sbomify.apps.plugins", import_module("sbomify.apps.plugins"))._register_builtin_plugins()
+        sbom = SBOM.objects.create(
+            name="signed",
+            component=sample_component,
+            format="spdx",
+            signature_blob_key="signed.sig",
+            signature_type="cosign-bundle",
+        )
+        verified = {"findings": [{"id": "verification:signature-valid", "status": "pass"}]}
+        for status, result in (("completed", verified), ("pending", None)):
+            AssessmentRun.objects.create(
+                sbom=sbom, plugin_name="sbom-verification", run_reason="manual", status=status, result=result
+            )
+
+        content = json.dumps(spdx2()).encode()
+        with patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(sbom, content)):
+            run_assessment_task(sbom_id=str(sbom.id), plugin_name="cisa-minimum-elements-2026", run_reason="manual")
+
+        cisa = AssessmentRun.objects.get(sbom=sbom, plugin_name="cisa-minimum-elements-2026")
+        statuses = {finding["metadata"]["element"]: finding["status"] for finding in cisa.result["findings"]}
+        assert statuses["sbom_author_signature"] == "pass"
+
     def test_unsigned_spdx_fails_and_says_why(self, plugin: CISAMinimumElementsPlugin, tmp_path: Path) -> None:
         statuses = assess(plugin, tmp_path, spdx2())
 
