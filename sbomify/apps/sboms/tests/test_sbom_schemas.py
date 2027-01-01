@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from sbomify.apps.sboms.versioning import CycloneDXSupportedVersion
-
 from ..schemas import (
     CustomLicenseSchema,
+    CycloneDXSupportedVersion,
     SPDXPackage,
     SPDXSchema,
     get_cyclonedx_module,

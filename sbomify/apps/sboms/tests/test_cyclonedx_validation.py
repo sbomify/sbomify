@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from sbomify.apps.sboms import schemas
 from sbomify.apps.sboms.apis import _extract_spdx_primary_package
 from sbomify.apps.sboms.schemas import (
+    CycloneDXSupportedVersion,
     SPDX3Schema,
     SPDXPackage,
     SPDXSchema,
@@ -21,7 +22,6 @@ from sbomify.apps.sboms.schemas import (
     validate_spdx_sbom,
     validation_summary,
 )
-from sbomify.apps.sboms.versioning import CycloneDXSupportedVersion
 
 TEST_DATA_DIR = Path(__file__).parent / "test_data"
 VERSIONS = list(CycloneDXSupportedVersion)

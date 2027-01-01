@@ -1278,7 +1278,7 @@ def get_sbom_builder(
     Factory function to get the appropriate SBOM builder.
 
     Args:
-        entity_type: Type of entity ("release"; "product" goes through ProductSBOMBuilder in utils.py)
+        entity_type: Type of entity ("release"; a product aggregates its latest release)
         output_format: Output format (SBOMFormat.CYCLONEDX or SBOMFormat.SPDX)
         version: Format version (e.g., SBOMVersion.CDX_1_6, SBOMVersion.SPDX_2_3)
                  If None, defaults to latest version for the format
