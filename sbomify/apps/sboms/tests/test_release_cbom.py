@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
@@ -124,17 +125,43 @@ def test_build_release_cbom_skips_non_dict_components(sample_team_with_owner_mem
 
 @pytest.mark.django_db
 def test_build_release_cbom_skips_missing_s3_object(sample_team_with_owner_member, mocker):
-    """A missing/unreadable CBOM object is skipped, not 500 — the S3 ClientError
-    must be swallowed by the loader."""
-    from botocore.exceptions import ClientError
-
+    """A CBOM whose stored file is lost is skipped, not a 500: asking again does not bring it back."""
     team = sample_team_with_owner_member.team
     _product, release, c1, _c2 = _release_with_components(team, is_public=True)
     ReleaseArtifact.objects.create(release=release, sbom=_cbom_sbom(c1, "gone.cbom.json"))
-    s3 = mocker.patch("sbomify.apps.core.object_store.StorageClient")
-    s3.return_value.get_sbom_data.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+    _mock_s3(mocker, {"gone.cbom.json": None})
 
     assert build_release_cbom(release) is None
+
+
+@pytest.mark.django_db
+def test_a_storage_fault_fails_the_cbom_download_instead_of_leaving_a_member_out(sample_team_with_owner_member, mocker):
+    team = sample_team_with_owner_member.team
+    product, release, c1, c2 = _release_with_components(team, is_public=True)
+    latest = Release.get_or_create_latest_release(product)
+    for component, filename in ((c1, "a.cbom.json"), (c2, "b.cbom.json")):
+        sbom = _cbom_sbom(component, filename)
+        for holder in (release, latest):
+            ReleaseArtifact.objects.create(release=holder, sbom=sbom)
+    documents = {"a.cbom.json": _doc("crypto/a"), "b.cbom.json": _doc("crypto/b")}
+    urls = [
+        reverse("api-1:download_release_cbom", kwargs={"release_id": release.id}),
+        reverse("api-1:download_product_cbom", kwargs={"product_id": product.id}),
+    ]
+    client = Client(raise_request_exception=False)
+    cache.clear()
+
+    def _b_cannot_be_reached(filename):
+        if filename == "b.cbom.json":
+            raise EndpointConnectionError(endpoint_url="http://storage")
+        return documents[filename]
+
+    _mock_s3(mocker, documents).return_value.get_sbom_data.side_effect = _b_cannot_be_reached
+    assert [client.get(url).status_code for url in urls] == [500, 500]
+
+    _mock_s3(mocker, documents)
+    for response in map(client.get, urls):
+        assert {c["bom-ref"] for c in response.json()["components"]} == {"crypto/a", "crypto/b"}
 
 
 @pytest.mark.django_db

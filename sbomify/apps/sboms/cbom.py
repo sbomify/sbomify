@@ -37,20 +37,16 @@ _REF_KEYS = frozenset(
 
 
 def _document_from_cbom_sbom(cbom: Any) -> dict[str, Any] | None:
-    """Load a CBOM SBOM row's document from S3. ``None`` when absent or unreadable."""
-    from botocore.exceptions import BotoCoreError, ClientError
+    """Load a CBOM SBOM row's document from S3. ``None`` when absent or unreadable.
 
+    A storage fault is raised: a merged CBOM that leaves a member out because of
+    an outage reads as a complete one.
+    """
     from sbomify.apps.core.object_store import StorageClient
 
     if cbom is None or not cbom.sbom_filename:
         return None
-    try:
-        raw = StorageClient("SBOMS").get_sbom_data(cbom.sbom_filename)
-    except (ClientError, BotoCoreError) as exc:
-        # A missing/unreadable object must not 500 the merge — skip this CBOM, but
-        # log so a genuinely misconfigured/unreachable bucket stays diagnosable.
-        logger.warning("Could not load CBOM artifact %s from S3: %s", cbom.sbom_filename, exc)
-        return None
+    raw = StorageClient("SBOMS").get_sbom_data(cbom.sbom_filename)
     if not raw:
         return None
     try:
