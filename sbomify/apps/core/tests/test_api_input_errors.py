@@ -174,6 +174,25 @@ class TestReleaseUpdate:
 
 
 class TestCycloneDXMetadata:
+    COMPONENT = {
+        "type": "library",
+        "name": "app",
+        "version": "1",
+        "bom-ref": "app",
+        "mime-type": "text/plain",
+        "components": [{"type": "library", "name": "part", "version": "2"}],
+    }
+
+    @pytest.mark.parametrize("spec_version", ["1.3", "1.4", "1.5", "1.6", "1.7"])
+    def test_v2_returns_the_component_that_v1_returns(self, call, spec_version):
+        metadata = {"component": self.COMPONENT}
+
+        v1 = call("POST", f"sboms/artifact/cyclonedx/{spec_version}/{{component}}/metadata", metadata, version="v1")
+        v2 = call("POST", f"artifacts/cyclonedx/{spec_version}/{{component}}/metadata", metadata)
+
+        assert (v1.status_code, v2.status_code) == (200, 200), v2.content
+        assert v1.json() == v2.json() == metadata
+
     @pytest.mark.parametrize("spec_version", ["1.4", "1.5", "1.6", "1.7"])
     def test_a_stored_contact_that_cannot_be_written_is_named(self, call, spec_version):
         component = Component.objects.get(name="component")

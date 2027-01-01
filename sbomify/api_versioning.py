@@ -24,6 +24,8 @@ from ninja import Router
 from ninja.constants import NOT_SET
 from pydantic import BaseModel
 
+from sbomify.api_schema_variants import _is_vendored
+
 PathRewriter = Callable[[str], str]
 ResponseRewriter = Callable[[str, int, Any], Any]
 
@@ -97,10 +99,13 @@ def _dump_models(result: Any) -> Any:
     revalidate a foreign model instance. Dumped to a dict, the v1 field names
     line up with the variant's validation aliases and everything revalidates.
     Python mode, so datetimes stay datetimes for the second validation.
+
+    A CycloneDX or SPDX model passes through as it is. The clone declares the
+    same class for it, and a dump by field name is not valid against it.
     """
     if isinstance(result, tuple) and len(result) == 2:
         return (result[0], _dump_models(result[1]))
-    if isinstance(result, BaseModel):
+    if isinstance(result, BaseModel) and not _is_vendored(type(result)):
         return result.model_dump()
     if isinstance(result, list):
         return [_dump_models(item) for item in result]
