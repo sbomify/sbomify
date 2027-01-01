@@ -853,3 +853,21 @@ def test_pin_upkeep_that_fails_does_not_take_the_change_it_reacts_to_with_it(sam
     assert SBOM.objects.filter(pk=upload.pk).exists()
     assert list(release.artifacts.all()) == [artifact]
     assert set(latest.artifacts.values_list("id", flat=True)) == pinned
+
+
+@pytest.mark.django_db
+def test_a_latest_release_is_not_kept_without_its_first_pins(sample_product: Product):  # noqa: F811
+    """Only its creation fills it from every component, so an empty one would stay empty."""
+    first, second = (Component.objects.create(name=name, team=sample_product.team) for name in ("first", "second"))
+    sample_product.components.add(first, second)
+    for component in (first, second):
+        SBOM.objects.create(component=component, format="cyclonedx", name="SBOM", version="1.0")
+    Release.objects.filter(product=sample_product).delete()
+
+    with patch.object(Release, "bump_collection_version", _failing_statement), transaction.atomic():
+        SBOM.objects.create(component=first, format="cyclonedx", name="SBOM", version="2.0")
+    assert not Release.objects.filter(product=sample_product).exists()
+
+    SBOM.objects.create(component=first, format="cyclonedx", name="SBOM", version="3.0")
+    pins = Release.get_or_create_latest_release(sample_product).artifacts.select_related("sbom")
+    assert {(pin.sbom.component_id, pin.sbom.version) for pin in pins} == {(first.id, "3.0"), (second.id, "1.0")}

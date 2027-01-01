@@ -472,8 +472,12 @@ class Release(models.Model):
         self.refresh_from_db(fields=["collection_version", "collection_updated_at", "collection_update_reason"])
 
     @classmethod
+    @transaction.atomic
     def get_or_create_latest_release(cls, product: "Product") -> "Release":
         """Get or create the default 'latest' release for a product.
+
+        Atomic: only the call that creates the release fills it from every component, so
+        one kept without those pins would never get them.
 
         Args:
             product: The product to get/create the latest release for
