@@ -172,45 +172,6 @@ markers = [
     "live_tea: reads the sbomify TEA servers over the internet; skipped unless selected with '-m live_tea'",
 ]
 
-[tool.coverage.run]
-branch = true
-source = ["sbomify", "core", "access_tokens", "sboms", "teams"]
-omit = [
-    "*apps.py",
-    "*migrations/*",
-    "*settings*",
-    "*/migrations/*",
-    "tests.py",
-    "fixtures.py",
-    "*urls.py",
-    "*wsgi/*",
-    "manage.py",
-    "conftest.py",
-    "asgi.py",
-    "wsgi.py",
-    "sboms/sbom_format_schemas/*",
-    "*/tests/*"
-]
-
-[tool.coverage.report]
-omit = [
-    "*apps.py",
-    "*migrations/*",
-    "*settings*",
-    "*/migrations/*",
-    "tests.py",
-    "fixtures.py",
-    "*urls.py",
-    "*wsgi/*",
-    "manage.py",
-    "conftest.py",
-    "asgi.py",
-    "wsgi.py",
-    "sboms/sbom_format_schemas/*",
-    "*/tests/*"
-]
-fail_under = 80
-
 [tool.bandit]
 exclude_dirs = ["./.venv", ".claude", "tests.py", "sbom_format_schemas", "tests", "node_modules", "test_settings.py"]
 # B101 = ignore assert_used

@@ -1,0 +1,114 @@
+---
+name: Coverage
+
+# Measures how much of the code the tests run and writes the numbers to the job
+# summary. It only reports: a low number does not fail the job.
+#
+# Not on every pull request, because all the Python tests together take about an hour.
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'  # Sundays 03:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .coveragerc
+      - .github/workflows/coverage.yml
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      # The view tests read the built manifest, as in the Run Tests job.
+      - name: Build JS assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Start Docker Compose for tests
+        run: docker compose -f docker-compose.tests.yml up -d
+
+      # First the tests of the Run Tests job in ci-cd.yml, then the browser
+      # tests of the E2E job, one after the other because they share a browser.
+      # A failed test fails this job, but the numbers are still written.
+      - name: Run tests with coverage
+        run: |
+          docker compose -f docker-compose.tests.yml exec -T tests sh -c "
+            failed=0
+            uv run coverage run -m pytest --tb=short -n auto --dist loadscope \
+              --ignore=sbomify/apps/core/tests/e2e sbomify || failed=1
+            uv run coverage run -m pytest --tb=short sbomify/apps/core/tests/e2e || failed=1
+            exit \$failed
+          "
+
+      # coverage.py prints one total that mixes statements and branches, so the
+      # two numbers come from the JSON report.
+      - name: Write the numbers
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f docker-compose.tests.yml exec -T tests sh -ec "
+            uv run coverage combine --quiet
+            uv run coverage report --fail-under=0
+            uv run coverage json --quiet --fail-under=0 -o /tmp/coverage.json
+          "
+          docker compose -f docker-compose.tests.yml cp tests:/tmp/coverage.json coverage.json
+          jq -r '.totals
+            | def pct($part; $all): "\($part * 10000 / $all | floor / 100)% (\($part) of \($all))";
+              "## Python coverage\n",
+              "| Measure | Covered |\n| --- | --- |",
+              "| Statements | \(pct(.covered_lines; .num_statements)) |",
+              "| Branches | \(pct(.covered_branches; .num_branches)) |",
+              "\nTests, migrations and generated code are not counted."
+          ' coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  typescript:
+    name: TypeScript Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      # --isolate: without it a mock from one test file stays active in the
+      # next one, and the result depends on the order of the files.
+      - name: Run tests with coverage
+        run: bun test --isolate --coverage --coverage-reporter=text --coverage-reporter=lcov
+
+      # Bun counts lines and functions, it has no branch number. It also counts
+      # only files that a test loads, so the summary says how many those are.
+      - name: Write the numbers
+        run: |
+          git ls-files 'sbomify/*.ts' | grep -vE '\.(spec|test|mock|d)\.ts$|/test-utils\.ts$' | sort > sources.txt
+          sed -n 's/^SF://p' coverage/lcov.info | sort > loaded.txt
+          awk -F: -v files="$(comm -12 sources.txt loaded.txt | wc -l)" -v all="$(wc -l < sources.txt)" '
+            FNR == NR { source[$0]; next }
+            $1 == "SF" { use = $2 in source }
+            use && $1 == "LF" { lines += $2 }
+            use && $1 == "LH" { lines_hit += $2 }
+            use && $1 == "FNF" { functions += $2 }
+            use && $1 == "FNH" { functions_hit += $2 }
+            END {
+              print "## TypeScript coverage\n"
+              print "| Measure | Covered |\n| --- | --- |"
+              printf "| Lines | %.2f%% (%d of %d) |\n", 100 * lines_hit / lines, lines_hit, lines
+              printf "| Functions | %.2f%% (%d of %d) |\n", 100 * functions_hit / functions, functions_hit, functions
+              print "| Branches | not measured by Bun |"
+              printf "\nOnly for the %d of %d source files that a test loads.\n", files, all
+            }' sources.txt coverage/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"

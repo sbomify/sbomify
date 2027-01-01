@@ -1,0 +1,20 @@
+[run]
+branch = true
+# Measures the pytest-xdist workers and other Python child processes too. Each
+# process writes its own data file, so run `coverage combine` before a report.
+patch = subprocess
+source = sbomify
+# Only tests and generated code. Anything else left out makes the number false.
+omit =
+    */migrations/*
+    */tests/*
+    */tests.py
+    */teams/fixtures.py
+    */test_settings.py
+    */sbom_format_schemas/cyclonedx_*.py
+    */sbom_format_schemas/licenses.py
+    */sbom_format_schemas/spdx.py
+    */sbom_format_schemas/spdx_2_3.py
+
+[report]
+fail_under = 80
