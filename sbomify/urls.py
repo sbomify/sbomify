@@ -39,6 +39,7 @@ from sbomify.apps.tea.mappers import TEA_API_VERSION
 from sbomify.apps.tea.wellknown import TEAWellKnownView
 from sbomify.apps.teams.urls import domain_check
 from sbomify.apps.teams.views.security_txt import SecurityTxtView
+from sbomify.apps.teams.views.trust_center_json import TrustCenterJsonView
 
 urlpatterns = [
     # Favicon redirect for browsers requesting /favicon.ico at root
@@ -63,6 +64,7 @@ urlpatterns = [
     path("accounts/", include("allauth.urls")),
     path("enterprise-contact/", PublicEnterpriseContactView.as_view(), name="public_enterprise_contact"),
     path(".well-known/security.txt", SecurityTxtView.as_view(), name="security_txt_wellknown"),
+    path(".well-known/trust-center.json", TrustCenterJsonView.as_view(), name="trust_center_json_wellknown"),
     path(".well-known/com.sbomify.domain-check", domain_check, name="domain_check"),
     # RFC 9728 discovery for /mcp, where its 401 points. No root document: RFC
     # 9728 3.3 has a client reject one whose resource is not the origin.
