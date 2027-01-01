@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, cast
 
+from django.db import DataError, IntegrityError
 from django.http import HttpRequest, HttpResponse
 from ninja import Router
 from ninja.security import django_auth
@@ -219,12 +220,16 @@ def import_oscal(request: HttpRequest) -> tuple[int, Any]:
                 total += len(c.get("controls", []))  # sub-controls
         return total
 
-    if _count_oscal_controls(oscal_json) > 2000:
-        return 400, ErrorResponse(detail="Catalog exceeds maximum of 2000 controls")
-
     from sbomify.apps.controls.services.catalog_service import import_oscal_catalog
 
-    result = import_oscal_catalog(team, oscal_json)
+    try:
+        if _count_oscal_controls(oscal_json) > 2000:
+            return 400, ErrorResponse(detail="Catalog exceeds maximum of 2000 controls")
+        result = import_oscal_catalog(team, oscal_json)
+    except (AttributeError, TypeError, ValueError, DataError, IntegrityError):
+        # A value of the wrong type, or one that no column can hold.
+        logger.warning("Refused an OSCAL catalog that could not be read", exc_info=True)
+        return 400, ErrorResponse(detail="This is not a valid OSCAL catalog.")
     if not result.ok:
         status_code = result.status_code or 400
         return status_code, ErrorResponse(detail=result.error or "Unknown error")

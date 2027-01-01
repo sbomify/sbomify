@@ -9,6 +9,7 @@ import pytest
 from django.test import Client
 
 from sbomify.apis import api, api_v2
+from sbomify.apps.controls.models import ControlCatalog
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.tea.mappers import TEA_API_VERSION
@@ -217,3 +218,27 @@ class TestServerAddress:
 
             assert response.status_code == 400, response.content
             assert response.json()["detail"] == "That is not a server address."
+
+
+class TestCatalogImport:
+    @pytest.mark.parametrize(
+        "catalog",
+        [
+            [],
+            {"metadata": {"title": "a\0b"}, "groups": [{"controls": [{"id": "1"}]}]},
+            {"metadata": {"title": 5}, "groups": [{"controls": [{"id": "1"}]}]},
+            {"metadata": {"title": "t" * 256}, "groups": [{"controls": [{"id": "1"}]}]},
+            {"metadata": {"title": "t"}, "groups": ["text"]},
+            {
+                "metadata": {"title": "t"},
+                "groups": [{"controls": [{"id": "1", "parts": [{"name": "statement", "prose": None}]}]}],
+            },
+        ],
+        ids=["catalog", "null character", "title type", "title length", "group type", "description type"],
+    )
+    def test_a_file_that_is_not_a_catalog_is_a_400(self, call, catalog):
+        response = call("POST", "controls/catalogs/import-oscal/", {"catalog": catalog})
+
+        assert response.status_code == 400, response.content
+        assert response.json()["detail"] == "This is not a valid OSCAL catalog."
+        assert not ControlCatalog.objects.exists()
