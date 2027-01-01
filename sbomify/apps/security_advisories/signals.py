@@ -141,7 +141,8 @@ def _schedule(team_ids: Iterable[Any], advisory_ids: Iterable[Any] = ()) -> None
         return
     # After commit, so the workspace row is never taken while an advisory row is
     # held: that ordering is what would deadlock against publish_advisory.
-    transaction.on_commit(lambda: _bump(teams, advisories))
+    # Robust, like ``compare`` below: raising would cancel every hook after it.
+    transaction.on_commit(lambda: _bump(teams, advisories), robust=True)
 
 
 def _renders_in_public_document(advisory: SecurityAdvisory, instance: Any) -> bool:
@@ -297,7 +298,7 @@ def _schedule_products(snapshot: Any) -> None:
                     advisories.add(row[1])
         _bump(teams, advisories)
 
-    transaction.on_commit(compare)
+    transaction.on_commit(compare, robust=True)
 
 
 def _component_products(component_ids: Iterable[Any]) -> QuerySet[Any, Any]:

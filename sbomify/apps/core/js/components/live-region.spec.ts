@@ -78,6 +78,9 @@ describe('a live region', () => {
             addEventListener: (_: string, fn: (event: Event) => void) => {
                 wsListener = fn
             },
+            removeEventListener: (_: string, fn: (event: Event) => void) => {
+                if (wsListener === fn) wsListener = null
+            },
             location: { assign: (url: string) => left.push(url) },
         }
         globals.document = {
@@ -101,6 +104,16 @@ describe('a live region', () => {
         runTimers()
 
         expect(fired).toBe(1)
+    })
+
+    test('a region taken off the page hears nothing more and drops its waiting refresh', () => {
+        const scope = region()
+        send({ type: 'release_updated', release_id: 'rel-1' })
+        scope.destroy()
+        runTimers()
+
+        expect(fired).toBe(0)
+        expect(wsListener).toBeNull()
     })
 
     test('ignores updates about something else', () => {

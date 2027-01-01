@@ -20,6 +20,10 @@ const successes: string[] = [];
 mock.module('../../core/js/alerts', () => ({
   showError: (message: string) => errors.push(message),
   showSuccess: (message: string) => successes.push(message),
+  // Not used here: bun keeps this mock, and a later spec's component imports these.
+  showWarning: () => {},
+  showInfo: () => {},
+  showConfirmation: () => {},
 }));
 mock.module('./cra-shared', () => craSharedMock({ getAssessmentId: () => 'a1' }));
 

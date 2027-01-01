@@ -2,11 +2,14 @@ import os
 from urllib.parse import urlencode
 
 import pytest
+from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.messages import get_messages
+from django.core.mail import EmailMessage
 from django.http import HttpResponse
 from django.test import Client, override_settings
 from django.urls import reverse
+from pytest_mock import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
 
@@ -249,6 +252,12 @@ def test_delete_another_users_token(guest_user: AbstractBaseUser, sample_user: A
 
 
 @pytest.mark.django_db
+def test_delete_access_token_with_an_id_that_is_no_number_is_not_found(client: Client, sample_user: AbstractBaseUser):
+    client.force_login(sample_user)
+    assert client.post("/access_tokens/abc/delete").status_code == 404
+
+
+@pytest.mark.django_db
 def test_delete_access_token_with_delete_method(sample_user: AbstractBaseUser):
     """Test that DELETE method works for deleting access tokens."""
     from sbomify.apps.access_tokens.utils import create_personal_access_token
@@ -381,6 +390,35 @@ def test_login_page_renders_account_login(client: Client) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("started_on", "signed_out"),
+    [("same-origin", True), ("none", True), (None, True), ("same-site", False), ("cross-site", False)],
+)
+def test_only_a_request_from_here_signs_the_reader_out(
+    client: Client, sample_user: AbstractBaseUser, started_on: str | None, signed_out: bool
+) -> None:
+    client.force_login(sample_user)
+
+    response = client.get(reverse("core:logout"), headers={"Sec-Fetch-Site": started_on} if started_on else {})
+
+    assert response.status_code == 302
+    assert (SESSION_KEY not in client.session) is signed_out
+    if not signed_out:
+        assert response["Location"] == "/"
+
+
+@pytest.mark.django_db
+def test_sign_in_error_page_shows_no_text_from_the_address(client: Client) -> None:
+    page = client.get("/login_error", {"error": "invalid_grant", "error_description": "Call this number"})
+    assert "The authorization code has expired" in page.text
+    assert "Call this number" not in page.text
+
+    page = client.get("/login_error", {"error": "Your account is locked"})
+    assert "Unknown error occurred during authentication" in page.text
+    assert "Your account is locked" not in page.text
+
+
+@pytest.mark.django_db
 def test_logout_unauthenticated_user_redirects_to_login(client: Client) -> None:
     """Unauthenticated user accessing logout should redirect to login page.
 
@@ -399,6 +437,38 @@ def test_login_required_redirect_lands_on_the_login_route_directly(client: Clien
     response = client.get(reverse("core:support_contact"), follow=False)
     assert response.status_code == 302
     assert response["Location"].startswith(f"{reverse('core:keycloak_login')}?next=")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_support_confirmation_goes_to_the_account_and_quotes_only_to_a_confirmed_address(
+    client: Client, sample_user: AbstractBaseUser, mailoutbox: list[EmailMessage], mocker: MockerFixture, confirmed: bool
+) -> None:
+    mocker.patch("sbomify.apps.core.forms.post_form").return_value.json.return_value = {"success": True}
+    sample_user.email_verified = confirmed
+    sample_user.save(update_fields=["email_verified"])
+    client.force_login(sample_user)
+
+    response = client.post(
+        reverse("core:support_contact"),
+        {
+            "first_name": "Annabel",
+            "last_name": "B",
+            "email": "somebody.else@example.com",
+            "support_type": "bug",
+            "subject": "Upload stops",
+            "message": "A message that is long enough",
+            "cf_turnstile_response": "token",
+        },
+    )
+
+    assert response["Location"] == reverse("core:support_contact_success")
+    request, confirmation = mailoutbox
+    assert request.reply_to == ["somebody.else@example.com"]
+    assert confirmation.to == [sample_user.email]
+    for text in ("Annabel", "Upload stops", "A message that is long enough"):
+        assert text in request.body
+        assert (text in confirmation.body) is confirmed
 
 
 @pytest.mark.django_db

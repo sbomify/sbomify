@@ -1,7 +1,5 @@
 import { formatNumber } from '../../core/js/number-format';
 import { formatDate } from '../../core/js/utils';
-import DOMPurify from 'dompurify';
-import { marked } from 'marked';
 import { registerAlpineComponent } from '../../core/js/alpine-components';
 import { getCsrfToken } from '../../core/js/csrf';
 import { showError, showSuccess } from '../../core/js/alerts';
@@ -234,6 +232,8 @@ export function craStep5() {
         );
         if (resp.ok) {
           const data = await resp.json();
+          // Loaded here: this file is part of the script every page loads, and only a preview needs them.
+          const [{ marked }, { default: DOMPurify }] = await Promise.all([import('marked'), import('dompurify')]);
           // marked.parse() is synchronous by default (async: false) so the
           // string cast is safe; add the option explicitly for clarity.
           const rawHtml = marked.parse(data.content || '', { async: false }) as string;

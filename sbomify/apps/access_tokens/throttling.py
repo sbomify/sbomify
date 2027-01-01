@@ -5,28 +5,58 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
+from ipaddress import IPv4Address, IPv6Network, ip_address
 from math import ceil
+from threading import RLock
 
 from django.conf import settings
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 from django.http import HttpRequest, HttpResponse
+from django_redis.cache import RedisCache
 from django_redis.exceptions import ConnectionInterrupted
 from ninja.throttling import SimpleRateThrottle
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
+from redis.exceptions import RedisError
 
 from sbomify.backend_outage import report_backend_outage
 
-#: What a throttle treats as "the backend is unreachable": django-redis wraps
-#: the redis error in ConnectionInterrupted, but IGNORE_EXCEPTIONS is off on
-#: the throttle alias so the raw errors can surface too.
-_THROTTLE_BACKEND_ERRORS = (ConnectionInterrupted, RedisConnectionError, RedisTimeoutError)
+#: What a throttle treats as "the backend is unreachable": the script below runs on
+#: the redis client itself, so its errors come raw, while django-redis wraps the ones
+#: it sees in ConnectionInterrupted.
+_THROTTLE_BACKEND_ERRORS = (ConnectionInterrupted, RedisError)
+
+#: Counts a request in its caller's window if there is room, as one step on the server.
+#: The window is a list of request times, oldest first.
+#: KEYS: the window. ARGV: the time now, the period in seconds, the limit.
+#: Returns whether the request was counted, how many the window holds, and the oldest.
+_COUNT_IF_ROOM = """
+local oldest = redis.call('LINDEX', KEYS[1], 0)
+while oldest and tonumber(oldest) <= ARGV[1] - ARGV[2] do
+  redis.call('LPOP', KEYS[1])
+  oldest = redis.call('LINDEX', KEYS[1], 0)
+end
+local held = redis.call('LLEN', KEYS[1])
+if held >= tonumber(ARGV[3]) then
+  return {0, held, oldest or ARGV[1]}
+end
+redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return {1, held + 1, oldest or ARGV[1]}
+"""
+
+#: Does the same for the in-memory cache that tests use, which lives in one process.
+_in_memory_window = RLock()
 
 #: The Retry-After a refused caller sees while Redis recovers. Short, because
 #: a blip usually is: the same figure the redis clients use as their retry
 #: backoff ceiling.
 _BACKEND_OUTAGE_RETRY_SECONDS = 5
+
+#: Seconds until the request a throttle just refused may be tried again. Ninja
+#: asks the throttle for it right after the refusal, without the request, and one
+#: throttle serves every thread, so it is kept per request here and not on it.
+_refused_for: ContextVar[float | None] = ContextVar("throttle_refused_for", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +100,7 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         return caches["throttle"]
 
     def wait(self) -> float | None:
-        # The flag is shared, so it is read best effort: a racing request at
-        # worst reports the outage Retry-After instead of its own window, and
-        # Retry-After is advisory.
-        if time.monotonic() < type(self)._backend_refusal_until:
-            return float(_BACKEND_OUTAGE_RETRY_SECONDS)
-        return super().wait()
+        return _refused_for.get()
 
     def get_cache_key(self, request: HttpRequest) -> str | None:
         record = getattr(request, "access_token_record", None)
@@ -84,13 +109,24 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         return f"{self.cache_key_prefix}_{record.pk}"
 
     def allow_request(self, request: HttpRequest) -> bool:
+        """Ninja's sliding window, with its working state in locals.
+
+        Ninja's own version keeps the key, the window and the time on the throttle,
+        which every request shares. A request on another thread would replace them
+        halfway through, and this one's window would be saved under its key.
+        """
+        _refused_for.set(None)
+        key = self.get_cache_key(request)
+        if key is None:
+            return True  # Not this throttle's caller.
+        limit, duration = self.num_requests or 0, self.duration or 0
+        now = time.time()
         try:
-            allowed = super().allow_request(request)
-            # Backend reachable again: from here on, any refusal is a genuine
-            # rate limit, so wait() must report the real window, not the
-            # outage hint left over from before recovery. Cleared on the class
-            # for the same reason it is set there — one recovered request means
-            # the backend is back for every instance, not just this one.
+            allowed, held, oldest = self._count_if_room(key, now, duration, limit)
+            # Backend reachable again, so the next failure is a new outage and
+            # is logged. Cleared on the class for the same reason it is set
+            # there: one recovered request means the backend is back for every
+            # instance, not just this one.
             type(self)._backend_refusal_until = 0.0
         except _THROTTLE_BACKEND_ERRORS as exc:
             # The throttle alias raises on a Redis failure by design: a
@@ -113,14 +149,13 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
             #
             # The window lives on the class, not the instance: ninja reuses one
             # throttle per route, but the MCP server builds a fresh one per
-            # request (its instances are not thread-safe to share), and an
-            # instance attribute would start every one of those at zero and put
-            # the storm back.
+            # request, and an instance attribute would start every one of those
+            # at zero and put the storm back.
             #
             # An unreachable Redis is reported through the shared outage line,
             # like every other caller, so it reaches Sentry only if it lasts.
-            # Anything else django-redis wrapped (an OOM, a read-only replica)
-            # is a fault in its own right and keeps its own report.
+            # Anything else Redis answers with (an OOM, a read-only replica) is a
+            # fault in its own right and keeps its own report.
             cls = type(self)
             if (
                 time.monotonic() >= cls._backend_refusal_until
@@ -131,29 +166,14 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
                     _BACKEND_OUTAGE_RETRY_SECONDS,
                 )
             cls._backend_refusal_until = time.monotonic() + _BACKEND_OUTAGE_RETRY_SECONDS
+            _refused_for.set(float(_BACKEND_OUTAGE_RETRY_SECONDS))
             return False
-        # Ninja reuses one throttle instance across requests, so its per-request scratch
-        # (self.key/history/now) is unsafe to read here. Compute the budget from local
-        # state and this request's own token instead: get_cache_key() is a pure function
-        # of the request, so a fresh cache read for that key can't be corrupted by a
-        # concurrent request on the shared instance.
-        key = self.get_cache_key(request)
-        if key is None:
-            return allowed  # session/anonymous -> no token budget to report
-        now = time.time()
-        duration = self.duration or 0
-        limit = self.num_requests or 0
-        try:
-            window = self.cache.get(key, [])
-        except _THROTTLE_BACKEND_ERRORS:
-            # The decision above already succeeded; this read only feeds the
-            # X-RateLimit headers. Losing the headers for one response beats
-            # failing a request the throttle just allowed.
-            return allowed
-        history = [ts for ts in window if ts > now - duration]
-        remaining = max(0, limit - len(history))
+        remaining = max(0, limit - held)
+        frees_at = oldest + duration
+        if not allowed:
+            _refused_for.set(frees_at - now)
         # ceil so the reset is never reported earlier than a slot actually frees.
-        reset = ceil((history[-1] if history else now) + duration)
+        reset = ceil(frees_at)
         budget = (limit, remaining, reset)
         # When several throttles apply (global + heavy), report the one the client hits
         # first: fewest remaining, then soonest reset.
@@ -161,6 +181,29 @@ class AccessTokenRateThrottle(SimpleRateThrottle):
         if current is None or (remaining, reset) < (current[1], current[2]):
             setattr(request, "_access_token_ratelimit", budget)
         return allowed
+
+    def _count_if_room(self, key: str, now: float, duration: int, limit: int) -> tuple[bool, int, float]:
+        """Whether the request fits its caller's window, how many that then holds, and the oldest.
+
+        One step, so that each of the requests a caller sends at the same time sees
+        the ones counted before it.
+        """
+        cache = self.cache
+        if isinstance(cache, RedisCache):
+            # A name of its own: earlier releases keep a pickled list under the bare
+            # key, and they run beside this one during a rollout.
+            window = cache.make_key(f"{key}:window")
+            client = cache.client.get_client(write=True)
+            allowed, held, oldest = client.eval(_COUNT_IF_ROOM, 1, window, now, duration, limit)
+            return bool(allowed), held, float(oldest)
+        with _in_memory_window:
+            # Newest first.
+            history = [ts for ts in cache.get(key, []) if ts > now - duration]
+            has_room = len(history) < limit
+            if has_room:
+                history.insert(0, now)
+                cache.set(key, history, duration)
+            return has_room, len(history), history[-1] if history else now
 
 
 class AccessTokenHeavyRateThrottle(AccessTokenRateThrottle):
@@ -177,6 +220,19 @@ class AccessTokenHeavyRateThrottle(AccessTokenRateThrottle):
 
     def __init__(self, rate: str | None = None) -> None:
         super().__init__(rate or settings.API_TOKEN_HEAVY_RATE_LIMIT)
+
+
+def _counted_as(address: str) -> str:
+    """The caller an address stands for. For IPv6 that is its /64: one connection is given all of it."""
+    try:
+        ip = ip_address(address)
+    except ValueError:
+        return address
+    if isinstance(ip, IPv4Address):
+        return address
+    if ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(IPv6Network((int(ip), 64), strict=False))
 
 
 class AnonymousIPRateThrottle(AccessTokenRateThrottle):
@@ -224,7 +280,7 @@ class AnonymousIPRateThrottle(AccessTokenRateThrottle):
         # unidentifiable shares one bucket instead: worst case a few callers
         # contend, which is a far better failure than none being limited.
         client_ip = get_client_ip(request) or "unknown"
-        return f"{self.cache_key_prefix}_{client_ip}"
+        return f"{self.cache_key_prefix}_{_counted_as(client_ip)}"
 
 
 class OnDemandTLSRateThrottle(AnonymousIPRateThrottle):
@@ -253,6 +309,22 @@ class OnDemandTLSRateThrottle(AnonymousIPRateThrottle):
 
     def __init__(self, rate: str | None = None) -> None:
         super().__init__(rate or settings.ON_DEMAND_TLS_RATE_LIMIT)
+
+
+class TeaRateThrottle(AnonymousIPRateThrottle):
+    """Budget for the TEA API, separate from the other public surfaces.
+
+    TEA has no bulk read: a client asks for each release, its artifacts and its
+    lifecycle in turn, so an ordinary read of one product outruns the anonymous
+    budget. In that shared bucket it would also take the OIDC exchange and the
+    artifact downloads from the same address down with it. The distinct
+    ``cache_key_prefix`` is what separates the two.
+    """
+
+    cache_key_prefix = "throttle_tea"
+
+    def __init__(self, rate: str | None = None) -> None:
+        super().__init__(rate or settings.TEA_RATE_LIMIT)
 
 
 class RateLimitHeadersMiddleware:

@@ -343,6 +343,14 @@ def invalidate_pending_invites_on_delete(sender: type, instance: Invitation, **k
     _invalidate_pending_invites_cache(instance.email)
 
 
+@receiver([post_save, post_delete], sender=Workspace)
+def forget_hosts_of_changed_workspace(sender: type, instance: Workspace, **kwargs: Any) -> None:
+    """Whether a host is served depends on the plan, the domain and the visibility, so any change counts."""
+    from sbomify.apps.core.stale_cache import forget_outage_copies_of
+
+    forget_outage_copies_of(instance)
+
+
 @receiver(user_logged_in)
 def user_logged_in_handler(sender: type, user: User, request: HttpRequest, **kwargs: Any) -> None:
     request.session["user_photo"] = ""

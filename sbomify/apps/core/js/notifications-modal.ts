@@ -90,6 +90,7 @@ async function fetchNotifications(): Promise<void> {
     if (request.signal.aborted) return;
     notifications = Array.isArray(data) ? data : [];
     renderNotifications();
+    window.dispatchEvent(new CustomEvent('notifications-loaded', { detail: notifications }));
   } catch {
     if (request.signal.aborted) return;
     setHidden('notifications-loading', true);

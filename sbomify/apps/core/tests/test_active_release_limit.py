@@ -32,7 +32,7 @@ from sbomify.apps.core.tests.shared_fixtures import (
     setup_authenticated_client_session,
 )
 from sbomify.apps.sboms.models import Product, ReleaseCLEEvent
-from sbomify.apps.teams.models import Member
+from sbomify.apps.teams.models import Member, Workspace
 
 EVERY_VERSION = [{"range": "vers:generic/*"}]
 
@@ -341,6 +341,7 @@ class TestAfterEviction:
         authenticated_api_client: tuple[Client, AccessToken],
         sample_product: Product,
         sample_user: Any,
+        guest_user: Any,
         django_capture_on_commit_callbacks: Any,
     ) -> None:
         """No artifacts means no vulnerabilities panel and no notice there, so the card is where the reason goes."""
@@ -358,6 +359,15 @@ class TestAfterEviction:
         reason = "to stay within the plan's limit on active releases"
         assert reason in page(old)
         assert reason not in page(by_hand)
+
+        # A public release opens for anyone signed in, but the plan is the workspace's own business.
+        Product.objects.filter(pk=sample_product.pk).update(is_public=True)
+        elsewhere = Workspace.objects.create(name="Elsewhere")
+        Member.objects.create(team=elsewhere, user=guest_user, role="owner")
+        setup_authenticated_client_session(client, elsewhere, guest_user)
+        seen_from_outside = page(old)
+        assert "Archived" in seen_from_outside
+        assert reason not in seen_from_outside
 
     def test_the_audit_line_names_the_system_the_limit_and_the_count(
         self,

@@ -18,7 +18,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
-from django.db.models import Case, F, OrderBy, Prefetch, QuerySet, When
+from django.db.models import F, OrderBy, QuerySet, prefetch_related_objects
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from libtea.models import ArtifactType as TEAArtifactType
 from libtea.models import ChecksumAlgorithm, CollectionBelongsTo, CollectionUpdateReasonType, ErrorType
@@ -28,7 +28,6 @@ from pydantic import ValidationError as PydanticValidationError
 from sbomify.apps.core.models import (
     Component,
     ComponentRelease,
-    ComponentReleaseArtifact,
     Product,
     Release,
     ReleaseArtifact,
@@ -43,7 +42,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import get_download_url_for_document, get_download_url_for_sbom
-from sbomify.apps.tea.cache import TEA_TEAM_ATTR, hash_key_part, tea_cached
+from sbomify.apps.tea.cache import TEA_TEAM_ATTR, tea_cached
 from sbomify.apps.tea.mappers import (
     TEA_API_VERSION,
     TEA_IDENTIFIER_TYPE_MAPPING,
@@ -209,26 +208,6 @@ def _build_document_artifact(doc: Document, base_url: str = "") -> TEAArtifact:
     )
 
 
-def _prefetch_releases(release_ids: list[str]) -> QuerySet[Release]:
-    """Re-query releases by IDs with prefetch for N+1 prevention, preserving order."""
-    if not release_ids:
-        return Release.objects.none()
-
-    ordering = Case(*[When(id=rid, then=pos) for pos, rid in enumerate(release_ids)])
-    return (
-        Release.objects.filter(id__in=release_ids)
-        .select_related("product")
-        .prefetch_related(
-            Prefetch(
-                "artifacts",
-                queryset=ReleaseArtifact.objects.select_related("sbom__component", "document__component"),
-            ),
-            "product__identifiers",
-        )
-        .order_by(ordering)
-    )
-
-
 def _apply_identifier_filter(
     queryset: QuerySet[Any],
     team: Workspace,
@@ -286,61 +265,56 @@ def _build_product_response(product: Product) -> TEAProduct:
     )
 
 
-def _build_product_release_response(
-    release: Release,
-    include_components: bool = True,
-) -> TEAProductRelease:
-    """Build TEA Product Release response from sbomify Release."""
-    components = []
+def _build_product_release_responses(releases: list[Release]) -> list[TEAProductRelease]:
+    """Build TEA Product Release responses. A page of them takes the queries one of them would."""
+    prefetch_related_objects(releases, "product__identifiers")
 
-    if include_components:
-        # Map component_id -> ComponentRelease.uuid via junction table (public components only)
-        artifact_sboms = [
-            artifact.sbom
-            for artifact in release.artifacts.filter(
-                sbom__bom_type__in=(SBOM.BomType.SBOM, SBOM.BomType.CBOM, SBOM.BomType.VEX)
-            ).select_related("sbom__component")
-            if artifact.sbom
-            and artifact.sbom.component_id
-            and artifact.sbom.component.visibility == Component.Visibility.PUBLIC
-        ]
-        cr_uuid_by_component: dict[str, str] = {}
-        if artifact_sboms:
-            sbom_ids = [sbom.id for sbom in artifact_sboms]
-            # Order newest-first; only set on first-seen so most recent wins per component
-            for cra in (
-                ComponentReleaseArtifact.objects.filter(sbom_id__in=sbom_ids)
-                .select_related("component_release", "sbom")
-                .order_by("-created_at", "-pk")
-            ):
-                component_id = cra.sbom.component_id
-                if component_id not in cr_uuid_by_component:
-                    cr_uuid_by_component[component_id] = str(cra.component_release.uuid)
-
-        product_components = (
-            _published_components()
-            .filter(products=release.product, team_id=release.product.team_id, visibility=Component.Visibility.PUBLIC)
-            .distinct()
+    # The component release a public component shipped in each release: the newest of the SBOMs pinned there.
+    link = "sbom__component_release_artifacts"
+    shipped = (
+        ReleaseArtifact.objects.filter(
+            release__in=releases,
+            sbom__bom_type__in=(SBOM.BomType.SBOM, SBOM.BomType.CBOM, SBOM.BomType.VEX),
+            sbom__component__visibility=Component.Visibility.PUBLIC,
+            **{f"{link}__isnull": False},
         )
-
-        for component in product_components:
-            component_ref = TEAComponentRef(
-                uuid=str(component.uuid),
-                release=cr_uuid_by_component.get(component.id),
-            )
-            components.append(component_ref)
-
-    return TEAProductRelease(
-        uuid=str(release.uuid),
-        product=str(release.product.uuid),
-        product_name=release.product.name,
-        version=release.name,
-        created_date=release.created_at,
-        release_date=release.released_at,
-        pre_release=release.is_prerelease,
-        identifiers=tuple(tea_identifier_mapper(release.product)),
-        components=tuple(components),
+        .order_by(f"-{link}__created_at", f"-{link}__pk")
+        .values_list("release_id", "sbom__component_id", f"{link}__component_release__uuid")
     )
+    component_release_uuids: dict[tuple[str, str], str] = {}
+    for release_id, component_id, uuid in shipped:
+        component_release_uuids.setdefault((release_id, component_id), str(uuid))
+
+    published = (
+        _published_components()
+        .filter(
+            products__in={release.product_id for release in releases},
+            products__team_id=F("team_id"),
+            visibility=Component.Visibility.PUBLIC,
+        )
+        .values_list("products__id", "id", "uuid")
+    )
+    components: dict[str, list[tuple[str, str]]] = {}
+    for product_id, component_id, uuid in published:
+        components.setdefault(product_id, []).append((component_id, str(uuid)))
+
+    return [
+        TEAProductRelease(
+            uuid=str(release.uuid),
+            product=str(release.product.uuid),
+            product_name=release.product.name,
+            version=release.name,
+            created_date=release.created_at,
+            release_date=release.released_at,
+            pre_release=release.is_prerelease,
+            identifiers=tuple(tea_identifier_mapper(release.product)),
+            components=tuple(
+                TEAComponentRef(uuid=uuid, release=component_release_uuids.get((release.id, component_id)))
+                for component_id, uuid in components.get(release.product_id, ())
+            ),
+        )
+        for release in releases
+    ]
 
 
 def _build_component_response(component: Component) -> TEAComponent:
@@ -544,14 +518,24 @@ def _invalid(message: str, error: ErrorType = ErrorType.INVALID_REQUEST) -> tupl
     return 400, TEAErrorResponse(error=error, message=message)
 
 
-def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def _cached(
+    key_builder: Callable[..., tuple[str, ...] | None],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``tea_cached``, keyed under the TEA version too, with its 400 body in the TEA error shape.
 
     The version keeps a response the 0.4.0 API cached under the same names from being served here.
     """
 
+    def versioned_key(**kwargs: Any) -> tuple[str, ...] | None:
+        # UUID() takes any case and dashes anywhere, so one object has countless spellings. Only its own is cached.
+        uuid = kwargs.get("uuid")
+        parts = key_builder(**kwargs)
+        if parts is None or (uuid is not None and uuid != str(UUID(uuid))):
+            return None
+        return (TEA_API_VERSION, *parts)
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        cached = tea_cached(lambda **kwargs: (TEA_API_VERSION, *key_builder(**kwargs)))(func)
+        cached = tea_cached(versioned_key)(func)
 
         @wraps(func)
         def wrapper(request: HttpRequest, **kwargs: Any) -> Any:
@@ -572,8 +556,16 @@ def _cached(key_builder: Callable[..., tuple[str, ...]]) -> Callable[[Callable[.
     return decorator
 
 
-def _page_key(name: str) -> Callable[..., tuple[str, ...]]:
-    """Cache key for a paginated endpoint: every parameter that changes its response."""
+# The page sizes worth caching: this API's default, and the maximum, which libtea asks for.
+_CACHED_PAGE_SIZES = (25, 100)
+
+
+def _page_key(name: str) -> Callable[..., tuple[str, ...] | None]:
+    """Cache key for a paginated endpoint: the first page, unfiltered, in each order.
+
+    An identifier is free text, and a page token is signed with the time it was
+    made, so neither has a bounded number of values.
+    """
 
     def key(
         uuid: str = "",
@@ -584,10 +576,10 @@ def _page_key(name: str) -> Callable[..., tuple[str, ...]]:
         idType: str | None = None,
         idValue: str | None = None,
         **_: Any,
-    ) -> tuple[str, ...]:
-        token = hash_key_part(pageToken) if pageToken is not None else ""
-        id_value = hash_key_part(idValue) if idValue else ""
-        return (name, uuid, f"size={pageSize}&token={token}&sort={sortField}:{sortOrder}&id={idType}:{id_value}")
+    ) -> tuple[str, ...] | None:
+        if pageToken is not None or idType is not None or idValue is not None or pageSize not in _CACHED_PAGE_SIZES:
+            return None
+        return (name, uuid, f"size={pageSize}&sort={sortField}:{sortOrder}")
 
     return key
 
@@ -617,11 +609,16 @@ def _page(
 ) -> tuple[int, Any]:
     """Answer one page of ``rows``.
 
-    The page token is signed and carries the next offset plus ``state``, the
-    request path and every parameter that selects or orders the results, so a
-    token used with a different query is rejected, as TEA 1.0.0 requires.
+    The page token is signed and carries the next offset plus the query: the
+    workspace, the endpoint, the object and ``state``, every parameter that
+    selects or orders the results. A token used with a different query is
+    rejected, as TEA 1.0.0 requires. The path is left out. One query has many,
+    and a cached page is served to all of them.
     """
-    query = [request.path, *state]
+    match = request.resolver_match
+    assert match is not None  # Set for every request that reaches an endpoint.
+    uuid = match.kwargs.get("uuid")
+    query = [getattr(request, TEA_TEAM_ATTR).key, match.url_name, str(UUID(uuid)) if uuid else None, *state]
     offset = 0
     if page_token is not None:
         try:
@@ -654,10 +651,6 @@ def _public_releases(product: Product) -> QuerySet[Release]:
     return non_latest if non_latest.exists() else releases
 
 
-def _release_rows(releases: list[Release]) -> list[Any]:
-    return [_build_product_release_response(r) for r in _prefetch_releases([r.id for r in releases])]
-
-
 _RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "released_at", "version": "name"}
 # A component release records no separate release date, and reports its creation date as one.
 _COMPONENT_RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "created_at", "version": "version"}
@@ -675,7 +668,8 @@ _COMPONENT_RELEASE_SORT = {"createdDate": "created_at", "releaseDate": "created_
     description="Resolves a TEI, in either the tei:// or the urn:tei: form, or a PURL to product release UUIDs. "
     "Give exactly one of tei and purl.",
 )
-@_cached(lambda tei=None, purl=None, **_: ("discovery", hash_key_part(f"tei={tei}&purl={purl}")))
+# Not cached: the identifier is the caller's text, and many spell one release (a TEI's domain is not checked).
+@_cached(lambda **_: None)
 def discovery(
     request: HttpRequest,
     tei: str | None = Query(None, max_length=2048, description="Transparency Exchange Identifier (TEI)"),  # type: ignore[type-arg]
@@ -782,7 +776,7 @@ def list_product_releases(
         request,
         TEAPaginatedProductReleaseResponse,
         _ordered(_public_releases(product), [_RELEASE_SORT[sortField]], sortOrder),
-        _release_rows,
+        _build_product_release_responses,
         page_size=pageSize,
         page_token=pageToken,
         state=[sortField, sortOrder],
@@ -822,7 +816,7 @@ def query_product_releases(
         request,
         TEAPaginatedProductReleaseResponse,
         _ordered(releases, [_RELEASE_SORT[sortField]], sortOrder),
-        _release_rows,
+        _build_product_release_responses,
         page_size=pageSize,
         page_token=pageToken,
         state=[idType, idValue, sortField, sortOrder],
@@ -846,13 +840,7 @@ def get_product_release(
 ) -> Any:
     team = getattr(request, TEA_TEAM_ATTR)
     release = _queryset_get_or_404(
-        Release.objects.select_related("product").prefetch_related(
-            Prefetch(
-                "artifacts",
-                queryset=ReleaseArtifact.objects.select_related("sbom__component", "document__component"),
-            ),
-            "product__identifiers",
-        ),
+        Release.objects.select_related("product"),
         uuid=uuid,
         product__team=team,
         product__is_public=True,
@@ -861,7 +849,7 @@ def get_product_release(
         return release
     collection = _build_collection_response(release, BELONGS_TO_PRODUCT_RELEASE, _get_base_url(request))
     return 200, TEAProductReleaseWithCollection.model_validate(
-        {**_build_product_release_response(release).model_dump(), "latest_collection": collection}
+        {**_build_product_release_responses([release])[0].model_dump(), "latest_collection": collection}
     )
 
 

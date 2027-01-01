@@ -52,9 +52,10 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
 
         product = Product.objects.select_related("team").get(pk=release["product"]["id"])
         can_delete_release = bool(can(request, "release:delete", product)) and not release.get("is_latest")
-        # A public product's release opens for anyone signed in; the diff needs release:read.
+        # A public product's release opens for anyone signed in; the diff and the plan limit need release:read.
+        reads_internal = bool(can(request, "release:read", product))
         compare_options: list[dict[str, str]] = []
-        if can(request, "release:read", product):
+        if reads_internal:
             from sbomify.apps.core.services.release_diff import sibling_releases_for
 
             compare_options = [
@@ -82,7 +83,8 @@ class ReleaseDetailsPrivateView(GuestAccessBlockedMixin, LoginRequiredMixin, Vie
             else "",
             "withdrawn_reasons": Release.WithdrawnReason.choices,
             # The API leaves the archive reason out, and the Trust Center never shows it.
-            "archived_for_plan_limit": bool(release["archived_at"])
+            "archived_for_plan_limit": reads_internal
+            and bool(release["archived_at"])
             and Release.objects.filter(pk=release["id"], archived_reason=Release.ArchivedReason.PLAN_LIMIT).exists(),
             "can_manage": can_edit_release,
         }

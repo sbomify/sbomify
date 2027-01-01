@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import os
 from functools import wraps
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError
 from typing import Any, Callable
 
 from django.http import HttpRequest
 
+from sbomify.apps.plugins.utils import get_package_version as version
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -163,41 +164,23 @@ def global_modals_context(request: Any) -> Any:
 @once_per_request
 def pending_access_requests_context(request: Any) -> Any:
     """Add pending access requests count to template context for owners/admins."""
-    if not request.user.is_authenticated:
+    # The workspace and role the page is about, which team_context has read already.
+    page = team_context(request)
+    if not page.get("can_administer"):
         return {
             "pending_access_requests_count": 0,
             "has_pending_access_requests": False,
         }
-
-    current_team_data = request.session.get("current_workspace", {})
-    workspace_key = current_team_data.get("key")
-
-    if not workspace_key:
-        return {
-            "pending_access_requests_count": 0,
-            "has_pending_access_requests": False,
-        }
+    team = page["team"]
 
     try:
         from django.conf import settings
         from django.core.cache import cache
 
-        from sbomify.apps.core.authz import ADMINISTER
         from sbomify.apps.documents.access_models import AccessRequest
-        from sbomify.apps.teams.models import Member, Workspace
-
-        # Only show count for owners/admins
-        team = Workspace.objects.get(key=workspace_key)
-        member = Member.objects.filter(team=team, user=request.user).first()
-
-        if not member or member.role not in ADMINISTER:
-            return {
-                "pending_access_requests_count": 0,
-                "has_pending_access_requests": False,
-            }
 
         # Cache the count to avoid querying on every page load
-        cache_key = f"pending_access_requests:{workspace_key}:{request.user.id}"
+        cache_key = f"pending_access_requests:{team.key}:{request.user.id}"
         cached = cache.get(cache_key)
         if cached is not None:
             count = cached

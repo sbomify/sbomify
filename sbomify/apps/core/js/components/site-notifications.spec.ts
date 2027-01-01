@@ -1,8 +1,8 @@
-import { describe, test, expect, mock, beforeEach } from 'bun:test'
+import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test'
 
 const mockAxiosGet = mock<(url: string) => Promise<{ data: unknown[] }>>()
 
-mock.module('axios', () => ({
+mock.module('../utils', () => ({
     default: {
         get: mockAxiosGet
     }
@@ -15,7 +15,9 @@ const mockShowInfo = mock<(message: string) => void>()
 mock.module('../alerts', () => ({
     showError: mockShowError,
     showWarning: mockShowWarning,
-    showInfo: mockShowInfo
+    showInfo: mockShowInfo,
+    showConfirmation: mock(),
+    showSuccess: mock()
 }))
 
 const mockAlpineData = mock<(name: string, callback: () => unknown) => void>()
@@ -25,6 +27,8 @@ mock.module('alpinejs', () => ({
         data: mockAlpineData
     }
 }))
+
+const { registerSiteNotifications } = await import('./site-notifications')
 
 interface Notification {
     id: string
@@ -160,6 +164,46 @@ describe('Site Notifications', () => {
         test('should use correct notifications endpoint', () => {
             const NOTIFICATIONS_ENDPOINT = '/api/v1/notifications/'
             expect(NOTIFICATIONS_ENDPOINT).toBe('/api/v1/notifications/')
+        })
+    })
+
+    describe('First list', () => {
+        const originalWindow = globalThis.window
+        const known: Notification = { id: 'n1', type: 'billing', message: 'Known', severity: 'info', created_at: 'd' }
+        const news: Notification = { id: 'n2', type: 'billing', message: 'New', severity: 'info', created_at: 'd' }
+        let component: { init(): void; destroy(): void; fetchNotifications(): Promise<void> }
+
+        beforeEach(() => {
+            globalThis.window = new EventTarget() as unknown as Window & typeof globalThis
+            registerSiteNotifications()
+            component = mockAlpineData.mock.calls[0]![1]() as typeof component
+            component.init()
+        })
+
+        afterEach(() => {
+            component.destroy()
+            globalThis.window = originalWindow
+        })
+
+        test('comes from the bell, without a request of its own', async () => {
+            window.dispatchEvent(new CustomEvent('notifications-loaded', { detail: [known] }))
+            expect(mockAxiosGet).not.toHaveBeenCalled()
+
+            mockAxiosGet.mockResolvedValueOnce({ data: [known, news] })
+            await component.fetchNotifications()
+
+            expect(mockShowInfo.mock.calls).toEqual([['New']])
+        })
+
+        test('is not announced when the bell could not load it', async () => {
+            mockAxiosGet.mockResolvedValueOnce({ data: [known] })
+            await component.fetchNotifications()
+            expect(mockShowInfo).not.toHaveBeenCalled()
+
+            mockAxiosGet.mockResolvedValueOnce({ data: [known, news] })
+            await component.fetchNotifications()
+
+            expect(mockShowInfo.mock.calls).toEqual([['New']])
         })
     })
 

@@ -8,9 +8,11 @@ from sbomify.apps.core.apis import get_release
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import Product, Release
 from sbomify.apps.core.services.release_links import release_link_rows
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
+    get_product_public_slug,
     get_public_path,
     get_release_public_slugs,
     get_workspace_public_url,
@@ -34,6 +36,7 @@ class ReleaseDetailsPublicView(View):
         release_obj = resolve_release_identifier(request, product_obj, release_id)
         if not release_obj:
             return error_response(request, HttpResponseNotFound("Release not found"))
+        keep_outage_copy(request, (product_id, product_obj), (release_id, release_obj))
 
         # Use the resolved release's ID for API calls
         resolved_release_id = release_obj.id
@@ -83,18 +86,15 @@ class ReleaseDetailsPublicView(View):
         is_custom_domain = bool(getattr(request, "is_custom_domain", False))
 
         def public_url(linked: Release) -> str:
-            product_identifier = linked.product.slug or linked.product_id
-            if is_custom_domain:
-                slug_owner = resolve_product_identifier(request, product_identifier, require_public=True)
-                if slug_owner is None or slug_owner.id != linked.product_id:
-                    product_identifier = linked.product_id
+            if not is_custom_domain:
+                return get_public_path("release", linked.id, product_id=linked.product_id)
             return get_public_path(
                 "release",
                 linked.id,
-                is_custom_domain=is_custom_domain,
+                is_custom_domain=True,
                 product_id=linked.product_id,
-                product_slug=product_identifier,
-                release_slug=get_release_public_slugs(linked.product).get(linked.id, linked.id),
+                product_slug=get_product_public_slug(linked.product, request),
+                release_slug=get_release_public_slugs(linked.product, request).get(linked.id, linked.id),
             )
 
         context = {
@@ -118,18 +118,15 @@ class ReleaseDetailsPublicView(View):
         # Use slugs only where they resolve to the same product and release.
         # Products whose slug is empty or resolves elsewhere retain their ID.
         if getattr(request, "is_custom_domain", False):
-            product_slug = product_obj.slug
-            slug_owner = (
-                resolve_product_identifier(request, product_slug, require_public=True) if product_slug else None
-            )
-            product_identifier = product_slug if slug_owner and slug_owner.id == product_obj.id else product_obj.id
             canonical_path = get_public_path(
                 "release",
                 resolved_release_id,
                 is_custom_domain=True,
                 product_id=product_obj.id,
-                product_slug=product_identifier,
-                release_slug=get_release_public_slugs(product_obj).get(resolved_release_id, resolved_release_id),
+                product_slug=get_product_public_slug(product_obj, request),
+                release_slug=get_release_public_slugs(product_obj, request).get(
+                    resolved_release_id, resolved_release_id
+                ),
             )
             context["canonical_url"] = request.build_absolute_uri(canonical_path)
 

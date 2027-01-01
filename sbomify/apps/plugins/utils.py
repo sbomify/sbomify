@@ -7,11 +7,15 @@ including configuration hashing for reproducibility tracking and HTTP utilities.
 import hashlib
 import json
 import os
+from functools import cache
 from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as get_package_version
+from importlib.metadata import version as read_package_version
 from typing import Any
 
 import requests
+
+# The installed version cannot change while the process runs, and every page asks for it.
+get_package_version = cache(read_package_version)
 
 # Module-level constants
 UNKNOWN_VERSION = "unknown"  # Default version when package metadata is unavailable

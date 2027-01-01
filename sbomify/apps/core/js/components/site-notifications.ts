@@ -25,17 +25,20 @@ export function registerSiteNotifications() {
     Alpine.data('siteNotifications', () => ({
         notifications: [] as Notification[],
         processedNotifications: new Set<string>(),
+        seeded: false,
         intervalId: null as ReturnType<typeof setInterval> | null,
         consecutiveErrors: 0,
         baseIntervalMs: FALLBACK_POLLING_INTERVAL_MS,
         maxIntervalMs: MAX_POLLING_INTERVAL_MS,
+        listHandler: null as ((event: Event) => void) | null,
         wsEventHandler: null as ((event: Event) => void) | null,
         wsConnectedHandler: null as (() => void) | null,
         wsDisconnectedHandler: null as (() => void) | null,
 
         init() {
-            // Fetch notifications on initial load
-            this.fetchNotifications(true);
+            // The bell fetches the list as the page loads and passes it on.
+            this.listHandler = (event: Event) => this.seed((event as CustomEvent<Notification[]>).detail);
+            window.addEventListener('notifications-loaded', this.listHandler, { once: true });
 
             // Set up WebSocket listener for real-time notifications
             this.setupWebSocketListener();
@@ -49,7 +52,7 @@ export function registerSiteNotifications() {
                 // Only poll if WebSocket is not connected
                 const wsStore = Alpine.store('ws') as { connected?: boolean } | undefined;
                 if (!wsStore?.connected) {
-                    this.fetchNotifications(false);
+                    this.fetchNotifications();
                 }
             }, this.baseIntervalMs);
         },
@@ -72,7 +75,7 @@ export function registerSiteNotifications() {
                         // Only poll if WebSocket is not connected
                         const wsStore = Alpine.store('ws') as { connected?: boolean } | undefined;
                         if (!wsStore?.connected) {
-                            this.fetchNotifications(false);
+                            this.fetchNotifications();
                         }
                     }, this.baseIntervalMs);
                 }
@@ -119,6 +122,11 @@ export function registerSiteNotifications() {
                 this.intervalId = null;
             }
 
+            if (this.listHandler) {
+                window.removeEventListener('notifications-loaded', this.listHandler);
+                this.listHandler = null;
+            }
+
             if (this.wsEventHandler) {
                 window.removeEventListener('ws:message', this.wsEventHandler);
                 this.wsEventHandler = null;
@@ -143,17 +151,24 @@ export function registerSiteNotifications() {
                 this.baseIntervalMs * Math.pow(2, this.consecutiveErrors),
                 this.maxIntervalMs
             );
-            this.intervalId = setInterval(() => this.fetchNotifications(false), backoffMs);
+            this.intervalId = setInterval(() => this.fetchNotifications(), backoffMs);
         },
 
-        async fetchNotifications(isInitialLoad: boolean = false) {
+        /** Take the first list as known: only what comes after it is news. */
+        seed(notifications: Notification[]) {
+            this.seeded = true;
+            this.notifications = [...notifications];
+            notifications.forEach(notification => this.processedNotifications.add(notification.id));
+        },
+
+        async fetchNotifications() {
             try {
                 const response = await $axios.get('/api/v1/notifications/');
                 const oldNotifications = [...this.notifications];
                 this.notifications = response.data;
                 this.consecutiveErrors = 0;
 
-                if (!isInitialLoad) {
+                if (this.seeded) {
                     const newItems = this.notifications.filter(
                         (newItem: Notification) => !oldNotifications.some((oldItem: Notification) => oldItem.id === newItem.id)
                     );
@@ -161,9 +176,7 @@ export function registerSiteNotifications() {
                         this.processNotifications(newItems, false);
                     }
                 } else {
-                    this.notifications.forEach((notification: Notification) => {
-                        this.processedNotifications.add(notification.id);
-                    });
+                    this.seed(this.notifications);
                 }
             } catch (error) {
                 console.error('Failed to fetch notifications:', error);

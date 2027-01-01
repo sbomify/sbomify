@@ -9,9 +9,6 @@
     {% if error_message %}
         {{ error_message }}
         {% if error_description %}<span class="block mt-2">{{ error_description }}</span>{% endif %}
-    {% elif auth_error %}
-        {{ auth_error.code|default:"Unknown Error" }}
-        {% if auth_error.exception %}<span class="block mt-2">{{ auth_error.exception }}</span>{% endif %}
     {% else %}
         An unknown error occurred.
     {% endif %}

@@ -22,6 +22,7 @@ from sbomify.apps.compliance.views._public_helpers import (
     get_document_content,
     markdown_to_html,
 )
+from sbomify.apps.core.stale_cache import keep_outage_copy
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class ProductVDPPublicView(View):
         # Safe: markdown_to_html escapes all input via html.escape() before adding markup
         vdp_html = mark_safe(markdown_to_html(vdp_content))  # nosec B703 B308  # noqa: S308
 
+        keep_outage_copy(request)
         return render(
             request,
             "compliance/vdp_public.html.j2",

@@ -36,6 +36,7 @@ from sbomify.apps.core.apis import _check_billing_limits, _enforce_limit_under_l
 from sbomify.apps.core.authz import ADMINISTER, can
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.services.trust_center_session import SESSION_HOST_KEY as TRUST_CENTER_SESSION_HOST_KEY
+from sbomify.apps.core.stale_cache import forget_outage_copies_of
 from sbomify.apps.core.utils import token_to_number
 from sbomify.apps.core.views.artifact_upload import ArtifactUploadView as ArtifactUploadView
 from sbomify.apps.core.views.component_details_private import ComponentDetailsPrivateView as ComponentDetailsPrivateView
@@ -423,6 +424,11 @@ def logout(request: HttpRequest) -> HttpResponse:
         # User is already logged out, redirect to login
         return redirect(reverse("core:keycloak_login"))
 
+    # Only our own pages, a typed address or a bookmark ("none") sign the reader out, not a link on another
+    # site. A browser that leaves the header out, as every one does on plain HTTP, is let through.
+    if request.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+        return redirect("/")
+
     # Signing out of a Trust Center leaves the reader signed in to sbomify itself.
     if request.session.get(TRUST_CENTER_SESSION_HOST_KEY):
         django_logout(request)
@@ -478,6 +484,16 @@ def _end_session_url(request: HttpRequest) -> str:
     return f"{settings.KEYCLOAK_PUBLIC_URL.rstrip('/')}/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/logout"
 
 
+# The page says what these codes mean in our words. The address can hold any text, so none of it is shown.
+_LOGIN_ERRORS = {
+    "access_denied": "Access was refused, or the sign-in was cancelled",
+    "invalid_grant": "The authorization code has expired",
+    "login_required": "You need to sign in again",
+    "server_error": "The identity provider ran into a problem",
+    "temporarily_unavailable": "The identity provider is not available right now",
+}
+
+
 def login_error(request: HttpRequest) -> HttpResponse:
     """Handle login errors and display more information."""
     # If user is already authenticated, redirect to home instead of showing an error
@@ -485,10 +501,12 @@ def login_error(request: HttpRequest) -> HttpResponse:
     if request.user.is_authenticated:
         return redirect("/")
 
-    error_message = request.GET.get("error", "Unknown error occurred during authentication")
-    error_description = request.GET.get("error_description", "No additional information available")
-
-    context = {"error_message": error_message, "error_description": error_description}
+    error = request.GET.get("error", "")
+    known = error in _LOGIN_ERRORS
+    context = {
+        "error_message": error if known else "Unknown error occurred during authentication",
+        "error_description": _LOGIN_ERRORS[error] if known else "No additional information available",
+    }
     return render(request, "socialaccount/authentication_error.html.j2", context)
 
 
@@ -558,6 +576,8 @@ def transfer_component_to_team(request: HttpRequest, component_id: str) -> HttpR
         # happen before the team change.
         component.products.clear()
         old_team_id = component.team_id
+        # Its save looks at the new workspace only.
+        forget_outage_copies_of(component.team)
         component.team_id = team_id
         if not target_team.can_be_private():
             component.visibility = Component.Visibility.PUBLIC
@@ -695,15 +715,19 @@ User Agent: {request.META.get("HTTP_USER_AGENT", "Unknown")}
                 )
                 support_email.send(fail_silently=False)
 
-                # Send confirmation email to the user
+                # Send confirmation email to the user, to the account's own address: the typed one is unchecked and
+                # could be anybody's. So could an address that was never confirmed, and that mail quotes nothing.
+                confirmed = getattr(request.user, "email_verified", False)
+                greeting = f"Hi {form.cleaned_data['first_name']}," if confirmed else "Hi,"
+                subject_line = f"Subject: {form.cleaned_data['subject']}\n" if confirmed else ""
+                original = f"\n---\nOriginal message:\n{form.cleaned_data['message']}\n" if confirmed else ""
                 confirmation_subject = "Thank you for contacting sbomify support"
                 confirmation_message = f"""
-Hi {form.cleaned_data["first_name"]},
+{greeting}
 
 Thank you for reaching out to sbomify support. We have received your message about:
 
-Subject: {form.cleaned_data["subject"]}
-Support Type: {support_type_display}
+{subject_line}Support Type: {support_type_display}
 
 We will review your request and get back to you as soon as possible.
 Our typical response time is within 1-2 business days.
@@ -712,17 +736,13 @@ If you have any urgent issues, you can reply to this email directly.
 
 Best regards,
 The sbomify Support Team
-
----
-Original message:
-{form.cleaned_data["message"]}
-"""
+{original}"""
 
                 confirmation_email = EmailMessage(
                     subject=confirmation_subject,
                     body=confirmation_message,
                     from_email=settings.DEFAULT_FROM_EMAIL,
-                    to=[form.cleaned_data["email"]],
+                    to=[user_email],
                     reply_to=["hello@sbomify.com"],
                 )
                 confirmation_email.send(fail_silently=False)
