@@ -281,6 +281,13 @@ describe('SBOM Upload Business Logic', () => {
             expect(validateUploadFile(badFile, 'sbom')).toBe('Please select a valid SBOM file (.json, .spdx, .cdx)')
         })
 
+        test('should hold a file to the limit the server states', () => {
+            const file = createMockFile('sbom.json', 2 * 1024 * 1024, 'application/json')
+
+            expect(validateUploadFile(file, 'sbom', 1)).toBe('File size must be 1MB or smaller')
+            expect(validateUploadFile(file, 'sbom', 2)).toBeNull()
+        })
+
         test('should build FormData correctly', () => {
             const mockFile = createMockFile('sbom.json', 1024, 'application/json')
 

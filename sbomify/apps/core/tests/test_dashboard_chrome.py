@@ -1,5 +1,6 @@
 """The shared chrome must follow live capabilities and keep working links."""
 
+import html
 import json
 import re
 
@@ -8,7 +9,7 @@ from django.test import Client
 from django.urls import reverse
 from pytest_mock import MockerFixture
 
-from sbomify.apps.core.models import User
+from sbomify.apps.core.models import Component, User
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.teams.models import Member
 
@@ -70,6 +71,24 @@ def test_chrome_reflects_demotion_without_waiting_for_fragment_cache(
     guest_page = client.get(reverse("core:dashboard"))
     assert guest_page.status_code == 302
     assert guest_page.url != reverse("core:dashboard")
+
+
+def test_the_upload_dialog_states_the_configured_limit_wherever_it_opens(
+    client: Client, sample_user: User, sample_team_with_owner_member: Member, mocker: MockerFixture, settings
+) -> None:
+    workspace = sample_team_with_owner_member.team
+    component = Component.objects.create(name="First BOM component", team=workspace)
+    setup_authenticated_client_session(client, workspace, sample_user)
+    session = client.session
+    session["current_workspace"]["has_completed_wizard"] = True
+    session.save()
+    mocker.patch("sbomify.apps.billing.config.needs_plan_selection", return_value=False)
+    settings.SBOM_MAX_UPLOAD_SIZE = 7 * 1024 * 1024
+
+    for url in (reverse("core:dashboard"), reverse("core:component_details", args=[component.id])):
+        page = client.get(url)
+        assert page.status_code == 200
+        assert re.search(rf"sbomUpload\('{component.id}', 0 > 0, '\w+', 7\)", html.unescape(page.content.decode()))
 
 
 @pytest.mark.parametrize(

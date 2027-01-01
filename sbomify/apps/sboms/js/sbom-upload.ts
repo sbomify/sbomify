@@ -3,7 +3,7 @@ import Alpine from '../../core/js/alpine-init'
 import { showSuccess, showError } from '../../core/js/alerts'
 import { getCsrfToken } from '../../core/js/csrf'
 import { resolveRequestedBomType, type UploadRequest } from '../../core/js/components/upload-dialog'
-import { bomTypeLabel, buildPreviewEndpoint, buildUploadEndpoint, validateUploadFile, type UploadBomType } from './sbom-upload-helpers'
+import { DEFAULT_MAX_UPLOAD_SIZE_MB, bomTypeLabel, buildPreviewEndpoint, buildUploadEndpoint, validateUploadFile, type UploadBomType } from './sbom-upload-helpers'
 
 interface VexPreview {
     format: string
@@ -46,7 +46,7 @@ interface SbomUploadState {
 }
 
 export function registerSbomUpload(): void {
-    Alpine.data('sbomUpload', (componentId: string, hasSboms: boolean = false, initialBomType: UploadBomType = 'sbom'): AlpineComponent<SbomUploadState> => ({
+    Alpine.data('sbomUpload', (componentId: string, hasSboms: boolean = false, initialBomType: UploadBomType = 'sbom', maxSizeMb: number = DEFAULT_MAX_UPLOAD_SIZE_MB): AlpineComponent<SbomUploadState> => ({
         expanded: !hasSboms,
         isDragOver: false,
         isUploading: false,
@@ -75,7 +75,7 @@ export function registerSbomUpload(): void {
         },
 
         validateFile(file: File): string | null {
-            return validateUploadFile(file, this.bomType)
+            return validateUploadFile(file, this.bomType, maxSizeMb)
         },
 
         async uploadFile(file: File): Promise<void> {
