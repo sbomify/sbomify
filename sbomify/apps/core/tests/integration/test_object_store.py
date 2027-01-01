@@ -46,6 +46,20 @@ class TestS3ObjectStoreClient:
         # boto3.client is lazy — not called at construction time
         mock_client.assert_not_called()
 
+    def test_a_thread_reuses_its_resource_per_credentials(self, mocker: MockerFixture):
+        from concurrent.futures import ThreadPoolExecutor
+
+        mock_resource = mocker.patch("boto3.resource", side_effect=lambda *args, **kwargs: Mock())
+
+        sboms = S3ObjectStoreClient(access_key="sboms")
+        assert S3ObjectStoreClient(access_key="sboms")._resource is sboms._resource
+        assert S3ObjectStoreClient(access_key="documents")._resource is not sboms._resource
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            elsewhere = pool.submit(S3ObjectStoreClient, access_key="sboms").result()
+        assert elsewhere._resource is not sboms._resource
+
+        assert mock_resource.call_count == 3
+
     def test_object_exists_uses_head_not_listing(self, mocker: MockerFixture):
         """Existence is a HEAD, so it does not require ListBucket.
 

@@ -68,6 +68,14 @@ def _clear_cache():
 
 
 @pytest.fixture(autouse=True)
+def _forget_storage_connections():
+    """Drop the S3 resource ``object_store`` keeps per thread, which may be another test's mock."""
+    from sbomify.apps.core.object_store import S3ObjectStoreClient
+
+    S3ObjectStoreClient._local.__dict__.clear()
+
+
+@pytest.fixture(autouse=True)
 def _forget_installation_id():
     """Drop the installation id ``posthog_service`` caches per process.
 
