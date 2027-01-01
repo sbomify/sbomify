@@ -2,7 +2,7 @@
 name: API Fuzzing
 
 # Dynamic analysis: Schemathesis sends generated requests, valid and invalid,
-# to every API operation of a running server and looks for server errors. The
+# to every v2 API operation except DELETE and looks for server errors. The
 # server and its database exist only for this run.
 #
 # It runs every week and before each release: the release pull request changes

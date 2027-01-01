@@ -1,4 +1,4 @@
-"""Send generated requests to every API operation and fail on a server error.
+"""Send generated requests to every v2 API operation except DELETE and fail on a server error.
 
 Schemathesis reads the OpenAPI schema and builds valid and invalid requests from
 it. The server runs on the test database, which pytest removes afterwards.
