@@ -7,7 +7,7 @@ Deploy sbomify using Docker Compose with cryptographic image verification.
 **Tools:**
 
 - Docker & Docker Compose
-- cosign v2.0.0+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
+- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/system_config/installation/))
 
 **External Services:**
 
@@ -235,13 +235,13 @@ The worker is the service that uses it.
 ### Update Version
 
 ```bash
-DOCKER_TAG=v1.3.0 ./deploy.sh
+SBOMIFY_TAG=v26.12.1 ./deploy.sh
 ```
 
 ### Rollback
 
 ```bash
-DOCKER_TAG=v1.2.0 ./deploy.sh
+SBOMIFY_TAG=v26.12.0 ./deploy.sh
 ```
 
 ### View Logs
@@ -410,7 +410,7 @@ docker compose -f docker-compose.yml -f docker-compose.pki.yml --env-file overri
 ### Signature Verification Fails
 
 ```bash
-# Check cosign version (need v2.0.0+)
+# Check cosign version (need v2.6.6+)
 cosign version
 
 # Test network access
@@ -541,9 +541,32 @@ Example bucket policy for media:
 }
 ```
 
+### A separate bucket for documents
+
+Documents go to the SBOM bucket. To keep them in a bucket of their own, set these
+variables as well:
+
+```bash
+AWS_DOCUMENTS_ACCESS_KEY_ID=documents-key
+AWS_DOCUMENTS_SECRET_ACCESS_KEY=documents-secret
+AWS_DOCUMENTS_STORAGE_BUCKET_NAME=sbomify-documents
+AWS_DOCUMENTS_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-documents
+```
+
+`docker-compose.yml` does not pass these on. Add them under `environment` of the
+backend, worker, scheduler and migrations services in a Compose override file. In
+the Helm chart, add them to `app.extraEnv`.
+
+Benefits of separate buckets:
+
+- **Security**: Different access policies for SBOMs vs documents
+- **Organization**: Clear separation of content types
+- **Backup**: Independent backup strategies for different data types
+
 ## Manual Deployment
 
-If you prefer not to use the deploy script:
+If you prefer not to use the deploy script, run the commands below. To check a
+release first, its source code included, see [Verify a release](verifying-releases.md).
 
 ```bash
 docker pull ghcr.io/sbomify/sbomify:latest

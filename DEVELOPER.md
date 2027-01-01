@@ -4,35 +4,10 @@
 
 This document provides an introduction to the basic principles and technologies used in this project. It will guide you through the stack, tools, and setup required to get started with development.
 
-## Running Containers
+## Setup
 
-We use **Docker Compose** and **Docker** for running our containers. This simplifies managing the local environment and dependencies.
-
-**Important: Add to `/etc/hosts`**
-
-Before starting the development environment, you must add the following entry to your `/etc/hosts` file for Keycloak authentication to work:
-
-```bash
-127.0.0.1   keycloak
-```
-
-To set up your local environment, simply run:
-
-```bash
-docker-compose up
-```
-
-This command will handle starting all required services for development.
-
-### Environment Variables
-
-When using `docker-compose.dev.yml`, the following development-specific environment variables are automatically configured:
-
-- `LOCAL_DEV=True`: Enables local development mode, which allows Django to accept requests from any hostname (wildcards in `ALLOWED_HOSTS`). This is separate from `DEBUG` for security reasons - `LOCAL_DEV` should only be enabled on your local development machine, never in staging or production, even if `DEBUG` is temporarily enabled for troubleshooting.
-- `DEBUG=True`: Enables Django debug mode
-- `USE_VITE_DEV_SERVER=True`: Enables hot module reloading for frontend development
-
-These variables are set in the `x-dev-env` anchor in `docker-compose.dev.yml` and are automatically applied to relevant services.
+[Development setup](docs/development/setup.md) takes you from a clone to a running
+sbomify. [Testing](docs/development/testing.md) explains the tests.
 
 ## Stack Overview
 
@@ -63,167 +38,63 @@ bun run dev
 
 Ensure that Bun is installed before proceeding.
 
-## Card Components
+### UI Components
 
-We have implemented a unified card component system to ensure consistency across the application using Django templates with HTMX and Alpine.js.
+Pages are built from the shared component library. See
+[Frontend (UI)](AGENTS.md#frontend-ui) in AGENTS.md. A running development
+server shows every component at `/design-system/`.
 
-### Available Components
+## Third-Party Dependencies
 
-**Standard Card Structure**
-Use HTML with the appropriate CSS classes:
+### How a dependency is chosen
 
-```html
-<div class="card settings-card" data-shadow="md">
-  <div class="card-header">
-    <h5 class="card-title mb-0">Card Title</h5>
-  </div>
-  <div class="card-body">
-    <!-- Content -->
-  </div>
-</div>
-```
+A library must be available from a package manager: uv for Python, Bun for
+JavaScript, see [ADR-0002](docs/ADR/0002-languages-and-frameworks.md). A new
+dependency is added in a pull request, like any other change.
 
-**Dashboard Card Structure**
-For dashboard tables and lists:
+### How dependencies are obtained
 
-```html
-<div class="card dashboard-card">
-  <div class="card-header">
-    <div class="d-flex justify-content-between align-items-center">
-      <h5>Title</h5>
-      <button class="btn btn-primary">Action</button>
-    </div>
-  </div>
-  <div class="card-body">
-    <!-- Content -->
-  </div>
-</div>
-```
+- **Python**: from PyPI with uv. `pyproject.toml` has the version ranges and
+  `uv.lock` the exact versions and hashes. CI and the Docker image install with
+  `uv sync --locked`.
+- **JavaScript**: from npm with Bun. `package.json` has the version ranges and
+  `bun.lock` the exact versions and hashes. The Docker image installs with
+  `bun install --frozen-lockfile`. The Keycloak theme has its own `package.json`
+  and `bun.lock` in `keycloak/`.
+- **Docker base images**: set in the `Dockerfile`. The Python and Bun images are
+  pinned by digest. The Alpine image, used only during the build, is set by
+  version tag. The Chainguard images follow `latest`, because they are rebuilt
+  daily with security fixes.
+- **System packages**: from the Debian, Alpine and Wolfi package repositories
+  when the image is built, in the version that is current then. The libraries and
+  fonts for PDF files in the production image come from Wolfi.
+- **Service images**: PostgreSQL, Valkey and Caddy are set by version tag in
+  `docker-compose.yml`.
+- **Binaries in the image**: cosign and osv-scanner are downloaded at a fixed
+  version. The build checks the checksum of cosign and the build provenance of
+  osv-scanner.
+- **GitHub Actions**: third-party actions are pinned to a commit hash.
 
-**DangerZone Card Structure**
-For dangerous actions that require special styling:
+Never edit a lock file by hand. Use `uv` or `bun`.
 
-```html
-<div class="card dangerzone-card">
-  <div class="card-header">
-    <h5 class="card-title mb-0">
-      <i class="fas fa-exclamation-triangle me-2"></i>Danger Zone
-    </h5>
-  </div>
-  <div class="card-body p-0">
-    <div class="danger-section delete-section">
-      <div class="section-header">
-        <div class="section-icon delete-icon">
-          <i class="fas fa-trash-alt"></i>
-        </div>
-        <div class="section-content">
-          <h6 class="section-title">Delete Item</h6>
-          <p class="section-description">Permanently remove this item</p>
-        </div>
-      </div>
-      <button class="btn btn-danger modern-btn delete-btn">
-        <i class="fas fa-trash-alt me-2"></i>Delete
-      </button>
-    </div>
-  </div>
-</div>
-```
+### How dependencies are tracked
 
-### CSS Classes and Variants
-
-**Card Variants:**
-
-- `settings-card`: For settings/configuration pages
-- `dashboard-card`: For dashboard tables and lists
-- `data-table`: For cards containing tables
-- `modal-card`: For modal-style cards
-- `dangerzone-card`: For dangerous actions (deletions, transfers, etc.)
-
-**Shadow Options (data attributes):**
-
-- `data-shadow="sm"`: Small shadow
-- `data-shadow="md"`: Medium shadow
-- `data-shadow="lg"`: Large shadow
-
-**DangerZone CSS Classes:**
-
-- `danger-section`: Base class for danger zone sections
-- `delete-section`: Red-themed section for delete actions
-- `transfer-section`: Orange-themed section for transfer actions
-- `section-header`: Container for section icon and content
-- `section-icon`: Icon container (use `delete-icon` or `transfer-icon`)
-- `section-content`: Text content container
-- `section-title`: Section heading
-- `section-description`: Section description text
-- `modern-btn`: Modern button styling
-- `delete-btn`: Red button for delete actions
-- `transfer-btn`: Orange button for transfer actions
-
-### Migration Guide
-
-**Before (Raw HTML):**
-
-```html
-<div class="card">
-  <div class="card-header">
-    <h5 class="card-title">Title</h5>
-  </div>
-  <div class="card-body">
-    Content
-  </div>
-</div>
-```
-
-**After (Django Template with proper CSS classes):**
-
-```html
-<div class="card settings-card" data-shadow="md">
-  <div class="card-header">
-    <h5 class="card-title mb-0">Title</h5>
-  </div>
-  <div class="card-body">
-    Content
-  </div>
-</div>
-```
-
-### Best Practices
-
-1. Use HTML structure with proper CSS classes in Django templates
-2. Choose the appropriate card variant for your use case
-3. **Use DangerZone Cards for destructive actions**:
-   - Use `dangerzone-card` class for delete, transfer, or other potentially destructive operations
-   - Include appropriate warning icons (`fas fa-exclamation-triangle` in header)
-   - Structure content in `danger-section` divs with proper semantic classes
-4. Use Alpine.js for interactive components (collapsible behavior, modals)
-5. Use HTMX for server-driven updates without full page reloads
-6. Maintain consistent shadow and spacing usage
-
-### Implemented DangerZone Components
-
-The dangerzone components use Django templates with HTMX/Alpine.js. The following templates are available in `sbomify/apps/core/templates/components/`:
-
-- **Components**: `component_danger_zone.html.j2` (transfer + delete functionality)
-- **Products**: `product_danger_zone.html.j2` (delete only)
-- **Releases**: `release_danger_zone.html.j2` (delete only)
-- **SBOMs**: `sbom_danger_zone.html.j2` (delete only)
-- **Workspaces**: `teams/components/team_danger_zone.html.j2` (delete only)
-
-Each component uses Alpine.js for collapsible behavior and HTMX-based confirmation modals with consistent styling patterns.
-
-### Important Notes
-
-- All components use Django templates (server-rendered)
-- Alpine.js is used for client-side interactivity (state, collapsible behavior)
-- HTMX is used for server-driven updates
-- Always test functionality after making changes to ensure cards render correctly
+- Dependabot looks for new versions every day. It opens pull requests for the
+  packages in `uv.lock` and in the root `bun.lock`, the GitHub Actions, and the
+  Bun and Alpine base images. The settings are in `.github/dependabot.yml`. The
+  Python base image, cosign and osv-scanner are updated by hand.
+- Dependabot alerts tell the maintainers about known vulnerabilities in the
+  packages of `uv.lock` and `package.json`.
+- CI generates SBOMs of `uv.lock`, `bun.lock` and the container image for each
+  release, in CycloneDX and SPDX. They are published on the
+  [sbomify trust center](https://trust.sbomify.com/product/sbomify/).
 
 ## Development Standards
 
 ### Python Backend
 
 1. **Linting**: All Python code must pass linting.
-2. **Testing**: Unit tests and integration tests are mandatory for all Python code.
+2. **Testing**: Unit tests and integration tests are mandatory for all Python code. See the [test policy](CONTRIBUTING.md#tests).
 
 ### JavaScript Development
 
@@ -234,25 +105,14 @@ Each component uses Alpine.js for collapsible behavior and HTMX-based confirmati
 
 We use **Sentry** to catch and track bugs in both the backend and frontend. Ensure that your code references Sentry correctly to capture errors.
 
-## Getting Started
+## Tests & Code Quality
 
-1. Run `docker-compose up` to start all necessary services.
-2. Configure your environment file as needed.
-3. Install dependencies for:
-   - Python: Use `uv sync`.
-   - JavaScript: Install Bun and run `bun install`.
-4. Run the backend or frontend as needed, ensuring proper linting and tests are in place.
-
-Follow these principles and standards to ensure smooth development and maintain high code quality.
-
-### Tests & Code Quality
-
-#### Python
+### Python
 
 - Linting: `uv run ruff check && uv run ruff format`
 - Tests: `uv run pytest`
 
-#### TypeScript
+### TypeScript
 
 - Linting: `bun run lint`
 - Tests: `bun test`

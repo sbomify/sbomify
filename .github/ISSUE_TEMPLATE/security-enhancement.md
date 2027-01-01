@@ -1,15 +1,18 @@
 ---
 name: Security Enhancement
-about: Report security improvements or vulnerabilities
+about: Suggest a security improvement. Issues are public, so never report a vulnerability here.
 title: ''
 labels: 'security, enhancement'
 assignees: ''
 
 ---
 
-## Security Issue Description
+**Found a vulnerability? Stop here and follow the
+[security policy](https://github.com/sbomify/sbomify/blob/master/SECURITY.md#reporting-a-vulnerability).**
 
-A clear and concise description of the security concern or enhancement needed.
+## Improvement
+
+A clear and concise description of the enhancement needed.
 
 ## Impact Assessment
 
