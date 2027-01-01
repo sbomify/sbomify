@@ -63,25 +63,6 @@ class TestKeycloakAuthenticationFlows:
         # Session should be active
         assert session.get("_auth_user_id") == str(sample_user.id)
 
-    def test_token_refresh_flow(self, client: Client, sample_user):
-        """Test token refresh flow."""
-        from allauth.socialaccount.models import SocialAccount, SocialToken
-
-        # Create social account and token
-        social_account = SocialAccount.objects.create(
-            user=sample_user,
-            provider="keycloak",
-            uid="test-uid"
-        )
-        SocialToken.objects.create(
-            account=social_account,
-            token="test-token",
-            token_secret="test-secret"
-        )
-
-        # Token should exist
-        assert SocialToken.objects.filter(account=social_account).exists()
-
 
 @pytest.mark.django_db
 class TestKeycloakSecurity:
@@ -119,25 +100,6 @@ class TestKeycloakSecurity:
         response = client.get("/accounts/oidc/keycloak/login/callback/?code=test&state=invalid")
         # Invalid state should be rejected
         assert response.status_code in (200, 400, 401, 403)
-
-    def test_token_storage_security(self, client: Client, sample_user):
-        """Test that tokens are stored securely."""
-        from allauth.socialaccount.models import SocialAccount, SocialToken
-
-        social_account = SocialAccount.objects.create(
-            user=sample_user,
-            provider="keycloak",
-            uid="test-uid"
-        )
-        token = SocialToken.objects.create(
-            account=social_account,
-            token="test-access-token",
-            token_secret="test-refresh-token"
-        )
-
-        # Tokens should be stored (encrypted at DB level)
-        assert token.token == "test-access-token"
-        # In production, these should be encrypted
 
 
 @pytest.mark.django_db

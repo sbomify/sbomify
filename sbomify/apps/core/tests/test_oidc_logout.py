@@ -45,8 +45,10 @@ def test_completed_login_retains_logout_hint(already_authenticated: bool, mocker
             request, provider.app, SocialToken(token="access-token"), response={"id_token": "validated.raw.token"}
         )
         sociallogin.state = {"process": "login"}
+        sociallogin.token = SocialToken(token="access-token", token_secret="refresh-token")  # nosec B106
         complete_social_login(request, sociallogin)
     assert request.user.pk == user.pk
+    assert not SocialToken.objects.exists(), "the provider's tokens are not used, so they are not kept"
     assert request.session[OIDC_ID_TOKEN_SESSION_KEY] == "validated.raw.token"
     assert not hasattr(request, "_oidc_id_token")
     with override_settings(OIDC_LOGOUT_URL="https://idp.example.com/logout", APP_BASE_URL="http://testserver"):
