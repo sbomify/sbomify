@@ -7,7 +7,7 @@ Deploy sbomify using Docker Compose with cryptographic image verification.
 **Tools:**
 
 - Docker & Docker Compose
-- cosign v2.0.0+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
+- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
 
 **External Services:**
 
@@ -235,13 +235,13 @@ The worker is the service that uses it.
 ### Update Version
 
 ```bash
-DOCKER_TAG=v1.3.0 ./deploy.sh
+SBOMIFY_TAG=v26.12.1 ./deploy.sh
 ```
 
 ### Rollback
 
 ```bash
-DOCKER_TAG=v1.2.0 ./deploy.sh
+SBOMIFY_TAG=v26.12.0 ./deploy.sh
 ```
 
 ### View Logs
@@ -410,7 +410,7 @@ docker compose -f docker-compose.yml -f docker-compose.pki.yml --env-file overri
 ### Signature Verification Fails
 
 ```bash
-# Check cosign version (need v2.0.0+)
+# Check cosign version (need v2.6.6+)
 cosign version
 
 # Test network access
@@ -543,7 +543,8 @@ Example bucket policy for media:
 
 ## Manual Deployment
 
-If you prefer not to use the deploy script:
+If you prefer not to use the deploy script, run the commands below. To check a
+release first, its source code included, see [Verify a release](verifying-releases.md).
 
 ```bash
 docker pull ghcr.io/sbomify/sbomify:latest
