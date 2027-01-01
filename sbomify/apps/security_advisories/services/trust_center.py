@@ -174,7 +174,7 @@ class ViewerScope:
             return True
         links = advisory.products.all()
         if product_ids := {str(link.product_id) for link in links if link.product_id is not None}:
-            return bool(product_ids & self.product_ids)
+            return bool(product_ids & self.product_ids) or any(link.gated_access_snapshot for link in links)
         # Its products were deleted or only ever typed in. Each row kept whether
         # a reader with the grant could see its product.
         return self.is_insider or any(link.public_name_snapshot or link.gated_access_snapshot for link in links)

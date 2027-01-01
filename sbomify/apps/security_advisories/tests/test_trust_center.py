@@ -244,6 +244,29 @@ def test_a_gated_advisory_outlives_a_product_its_readers_could_see(team, guest_u
     assert listed_ids(make_request(), team) == []
 
 
+def test_a_hidden_product_left_on_a_gated_advisory_does_not_close_it(
+    team, gated_product, unlisted_product, guest_user
+):
+    """Its readers could see one of the two, and deleting that one takes nothing from them."""
+    advisory = advisory_for(team, gated_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product=unlisted_product)
+    grant_gated_access(team, guest_user)
+
+    for product in (gated_product, unlisted_product):
+        product.delete()
+        assert listed_ids(make_request(guest_user), team) == [advisory.id]
+
+
+def test_deleting_one_of_two_hidden_products_does_not_open_a_gated_advisory(team, unlisted_product, guest_user):
+    advisory = advisory_for(team, unlisted_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product=Product.objects.create(name="Hidden too", team=team))
+    grant_gated_access(team, guest_user)
+
+    unlisted_product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == []
+
+
 def test_a_gated_advisory_on_a_typed_in_product_needs_only_the_grant(team, guest_user):
     advisory = SecurityAdvisory.objects.create(team=team, title="OEM appliance")
     AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
