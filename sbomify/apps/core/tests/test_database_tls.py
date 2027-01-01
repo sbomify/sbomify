@@ -12,8 +12,10 @@ _POSTGRES = "django.db.backends.postgresql"
 
 @pytest.fixture(autouse=True)
 def _no_tls_environment(monkeypatch, tmp_path):
-    for name in ("DATABASE_SSLMODE", "DATABASE_SSLROOTCERT", "PGSSLMODE", "PGSSLROOTCERT", "PGHOST"):
+    for name in ("DATABASE_SSLMODE", "DATABASE_SSLROOTCERT"):
         monkeypatch.delenv(name, raising=False)
+    for name in ("SSLMODE", "SSLROOTCERT", "HOST", "HOSTADDR", "SERVICE"):
+        monkeypatch.delenv(f"PG{name}", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     public_cas = tmp_path / "public-cas.pem"
     public_cas.touch()
@@ -40,14 +42,34 @@ def test_a_database_on_the_same_host_is_plain(host, monkeypatch) -> None:
     assert _options(host) == {"sslmode": "disable"}
 
 
-@pytest.mark.parametrize("host", ["", "/var/run/postgresql"])
-def test_a_unix_socket_is_left_alone(host) -> None:
-    assert _options(host) == {}
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgres://u:p@/sbomify?host=db.example.com",
+        "postgres://u:p@/sbomify?host=/socket/dir,db.example.com",
+        "postgres://u:p@/sbomify?hostaddr=192.0.2.5",
+        "postgres://u:p@localhost/sbomify?hostaddr=192.0.2.5",
+        # A Unix socket, where libpq ignores the mode.
+        "postgres://u:p@/sbomify?host=/socket/dir",
+        "postgres://u:p@/sbomify",
+    ],
+)
+def test_every_way_to_name_the_host_is_verified(url) -> None:
+    assert apply_db_tls(dict(dj_database_url.parse(url)))["OPTIONS"]["sslmode"] == "verify-full"
 
 
-def test_pghost_counts_as_the_host(monkeypatch) -> None:
-    monkeypatch.setenv("PGHOST", "db.example.com")
-    assert _options("")["sslmode"] == "verify-full"
+@pytest.mark.parametrize(("name", "host"), [("PGHOST", ""), ("PGHOSTADDR", "localhost")])
+def test_the_host_variables_of_libpq_count(name, host, monkeypatch) -> None:
+    monkeypatch.setenv(name, "192.0.2.5")
+    assert _options(host)["sslmode"] == "verify-full"
+
+
+def test_a_pg_service_entry_is_used_as_written(monkeypatch) -> None:
+    """A mode set here would replace the one in the operator's file."""
+    assert _options("", service="x") == {"service": "x"}
+    monkeypatch.setenv("PGSERVICE", "x")
+    assert _options("") == {}
+    assert _options("db.example.com")["sslmode"] == "verify-full"
 
 
 @pytest.mark.parametrize("mode", ["disable", "prefer", "require", "verify-ca"])

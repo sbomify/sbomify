@@ -139,6 +139,8 @@ def test_session_timeouts_are_applied_only_when_configured(release, monkeypatch)
         ("SSL error: certificate verify failed", True),
         ("server does not support SSL, but SSL was required", True),
         ('no pg_hba.conf entry for host "10.0.0.5", user "sbomify", database "sbomify", no encryption', True),
+        # TLS worked here and the server refused the login.
+        ('no pg_hba.conf entry for host "10.0.0.5", user "sbomify", database "sbomify", SSL encryption', False),
         ('connection to server at "10.0.0.5", port 5432 failed: Connection refused', False),
     ],
 )

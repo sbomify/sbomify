@@ -103,7 +103,12 @@ def _explain_tls_failure(error: Exception) -> None:
     libpq names the problem but not the sbomify setting, and this script is the
     first thing in a deployment that talks to the database.
     """
-    if any(word in str(error).lower() for word in ("ssl", "certificate", "encryption")):
+    message = str(error).lower()
+    # "..., SSL encryption" ends the message of a login that the server refused
+    # over working TLS.
+    if "ssl encryption" in message:
+        return
+    if any(word in message for word in ("ssl", "certificate", "encryption")):
         _log(
             "[release] ERROR: no TLS connection to the database. sbomify checks the server certificate unless the "
             "database runs on the same host. For a private CA set DATABASE_SSLROOTCERT to its certificate file. For "

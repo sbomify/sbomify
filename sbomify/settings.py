@@ -569,11 +569,15 @@ def apply_db_tls(config: dict[str, Any]) -> dict[str, Any]:
     options: dict[str, Any] = dict(config.get("OPTIONS") or {})
     mode = options.get("sslmode") or os.environ.get("DATABASE_SSLMODE") or os.environ.get("PGSSLMODE")
     if not mode:
-        host = str(config.get("HOST") or os.environ.get("PGHOST") or "")
-        # A Unix socket, where TLS does not exist, or a pg_service.conf entry,
-        # which carries its own sslmode.
-        if not host or host.startswith("/"):
+        named = options.get("hostaddr") or config.get("HOST") or options.get("host")
+        # An entry in the operator's pg_service.conf is used as written. libpq
+        # lets a value from here win over that file, so a default would replace
+        # the sslmode in it.
+        if not named and (options.get("service") or os.environ.get("PGSERVICE")):
             return config
+        # Where libpq connects to: an address wins over a name. No host at all
+        # is a Unix socket, where libpq ignores the mode.
+        host = options.get("hostaddr") or os.environ.get("PGHOSTADDR") or named or os.environ.get("PGHOST")
         mode = "disable" if host in _SAME_HOST_DATABASES else "verify-full"
     options["sslmode"] = mode
 
