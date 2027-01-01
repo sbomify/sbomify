@@ -31,7 +31,9 @@ def _describes(element: object, kind: str = "DESCRIBES", source: str = "SPDXRef-
 
 class TestSpdx2MemberLink:
     def test_the_link_carries_the_namespace_and_the_digest(self):
-        external, element = spdx2_member_link(_row(), _spdx2(documentDescribes=["SPDXRef-App"]), "DocumentRef-4")
+        document = _spdx2(documentDescribes=["SPDXRef-App", "SPDXRef-Other"])
+
+        external, element = spdx2_member_link(_row(), document, "DocumentRef-4")
 
         assert external == {
             "externalDocumentId": "DocumentRef-4",
@@ -67,7 +69,15 @@ class TestSpdx2MemberLink:
                 id="a reference to elsewhere is passed over",
             ),
             pytest.param(
-                {"relationships": ["text", _describes(None), _describes("SPDXRef-A b"), _describes("SPDXRef-App")]},
+                {
+                    "relationships": [
+                        "text",
+                        _describes(None),
+                        _describes("SPDXRef-A b"),
+                        _describes("SPDXRef-App"),
+                        _describes("SPDXRef-Other"),
+                    ]
+                },
                 "SPDXRef-App",
                 id="the first usable relationship counts",
             ),
@@ -162,7 +172,7 @@ class TestSpdx3MemberImport:
     def test_the_import_points_at_the_root_and_carries_the_digest(self):
         document = _spdx3(
             {"type": "software_Package", "spdxId": "https://example.com/other"},
-            {"type": "SpdxDocument", "rootElement": [ROOT]},
+            {"type": "SpdxDocument", "rootElement": [ROOT, "https://example.com/second"]},
         )
 
         entry, root = spdx3_member_import(_row(), document, "https://example.com/download")
@@ -208,7 +218,9 @@ class TestSpdx3MemberImport:
     @pytest.mark.parametrize(
         ("row", "document"),
         [
-            pytest.param(_row(), _spdx2(), id="another SPDX line"),
+            pytest.param(
+                _row(), _spdx2(elements=[{"type": "software_Package", "spdxId": ROOT}]), id="another SPDX line"
+            ),
             pytest.param(_row(None), _spdx3({"type": "software_Package", "spdxId": ROOT}), id="no digest"),
             pytest.param(_row(), _spdx3({"type": "security_Vulnerability", "spdxId": ROOT}), id="no subject"),
             pytest.param(_row(), {"@context": CONTEXT, "@graph": {"type": "SpdxDocument"}}, id="graph is not a list"),

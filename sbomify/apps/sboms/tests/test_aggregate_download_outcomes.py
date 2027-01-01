@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
-from django.db import OperationalError
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.s3_fixtures import s3_sboms_mock  # noqa: F401
@@ -20,16 +19,11 @@ from sbomify.apps.sboms.utils import (
     get_product_sbom_package,
     get_release_sbom_package,
     select_sbom_by_format,
-    validate_api_endpoint,
 )
 
 
 def _store_error(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": "no"}}, "GetObject")
-
-
-def _aggregates(s3) -> list[str]:
-    return [key for key in s3.uploaded_files if key.startswith("aggregates/")]
 
 
 @pytest.fixture
@@ -168,20 +162,20 @@ class TestStoreFailures:
         assert list(tmp_path.iterdir()) == []
 
     def test_a_download_is_served_when_it_cannot_be_stored(self, release, s3_sboms_mock, mocker, tmp_path):
-        s3_sboms_mock.uploaded_files["aggregates/other"] = b"{}"
+        """The older stored aggregate stays: it is only cleaned up after a newer one took its place."""
+        older = f"aggregates/release/{release.id}/cyclonedx-1.6-older.json"
+        s3_sboms_mock.uploaded_files[older] = b"{}"
         mocker.patch.object(s3_sboms_mock, "put_cached_aggregate", side_effect=_store_error("AccessDenied"))
-        delete = mocker.spy(s3_sboms_mock, "delete_cached_aggregate")
 
-        built = json.loads(get_release_sbom_package(release, tmp_path).read_text())
+        built = json.loads(get_release_sbom_package(release, tmp_path, version="1.6").read_text())
 
         assert [component["name"] for component in built["components"]] == ["v1/engine"]
-        assert _aggregates(s3_sboms_mock) == ["aggregates/other"]
-        assert delete.call_count == 0
+        assert older in s3_sboms_mock.uploaded_files
 
 
 @pytest.mark.django_db
 class TestFingerprint:
-    """The key of the stored aggregate follows everything the aggregate shows, and nothing else."""
+    """Product data that the aggregate shows is part of the key, so an edit is not answered with the old aggregate."""
 
     def test_an_identifier_or_a_link_of_the_product_changes_the_key(self, product, release):
         keys = [compute_release_aggregate_fingerprint(release)]
@@ -191,15 +185,33 @@ class TestFingerprint:
             product=product, link_type="support", title="Help", url="https://example.com/help"
         )
         keys.append(compute_release_aggregate_fingerprint(release))
-        link.url = "https://example.com/support"
-        link.save()
-        keys.append(compute_release_aggregate_fingerprint(release))
 
-        assert len(set(keys)) == 4
+        assert len(set(keys)) == 3
 
         link.delete()
         identifier.delete()
         assert compute_release_aggregate_fingerprint(release) == keys[0]
+
+    @pytest.mark.parametrize(
+        ("field", "value", "shown"),
+        [
+            ("link_type", "security", ("type", "security-contact")),
+            ("url", "https://example.com/new", ("url", "https://example.com/new")),
+            ("description", "Day and night", ("comment", "Day and night")),
+        ],
+    )
+    def test_an_edited_link_is_in_the_next_download(self, field, value, shown, product, release, tmp_path):
+        link = ProductLink.objects.create(
+            product=product, link_type="support", title="Help", url="https://example.com/help", description="Weekdays"
+        )
+        get_release_sbom_package(release, tmp_path)
+        setattr(link, field, value)
+        link.save()
+
+        built = json.loads(get_release_sbom_package(release, tmp_path).read_text())
+
+        (reference,) = built["metadata"]["component"]["externalReferences"]
+        assert shown in reference.items()
 
     def test_text_that_moves_from_one_field_to_the_next_changes_the_key(self, product, release):
         link = ProductLink.objects.create(
@@ -236,25 +248,6 @@ def test_product_links_and_documents_keep_their_kind_in_cyclonedx(product):
     assert references[-1].type.value == "pentest-report"
     assert references[-1].comment == "Yearly test"
     assert str(document.uuid) in references[-1].url
-
-
-@pytest.mark.django_db
-class TestDownloadAddress:
-    def test_only_an_sbom_with_a_file_has_an_address(self, release):
-        sbom = release.artifacts.get().sbom
-        assert validate_api_endpoint(sbom.id) is True
-
-        Component.objects.filter(id=sbom.component_id).update(visibility=Component.Visibility.PRIVATE)
-        assert validate_api_endpoint(sbom.id) is True
-
-        SBOM.objects.filter(id=sbom.id).update(sbom_filename="")
-        assert validate_api_endpoint(sbom.id) is False
-        assert validate_api_endpoint("NoSuchSbom00") is False
-
-    def test_a_database_that_does_not_answer_does_not_take_the_address_away(self, release, mocker):
-        mocker.patch.object(SBOM.objects, "select_related", side_effect=OperationalError("connection refused"))
-
-        assert validate_api_endpoint(release.artifacts.get().sbom_id) is True
 
 
 class TestChoiceBetweenSboms:

@@ -41,7 +41,12 @@ OTHER = {"type": "Tool", "spdxId": "https://example.com/tool/other", "name": "sy
         pytest.param("spdx", _spdx3([OTHER["spdxId"], ACTION["spdxId"]], OTHER, ACTION), True, id="SPDX 3, two tools"),
         pytest.param("spdx", _spdx3([OTHER["spdxId"]], OTHER), False, id="SPDX 3 made by another tool"),
         pytest.param("spdx", _spdx3([OTHER["spdxId"]], OTHER, ACTION), False, id="SPDX 3, the action is not in use"),
-        pytest.param("spdx", _spdx3([{"type": "Tool", "name": 7}]), False, id="SPDX 3, name is a number"),
+        pytest.param(
+            "spdx",
+            _spdx3([{"type": "Tool", "name": 7}, ACTION["spdxId"]], ACTION),
+            True,
+            id="SPDX 3, the action after a tool whose name is a number",
+        ),
         pytest.param("spdx", {"@graph": None, "spdxVersion": "SPDX-3.0"}, False, id="SPDX 3 without a graph"),
         pytest.param(
             "spdx",
@@ -55,7 +60,12 @@ OTHER = {"type": "Tool", "spdxId": "https://example.com/tool/other", "name": "sy
             False,
             id="SPDX 2, an organization of that name",
         ),
-        pytest.param("cyclonedx", {"metadata": {"tools": [{"name": 7}]}}, False, id="CycloneDX, name is a number"),
+        pytest.param(
+            "cyclonedx",
+            {"metadata": {"tools": [{"name": 7}, {"name": "sbomify-action"}]}},
+            True,
+            id="CycloneDX, the action after a tool whose name is a number",
+        ),
     ],
 )
 def test_the_tool_that_made_the_document_decides(format_, document, expected, sample_sbom, s3_sboms_mock):
@@ -63,6 +73,21 @@ def test_the_tool_that_made_the_document_decides(format_, document, expected, sa
     s3_sboms_mock.uploaded_files[sample_sbom.sbom_filename] = json.dumps(document).encode()
 
     assert sbom_was_generated_by_sbomify_action(sample_sbom) is expected
+
+
+@pytest.mark.django_db
+def test_a_document_with_an_odd_tool_id_is_not_read_again_after_a_minute(sample_sbom, s3_sboms_mock, mocker):
+    """The stored document never changes, so the answer for it stays, also when its graph is malformed."""
+    clock = mocker.patch("time.time", return_value=1_000_000.0)
+    sample_sbom.format = "spdx"
+    document = _spdx3([OTHER["spdxId"]], {"type": "Tool", "spdxId": ["a", "b"], "name": "syft"})
+    s3_sboms_mock.uploaded_files[sample_sbom.sbom_filename] = json.dumps(document).encode()
+
+    assert sbom_was_generated_by_sbomify_action(sample_sbom) is False
+    clock.return_value += 61
+    assert sbom_was_generated_by_sbomify_action(sample_sbom) is False
+
+    assert s3_sboms_mock.get_calls == [sample_sbom.sbom_filename]
 
 
 @pytest.mark.django_db
