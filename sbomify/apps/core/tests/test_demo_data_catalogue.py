@@ -16,6 +16,7 @@ from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.security_advisories.models import (
     AdvisoryEvent,
+    AdvisoryVersionRange,
     SecurityAdvisory,
     Severity,
     validate_publishable,
@@ -80,10 +81,19 @@ def _seed(*arguments: str) -> str:
     return out.getvalue()
 
 
+def _numbers(block: str) -> dict[str, int]:
+    lines = block.strip().splitlines()
+    return {label.strip(): int(value) for label, value in (line.rsplit(maxsplit=1) for line in lines)}
+
+
 def _created(output: str) -> dict[str, int]:
     """The "Created this run" block of the report."""
-    lines = output.split("Created this run")[1].split("Totals in the database")[0].strip().splitlines()
-    return {label.strip(): int(value) for label, value in (line.rsplit(maxsplit=1) for line in lines)}
+    return _numbers(output.split("Created this run")[1].split("Totals in the database")[0])
+
+
+def _totals(output: str) -> dict[str, int]:
+    """The "Totals in the database" block of the report."""
+    return _numbers(output.split("Totals in the database")[1].split("Done.")[0])
 
 
 def _stored() -> dict[str, list[dict]]:
@@ -100,7 +110,12 @@ def test_every_page_of_a_seeded_workspace_has_something_to_show():
     products = {product.name: product for product in Product.objects.all()}
     assert {name: p.is_public for name, p in products.items()} == {s.name: s.is_public for s in seed.SLICE_A}
     for spec in seed.SLICE_A:
-        components = {c.name: c for c in products[spec.name].components.all()}
+        product = products[spec.name]
+        assert {(link.link_type, link.url) for link in product.links.all()} == {
+            (kind, f"{base_url}{product.slug}") for kind, _, base_url in seed.PRODUCT_LINKS
+        }
+        assert product.identifiers.get().value.startswith("SKU-")
+        components = {c.name: c for c in product.components.all()}
         assert components.keys() == {c.name for c in spec.components}
         for wanted in spec.components:
             component = components[wanted.name]
@@ -112,16 +127,16 @@ def test_every_page_of_a_seeded_workspace_has_something_to_show():
 
     # The busiest component has more than one format and kind of artifact.
     busiest = SBOM.objects.filter(component__name="atlas-gateway-firmware")
-    assert set(busiest.values_list("format", "bom_type")) == {
-        ("cyclonedx", "sbom"),
-        ("cyclonedx", "cbom"),
-        ("spdx", "sbom"),
+    assert set(busiest.exclude(format="cyclonedx", bom_type="sbom").values_list("format", "bom_type", "version")) == {
+        ("cyclonedx", "cbom", "1.0.0"),
+        ("spdx", "sbom", "1.0.0"),
     }
 
     releases = Release.objects.filter(product=products["Atlas Edge Gateway"])
     pinned = {release.name: release.artifacts.count() for release in releases}
     assert pinned.pop(LATEST_RELEASE_NAME) > 0
     assert pinned == {"v3.1.0": 4, "v3.0.0": 2, "v3.2.0-rc1": 0}
+    assert [release.version for release in releases if release.is_prerelease] == ["3.2.0-rc1"]
 
     assert _created(output) == {
         "products": Product.objects.count(),
@@ -131,6 +146,15 @@ def test_every_page_of_a_seeded_workspace_has_something_to_show():
         "releases": Release.objects.exclude(name=LATEST_RELEASE_NAME).count(),
         "release artifacts": ReleaseArtifact.objects.exclude(release__name=LATEST_RELEASE_NAME).count(),
         "advisories": len(seed.ADVISORY_SPECS),
+    }
+    # The database was empty, so the totals are what the run created and what comes with it.
+    totals = _created(output)
+    del totals["release artifacts"]
+    assert _totals(output) == totals | {
+        "workspaces": 1,
+        "releases": Release.objects.count(),
+        "advisory vulnerabilities": sum(1 + len(spec.extra_cves) for spec in seed.ADVISORY_SPECS),
+        "advisory products": sum(len(spec.product_indexes) for spec in seed.ADVISORY_SPECS),
     }
 
 
@@ -150,7 +174,15 @@ def test_seeded_advisories_follow_the_rules_of_a_real_disclosure(monkeypatch):
         assert set(advisories.values_list(field, flat=True)) == set(expected)
     for spec in seed.ADVISORY_SPECS:
         advisory = advisories.get(title=spec.title)
-        assert advisory.remediation_status == spec.remediation
+        assert (advisory.summary, advisory.remediation_status) == (spec.summary, spec.remediation)
+        assert [link.url for link in advisory.references.exclude(url="")] == list(spec.references)
+        vulnerabilities = advisory.vulnerabilities.all()
+        assert {vulnerability.severity for vulnerability in vulnerabilities} == {spec.severity}
+        assert all(vulnerability.recommendation for vulnerability in vulnerabilities)
+        # Only a resolved advisory can name the version with the fix, and it does so for each product.
+        fixes = vulnerabilities.count() * advisory.products.count() if spec.remediation == "resolved" else 0
+        ranges = AdvisoryVersionRange.objects.filter(product_status__vulnerability__advisory=advisory)
+        assert list(ranges.values_list("introduced", "fixed")) == [("3.0.0", "3.1.0")] * fixes
         assert list(
             advisory.events.filter(event_type=AdvisoryEvent.EventType.UPDATE)
             .order_by("created_at")
