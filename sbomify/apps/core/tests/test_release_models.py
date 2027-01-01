@@ -856,6 +856,32 @@ def test_pin_upkeep_that_fails_does_not_take_the_change_it_reacts_to_with_it(sam
 
 
 @pytest.mark.django_db
+def test_an_upload_reaches_the_other_products_when_one_of_them_fails(sample_component: Component):
+    sample_component.products.add(
+        *(Product.objects.create(name=name, team=sample_component.team) for name in ("second", "third"))
+    )
+    broken, *others = sample_component.get_products()
+    SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="1.0")
+    Document.objects.create(component=sample_component, name="Licence", document_type="license", version="1.0")
+    bump = Release.bump_collection_version
+
+    def _fails_for_one(release: Release, reason):
+        return _failing_statement() if release.product_id == broken.id else bump(release, reason)
+
+    with patch.object(Release, "bump_collection_version", _fails_for_one), transaction.atomic():
+        SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="2.0")
+        Document.objects.create(component=sample_component, name="Licence", document_type="license", version="2.0")
+
+    def _pinned(product: Product) -> set[str]:
+        pins = Release.get_or_create_latest_release(product).artifacts.select_related("sbom", "document")
+        return {(pin.sbom or pin.document).version for pin in pins}
+
+    assert len(others) == 2
+    assert _pinned(broken) == {"1.0"}
+    assert [_pinned(product) for product in others] == [{"2.0"}, {"2.0"}]
+
+
+@pytest.mark.django_db
 def test_a_latest_release_is_not_kept_without_its_first_pins(sample_product: Product):  # noqa: F811
     """Only its creation fills it from every component, so an empty one would stay empty."""
     first, second = (Component.objects.create(name=name, team=sample_product.team) for name in ("first", "second"))

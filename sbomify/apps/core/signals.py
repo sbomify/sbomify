@@ -81,11 +81,7 @@ def update_latest_release_on_sbom_created(sender: Any, instance: Any, created: A
     )
 
 
-def _update_latest_release_for_sbom(sbom_instance: Any) -> Any:
-    """Internal function to update latest release for SBOM with proper error handling."""
-    # Import here to avoid circular imports
-    from sbomify.apps.core.models import Component, Release
-
+def _update_latest_release_for_sbom(sbom_instance: Any) -> None:
     # In-app triage VEX is a component-level overlay, never a release artifact:
     # pinning it would evict the imported (DT/manual) VEX from the release slot.
     from sbomify.apps.sboms.models import SBOM
@@ -94,28 +90,31 @@ def _update_latest_release_for_sbom(sbom_instance: Any) -> Any:
     if sbom_instance.bom_type == SBOM.BomType.VEX.value and sbom_instance.source == TRIAGE_SOURCE:
         return
 
-    try:
-        # Get all products that contain this SBOM's component
-        # Cast to core.Component proxy model to access get_products method
-        component = Component.objects.get(id=sbom_instance.component.id)
-        products = component.get_products().select_related("team")
+    _add_to_latest_releases(sbom_instance)
 
-        for product in products:
-            # Get or create latest release for this product
+
+def _add_to_latest_releases(artifact: Any) -> None:
+    """Pin a new SBOM or document in the latest release of every product its component is in.
+
+    A failure is logged and stays with its product: the others still get the artifact.
+    """
+    from sbomify.apps.core.models import Component, Release
+
+    kind = artifact._meta.object_name
+    # The core.Component proxy has get_products; the artifact's own component is the sboms model.
+    component = Component.objects.get(id=artifact.component_id)
+    for product in component.get_products().select_related("team"):
+        try:
             latest_release = Release.get_or_create_latest_release(product)
-
-            # Add the SBOM to the latest release using the proper method that handles duplicates
-            latest_release.add_artifact_to_latest_release(sbom_instance)
+            latest_release.add_artifact_to_latest_release(artifact)
             _schedule_latest_release_updated(latest_release, product)
-
             logger.info(
-                "Added SBOM %s to latest release %s for product %s",
-                sbom_instance.id,
-                latest_release.id,
-                product.id,
+                "Added %s %s to latest release %s for product %s", kind, artifact.id, latest_release.id, product.id
             )
-    except Exception:
-        logger.error("Error updating latest release for SBOM %s", sbom_instance.id, exc_info=True)
+        except Exception:
+            logger.error(
+                "Error adding %s %s to the latest release of product %s", kind, artifact.id, product.id, exc_info=True
+            )
 
 
 @receiver(post_save, sender="documents.Document")
@@ -124,7 +123,7 @@ def update_latest_release_on_document_created(sender: Any, instance: Any, create
     if not created:
         return
 
-    _update_latest_release_for_document(instance)
+    _add_to_latest_releases(instance)
 
     from sbomify.apps.core.posthog_service import capture
 
@@ -139,35 +138,6 @@ def update_latest_release_on_document_created(sender: Any, instance: Any, create
             distinct_id, "document:uploaded", {"component_id": component_id, "document_id": document_id}, groups=groups
         )
     )
-
-
-def _update_latest_release_for_document(document_instance: Any) -> Any:
-    """Internal function to update latest release for Document with proper error handling."""
-    # Import here to avoid circular imports
-    from sbomify.apps.core.models import Component, Release
-
-    try:
-        # Get all products that contain this document's component
-        # Cast to core.Component proxy model to access get_products method
-        component = Component.objects.get(id=document_instance.component.id)
-        products = component.get_products().select_related("team")
-
-        for product in products:
-            # Get or create latest release for this product
-            latest_release = Release.get_or_create_latest_release(product)
-
-            # Add the document to the latest release using the proper method that handles duplicates
-            latest_release.add_artifact_to_latest_release(document_instance)
-            _schedule_latest_release_updated(latest_release, product)
-
-            logger.info(
-                "Added Document %s to latest release %s for product %s",
-                document_instance.id,
-                latest_release.id,
-                product.id,
-            )
-    except Exception:
-        logger.error("Error updating latest release for Document %s", document_instance.id, exc_info=True)
 
 
 # Attribute used on a Component instance to carry the snapshot of affected
