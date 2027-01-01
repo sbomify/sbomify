@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from sbomify.apps.controls.models import ControlCatalog, ControlStatus
+from sbomify.apps.controls.models import Control, ControlCatalog, ControlStatus
 from sbomify.apps.core.models import Product
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 
@@ -134,6 +134,16 @@ def test_a_body_that_is_not_a_usable_catalog_is_refused_and_leaves_nothing(call,
 
     assert (response.status_code, response.json()["detail"]) == (400, detail)
     assert not ControlCatalog.objects.exists()
+
+
+def test_a_catalog_of_the_maximum_size_is_imported(call):
+    """Half of its 2000 controls are enhancements, which count too."""
+    controls = [{"id": f"c-{i}", "controls": [{"id": f"c-{i}.1"}]} for i in range(1000)]
+
+    response = call("post", IMPORT, _oscal([{"title": "Large", "controls": controls}]))
+
+    assert response.status_code == 201, response.content
+    assert Control.objects.count() == 2000
 
 
 def test_a_catalog_turned_off_is_listed_only_on_request(call, sample_catalog):

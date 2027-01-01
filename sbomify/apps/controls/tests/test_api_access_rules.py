@@ -18,9 +18,12 @@ from sbomify.apps.controls.models import (
     ControlStatusLog,
 )
 from sbomify.apps.core.authz import SCOPE_PRESETS
-from sbomify.apps.core.models import Product
+from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.core.utils import number_to_random_token
+from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.plugins.sdk.enums import RunStatus
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member, Workspace
 
 pytestmark = pytest.mark.django_db
@@ -60,12 +63,15 @@ ENDPOINTS = [("get", path, None) for path in READS] + WRITES
 
 
 def _framework(team: Workspace) -> dict[str, str]:
-    """Two frameworks of ``team``, a control in each and one piece of evidence, as the ids a request names."""
+    """Two frameworks of ``team``, a control in each and one piece of evidence, as the ids a request names.
+
+    A passing scan proves both controls, so that an automation sync has something to change.
+    """
     control, other_control = (
         Control.objects.create(
             catalog=ControlCatalog.objects.create(team=team, name=name, version="1"),
             group="Security",
-            control_id="C-1",
+            control_id="CC6.8",
             title="Control",
         )
         for name in ("First", "Second")
@@ -73,6 +79,13 @@ def _framework(team: Workspace) -> dict[str, str]:
     status = ControlStatus.objects.create(control=control)
     evidence = ControlEvidence.objects.create(control_status=status, evidence_type="note", title="Note")
     product = Product.objects.create(team=team, name="Product")
+    component = Component.objects.create(team=team, name="Component")
+    AssessmentRun.objects.create(
+        sbom=SBOM.objects.create(component=component, name="sbom"),
+        plugin_name="osv",
+        status=RunStatus.COMPLETED.value,
+        result={"summary": {"by_severity": {}}},
+    )
     return {
         "<catalog>": control.catalog_id,
         "<control>": control.id,
@@ -198,9 +211,12 @@ def test_a_caller_who_may_not_manage_controls_changes_nothing(role, scopes, deta
 
 @pytest.mark.parametrize("endpoint", WRITES, ids=lambda endpoint: f"{endpoint[0]} {endpoint[1]}")
 def test_an_admin_may_make_every_change(endpoint, ids, token_for):
+    before = _stored()
+
     response = _call(endpoint, ids, token_for("admin"))
 
     assert response.status_code in (200, 201, 204), response.content
+    assert _stored() != before
 
 
 @pytest.mark.parametrize(
