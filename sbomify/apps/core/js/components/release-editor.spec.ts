@@ -6,7 +6,14 @@ const mockShowError = mock<(message: string) => void>();
 
 mock.module('alpinejs', () => ({ default: { data: mockAlpineData } }));
 mock.module('../utils', () => ({ default: { patch: mockPatch } }));
-mock.module('../alerts', () => ({ showSuccess: mock(), showError: mockShowError }));
+mock.module('../alerts', () => ({
+    showSuccess: mock(),
+    showError: mockShowError,
+    // Not used here: bun keeps this mock, and a later spec's component imports these.
+    showWarning: mock(),
+    showInfo: mock(),
+    showConfirmation: mock(),
+}));
 
 // Imported after the mocks are installed so the real module registers against them.
 const { registerReleaseEditor } = await import('./release-editor');
