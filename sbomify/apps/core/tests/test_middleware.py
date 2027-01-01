@@ -73,8 +73,8 @@ def test_the_default_policy_allows_what_the_templates_load():
     assert scripts <= set(policy["script-src"])
     assert styles <= set(policy["style-src"])
     # What those two load in turn: the challenge's frame and the font files.
-    assert "https://challenges.cloudflare.com" in policy["frame-src"]
-    assert "https://fonts.gstatic.com" in policy["font-src"]
+    assert {"https://challenges.cloudflare.com"} <= set(policy["frame-src"])
+    assert {"https://fonts.gstatic.com"} <= set(policy["font-src"])
 
 
 @pytest.mark.parametrize(
