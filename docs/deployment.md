@@ -282,9 +282,12 @@ sbomify trusts. These are the public CAs in the image, or the file you name:
 DATABASE_SSLROOTCERT=/certs/root_ca.crt
 ```
 
-Only the bundled database (`sbomify-db`) and a database on `localhost` are
-reached without TLS by default. The bundled container serves no TLS, and the
-connection does not leave the host.
+Only the bundled database (`sbomify-db`), a database on `localhost` and a Unix
+socket are reached without TLS by default. The bundled container serves no TLS,
+and none of these connections leaves the host.
+
+An entry in your own `pg_service.conf` is used as you wrote it, so put
+`sslmode=verify-full` and `sslrootcert` in the entry.
 
 To choose another mode, set `DATABASE_SSLMODE`, or add it to `DATABASE_URL`. The
 value in the URL wins:
@@ -311,14 +314,19 @@ you upgrade, look at your database settings:
 - **The certificate comes from a private CA**: set `DATABASE_SSLROOTCERT`, and
   mount the file into every service. See
   [Example compose override](#example-compose-override).
+- **The certificate is not issued for the host name you configured**, for example
+  because you use an IP address or an alias: use the name in the certificate, or
+  set `DATABASE_SSLMODE=verify-ca` together with `DATABASE_SSLROOTCERT`.
 - **The server has no TLS**: turn TLS on there, or set `DATABASE_SSLMODE=disable`.
 - **You reach the database through `localhost` and it accepts only TLS**: set
   `DATABASE_SSLMODE`.
 - **You use `DATABASE_URL`**: `DATABASE_SSLMODE` and `DATABASE_SSLROOTCERT` now
   apply to it too. They were ignored before.
 
-If the connection is refused, the `sbomify-migrations` service fails and its log
-names the setting to change.
+If the connection is refused, the migration fails and prints the setting to
+change. `deploy.sh` then stops and leaves the running containers as they are.
+Older copies of the script carry on and replace them, so download `deploy.sh`
+again before you upgrade.
 
 ### Redis TLS and Password
 
@@ -343,13 +351,14 @@ The `rediss://` scheme (note double `s`) enables TLS.
 
 If you run your own PKI — for example using [Smallstep](https://smallstep.com/docs/step-ca/) — to issue TLS certificates for internal services like PostgreSQL, Redis, or Keycloak, you need to configure each service to trust your private CA root certificate.
 
-Each service has its own CA configuration that adds to (not replaces) its default trust store, so you only need to provide your private CA root certificate — no bundle required.
+Each service has its own CA configuration. For Redis and Keycloak it adds to the default trust store, for PostgreSQL it replaces it. In all cases you only need to provide your private CA root certificate, no bundle required.
 
 ### Configure PostgreSQL
 
-Set `DATABASE_SSLROOTCERT` to your CA root certificate. It replaces the public CAs for this connection:
+Set `DATABASE_SSLROOTCERT` to your CA root certificate. It replaces the public CAs for this connection. Set the mode too if the database is `sbomify-db` or on `localhost`, because these are reached without TLS by default:
 
 ```env
+DATABASE_SSLMODE=verify-full
 DATABASE_SSLROOTCERT=/certs/root_ca.crt
 ```
 

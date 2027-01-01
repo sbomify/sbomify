@@ -425,9 +425,11 @@ before you upgrade. To keep the old behaviour set `database.sslMode: require`.
 A `sslMode` you already set is kept, except an empty one: it used to connect in
 plain text when the server had no TLS, and now means `verify-full`.
 `helm upgrade --reuse-values` also keeps the old default, so set
-`database.sslMode: verify-full` yourself if you upgrade that way. If the
-connection is refused, the migration Job fails and names the setting to change,
-and the running pods stay as they are.
+`database.sslMode: verify-full` yourself if you upgrade that way. Images up to
+v26.12.1 know neither `database.sslRootCert` nor the public CAs, so with one of
+them set `database.sslMode: require`. If the connection is refused, the
+migration Job fails and names the setting to change, and the running pods stay
+as they are.
 
 ### Redis or Valkey with a private CA
 
