@@ -22,6 +22,19 @@ updates:
       # https://github.com/typescript-eslint/typescript-eslint/issues/10940
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
+  # The login theme has its own package.json and lock file
+  - package-ecosystem: "bun"
+    directory: "/keycloak"
+    schedule:
+      interval: "daily"
+    groups:
+      keycloak-theme:
+        patterns:
+          - "*"
+    ignore:
+      # The theme is written for Tailwind 3
+      - dependency-name: "tailwindcss"
+        versions: [">=4.0.0"]
   - package-ecosystem: "uv"
     directory: "/"
     schedule:

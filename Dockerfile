@@ -9,7 +9,7 @@ ARG SBOM_TOOLS_VERSION=v26.12.2
 ARG OSV_SCANNER_VERSION=v2.7.1
 # For releases, see: https://github.com/sigstore/cosign/releases
 # Pin Cosign to a current release to pick up security fixes and ensure reproducible builds.
-ARG COSIGN_VERSION=v3.1.4
+ARG COSIGN_VERSION=v3.1.7
 # Chainguard images track :latest on purpose and are never pinned by digest.
 # They are rebuilt daily with security fixes, and a pinned digest freezes the
 # whole base, its apk database included, so scanners keep reporting packages
