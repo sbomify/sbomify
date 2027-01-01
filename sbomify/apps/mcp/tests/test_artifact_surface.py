@@ -632,3 +632,109 @@ async def test_a_profile_with_many_entities_and_contacts_is_never_loaded_whole(
         post_init.disconnect(count)
 
     assert loaded == [(DETAIL_COLLECTION_LIMIT, DETAIL_COLLECTION_LIMIT)] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_paging_through_an_artifact_reads_and_parses_it_once(
+    mcp_owner, make_token, component_in_bound_workspace, monkeypatch
+):
+    """Every page used to cost a download and a parse of the whole document."""
+    from sbomify.apps.core import object_store
+    from sbomify.apps.mcp.tools import artifacts
+
+    artifact = await sync_to_async(_artifact)(component_in_bound_workspace, "long", SBOM.BomType.SBOM)
+    names = [f"lib-{number}" for number in range(25)]
+    components = [{"type": "library", "name": name, "version": "1", "purl": f"pkg:npm/{name}@1"} for name in names]
+    document = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": components}).encode()
+    reads: list[str] = []
+    walks: list[str] = []
+    walk = artifacts._iter_packages
+    monkeypatch.setattr(object_store.StorageClient, "get_sbom_data", lambda self, name: reads.append(name) or document)
+    monkeypatch.setattr(object_store.StorageClient, "get_sbom_size", lambda self, name: len(document))
+    monkeypatch.setattr(artifacts, "_iter_packages", lambda *args: walks.append(args[1]) or walk(*args))
+    token = await sync_to_async(make_token)(["sbom:read"])
+
+    async def page(**arguments):
+        return structured(await _call(token, "get_artifact_packages", artifact_id=artifact.id, **arguments))
+
+    pages = [await page(page=number, page_size=10) for number in (1, 2, 3, 4)]
+    found = await page(name_filter="LIB-2")
+
+    assert [package["name"] for part in pages for package in part["items"]] == names
+    assert [len(part["items"]) for part in pages] == [10, 10, 5, 0]
+    assert {part["total"] for part in pages} == {25}
+    assert [package["name"] for package in found["items"]] == ["lib-2", *names[20:]]
+    assert (len(reads), len(walks)) == (1, 1)
+
+    stranger = await sync_to_async(make_token)(["document:read"])
+    refused = await _call(stranger, "get_artifact_packages", artifact_id=artifact.id)
+    assert "lib-1" not in json.dumps(parse(refused))
+
+
+def test_package_lists_are_read_once_and_held_within_their_bound():
+    """Callers that ask together share one read; what was used longest ago makes room."""
+    import gzip
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sbomify.apps.mcp.tools.artifacts import _PackageLists
+
+    packed = gzip.compress(b"{}\n{}\n")
+    lists = _PackageLists(max_bytes=2 * len(packed))
+    reads: list[str] = []
+    together = threading.Barrier(4)
+
+    def ask(key: str, *, first: bool = False) -> list[bytes]:
+        if first:
+            together.wait(timeout=10)
+        return list(lists.rows(key, lambda: reads.append(key) or packed))
+
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(lambda _: ask("a", first=True), range(4)))
+    assert answers == [[b"{}\n", b"{}\n"]] * 4
+    assert reads == ["a"]
+
+    for key in ("b", "a", "c", "a", "b"):
+        ask(key)
+    assert reads == ["a", "b", "c", "b"]
+
+    with pytest.raises(OSError, match="store"):
+        lists.rows("d", lambda: (_ for _ in ()).throw(OSError("the store is away")))
+    assert ask("d") == [b"{}\n", b"{}\n"]
+
+
+def test_a_store_that_hangs_costs_each_caller_one_timeout(monkeypatch):
+    """Under one lock for all artifacts, the last of eight callers waited for eight timeouts."""
+    import threading
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    from sbomify.apps.mcp.tools import artifacts
+
+    # Passes only while three artifacts are read and three callers wait for one of those reads.
+    everyone = threading.Barrier(6)
+
+    class SharedRead(Future):
+        def result(self, timeout: float | None = None) -> bytes:
+            everyone.wait(timeout=10)
+            return super().result(timeout=10)
+
+    monkeypatch.setattr(artifacts, "Future", SharedRead)
+    lists = artifacts._PackageLists(max_bytes=1000)
+    reads: list[str] = []
+
+    def hang(key: str) -> bytes:
+        reads.append(key)
+        everyone.wait(timeout=10)
+        raise OSError("the store is away")
+
+    def ask(key: str) -> str:
+        with pytest.raises(OSError, match="away") as failure:
+            lists.rows(key, lambda: hang(key))
+        return str(failure.value)
+
+    with ThreadPoolExecutor(6) as pool:
+        assert list(pool.map(ask, ["a", "b", "c"] * 2)) == ["the store is away"] * 6
+
+    assert sorted(reads) == ["a", "b", "c"]
+    assert lists._reading == {}

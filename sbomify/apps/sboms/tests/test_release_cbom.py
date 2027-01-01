@@ -6,12 +6,14 @@ from __future__ import annotations
 import json
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.sboms.cbom import build_release_cbom
+from sbomify.apps.sboms.crypto_inventory import derive_crypto_inventory
 from sbomify.apps.sboms.models import SBOM
 
 
@@ -124,17 +126,43 @@ def test_build_release_cbom_skips_non_dict_components(sample_team_with_owner_mem
 
 @pytest.mark.django_db
 def test_build_release_cbom_skips_missing_s3_object(sample_team_with_owner_member, mocker):
-    """A missing/unreadable CBOM object is skipped, not 500 — the S3 ClientError
-    must be swallowed by the loader."""
-    from botocore.exceptions import ClientError
-
+    """A CBOM whose stored file is lost is skipped, not a 500: asking again does not bring it back."""
     team = sample_team_with_owner_member.team
     _product, release, c1, _c2 = _release_with_components(team, is_public=True)
     ReleaseArtifact.objects.create(release=release, sbom=_cbom_sbom(c1, "gone.cbom.json"))
-    s3 = mocker.patch("sbomify.apps.core.object_store.StorageClient")
-    s3.return_value.get_sbom_data.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+    _mock_s3(mocker, {"gone.cbom.json": None})
 
     assert build_release_cbom(release) is None
+
+
+@pytest.mark.django_db
+def test_a_storage_fault_fails_the_cbom_download_instead_of_leaving_a_member_out(sample_team_with_owner_member, mocker):
+    team = sample_team_with_owner_member.team
+    product, release, c1, c2 = _release_with_components(team, is_public=True)
+    latest = Release.get_or_create_latest_release(product)
+    for component, filename in ((c1, "a.cbom.json"), (c2, "b.cbom.json")):
+        sbom = _cbom_sbom(component, filename)
+        for holder in (release, latest):
+            ReleaseArtifact.objects.create(release=holder, sbom=sbom)
+    documents = {"a.cbom.json": _doc("crypto/a"), "b.cbom.json": _doc("crypto/b")}
+    urls = [
+        reverse("api-1:download_release_cbom", kwargs={"release_id": release.id}),
+        reverse("api-1:download_product_cbom", kwargs={"product_id": product.id}),
+    ]
+    client = Client(raise_request_exception=False)
+    cache.clear()
+
+    def _b_cannot_be_reached(filename):
+        if filename == "b.cbom.json":
+            raise EndpointConnectionError(endpoint_url="http://storage")
+        return documents[filename]
+
+    _mock_s3(mocker, documents).return_value.get_sbom_data.side_effect = _b_cannot_be_reached
+    assert [client.get(url).status_code for url in urls] == [500, 500]
+
+    _mock_s3(mocker, documents)
+    for response in map(client.get, urls):
+        assert {c["bom-ref"] for c in response.json()["components"]} == {"crypto/a", "crypto/b"}
 
 
 @pytest.mark.django_db
@@ -405,3 +433,138 @@ def test_build_release_cbom_lifts_metadata_component_asset(sample_team_with_owne
 
     assert merged is not None
     assert {c["bom-ref"] for c in merged["components"]} == {"crypto/meta-asset"}
+
+
+@pytest.mark.django_db
+def test_a_bom_ref_two_cboms_use_for_different_assets_keeps_both(sample_team_with_owner_member, mocker):
+    """Generators that number their refs give two documents the same ones."""
+    from sbomify.apps.sboms.apis import validate_cyclonedx_sbom
+
+    def asset(ref: str, name: str, crypto: dict, line: int) -> dict:
+        evidence = {"occurrences": [{"location": "main.c", "line": line}]}
+        return {
+            "type": "cryptographic-asset",
+            "bom-ref": ref,
+            "name": name,
+            "cryptoProperties": crypto,
+            "evidence": evidence,
+        }
+
+    def cbom(app: str, algorithm: str, line: int) -> bytes:
+        certificate = {"assetType": "certificate", "certificateProperties": {"signatureAlgorithmRef": "2"}}
+        suites = [{"name": "TLS_SUITE", "algorithms": ["2", "sha"]}]
+        protocol = {"assetType": "protocol", "protocolProperties": {"cipherSuites": suites, "cryptoRefArray": ["3"]}}
+        return json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "metadata": {"component": {"type": "application", "bom-ref": "1", "name": app}},
+                "components": [
+                    asset("2", algorithm, {"assetType": "algorithm"}, line),
+                    asset("3", "certificate", certificate, line),
+                    asset("4", "TLS", protocol, line),
+                    asset("sha", "SHA-256", {"assetType": "algorithm"}, line),
+                ],
+                "dependencies": [{"ref": "1", "dependsOn": ["2", "sha"], "provides": ["4"]}],
+            }
+        ).encode()
+
+    _product, release, c1, c2 = _release_with_components(sample_team_with_owner_member.team, is_public=True)
+    sboms = [_cbom_sbom(c1, "a.json"), _cbom_sbom(c2, "b.json")]
+    for sbom in sboms:
+        ReleaseArtifact.objects.create(release=release, sbom=sbom)
+    _mock_s3(mocker, {"a.json": cbom("first", "RSA-2048", 1), "b.json": cbom("second", "AES-256", 2)})
+
+    merged = build_release_cbom(release)
+
+    assert validate_cyclonedx_sbom(merged)[1] == "1.6"
+    by_ref = {component["bom-ref"]: component for component in merged["components"]}
+    assert set(by_ref) in [{"2", "3", "4", "sha", *(f"{later.id}:{ref}" for ref in "234")} for later in sboms]
+    assert len(merged["components"]) == 7
+    # What was built on the clashing algorithm is kept apart too, though both documents spell it the same.
+    algorithms = {}
+    for application in merged["dependencies"]:
+        algorithm, sha = application["dependsOn"]
+        protocol = by_ref[application["provides"][0]]["cryptoProperties"]["protocolProperties"]
+        certificate = by_ref[protocol["cryptoRefArray"][0]]["cryptoProperties"]["certificateProperties"]
+        assert protocol["cipherSuites"][0]["algorithms"] == [algorithm, sha]
+        assert (certificate["signatureAlgorithmRef"], sha) == (algorithm, "sha")
+        algorithms[application["ref"]] = by_ref[algorithm]["name"]
+    assert sorted(algorithms.values()) == ["AES-256", "RSA-2048"]
+
+
+def _merge(team, mocker, documents: list[dict], spec_version: str = "1.6") -> tuple[dict, list[str]]:
+    """The CBOM of a release that pins ``documents``, checked against its schema, and the assets in it."""
+    from sbomify.apps.sboms.apis import validate_cyclonedx_sbom
+
+    release = Release.objects.create(product=Product.objects.create(name="P", team=team, is_public=True), name="v1")
+    for number, document in enumerate(documents):
+        component = Component.objects.create(name=f"c{number}", team=team, visibility=Component.Visibility.PUBLIC)
+        ReleaseArtifact.objects.create(release=release, sbom=_cbom_sbom(component, f"{number}.json"))
+    stored = {
+        f"{number}.json": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", **document}).encode()
+        for number, document in enumerate(documents)
+    }
+    _mock_s3(mocker, stored)
+
+    merged = build_release_cbom(release, spec_version)
+
+    assert validate_cyclonedx_sbom(merged)[1] == spec_version
+    return merged, sorted(asset.name for asset in derive_crypto_inventory(merged).assets)
+
+
+@pytest.mark.django_db
+def test_what_two_cboms_nest_in_one_library_is_all_kept(sample_team_with_owner_member, mocker):
+    openssl = "pkg:generic/openssl@3.0"
+
+    def asset(ref: str, name: str, line: int, **more: object) -> dict:
+        return {
+            "type": "cryptographic-asset",
+            "bom-ref": ref,
+            "name": name,
+            "cryptoProperties": {"assetType": "algorithm"},
+            "evidence": {"occurrences": [{"location": "main.c", "line": line}]},
+            **more,
+        }
+
+    def cbom(*assets: dict) -> dict:
+        library = {"type": "library", "bom-ref": openssl, "name": "openssl", "purl": openssl, "components": [*assets]}
+        return {
+            "components": [library],
+            "dependencies": [{"ref": openssl, "dependsOn": [asset["bom-ref"] for asset in assets]}],
+        }
+
+    # Both know "aes", found in different places, and the second adds to it. Both number another asset "1".
+    first = cbom(asset("aes", "AES-256", 1), asset("1", "SHA-256", 1))
+    second = cbom(asset("aes", "AES-256", 2, components=[asset("gcm", "GCM", 2)]), asset("1", "RSA-1024", 2))
+
+    merged, assets = _merge(sample_team_with_owner_member.team, mocker, [first, second])
+
+    assert assets == ["AES-256", "GCM", "RSA-1024", "SHA-256"]
+    assert [component["bom-ref"] for component in merged["components"]] == [openssl]
+    refs = {asset.bom_ref for asset in derive_crypto_inventory(merged).assets}
+    assert len(refs) == 4
+    assert set(merged["dependencies"][0]["dependsOn"]) == refs - {"gcm"}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spec_version", ["1.6", "1.7"])
+def test_an_asset_nested_in_what_a_cbom_describes_is_kept(sample_team_with_owner_member, mocker, spec_version):
+    nested = {
+        "type": "crypto-asset",
+        "bom-ref": "aes",
+        "name": "AES-256",
+        "cryptoProperties": {"assetType": "algorithm"},
+    }
+    described = {"type": "application", "bom-ref": "app", "name": "app", "components": [nested]}
+    listed = {**nested, "bom-ref": "rsa", "name": "RSA-1024"}
+
+    merged, assets = _merge(
+        sample_team_with_owner_member.team,
+        mocker,
+        [{"metadata": {"component": described}}, {"components": [listed]}],
+        spec_version,
+    )
+
+    assert assets == ["AES-256", "RSA-1024"]
+    assert sorted(component["bom-ref"] for component in merged["components"]) == ["app", "rsa"]

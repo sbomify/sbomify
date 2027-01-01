@@ -159,6 +159,33 @@ def test_metadata_component_crypto_asset_is_inventoried():
     assert derive_crypto_inventory(doc).count == 1
 
 
+def test_a_crypto_asset_nested_in_another_component_is_found():
+    from sbomify.apps.sboms.utils import _contains_crypto_assets, _is_cbom
+
+    def asset(name: str) -> dict:
+        return {
+            "type": "cryptographic-asset",
+            "bom-ref": name,
+            "name": name,
+            "cryptoProperties": {"assetType": "algorithm"},
+        }
+
+    deep = {"type": "library", "name": "libdeep", "components": [asset("deep")]}
+    for _ in range(5_000):  # deeper than Python recurses
+        deep = {"type": "library", "name": "libdeep", "components": [deep]}
+    doc = {
+        "metadata": {
+            "component": {"type": "application", "name": "app", "components": [asset("in-app"), asset("last")]}
+        },
+        "components": [deep, {"type": "library", "name": "openssl", "components": [asset("rsa")]}, asset("last")],
+    }
+
+    assert [found.name for found in derive_crypto_inventory(doc).assets] == ["in-app", "deep", "rsa", "last"]
+    for part in ("metadata", "components"):
+        assert _contains_crypto_assets({part: doc[part]})
+    assert not _is_cbom(doc)
+
+
 def test_detection_and_inventory_agree_on_every_lineage():
     """Every lineage inventories non-empty; only pure CBOMs re-tag. A document
     tagged cbom therefore never renders an empty inventory, and mixed

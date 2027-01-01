@@ -42,21 +42,31 @@ data:
       }
       {{- end }}
 
-      {{- with .Values.caddy.trustedProxies }}
-      {{/*
-        Only when there is a proxy to trust. Caddy consults client_ip_headers
-        exclusively for requests arriving from a trusted proxy, so with none
-        listed the whole block would say nothing, and an argument-less
-        `trusted_proxies static` says even less.
-      */}}
       servers {
+        # How long a client may take, in all, to send a request body. The app
+        # gives up on a stalled or trickling body itself and answers 408, but
+        # this hop cannot pass that answer on while it is still waiting to
+        # read the body, so without a limit here the client hears nothing and
+        # the connection stays open. A total, not an idle time: it has to stay
+        # above the longest upload the app allows, about 20 minutes for the
+        # largest body at the app's minimum rate.
+        timeouts {
+          read_body {{ .Values.caddy.timeouts.readBody | default "30m" }}
+        }
+        {{- with .Values.caddy.trustedProxies }}
+        {{/*
+          Only when there is a proxy to trust. Caddy consults client_ip_headers
+          exclusively for requests arriving from a trusted proxy, so with none
+          listed these lines would say nothing, and an argument-less
+          `trusted_proxies static` says even less.
+        */}}
         trusted_proxies static {{ join " " . }}
         trusted_proxies_strict
         {{- with $.Values.caddy.clientIpHeaders }}
         client_ip_headers {{ join " " . }}
         {{- end }}
+        {{- end }}
       }
-      {{- end }}
 
       {{- with .Values.caddy.storage }}
       {{- if ne .module "file" }}
@@ -93,6 +103,25 @@ data:
           header_up Host {host}
           header_down -Server
         }
+      }
+    }
+
+    # Request body limits, in a snippet of their own for the same reason the
+    # health endpoints are: each site imports it once at its top level, so it
+    # covers every route the site proxies, the health route included.
+    #
+    # The app counts every body itself and answers 413 in its own words. These
+    # sit a little above the app's caps, so they are a backstop behind it and
+    # not the answer a client normally sees. An MCP upload carries its artifact
+    # base64-encoded inside JSON, so /mcp has its own, larger limit.
+    (body_limits) {
+      @mcp_body path /mcp /mcp/*
+      request_body @mcp_body {
+        max_size {{ include "sbomify.caddyMcpRequestBodyMaxSize" . }}
+      }
+      @other_body not path /mcp /mcp/*
+      request_body @other_body {
+        max_size {{ include "sbomify.caddyRequestBodyMaxSize" . }}
       }
     }
 
@@ -154,10 +183,12 @@ data:
         # information. It would also break: an active probe carries the
         # upstream's own name as Host, which the app's host validation rejects
         # with a 400, so every backend would be marked permanently down.
+        #
+        # No passive checking either (fail_duration, max_fails). The Service is
+        # the only upstream, so counting failures can only mark every pod down
+        # at once, and an upload a client abandons halfway counts as one.
         lb_try_duration 60s
         lb_try_interval 100ms
-        fail_duration 30s
-        max_fails 5
       }
 
       encode gzip zstd
@@ -225,6 +256,7 @@ data:
         level {{ .Values.caddy.logLevel }}
       }
 
+      import body_limits
       import security_headers
       import health_endpoints
       import proxy_common
@@ -236,6 +268,8 @@ data:
         format {{ .Values.caddy.logFormat }}
         level {{ .Values.caddy.logLevel }}
       }
+
+      import body_limits
 
       # Before the HTTPS redirect, so probes and container-to-container health
       # checks are not bounced to a scheme they are not speaking.

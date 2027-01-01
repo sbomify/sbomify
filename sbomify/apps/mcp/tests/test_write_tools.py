@@ -187,6 +187,59 @@ async def test_upload_artifact_stores_the_artifact(make_token, component_in_boun
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_an_upload_that_storage_fails_is_told_so_without_the_address(
+    make_token, component_in_bound_workspace, monkeypatch
+):
+    from botocore.exceptions import EndpointConnectionError
+
+    from sbomify.apps.core import object_store
+
+    def unreachable(self, data):
+        raise EndpointConnectionError(endpoint_url="http://storage.internal")
+
+    monkeypatch.setattr(object_store.StorageClient, "upload_sbom", unreachable)
+    token = await sync_to_async(make_token)(["artifact:publish"])
+    arguments = {"component_id": component_in_bound_workspace.id, "content": json.dumps(MINIMAL_CYCLONEDX)}
+
+    async with mcp_http() as client:
+        refused = parse(await call_tool(client, token, "upload_artifact", arguments))["result"]
+
+    assert refused["isError"] is True
+    assert "could not reach its storage" in refused["content"][0]["text"]
+    assert "storage.internal" not in refused["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("tool", ["upload_artifact", "upload_vex"])
+async def test_a_large_upload_takes_its_turn_with_those_over_rest(
+    make_token, component_in_bound_workspace, monkeypatch, settings, tool
+):
+    from sbomify.apps.core.parse_budget import WorkingMemory
+    from sbomify.apps.core.upload_work import BUSY, UploadWork
+    from sbomify.apps.sboms.models import SBOM
+
+    work = UploadWork(100_000)
+    turn, asked = work.turn, []
+    monkeypatch.setattr(work, "turn", lambda caller, size, wait=0.0: asked.append((caller, size)) or turn(caller, size, 0))
+    monkeypatch.setattr("sbomify.apps.mcp.tools.publish.upload_work", work)
+    settings.FILE_UPLOAD_MAX_MEMORY_SIZE = 10
+    token = await sync_to_async(make_token)(["artifact:publish", "artifact:publish_vex"])
+    content = json.dumps(MINIMAL_CYCLONEDX)
+    arguments = {"component_id": component_in_bound_workspace.id, "content": content}
+
+    with work.turn("someone", 100_000):
+        async with mcp_http() as client:
+            refused = parse(await call_tool(client, token, tool, arguments))["result"]
+
+    assert refused["isError"] is True
+    assert BUSY in refused["content"][0]["text"]
+    assert asked == [("someone", 100_000), (str(token.user_id), WorkingMemory(content.encode()).total)]
+    assert not await SBOM.objects.filter(component=component_in_bound_workspace).aexists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_upload_artifact_rejects_a_component_in_another_workspace(
     make_token, component_in_other_workspace, monkeypatch
 ):

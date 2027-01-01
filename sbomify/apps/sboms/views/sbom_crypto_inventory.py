@@ -7,6 +7,7 @@ from django.shortcuts import render
 from django.views import View
 
 from sbomify.apps.core.htmx import HtmxFragmentMixin
+from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.services.sboms import get_crypto_inventory
 
 CARD_TEMPLATE = "sboms/components/crypto_inventory_card.html.j2"
@@ -56,6 +57,10 @@ class SbomCryptoInventoryView(HtmxFragmentMixin, View):
     """
 
     def get(self, request: HttpRequest, sbom_id: str) -> HttpResponse:
+        # Known since the upload to have no crypto assets: every artifact page loads this
+        # card, and reading the whole file would only find that again.
+        if SBOM.objects.filter(pk=sbom_id, has_crypto_assets=False).exclude(bom_type=SBOM.BomType.CBOM).exists():
+            return HttpResponse("")
         result = get_crypto_inventory(request, sbom_id)
         if not result.ok or not (result.value or {}).get("count"):
             return HttpResponse("")

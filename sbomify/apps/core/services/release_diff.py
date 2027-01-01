@@ -51,6 +51,32 @@ def sibling_releases_for(release_id: str) -> list[Release]:
     return list(Release.objects.filter(product_id=Subquery(product_id)).exclude(id=release_id).order_by("-created_at"))
 
 
+class _Reader:
+    """Reads each artifact's packages once, for two releases that mostly pin the same ones.
+
+    ``None`` for an unreadable artifact. What both releases pin is kept, as
+    ``(name, identity, version)``, from its first use to its second. Artifacts
+    share most packages, so each is held once however many list it.
+    """
+
+    def __init__(self, old: list[SBOM], new: list[SBOM]) -> None:
+        self._again = {sbom.id for sbom in old} & {sbom.id for sbom in new}
+        self._kept: dict[str, list[tuple[str, str, str]] | None] = {}
+        self._known: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+
+    def packages(self, sbom: SBOM) -> list[tuple[str, str, str]] | None:
+        if sbom.id in self._kept:
+            return self._kept.pop(sbom.id)
+        rows = csv_exports.load_packages(sbom)
+        packages = None
+        if rows is not None:
+            found = ((row["name"], row["identity"], row["version"] or "") for row in rows)
+            packages = [self._known.setdefault(package, package) for package in found]
+        if sbom.id in self._again:
+            self._kept[sbom.id] = packages
+        return packages
+
+
 class _Packages:
     """The packages a release ships, keyed by identity, not by bare name.
 
@@ -64,18 +90,17 @@ class _Packages:
     presenting "no changes" over a hole is worse than an error.
     """
 
-    def __init__(self, sboms: list[SBOM]) -> None:
+    def __init__(self, sboms: list[SBOM], reader: _Reader) -> None:
         self.versions: dict[str, set[str]] = defaultdict(set)
         self.names: dict[str, str] = {}
         self.shipped: set[tuple[str, str]] = set()
         unreadable: list[str] = []
         for sbom in sboms:
-            payload = csv_exports.load_payload(sbom)
-            if payload is None:
+            packages = reader.packages(sbom)
+            if packages is None:
                 unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
                 continue
-            for package in csv_exports.sbom_packages(payload, sbom.format):
-                name, identity, version = package["name"], package["identity"], package["version"] or ""
+            for name, identity, version in packages:
                 if not name:
                     continue
                 self.versions[identity].add(version)
@@ -190,8 +215,9 @@ def diff_releases(team: Workspace, from_release: Release, to_release: Release) -
 
     old_sboms = _release_sboms(from_release)
     new_sboms = _release_sboms(to_release)
-    old_packages = _Packages(old_sboms)
-    new_packages = _Packages(new_sboms)
+    reader = _Reader(old_sboms, new_sboms)
+    old_packages = _Packages(old_sboms, reader)
+    new_packages = _Packages(new_sboms, reader)
     old_versions, new_versions = old_packages.versions, new_packages.versions
 
     def by_name(identities: set[str], packages: _Packages) -> list[str]:

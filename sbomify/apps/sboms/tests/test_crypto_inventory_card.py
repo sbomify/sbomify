@@ -65,6 +65,29 @@ def test_card_empty_for_non_crypto_sbom(sample_sbom: SBOM, mocker: MockerFixture
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("bom_type", "has_crypto_assets", "reads"),
+    [("sbom", False, 0), ("sbom", True, 1), ("sbom", None, 1), ("cbom", False, 1)],
+)
+def test_card_reads_the_file_unless_it_is_known_to_hold_no_crypto(
+    sample_sbom: SBOM,  # noqa: F811
+    mocker: MockerFixture,
+    bom_type: str,
+    has_crypto_assets: bool | None,
+    reads: int,
+):
+    SBOM.objects.filter(pk=sample_sbom.pk).update(bom_type=bom_type, has_crypto_assets=has_crypto_assets)
+    storage = mocker.patch(_S3_TARGET).return_value.get_sbom_data
+    storage.return_value = (_DATA / "cbom_sample_1.6.cdx.json").read_bytes()
+
+    response = _owner_client(sample_sbom).get(_card_url(sample_sbom.id), HTTP_HX_REQUEST="true")
+
+    assert response.status_code == 200
+    assert storage.call_count == reads
+    assert ("RSA-2048" in response.content.decode()) is bool(reads)
+
+
+@pytest.mark.django_db
 def test_card_empty_for_unknown_sbom(sample_sbom: SBOM, mocker: MockerFixture):  # noqa: F811
     _mock_s3(mocker, b"{}")
     response = _owner_client(sample_sbom).get(_card_url("doesnotexist1"), HTTP_HX_REQUEST="true")

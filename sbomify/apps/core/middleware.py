@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import gzip
 import io
 import ipaddress
 import json
 import logging
 import re
 import time
+import zlib
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 import requests
@@ -18,6 +18,8 @@ from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
 
 from sbomify.apps.core.errors import error_response
+from sbomify.apps.core.parse_budget import WorkingMemory
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode
 from sbomify.apps.core.utils import get_client_ip
 from sbomify.apps.teams.utils import normalize_host
@@ -641,7 +643,7 @@ def _carries_signed_token(request: HttpRequest) -> bool:
 
     That checks the signature and the required claims, plus the expiry and
     audience on an OIDC token. It reads no database row, so a revoked token still
-    passes here; the view's own auth refuses it after the middleware inflates the
+    passes here; the view's own auth refuses it before anything keeps the inflated
     body. A full check here would record every authentication twice.
 
     A token that fails here is refused before the view's auth ever sees it, so
@@ -671,6 +673,57 @@ def _carries_signed_token(request: HttpRequest) -> bool:
     return True
 
 
+_GZIP_CHUNK = 64 * 1024
+
+# How many gzip members one body may be made of. Clients write one. Files joined
+# or compressed in blocks have more, and each costs work even when it is empty.
+MAX_GZIP_MEMBERS = 1000
+
+
+class _TooManyGzipMembers(ValueError):
+    """The body has more than ``MAX_GZIP_MEMBERS`` members."""
+
+
+class _InflatedBody(io.RawIOBase):
+    """A gzip body inflated as it is read, a little at a time however much is asked for.
+
+    Not ``gzip.GzipFile``, which goes through any number of empty members in one
+    read, so the caller cannot stop it, and copies what is left at each of them.
+    """
+
+    def __init__(self, compressed: bytes) -> None:
+        self._compressed = io.BytesIO(compressed)
+        self._pending = b""
+        self._members = 0
+        self._member: Any = None
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        while pending := self._pending or self._compressed.read(_GZIP_CHUNK):
+            if self._member is None:
+                # Zeros may follow a member. Anything else begins another one.
+                self._pending = pending = pending.lstrip(b"\0") if self._members else pending
+                if not pending:
+                    continue
+                self._members += 1
+                if self._members > MAX_GZIP_MEMBERS:
+                    raise _TooManyGzipMembers
+                self._member = zlib.decompressobj(wbits=31)  # 31: a gzip header and checksum
+            chunk: bytes = self._member.decompress(pending, min(len(buffer), _GZIP_CHUNK))
+            if self._member.eof:
+                self._pending, self._member = self._member.unused_data, None
+            else:
+                self._pending = self._member.unconsumed_tail
+            if chunk:
+                buffer[: len(chunk)] = chunk
+                return len(chunk)
+        if self._member is not None:
+            raise EOFError("The body ends inside a gzip member")
+        return 0
+
+
 class GzipRequestDecompressionMiddleware:
     """Decompress gzip-encoded request bodies.
 
@@ -680,11 +733,14 @@ class GzipRequestDecompressionMiddleware:
     sees normal uncompressed data.
 
     A size limit (``settings.GZIP_REQUEST_MAX_SIZE``, the ceiling an uncompressed
-    body gets) guards against zip bombs.
+    body gets) guards against zip bombs, and ``MAX_GZIP_MEMBERS`` against a body
+    of many members that inflate to little.
 
     This runs before any view checks who is asking, so only a caller holding a
-    token we signed gets a body inflated. Browsers never compress request bodies;
-    the upload clients that do all send a bearer token.
+    token we signed gets this far, and the body is measured here, not kept. It is
+    inflated into memory by the view that reads it, which has its own auth and
+    its own ceiling. Browsers never compress request bodies; the upload clients
+    that do all send a bearer token.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -714,33 +770,40 @@ class GzipRequestDecompressionMiddleware:
 
         max_size: int = getattr(settings, "GZIP_REQUEST_MAX_SIZE", 200 * 1024 * 1024)
 
+        # Not request.body: that is held to the ceiling for forms and JSON
+        # calls, and a compressed artifact is larger than that.
         try:
-            compressed = request.body
+            compressed = read_body(request, max_size)
         except Exception:
             return HttpResponseBadRequest("Failed to read request body")
+        if compressed is None:
+            return HttpResponseBadRequest(f"Compressed request body exceeds the {max_size} byte limit")
 
+        inflated = WorkingMemory()
         try:
-            decompressed_stream = io.BytesIO()
-            with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as gz:
-                total = 0
-                while chunk := gz.read(64 * 1024):
-                    total += len(chunk)
-                    if total > max_size:
+            with _InflatedBody(compressed) as body:
+                while chunk := body.read(_GZIP_CHUNK):
+                    inflated.add(chunk)
+                    if inflated.length > max_size:
                         logger.warning("Gzip request body exceeded %d byte limit from %s", max_size, request.path)
                         return HttpResponseBadRequest(f"Decompressed request body exceeds the {max_size} byte limit")
-                    decompressed_stream.write(chunk)
-            decompressed_stream.seek(0)
-        except (gzip.BadGzipFile, OSError, EOFError):
+        except _TooManyGzipMembers:
+            logger.warning("Gzip request body for %s has more than %d members", request.path, MAX_GZIP_MEMBERS)
+            return HttpResponseBadRequest(f"Compressed request body has more than {MAX_GZIP_MEMBERS:,} gzip members")
+        except (EOFError, zlib.error):
             logger.warning("Invalid gzip data in request body for %s", request.path)
             return HttpResponseBadRequest("Invalid gzip data in request body")
 
-        decompressed_size = decompressed_stream.getbuffer().nbytes
-        logger.debug(
-            "Decompressed gzip request body for %s: %d -> %d bytes", request.path, len(compressed), decompressed_size
-        )
-        request._body = decompressed_stream.getvalue()  # noqa: SLF001 – intentional Django internal access
-        request._stream = decompressed_stream  # noqa: SLF001 – reuse stream, avoid extra copy
-        request.META["CONTENT_LENGTH"] = str(decompressed_size)
+        logger.debug("Gzip request body for %s: %d -> %d bytes", request.path, len(compressed), inflated.length)
+        # Handed on as an unread stream of a stated length, not as request.body.
+        # Whatever reads it next then holds the inflated size to its own
+        # ceiling: DATA_UPLOAD_MAX_MEMORY_SIZE for request.body, the route's own
+        # for read_body. Left in request._body it would skip both.
+        del request._body  # noqa: SLF001 (intentional Django internal access)
+        request._stream = io.BufferedReader(_InflatedBody(compressed))  # noqa: SLF001
+        request._read_started = False  # type: ignore[attr-defined]  # noqa: SLF001 (not in django-stubs)
+        request.META["CONTENT_LENGTH"] = str(inflated.length)
+        request.working_memory = inflated  # type: ignore[attr-defined]  # for LargeUploadMiddleware
         del request.META["HTTP_CONTENT_ENCODING"]
 
         return self.get_response(request)

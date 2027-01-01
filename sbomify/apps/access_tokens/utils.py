@@ -252,6 +252,22 @@ def decode_personal_access_token(token: str) -> dict[str, Any]:
         raise DecodeError("Invalid token format") from e
 
 
+def signed_token_subject(authorization: str) -> str | None:
+    """The user the bearer token in an ``Authorization`` header was signed for, or None without one of ours.
+
+    The signature and required claims only. No database row is read, so a
+    revoked token still has a subject: this tells callers apart, and one who
+    has held an account from a stranger, and grants nothing.
+    """
+    scheme, _, token = authorization.partition(" ")
+    if scheme.casefold() != "bearer" or not token.strip():
+        return None
+    try:
+        return str(decode_personal_access_token(token.strip())["sub"])
+    except DecodeError:
+        return None
+
+
 def get_user_from_personal_access_token(token: str) -> AbstractBaseUser | None:
     "Get user from personal access token (deprecated: use get_user_and_token_record instead)"
 

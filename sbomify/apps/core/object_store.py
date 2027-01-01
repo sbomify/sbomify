@@ -134,6 +134,10 @@ def _transfer_config() -> Config:
 class S3ObjectStoreClient(ObjectStoreClient):
     """S3-compatible storage backend using boto3. Works with AWS S3, Cloudflare R2, and Minio."""
 
+    # A boto3 resource must not be shared between threads, and each has its own
+    # connections, so it is kept per thread rather than per StorageClient.
+    _local = threading.local()
+
     def __init__(
         self,
         region: str | None = None,
@@ -148,7 +152,11 @@ class S3ObjectStoreClient(ObjectStoreClient):
             "aws_secret_access_key": secret_key,
             "config": _transfer_config(),
         }
-        self._resource: Any = boto3.resource("s3", **self._boto3_kwargs)
+        resources: dict[tuple[str | None, ...], Any] = self._local.__dict__.setdefault("resources", {})
+        identity = (region, endpoint_url, access_key, secret_key)
+        if identity not in resources:
+            resources[identity] = boto3.resource("s3", **self._boto3_kwargs)
+        self._resource: Any = resources[identity]
         self._client_instance: Any | None = None
 
     def __repr__(self) -> str:

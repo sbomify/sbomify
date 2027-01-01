@@ -54,12 +54,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from sbomify.apps.plugins.builtins._components import cyclonedx_components, files_beside_components
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     is_spdx3,
     iter_spdx3_external_identifiers,
+    spdx3_licensed_elements,
     spdx3_refs,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
@@ -288,7 +290,7 @@ class _Tally:
 class CISAMinimumElementsPlugin(AssessmentPlugin):
     """Scores an SBOM against the seventeen CISA 2026 minimum data fields."""
 
-    VERSION = "2.0.0"
+    VERSION = "2.1.0"
     STANDARD_NAME = "2026 Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2026-07"
     STANDARD_URL = "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom"
@@ -608,7 +610,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         """Score a CycloneDX document."""
         metadata = data.get("metadata")
         metadata = metadata if isinstance(metadata, dict) else {}
-        components = self._cyclonedx_components(data, metadata)
+        components = cyclonedx_components(data)
 
         findings = [
             self._document_finding(
@@ -678,12 +680,13 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
+        files = files_beside_components(data, components)
         for index, component in enumerate(components):
             name = _text(component.get("name")) or f"component at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(component.get("name"))))
-            if _text(component.get("type")).lower() == "file":
-                # A file entry is input metadata rather than a shipped
-                # component, and the per-component fields do not describe it.
+            if index in files:
+                # A file beside the components is input metadata rather than
+                # a shipped one, and the per-component fields do not describe it.
                 # Its name is still checked above, where a missing one is a
                 # data-quality problem whatever the entry is.
                 continue
@@ -709,7 +712,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
                 unknown=self._cyclonedx_license_unknown(component),
             )
 
-        assessed = sum(1 for c in components if _text(c.get("type")).lower() != "file")
+        assessed = len(components) - len(files)
         remediations = {
             "component_producer": "Add manufacturer.name for the organization that created the component, "
             "or authors[].name. supplier.name is accepted where the supplier is the producer.",
@@ -741,36 +744,6 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
         return self._ordered(findings)
-
-    @staticmethod
-    def _cyclonedx_components(data: dict[str, Any], metadata: dict[str, Any]) -> list[dict[str, Any]]:
-        """Every component the document describes, target and subcomponents alike.
-
-        The standard's Component Data elements cover "the target component
-        ... and all subcomponents", so the metadata component counts, and
-        CycloneDX's nested components are walked rather than only the top
-        level.
-        """
-        found: list[dict[str, Any]] = []
-        seen: set[int] = set()
-
-        def walk(entries: Any) -> None:
-            if not isinstance(entries, list):
-                return
-            for entry in entries:
-                if not isinstance(entry, dict) or id(entry) in seen:
-                    continue
-                seen.add(id(entry))
-                found.append(entry)
-                walk(entry.get("components"))
-
-        target = metadata.get("component")
-        if isinstance(target, dict):
-            seen.add(id(target))
-            found.append(target)
-            walk(target.get("components"))
-        walk(data.get("components"))
-        return found
 
     @staticmethod
     def _cyclonedx_has_author(metadata: dict[str, Any]) -> bool:
@@ -1043,14 +1016,14 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
-        assessed = 0
+        files = files_beside_components(data, packages)
+        assessed = len(packages) - len(files)
         source_downloads = spdx2_yocto_source_downloads(data)
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(package.get("name"))))
-            if "-File-" in _text(package.get("SPDXID")):
+            if index in files:
                 continue
-            assessed += 1
 
             # PackageOriginator is who created it, PackageSupplier who
             # distributed it. The producer is the originator, and a document
@@ -1259,7 +1232,8 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        licence_subjects = self._spdx3_licensed_packages(packages, relationships, extract_spdx3_licenses(data))
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
+        licence_subjects = self._spdx3_licensed_packages(packages, licensed)
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
@@ -1465,11 +1439,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         return [entry for entry in verified if isinstance(entry, dict)]
 
     @staticmethod
-    def _spdx3_licensed_packages(
-        packages: list[dict[str, Any]],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> set[str]:
+    def _spdx3_licensed_packages(packages: list[dict[str, Any]], licensed: set[tuple[str, str]]) -> set[str]:
         """Packages whose licence relationship resolves to a licensing element.
 
         Both relationship types count. ``hasDeclaredLicense`` is what the
@@ -1486,7 +1456,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             if not package_id:
                 continue
             for kind in ("hasDeclaredLicense", "hasConcludedLicense"):
-                if get_spdx3_package_license(package, relationships, licenses, kind) is not None:
+                if has_spdx3_package_license(package, licensed, kind):
                     subjects.add(package_id)
                     break
         return subjects

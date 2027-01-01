@@ -5,7 +5,8 @@ flat document model of SPDX 2.x. This module provides common extraction
 logic so plugins can handle both formats without duplicating graph-parsing.
 
 Field mappings (SPDX 2.x → 3.0.1):
-    packages[]              → @graph elements with type "software_Package"
+    packages[]              → @graph elements with type "software_Package",
+                              "ai_AIPackage" or "dataset_DatasetPackage"
     creationInfo.creators   → CreationInfo.createdBy → Agent externalIdentifier
     creationInfo.created    → CreationInfo.created
     package.versionInfo     → software_packageVersion
@@ -41,6 +42,12 @@ _SPDX_ORGANIZATION_AGENT = {"type": "Organization", "name": "SPDX"}
 # unprefixed tail — substring tests would put "SoftwareAgent" wherever
 # "Agent" matches.
 _AGENT_TYPES = frozenset({"Person", "Organization", "SoftwareAgent", "Agent"})
+
+# Package and its subclasses in the AI and Dataset profiles, which carry every
+# field a package does. Exact tails again, bare for a type written as a full IRI.
+_PACKAGE_TYPES = frozenset(
+    {"software_Package", "Package", "ai_AIPackage", "AIPackage", "dataset_DatasetPackage", "DatasetPackage"}
+)
 
 _UNIQUE_ID_TYPES = frozenset({"packageUrl", "packageURL", "purl", "cpe22", "cpe23", "swid", "gitoid", "swhid"})
 _PURL_ID_TYPES = frozenset({"packageUrl", "packageURL", "purl"})
@@ -210,7 +217,7 @@ def extract_spdx3_elements(
         bare_type = elem_type.rsplit("/", 1)[-1]
         if "CreationInfo" in elem_type:
             creation_info = element
-        elif "software_Package" in elem_type or elem_type == "Package":
+        elif "software_Package" in elem_type or bare_type in _PACKAGE_TYPES:
             packages.append(element)
         elif "Relationship" in elem_type:
             relationships.append(element)
@@ -439,44 +446,29 @@ def _spdx_listed_license_tail(reference: str) -> str | None:
     return tail if tail and "/" not in tail else None
 
 
-def resolve_spdx3_license_expression(
-    target: Any, licenses: dict[str, dict[str, Any]], _seen: frozenset[str] = frozenset()
-) -> str | None:
-    """The licence string a relationship target denotes, or ``None``.
+def resolve_spdx3_license_expression(target: Any, licenses: dict[str, dict[str, Any]]) -> str | None:
+    """The licence a relationship target states in its own words, or ``None``.
 
-    Resolution order: a LicenseExpression's expression string, then the
-    ExpandedLicensing compound shapes (AND/OR sets, or-later, with-addition)
-    composed recursively, then a Listed/Custom licence's name, then the SPDX
-    licence-list id tail for a ``spdx.org/licenses/…`` reference that carries
-    no element (the conventional way documents cite listed licences).
-    NoAssertion/None singletons and anything unresolvable are ``None`` — a
-    reference to nothing must not score as a licence.
+    Resolution order: a LicenseExpression's expression string, then a
+    Listed/Custom licence's name, then the SPDX licence-list id tail for a
+    ``spdx.org/licenses/…`` reference that carries no element (the
+    conventional way documents cite listed licences). NoAssertion/None
+    singletons and anything unresolvable are ``None``: a reference to nothing
+    must not score as a licence. An unnamed set or operator says nothing
+    itself; ``resolvable_spdx3_licenses`` reads those through their members.
     """
-    element: dict[str, Any] | None
     if isinstance(target, dict):
         element = target
     elif isinstance(target, str):
-        if target in _seen:
-            return None  # a licence set citing itself must not recurse forever
-        _seen = _seen | {target}
-        element = licenses.get(target)
+        if target not in licenses:
+            return _spdx_listed_license_tail(target)
+        element = licenses[target]
     else:
         return None
 
-    if element is None:
-        if isinstance(target, str):
-            return _spdx_listed_license_tail(target)
+    bare_type = _license_element_type(element)
+    if bare_type in _NO_LICENSE_TAILS:
         return None
-
-    elem_type = element.get("type", element.get("@type", "")) or ""
-    if isinstance(elem_type, str) and _license_type_tail(elem_type) in _NO_LICENSE_TAILS:
-        return None
-
-    bare_type = _license_type_tail(elem_type) if isinstance(elem_type, str) else ""
-    compound = _resolve_compound_license(bare_type, element, licenses, _seen)
-    if compound is not None:
-        return compound
-
     expression = element.get("simplelicensing_licenseExpression", element.get("simpleLicensing_licenseExpression"))
     if isinstance(expression, str) and expression.strip():
         return expression.strip()
@@ -495,6 +487,11 @@ def resolve_spdx3_license_expression(
     return None
 
 
+def _license_element_type(element: dict[str, Any]) -> str:
+    elem_type = element.get("type", element.get("@type", "")) or ""
+    return _license_type_tail(elem_type) if isinstance(elem_type, str) else ""
+
+
 def _field(element: dict[str, Any], name: str) -> Any:
     """Both vocabulary casings, like every ExpandedLicensing read here."""
     lower = "expandedlicensing_" + name
@@ -502,87 +499,106 @@ def _field(element: dict[str, Any], name: str) -> Any:
     return element.get(lower, element.get(camel))
 
 
-def _resolve_compound_license(
-    bare_type: str, element: dict[str, Any], licenses: dict[str, dict[str, Any]], seen: frozenset[str]
-) -> str | None:
-    """Compose an SPDX expression from the ExpandedLicensing compound shapes.
+def _compound_license_parts(element: dict[str, Any]) -> list[Any]:
+    """What an ExpandedLicensing set or operator is made of. Empty for any other element.
 
-    A member that is itself compound is parenthesized, so AND/OR nesting
-    survives the round trip through a flat string.
+    A set needs two members to be one.
     """
-
-    def _operand(target: Any) -> str | None:
-        resolved = resolve_spdx3_license_expression(target, licenses, seen)
-        if resolved is None:
-            return None
-        if " AND " in resolved or " OR " in resolved:
-            return f"({resolved})"
-        return resolved
-
+    bare_type = _license_element_type(element)
     if bare_type.endswith(("ConjunctiveLicenseSet", "DisjunctiveLicenseSet")):
         members = _field(element, "member")
-        if isinstance(members, (str, dict)):
-            members = [members]
-        if not isinstance(members, list):
-            return None
-        # Every member is resolved before any of them is judged, so the walk
-        # visits the same elements whatever the outcome, and the cycle guard
-        # sees the same ids either way.
-        resolved_members = [_operand(m) for m in members]
-        if len(resolved_members) < 2:
-            return None
-        operands: list[str] = []
-        for resolved in resolved_members:
-            if resolved is None:
-                return None  # a set with an unresolvable member must not half-score
-            operands.append(resolved)
-        joiner = " AND " if bare_type.endswith("ConjunctiveLicenseSet") else " OR "
-        return joiner.join(operands)
-
+        return members if isinstance(members, list) and len(members) > 1 else []
     if bare_type.endswith("OrLaterOperator"):
-        subject = _operand(_field(element, "subjectLicense"))
-        return f"{subject}+" if subject else None
-
+        return [_field(element, "subjectLicense")]
     if bare_type.endswith("WithAdditionOperator"):
-        subject = _operand(_field(element, "subjectLicense"))
-        addition = _operand(_field(element, "subjectAddition"))
-        return f"{subject} WITH {addition}" if subject and addition else None
-
-    return None
+        return [_field(element, "subjectLicense"), _field(element, "subjectAddition")]
+    return []
 
 
-def get_spdx3_package_license(
-    package: dict[str, Any],
-    relationships: list[dict[str, Any]],
-    licenses: dict[str, dict[str, Any]],
-    relationship_type: str,
-) -> str | None:
-    """The resolved licence for ``package`` via ``relationship_type``.
+def _licenses_needed_by(target: Any, licenses: dict[str, dict[str, Any]]) -> set[str] | None:
+    """The licensing elements ``target`` refers to and needs before it denotes a licence.
 
-    ``hasConcludedLicense`` and ``hasDeclaredLicense`` relationships point
-    from the package at licensing elements; the first resolvable target wins.
-    ``None`` when no relationship exists or every target is unresolvable —
-    the callers treat both as the same failure, deliberately.
+    Empty when it states one itself, ``None`` when it never can. Every part of
+    a set or an operator is needed, an inline one's own parts included: a set
+    with an unresolvable member must not half-score.
     """
+    needed: set[str] = set()
+    parts = [target]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, str) and part in licenses:
+            needed.add(part)
+            continue
+        if resolve_spdx3_license_expression(part, licenses) is not None:
+            continue
+        inner = _compound_license_parts(part) if isinstance(part, dict) else []
+        if not inner:
+            return None
+        parts.extend(inner)
+    return needed
+
+
+def resolvable_spdx3_licenses(licenses: dict[str, dict[str, Any]]) -> set[str]:
+    """Ids of the licensing elements that denote a licence, sets and operators included.
+
+    Starts from the elements that state one themselves and works up to the
+    sets made of them, following each membership once. Resolving a set by
+    walking down into its members doubles the work at every level where two
+    sets share one. Sets that cite each other are never reached.
+    """
+    outstanding: dict[str, int] = {}
+    needed_by: dict[str, list[str]] = {}
+    for spdx_id, element in licenses.items():
+        needed = _licenses_needed_by(element, licenses)
+        if needed is None:
+            continue
+        outstanding[spdx_id] = len(needed)
+        for other in needed:
+            needed_by.setdefault(other, []).append(spdx_id)
+
+    ready = [spdx_id for spdx_id, count in outstanding.items() if count == 0]
+    resolvable: set[str] = set()
+    while ready:
+        spdx_id = ready.pop()
+        resolvable.add(spdx_id)
+        for user in needed_by.get(spdx_id, ()):
+            outstanding[user] -= 1
+            if outstanding[user] == 0:
+                ready.append(user)
+    return resolvable
+
+
+def spdx3_licensed_elements(
+    relationships: list[dict[str, Any]], licenses: dict[str, dict[str, Any]]
+) -> set[tuple[str, str]]:
+    """``(from, relationshipType)`` of every licence relationship that lands on a licence.
+
+    ``hasConcludedLicense`` and ``hasDeclaredLicense`` point from a package at
+    licensing elements, and one resolvable target is enough. Read once for the
+    document, so a check per package is a lookup and not a pass over every
+    relationship.
+    """
+    resolvable = resolvable_spdx3_licenses(licenses)
+    licensed: set[tuple[str, str]] = set()
+    for rel in relationships:
+        if not isinstance(rel, dict):
+            continue
+        source, kind = rel.get("from"), rel.get("relationshipType")
+        if not isinstance(source, str) or kind not in ("hasConcludedLicense", "hasDeclaredLicense"):
+            continue
+        for target in spdx3_refs(rel.get("to")):
+            needed = _licenses_needed_by(target, licenses)
+            if needed is not None and needed <= resolvable:
+                licensed.add((source, kind))
+                break
+    return licensed
+
+
+def has_spdx3_package_license(package: dict[str, Any], licensed: set[tuple[str, str]], relationship_type: str) -> bool:
+    """Whether ``package`` states a licence via ``relationship_type``, per ``spdx3_licensed_elements``."""
     # ``or`` rather than a default argument: a package carrying spdxId as null
     # would otherwise take the null over the @id beside it. The relationship's
     # ``from`` is a string, so anything else here can only fail to match and
     # would read back as "no licence" rather than as the malformed id it is.
     pkg_id = package.get("spdxId") or package.get("@id")
-    if not isinstance(pkg_id, str) or not pkg_id:
-        return None
-    for rel in relationships:
-        if not isinstance(rel, dict):
-            continue
-        if rel.get("from") != pkg_id or rel.get("relationshipType") != relationship_type:
-            continue
-        targets = rel.get("to", [])
-        if isinstance(targets, (str, dict)):
-            targets = [targets]
-        if not isinstance(targets, list):
-            continue
-        for target in targets:
-            resolved = resolve_spdx3_license_expression(target, licenses)
-            if resolved:
-                return resolved
-    return None
+    return isinstance(pkg_id, str) and (pkg_id, relationship_type) in licensed

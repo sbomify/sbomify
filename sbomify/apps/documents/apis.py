@@ -1,22 +1,26 @@
+import functools
 import hashlib
 import logging
 import mimetypes
-from typing import Any
+from typing import Any, Callable
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse
 from ninja import File, Query, Router, UploadedFile
+from ninja.decorators import decorate_view
 from ninja.security import django_auth
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
+from sbomify.apps.core.request_body import read_body
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_workspace, get_by_uuid_or_pk
 from sbomify.apps.oidc.permissions import is_authorised_for_component
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.sboms.utils import verify_download_token
+from sbomify.backend_outage import is_server_fault
 
 from .models import Document
 from .schemas import DocumentResponseSchema, DocumentUpdateRequest, DocumentUploadRequest
@@ -26,6 +30,26 @@ from .utils import document_version_exists, duplicate_document_detail, is_duplic
 log = logging.getLogger(__name__)
 
 router = Router(tags=["Artifacts"], auth=(PersonalAccessTokenAuth(), django_auth))
+
+
+def _a_form_typed_body_is_the_document(view: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep Django from parsing a raw upload as a form.
+
+    curl labels a body ``application/x-www-form-urlencoded`` unless told
+    otherwise. Ninja reaches for ``request.FILES`` to fill ``document_file``,
+    and for that content type Django would parse the whole document as form
+    fields, under the ceiling for forms, so a raw document over it was refused
+    before the view. No file can arrive in that encoding, so the form is
+    declared empty and the body is left for the view to read.
+    """
+
+    @functools.wraps(view)
+    def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
+        if request.content_type == "application/x-www-form-urlencoded":
+            request._mark_post_parse_error()  # type: ignore[attr-defined]  # not in django-stubs
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 @router.post(
@@ -38,6 +62,7 @@ router = Router(tags=["Artifacts"], auth=(PersonalAccessTokenAuth(), django_auth
         409: ErrorResponse,
     },
 )
+@decorate_view(_a_form_typed_body_is_the_document)
 def create_document(
     request: HttpRequest,
     component_id: str | None = None,
@@ -64,7 +89,6 @@ def create_document(
             if not actual_component_id:
                 return 400, {"detail": "component_id is required"}
 
-            content = document_file.read()
             file_name = document_file.name
             content_type = (
                 document_file.content_type or mimetypes.guess_type(file_name or "")[0] or "application/octet-stream"
@@ -110,10 +134,9 @@ def create_document(
             if not name:
                 return 400, {"detail": "Name is required for raw data uploads"}
 
-            content = request.body
             file_name = None
             content_type = request.content_type or "application/octet-stream"
-            file_size = len(content)
+            file_size = 0  # known once the body is read, below
             source = "api"
             document_name = name
 
@@ -141,6 +164,18 @@ def create_document(
                 "detail": duplicate_document_detail(document_name, version),
                 "error_code": ErrorCode.DUPLICATE_ARTIFACT,
             }
+
+        # Read only now, for a caller who may publish here and a document
+        # that is not a duplicate. Either kind of upload is up to the artifact
+        # ceiling of memory.
+        if document_file:
+            content = document_file.read()
+        else:
+            raw = read_body(request, settings.ARTIFACT_MAX_UPLOAD_SIZE)
+            if raw is None:
+                max_size_mb = settings.ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)
+                return 400, {"detail": f"File size must be {max_size_mb}MB or smaller"}
+            content, file_size = raw, len(raw)
 
         # Compute SHA256 hash of the document content
         sha256_hash = hashlib.sha256(content).hexdigest()
@@ -194,6 +229,8 @@ def create_document(
         return 201, {"id": document.id}
 
     except Exception as e:
+        if is_server_fault(e):
+            raise
         log.error(f"Error creating document: {e}")
         return 400, {"detail": "Invalid request"}
 

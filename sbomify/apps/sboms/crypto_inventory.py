@@ -20,6 +20,7 @@ document — callers upload through the schema validator; this only reads.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, TypeGuard
@@ -44,6 +45,19 @@ def is_crypto_asset(component: Any) -> TypeGuard[dict[str, Any]]:
     return isinstance(component, dict) and (
         component.get("type") in _CRYPTO_ASSET_TYPES or "cryptoProperties" in component
     )
+
+
+def every_component(components: Any) -> Iterator[dict[str, Any]]:
+    """Each component of a CycloneDX ``components`` list, followed by those nested in it."""
+    # An explicit stack, since an upload decides how deep it nests.
+    pending = components[::-1] if isinstance(components, list) else []
+    while pending:
+        component = pending.pop()
+        if not isinstance(component, dict):
+            continue
+        yield component
+        if isinstance(nested := component.get("components"), list):
+            pending.extend(reversed(nested))
 
 
 @dataclass(frozen=True)
@@ -203,20 +217,21 @@ def derive_crypto_inventory(sbom_json: dict[str, Any] | None) -> CryptoInventory
     """Project the crypto-asset components of a CycloneDX document.
 
     Scans ``components`` plus ``metadata.component`` (a pure CBOM may carry its
-    sole crypto asset there), using the same ``is_crypto_asset`` predicate as
-    upload auto-detect. Returns an empty inventory for a non-dict input or a
-    document with no crypto assets. Never raises on partial data.
+    sole crypto asset there), what is nested in either included, using the same
+    ``is_crypto_asset`` predicate as upload auto-detect. Returns an empty
+    inventory for a non-dict input or a document with no crypto assets. Never
+    raises on partial data.
     """
     if not isinstance(sbom_json, dict):
         return CryptoInventory()
-    components = sbom_json.get("components")
-    candidates = [c for c in components if is_crypto_asset(c)] if isinstance(components, list) else []
+    listed = [c for c in every_component(sbom_json.get("components")) if is_crypto_asset(c)]
     metadata = sbom_json.get("metadata")
-    meta_component = metadata.get("component") if isinstance(metadata, dict) else None
-    if is_crypto_asset(meta_component):
-        seen_refs = {c.get("bom-ref") for c in candidates if c.get("bom-ref")}
-        if meta_component.get("bom-ref") not in seen_refs:
-            candidates.insert(0, meta_component)
+    subject = metadata.get("component") if isinstance(metadata, dict) else None
+    candidates = [c for c in every_component([subject]) if is_crypto_asset(c)]
+    if candidates:
+        listed_refs = {_str_or_none(c.get("bom-ref")) for c in listed} - {None, ""}
+        candidates = [c for c in candidates if _str_or_none(c.get("bom-ref")) not in listed_refs]
+    candidates += listed
     assets = tuple(_project_asset(c) for c in candidates)
     return CryptoInventory(assets=assets, edges=_extract_edges(candidates, assets))
 

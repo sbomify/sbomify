@@ -6,6 +6,7 @@ from functools import wraps
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Callable
 
+from django.conf import settings
 from django.http import HttpRequest
 
 from sbomify.logging import getLogger
@@ -63,7 +64,8 @@ def app_context(request: HttpRequest) -> dict[str, Any]:
     Keep the result on this request only, so each new request reads live roles.
     A user or workspace switch within a request also gets a fresh context.
     """
-    context: dict[str, Any] = {}
+    # The upload dialog opens from more than one page and checks a file against the number the API enforces.
+    context: dict[str, Any] = {"sbom_max_upload_size_mb": settings.SBOM_MAX_UPLOAD_SIZE // (1024 * 1024)}
     for processor in (
         version_context,
         pending_invitations_context,

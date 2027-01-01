@@ -629,25 +629,18 @@ For a real-world example, see `sbomify/apps/core/tests/e2e/test_dashboard.py`.
 The application includes management commands to help set up and manage test data in your development environment:
 
 ```bash
-# Create a test environment with sample SBOM data
-# If no workspace is specified, the first workspace in the database is used
-# (the management command retains the legacy --team-id flag name for compatibility)
-python manage.py create_test_sbom_environment
+# Create a test environment with sample SBOM data in one workspace
+# (the flags keep their legacy team names for compatibility)
+python manage.py create_test_sbom_environment --team-key=your_workspace_key
 
-# Create test environment for a specific workspace (still uses the legacy --team-id flag)
-python manage.py create_test_sbom_environment --team-id=your_team_id
+# Remove the test data of that workspace again
+python manage.py create_test_sbom_environment --team-key=your_workspace_key --clean
 
-# Clean up existing test data and create fresh environment
-python manage.py create_test_sbom_environment --clean
-
-# Clean up all test data across all workspaces
-python manage.py cleanup_test_sbom_environment
-
-# Clean up test data for a specific workspace (still uses the legacy --team-id flag)
-python manage.py cleanup_test_sbom_environment --team-id=your_team_id
+# The same by workspace id
+python manage.py cleanup_test_sbom_environment --team-id=your_workspace_id
 
 # Preview what would be deleted (dry run)
-python manage.py cleanup_test_sbom_environment --dry-run
+python manage.py cleanup_test_sbom_environment --team-id=your_workspace_id --dry-run
 ```
 
 These commands will:
@@ -658,8 +651,6 @@ These commands will:
 4. Allow you to clean up test data when needed
 
 The test data is grouped by source (e.g., hello-world and sbomify) rather than by format, so each component will have both SPDX and CycloneDX SBOMs attached to it.
-
-Note: You must have at least one workspace in the database to use these commands without specifying the legacy `--team-id` flag.
 
 ### JS build tooling
 

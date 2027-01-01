@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
@@ -27,6 +28,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from defusedcsv import csv
 
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.sboms.crypto_inventory import every_component
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.sboms.utils import SBOMDataError, get_sbom_data_bytes
 
@@ -55,13 +57,11 @@ def _latest_sboms(team: Workspace, product: Product | None = None) -> list[SBOM]
 def load_payload(sbom: SBOM) -> dict[str, Any] | None:
     """The parsed document, or ``None`` for anything unreadable."""
     try:
-        _, raw = get_sbom_data_bytes(sbom.id)
+        _, raw = get_sbom_data_bytes(sbom, max_bytes=MAX_PARSE_BYTES)
     except (SBOMDataError, ClientError, BotoCoreError):
         # get_sbom_data_bytes normalises most failures into SBOMDataError, but
         # the S3 fetch itself re-raises botocore errors; anything else is a
         # programming error that must surface, not an unreadable artifact.
-        return None
-    if raw is None or len(raw) > MAX_PARSE_BYTES:
         return None
     try:
         payload = json.loads(raw)
@@ -112,7 +112,7 @@ def package_identity(name: str, purl: str) -> str:
 
 
 def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, Any]]:
-    """Normalise CycloneDX components / SPDX packages into one row shape.
+    """Normalise CycloneDX components (nested ones too) / SPDX packages into one row shape.
 
     Name and version are always text: an artifact can carry a number there, and
     the NOTICE sorts on both. A CycloneDX ``name`` carries its ``group``
@@ -120,9 +120,7 @@ def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, A
     is what tells one package from another (see ``package_identity``)."""
     rows: list[dict[str, Any]] = []
     if sbom_format.lower() == "cyclonedx":
-        for entry in payload.get("components") or []:
-            if not isinstance(entry, dict):
-                continue
+        for entry in every_component(payload.get("components")):
             supplier = entry.get("supplier")
             name = str(entry.get("name") or "")
             group = str(entry.get("group") or "").strip()
@@ -173,7 +171,17 @@ def sbom_packages(payload: dict[str, Any], sbom_format: str) -> list[dict[str, A
     return rows
 
 
-def _csv(header: list[str], rows: list[list[Any]]) -> str:
+def load_packages(sbom: SBOM) -> list[dict[str, Any]] | None:
+    """The artifact's ``sbom_packages``, or ``None`` for an unreadable one.
+
+    The document itself is let go here, so that a loop over many artifacts
+    never holds one while it reads the next.
+    """
+    payload = load_payload(sbom)
+    return None if payload is None else sbom_packages(payload, sbom.format)
+
+
+def _csv(header: list[str], rows: Iterable[list[Any]]) -> str:
     output = io.StringIO()
     writer = csv.writer(output)  # type: ignore[no-untyped-call]
     writer.writerow(header)
@@ -183,15 +191,17 @@ def _csv(header: list[str], rows: list[list[Any]]) -> str:
 
 def export_inventory_csv(team: Workspace, product: Product | None = None) -> ServiceResult[str]:
     """Package inventory across the newest SBOM per component."""
-    rows: list[list[Any]] = []
-    for sbom in _latest_sboms(team, product):
-        payload = load_payload(sbom)
-        if payload is None:
-            rows.append([sbom.component.name, sbom.version or "", UNREADABLE, "", "", "", ""])
-            continue
-        for package in sbom_packages(payload, sbom.format):
-            rows.append(
-                [
+
+    def rows() -> Iterator[list[Any]]:
+        # Written as they are read: held in a list first, the rows of a large
+        # workspace weigh several times the file they make.
+        for sbom in _latest_sboms(team, product):
+            packages = load_packages(sbom)
+            if packages is None:
+                yield [sbom.component.name, sbom.version or "", UNREADABLE, "", "", "", ""]
+                continue
+            for package in packages:
+                yield [
                     sbom.component.name,
                     sbom.version or "",
                     package["name"],
@@ -200,9 +210,9 @@ def export_inventory_csv(team: Workspace, product: Product | None = None) -> Ser
                     "; ".join(package["licenses"]),
                     package["purl"],
                 ]
-            )
+
     return ServiceResult.success(
-        _csv(["Component", "SBOM Version", "Package", "Version", "Supplier", "Licenses", "PURL"], rows)
+        _csv(["Component", "SBOM Version", "Package", "Version", "Supplier", "Licenses", "PURL"], rows())
     )
 
 
@@ -225,11 +235,11 @@ def export_licenses_csv(
     components_by_license: dict[str, set[str]] = defaultdict(set)
     unreadable_components: set[str] = set()
     for sbom in sboms:
-        payload = load_payload(sbom)
-        if payload is None:
+        packages = load_packages(sbom)
+        if packages is None:
             unreadable_components.add(sbom.component_id)
             continue
-        for package in sbom_packages(payload, sbom.format):
+        for package in packages:
             for label in package["licenses"]:
                 packages_by_license[label].add((package["identity"], package["version"]))
                 components_by_license[label].add(sbom.component_id)
@@ -385,11 +395,11 @@ def _notice_entries(
     seen: dict[tuple[str, str], dict[str, Any]] = {}
     unreadable: list[str] = []
     for sbom in sboms:
-        payload = load_payload(sbom)
-        if payload is None:
+        packages = load_packages(sbom)
+        if packages is None:
             unreadable.append(f"{sbom.component.name} ({sbom.name} {sbom.version or ''})".strip())
             continue
-        for package in sbom_packages(payload, sbom.format):
+        for package in packages:
             if not package["name"]:
                 continue
             key = (package["identity"], package["version"])

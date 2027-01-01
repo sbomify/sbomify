@@ -1,28 +1,27 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import logging
 import re
 from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, TypeGuard
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any, TypeGuard
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.core import signing
 from django.db import DatabaseError, IntegrityError, OperationalError
-from django.utils import timezone
 
 from sbomify.apps.access_tokens.utils import token_fingerprint
 from sbomify.apps.core.models import Component, Product
 
 # StorageClient import moved to function level to support test mocking
 from sbomify.apps.sboms.models import SBOM
-from sbomify.apps.sboms.sbom_format_schemas import cyclonedx_1_6 as cdx16
-from sbomify.apps.teams.models import ContactProfile
+
+if TYPE_CHECKING:
+    from sbomify.apps.core.object_store import StorageClient
 
 log = logging.getLogger(__name__)
 
@@ -128,18 +127,13 @@ def get_sbom_data(sbom_id: str) -> tuple[SBOM, dict[str, Any]]:
     if not sbom_bytes:
         raise SBOMContentMissingError(f"Failed to download SBOM {sbom_instance.sbom_filename} from S3 (empty data)")
 
-    # 3) Decode and parse JSON
+    # 3) Parse JSON from the bytes, as the upload did: it took a byte order mark and UTF-16
     try:
-        sbom_text = sbom_bytes.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise SBOMDataError(f"SBOM {sbom_instance.sbom_filename} has encoding issues: {e}")
-
-    try:
-        sbom_data = json.loads(sbom_text)
-    except json.JSONDecodeError as e:
+        sbom_data = json.loads(sbom_bytes)
+    except ValueError as e:
         raise SBOMDataError(
             f"SBOM {sbom_instance.sbom_filename} content is not valid JSON. Error: {e}. "
-            f"First 200 chars: {sbom_text[:200]}"
+            f"First 200 bytes: {sbom_bytes[:200]!r}"
         )
 
     log.debug(f"SBOM {sbom_instance.sbom_filename} successfully fetched and parsed as JSON")
@@ -349,7 +343,7 @@ def sbom_was_generated_by_sbomify_action(sbom: SBOM) -> bool:
             # we couldn't read, so we should retry sooner than a day.
             _cache_set(False, _SBOMIFY_ACTION_NEGATIVE_CACHE_TTL)
             return False
-        sbom_data = json.loads(sbom_bytes.decode("utf-8"))
+        sbom_data = json.loads(sbom_bytes)
         if not isinstance(sbom_data, dict):
             # Valid JSON that is not an object (a top-level list, a string)
             # is a durable fact about the document, not a transient failure:
@@ -383,25 +377,9 @@ def sbom_was_generated_by_sbomify_action(sbom: SBOM) -> bool:
     return result
 
 
-def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
-    """
-    Fetch SBOM instance and raw bytes data for services that need bytes.
-
-    This function is similar to get_sbom_data() but returns the raw bytes
-    instead of parsed JSON, useful for services that need the original bytes.
-
-    Args:
-        sbom_id: The SBOM ID to fetch
-
-    Returns:
-        Tuple of (SBOM instance, raw bytes data)
-
-    Raises:
-        SBOMDataError: If any step fails with descriptive error message
-    """
-    # 1) Fetch SBOM from database
+def _sbom_row(sbom_id: str) -> SBOM:
     try:
-        sbom_instance = SBOM.objects.select_related("component").get(id=sbom_id)
+        return SBOM.objects.select_related("component").get(id=sbom_id)
     except SBOM.DoesNotExist:
         raise SBOMDataError(f"SBOM with ID {sbom_id} not found")
     except (DatabaseError, OperationalError) as db_err:
@@ -426,19 +404,63 @@ def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
             log.error(f"Database error fetching SBOM {sbom_id}: {db_err}")
             raise SBOMDataError(f"Failed to fetch SBOM data for {sbom_id}: database error")
 
-    if not sbom_instance.sbom_filename:
-        raise SBOMContentMissingError(f"SBOM {sbom_id} has no stored file")
 
-    # 2) Download SBOM data from S3
+_FIRST_READ_BYTES = 4 * 1024 * 1024
+"""How much of a stored SBOM is read before its size is asked for. Most are smaller, and need the one request."""
+
+
+def _stored_bytes_within(store: StorageClient, filename: str, max_bytes: int) -> bytes | None:
+    """The stored file, or ``SBOMDataError`` once it is known to be larger than ``max_bytes``."""
+    first_read = min(_FIRST_READ_BYTES, max_bytes + 1)
+    data = store.get_sbom_data_prefix(filename, first_read)
+    if data is None or len(data) < first_read:
+        return data
+    try:
+        size = store.get_sbom_size(filename)
+    except (ClientError, BotoCoreError):
+        size = None  # A store that will not tell still answers the bounded read below.
+    if size is None or size <= max_bytes:
+        data = store.get_sbom_data_prefix(filename, max_bytes + 1)
+        if data is None or len(data) <= max_bytes:
+            return data
+    raise SBOMDataError(f"SBOM {filename} is larger than {max_bytes} bytes")
+
+
+def get_sbom_data_bytes(sbom: str | SBOM, max_bytes: int | None = None) -> tuple[SBOM, bytes]:
+    """
+    Fetch SBOM instance and raw bytes data for services that need bytes.
+
+    This function is similar to get_sbom_data() but returns the raw bytes
+    instead of parsed JSON, useful for services that need the original bytes.
+
+    Args:
+        sbom: The SBOM ID to fetch, or the row itself, which is not read again
+        max_bytes: The most the caller can use. A larger file is refused
+            without being downloaded
+
+    Returns:
+        Tuple of (SBOM instance, raw bytes data)
+
+    Raises:
+        SBOMDataError: If any step fails with descriptive error message
+    """
+    sbom_instance = _sbom_row(sbom) if isinstance(sbom, str) else sbom
+    if not sbom_instance.sbom_filename:
+        raise SBOMContentMissingError(f"SBOM {sbom_instance.id} has no stored file")
+
+    # Download SBOM data from S3
     from sbomify.apps.core.object_store import StorageClient
 
     s3_client = StorageClient(bucket_type="SBOMS")
-    sbom_bytes = s3_client.get_sbom_data(sbom_instance.sbom_filename)
+    if max_bytes is None:
+        sbom_bytes = s3_client.get_sbom_data(sbom_instance.sbom_filename)
+    else:
+        sbom_bytes = _stored_bytes_within(s3_client, sbom_instance.sbom_filename, max_bytes)
 
     if not sbom_bytes:
         raise SBOMContentMissingError(f"Failed to download SBOM {sbom_instance.sbom_filename} from S3 (empty data)")
 
-    # 3) Validate that it's valid data (basic check without parsing)
+    # Validate that it's valid data (basic check without parsing)
     try:
         sbom_bytes.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -446,27 +468,6 @@ def get_sbom_data_bytes(sbom_id: str) -> tuple[SBOM, bytes]:
 
     log.debug(f"SBOM {sbom_instance.sbom_filename} successfully fetched as bytes")
     return sbom_instance, sbom_bytes
-
-
-def serialize_validation_errors(errors: list[Any]) -> list[Any]:
-    """
-    Convert Pydantic validation errors to JSON-serializable format.
-
-    Args:
-        errors: List of validation error objects
-
-    Returns:
-        List of serializable error dictionaries
-    """
-    errors_list = []
-    for err in errors or []:
-        if hasattr(err, "model_dump"):
-            errors_list.append(err.model_dump())
-        elif hasattr(err, "dict"):
-            errors_list.append(err.dict())
-        else:
-            errors_list.append(err)
-    return errors_list
 
 
 # Lazy initialization of signer to avoid issues when Django settings aren't configured
@@ -657,34 +658,36 @@ def create_version_object(version: Any) -> Any:
         return cdx16.Version(str(version))
 
 
-def create_external_reference(sbom_filename: str, sbom_id: str, user: Any = None) -> Any:
-    """Create an external reference for the SBOM with proper validation and signed URLs for private components."""
+def create_external_reference(sbom: str | SBOM, user: Any = None) -> Any:
+    """Create an external reference for the SBOM with proper validation and signed URLs for private components.
+
+    ``sbom`` is its id, or the row itself with its component, which is not read again.
+    It carries the SHA-256 recorded for the file at upload, or no hash when none was recorded.
+    """
     cdx16 = _get_cyclonedx_model()
     if cdx16 is None:
         return None
 
+    sbom_id = sbom if isinstance(sbom, str) else sbom.id
     # Validate the API endpoint exists
-    if not validate_api_endpoint(sbom_id):
+    if isinstance(sbom, str) and not validate_api_endpoint(sbom):
         log.warning(f"Creating external reference for potentially invalid SBOM endpoint: {sbom_id}")
 
     # Get the SBOM instance to check if it's private and generate appropriate URL
+    digest = None
     try:
-        from sbomify.apps.sboms.models import SBOM
-
-        sbom = SBOM.objects.select_related("component").get(id=sbom_id)
-        download_url = get_download_url_for_sbom(sbom, user, settings.APP_BASE_URL)
+        row = SBOM.objects.select_related("component").get(id=sbom) if isinstance(sbom, str) else sbom
+        download_url = get_download_url_for_sbom(row, user, settings.APP_BASE_URL)
+        digest = row.sha256_hash
     except Exception as e:
         log.warning(f"Failed to get SBOM {sbom_id} for URL generation: {e}")
         # Fallback to regular URL
         download_url = f"{settings.APP_BASE_URL}/api/v1/sboms/{sbom_id}/download"
 
-    # Create hash of filename for reference
-    filename_hash = hashlib.sha256(sbom_filename.encode("utf-8")).hexdigest()
-
     return cdx16.ExternalReference(
         type=cdx16.Type3.other,
         url=download_url,
-        hashes=[cdx16.Hash(alg="SHA-256", content=cdx16.HashContent(filename_hash))],
+        hashes=[cdx16.Hash(alg="SHA-256", content=cdx16.HashContent(digest))] if _is_sha256_hex(digest) else None,
     )
 
 
@@ -1098,471 +1101,6 @@ def _get_spdx_type_for_product_link(link_type: str) -> str:
     return mapping.get(link_type, "other")
 
 
-class ProductSBOMBuilder:
-    """
-    Builds product SBOM from the SBOMs of all components attached directly to the product.
-
-    Iterates ``product.components`` (a many-to-many on the new ProductComponent table)
-    and aggregates each component's SBOMs into a single CycloneDX 1.6 document with
-    external references back to the originating component SBOMs.
-    """
-
-    def __init__(self, product: Product | None = None, user: Any = None) -> None:
-        self.product = product
-        self.user = user
-        self.temp_files: list[Path] = []
-
-    def __call__(self, *args: Any, **kwargs: Any) -> cdx16.CyclonedxSoftwareBillOfMaterialsStandard:
-        # Support both (target_folder) and (product, target_folder)
-        if len(args) == 1 and hasattr(self, "product") and self.product:
-            target_folder = args[0]
-            product = self.product
-        elif len(args) == 2:
-            product, target_folder = args
-            self.product = product
-        else:
-            raise TypeError("ProductSBOMBuilder.__call__() expects (target_folder) or (product, target_folder)")
-
-        self.target_folder = target_folder
-
-        # Use context manager for automatic cleanup
-        with temporary_sbom_files() as temp_files:
-            self.temp_files = temp_files
-            return self._build_sbom(product)
-
-    def _build_sbom(self, product: Product) -> cdx16.CyclonedxSoftwareBillOfMaterialsStandard:
-        """Build the product SBOM with proper database optimization and cleanup."""
-        self.sbom = cdx16.CyclonedxSoftwareBillOfMaterialsStandard(
-            bomFormat="CycloneDX",
-            specVersion="1.6",
-        )
-        self.sbom.field_schema = "http://cyclonedx.org/schema/bom-1.6.schema.json"
-        self.sbom.serialNumber = f"urn:uuid:{uuid4()}"
-        self.sbom.version = 1
-
-        # metadata section
-        # Create main component with external references from product links and documents
-        main_component = cdx16.Component(name=product.name, type=cdx16.Type.application, scope=cdx16.Scope.required)
-
-        # Add external references from product links and documents
-        external_refs = create_product_external_references(product, user=self.user)
-        if external_refs:
-            main_component.externalReferences = external_refs
-
-        self.sbom.metadata = cdx16.Metadata(
-            timestamp=timezone.now(),
-            tools=[
-                cdx16.Tool(
-                    vendor="sbomify, ltd",
-                    name="sbomify",
-                    version=importlib.metadata.version("sbomify"),
-                    externalReferences=[
-                        cdx16.ExternalReference(type=cdx16.Type3.website, url="https://sbomify.com"),
-                        cdx16.ExternalReference(type=cdx16.Type3.vcs, url="https://github.com/sbomify/sbomify"),
-                    ],
-                )
-            ],
-            component=main_component,
-        )
-
-        # components section - aggregate all components attached directly to the product.
-        # Visibility gate: only PUBLIC + GATED components are eligible for the
-        # aggregated SBOM. The download endpoint only checks ``product.is_public``
-        # for the *product*; per-component filtering happens here. Without this
-        # filter, any private component attached to a public product would leak
-        # via the aggregated CycloneDX download.
-        self.sbom.components = []
-
-        from sbomify.apps.sboms.models import Component as SbomComponent
-
-        public_visibilities = (SbomComponent.Visibility.PUBLIC, SbomComponent.Visibility.GATED)
-        components_qs = (
-            product.components.filter(visibility__in=public_visibilities)
-            .select_related("team")
-            .prefetch_related("sbom_set")
-            .order_by("name")
-        )
-        for component in components_qs:
-            sbom_result = self.download_component_sbom(component)  # type: ignore[arg-type]
-            if sbom_result is None:
-                log.warning(f"SBOM for component {component.id} not found")
-                continue
-
-            sbom_path, sbom_id = sbom_result
-            log.info(f"Downloaded SBOM for component {component.id} to {sbom_path}")
-
-            try:
-                sbom_data = json.loads(sbom_path.read_text())
-            except json.JSONDecodeError as e:
-                log.error(f"Invalid JSON in SBOM file {sbom_path.name}: {e}")
-                continue
-            except Exception as e:
-                log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
-                continue
-
-            cdx_component = self.get_component_metadata(sbom_path.name, sbom_data, product.name, sbom_id)
-            if cdx_component is None:
-                log.warning(f"Failed to get component from SBOM {sbom_path}")
-                continue
-
-            if self.sbom.components is not None:
-                self.sbom.components.append(cdx_component)
-
-        return self.sbom
-
-    def download_component_sbom(self, component: Component) -> tuple[Path, str] | None:
-        """Download the SBOM file for a component with proper cleanup tracking.
-
-        Args:
-            component: The component to download SBOM for
-
-        Returns:
-            Tuple of (Path to the downloaded SBOM file, SBOM ID), or None if no SBOM found
-        """
-        from sbomify.apps.core.object_store import StorageClient
-
-        # Use the prefetched SBOMs to avoid additional queries
-        sboms = list(component.sbom_set.all())
-
-        # TODO: For now, we download the first SBOM.
-        # In the future, we need to support multiple SBOMs for a single component
-        # and pick the latest/appropriate one.
-
-        if not sboms:
-            return None
-
-        sbom = sboms[0]
-
-        # Download SBOM data from S3
-        s3_client = StorageClient("SBOMS")
-        try:
-            sbom_data = s3_client.get_sbom_data(sbom.sbom_filename)
-            download_path = self.target_folder / sbom.sbom_filename
-            download_path.write_bytes(sbom_data)
-
-            # Track file for cleanup
-            self.temp_files.append(download_path)
-
-            return download_path, str(sbom.id)
-        except Exception as e:
-            log.warning(f"Failed to download SBOM {sbom.sbom_filename}: {e}")
-            return None
-
-    def get_component_metadata(
-        self, sbom_filename: str, sbom_data: dict[str, Any], product_name: str, sbom_id: str
-    ) -> cdx16.Component | None:
-        """Get component metadata from SBOM and create a CycloneDX 1.6 component that references the original."""
-        if not self._validate_sbom_format(sbom_filename, sbom_data):
-            return None
-
-        component_dict = sbom_data.get("metadata", {}).get("component")
-        if not component_dict:
-            log.warning(f"SBOM {sbom_filename} does not contain component metadata")
-            return None
-
-        name, component_type, version = extract_component_info(component_dict)
-
-        component_display_name = f"{product_name}/{name}" if product_name else name
-
-        return self._create_cyclonedx_component(component_display_name, component_type, version, sbom_filename, sbom_id)
-
-    def _validate_sbom_format(self, sbom_filename: str, sbom_data: dict[str, Any]) -> bool:
-        """Validate that the SBOM is in CycloneDX format."""
-        if sbom_data.get("bomFormat") != "CycloneDX":
-            log.warning(f"SBOM {sbom_filename} is not in CycloneDX format")
-            return False
-        return True
-
-    def _create_cyclonedx_component(
-        self, name: str, component_type: str, version: Any, sbom_filename: str, sbom_id: str
-    ) -> cdx16.Component | None:
-        """Create a CycloneDX 1.6 component with proper error handling."""
-        try:
-            component_type_mapping = create_component_type_mapping()
-
-            # Create the CycloneDX 1.6 component with proper enum values
-            component = cdx16.Component(
-                name=name,
-                type=component_type_mapping.get(component_type, cdx16.Type.library),  # Default to library
-                scope=cdx16.Scope.required,
-            )
-
-            # Add version if present
-            version_obj = create_version_object(version)
-            if version_obj:
-                component.version = version_obj
-
-            # Add external reference to the original SBOM
-            component.externalReferences = [create_external_reference(sbom_filename, sbom_id, self.user)]
-
-            return component
-
-        except Exception as e:
-            spec_version = "unknown"
-            log.warning(f"Failed to create CycloneDX 1.6 component from {spec_version} SBOM {sbom_filename}: {e}")
-            return None
-
-
-class ReleaseSBOMBuilder:
-    """
-    Builds release SBOM from specific artifacts included in the release.
-
-    This goes through only the SBOM artifacts that are explicitly included in a release
-    and creates a single aggregated SBOM that represents the exact state of that release.
-
-    Unlike ProductSBOMBuilder, this only includes the specific
-    artifacts that have been selected for the release, not all available artifacts.
-    """
-
-    def __init__(self, release: Any = None, user: Any = None) -> None:
-        self.release = release
-        self.user = user  # User for signed URL generation
-        self.temp_files: list[Path] = []
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        # Support both (target_folder) and (release, target_folder)
-        if len(args) == 1 and hasattr(self, "release") and self.release:
-            target_folder = args[0]
-            release = self.release
-        elif len(args) == 2:
-            release, target_folder = args
-            self.release = release
-        else:
-            raise TypeError("ReleaseSBOMBuilder.__call__() expects (target_folder) or (release, target_folder)")
-
-        self.target_folder = target_folder
-
-        # Use context manager for automatic cleanup
-        with temporary_sbom_files() as temp_files:
-            self.temp_files = temp_files
-            try:
-                return self._build_sbom(release)
-            except Exception as e:
-                # Ensure cleanup happens even on error
-                self._cleanup_temp_files()
-                log.error(f"Error building release SBOM for {release.id}: {e}")
-                raise
-
-    def _cleanup_temp_files(self) -> None:
-        """Clean up any temporary files that were created during SBOM generation."""
-        for temp_file in self.temp_files:
-            try:
-                if temp_file.exists():
-                    temp_file.unlink()
-                    log.debug(f"Cleaned up temporary file: {temp_file}")
-            except Exception as e:
-                log.warning(f"Failed to clean up temporary file {temp_file}: {e}")
-
-    def _build_sbom(self, release: Any) -> Any:
-        """Build the release SBOM with proper database optimization and cleanup."""
-        try:
-            self.sbom = cdx16.CyclonedxSoftwareBillOfMaterialsStandard(
-                bomFormat="CycloneDX",
-                specVersion="1.6",
-            )
-            self.sbom.field_schema = "http://cyclonedx.org/schema/bom-1.6.schema.json"
-            self.sbom.serialNumber = f"urn:uuid:{uuid4()}"
-            self.sbom.version = 1
-
-            # metadata section
-            # Create main component with external references from product links and documents
-            main_component = cdx16.Component(
-                name=f"{release.product.name} - {release.name}",
-                type=cdx16.Type.application,
-                scope=cdx16.Scope.required,
-            )
-
-            # Add external references from the release's product links and documents
-            external_refs = create_product_external_references(release.product, user=self.user)
-            if external_refs:
-                main_component.externalReferences = external_refs
-
-            self.sbom.metadata = cdx16.Metadata(
-                timestamp=timezone.now(),
-                tools=[
-                    cdx16.Tool(
-                        vendor="sbomify, ltd",
-                        name="sbomify",
-                        version=importlib.metadata.version("sbomify"),
-                        externalReferences=[
-                            cdx16.ExternalReference(type=cdx16.Type3.website, url="https://sbomify.com"),
-                            cdx16.ExternalReference(type=cdx16.Type3.vcs, url="https://github.com/sbomify/sbomify"),
-                        ],
-                    )
-                ],
-                component=main_component,
-            )
-
-            # components section - only include artifacts specifically in this release
-            self.sbom.components = []
-
-            # Get all SBOM artifacts in this release with optimized query
-            sbom_artifacts = (
-                release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM)
-                .select_related("sbom__component", "sbom__component__team")
-                .prefetch_related("sbom__component__team")
-            )
-
-            for artifact in sbom_artifacts:
-                sbom = artifact.sbom
-
-                # Skip if component/product access restrictions apply
-                if not self._should_include_artifact(release, sbom):
-                    continue
-
-                try:
-                    sbom_result = self.download_specific_sbom(sbom)
-                    if sbom_result is None:
-                        log.warning(f"SBOM for artifact {artifact.id} (SBOM {sbom.id}) not found")
-                        continue
-
-                    sbom_path, sbom_id = sbom_result
-                    log.info(f"Downloaded SBOM for release artifact {artifact.id} to {sbom_path}")
-
-                    try:
-                        sbom_data = json.loads(sbom_path.read_text())
-                    except json.JSONDecodeError as e:
-                        log.error(f"Invalid JSON in SBOM file {sbom_path.name}: {e}")
-                        continue
-                    except Exception as e:
-                        log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
-                        continue
-
-                    component = self.get_component_metadata(sbom_path.name, sbom_data, release.name, sbom_id)
-                    if component is None:
-                        log.warning(f"Failed to get component from SBOM {sbom_path}")
-                        continue
-
-                    self.sbom.components.append(component)
-
-                except Exception as e:
-                    log.error(f"Error processing SBOM artifact {artifact.id}: {e}")
-                    # Continue with other artifacts rather than failing completely
-                    continue
-
-            return self.sbom
-
-        except Exception as e:
-            log.error(f"Error building SBOM for release {release.id}: {e}")
-            raise
-
-    def _should_include_artifact(self, release: Any, sbom: Any) -> bool:
-        """Check if an SBOM artifact should be included based on access controls."""
-        # For public products/releases, only include public components
-        from sbomify.apps.sboms.models import Component
-
-        if release.product.is_public:
-            return bool(sbom.component.visibility == Component.Visibility.PUBLIC)
-
-        # For private products, include all artifacts in the release
-        # (access control is handled at the release level)
-        return True
-
-    def download_specific_sbom(self, sbom: Any) -> tuple[Path, str] | None:
-        """Download a specific SBOM artifact with proper cleanup tracking.
-
-        Args:
-            sbom: The specific SBOM instance to download
-
-        Returns:
-            Tuple of (Path to the downloaded SBOM file, SBOM ID), or None if not found
-        """
-        from sbomify.apps.core.object_store import StorageClient
-
-        if not sbom.sbom_filename:
-            return None
-
-        download_path = None
-        try:
-            # Download SBOM data from S3
-            s3_client = StorageClient("SBOMS")
-            sbom_data = s3_client.get_sbom_data(sbom.sbom_filename)
-            download_path = self.target_folder / sbom.sbom_filename
-            download_path.write_bytes(sbom_data)
-
-            # Track file for cleanup
-            self.temp_files.append(download_path)
-
-            return download_path, str(sbom.id)
-        except Exception as e:
-            log.warning(f"Failed to download SBOM {sbom.sbom_filename}: {e}")
-            # Clean up partial download if it exists
-            if download_path and download_path.exists():
-                try:
-                    download_path.unlink()
-                except Exception as cleanup_error:
-                    log.warning(f"Failed to clean up partial download {download_path}: {cleanup_error}")
-            return None
-
-    def get_component_metadata(
-        self, sbom_filename: str, sbom_data: dict[str, Any], release_name: str, sbom_id: str
-    ) -> cdx16.Component | None:
-        """Get component metadata from SBOM and create a CycloneDX 1.6 component that references the original."""
-        try:
-            # Import the constant here to avoid circular imports
-            from sbomify.apps.core.models import LATEST_RELEASE_NAME
-
-            # Validate basic SBOM format
-            if not self._validate_sbom_format(sbom_filename, sbom_data):
-                return None
-
-            component_dict = sbom_data.get("metadata", {}).get("component")
-            if not component_dict:
-                log.warning(f"SBOM {sbom_filename} does not contain component metadata")
-                return None
-
-            # Extract component information
-            name, component_type, version = extract_component_info(component_dict)
-
-            # Add release context to the component name for better traceability
-            component_display_name = f"{release_name}/{name}" if release_name != LATEST_RELEASE_NAME else name
-
-            # Create CycloneDX component
-            return self._create_cyclonedx_component(
-                component_display_name, component_type, version, sbom_filename, sbom_id
-            )
-
-        except Exception as e:
-            log.error(f"Error processing component metadata from {sbom_filename}: {e}")
-            return None
-
-    def _validate_sbom_format(self, sbom_filename: str, sbom_data: dict[str, Any]) -> bool:
-        """Validate that the SBOM is in CycloneDX format."""
-        if sbom_data.get("bomFormat") != "CycloneDX":
-            log.warning(f"SBOM {sbom_filename} is not in CycloneDX format")
-            return False
-        return True
-
-    def _create_cyclonedx_component(
-        self, name: str, component_type: str, version: Any, sbom_filename: str, sbom_id: str
-    ) -> cdx16.Component | None:
-        """Create a CycloneDX 1.6 component with proper error handling."""
-        try:
-            component_type_mapping = create_component_type_mapping()
-
-            # Create the CycloneDX 1.6 component with proper enum values
-            component = cdx16.Component(
-                name=name,
-                type=component_type_mapping.get(component_type, cdx16.Type.library),  # Default to library
-                scope=cdx16.Scope.required,
-            )
-
-            # Add version if present
-            version_obj = create_version_object(version)
-            if version_obj:
-                component.version = version_obj
-
-            # Add external reference to the original SBOM
-            component.externalReferences = [create_external_reference(sbom_filename, sbom_id, self.user)]
-
-            return component
-
-        except Exception as e:
-            spec_version = "unknown"
-            log.warning(f"Failed to create CycloneDX 1.6 component from {spec_version} SBOM {sbom_filename}: {e}")
-            return None
-
-
 def make_download_token(sbom_id: str, user_id: str, expires_in: int = SIGNED_URL_MAX_AGE) -> str:
     """
     Generate a signed download token for an SBOM.
@@ -1836,7 +1374,7 @@ def compute_release_aggregate_fingerprint(release: Any) -> str:
     reliance on a delimiter byte that a name/URL could itself contain. (ADR-004:
     member artifacts are immutable, so the filename is a faithful fingerprint.)
     """
-    digest = hashlib.sha256(b"v5")
+    digest = hashlib.sha256(b"v8")
 
     def feed(*parts: Any) -> None:
         for part in parts:
@@ -1995,11 +1533,10 @@ def get_release_sbom_package(
         body = json.dumps(sbom, indent=2).encode()
     sbom_path.write_bytes(body)
 
-    # Only cache a COMPLETE build. The builders skip a member on an S3 fetch
-    # error (non-fatal, returns a partial aggregate); caching that would freeze
-    # an incomplete document under this artifact-set hash indefinitely, so a
-    # transient blip would persist. Cache writes are best-effort — a failure to
-    # store must not fail the download.
+    # Only cache a COMPLETE build. The builders skip a member whose file is lost
+    # or unreadable; caching that would freeze an incomplete document under this
+    # artifact-set hash, also once the file is restored. Cache writes are
+    # best-effort: a failure to store must not fail the download.
     if cache_key is not None and s3 is not None:
         if getattr(builder, "had_member_fetch_error", False):
             log.warning("Skipping aggregate cache for %s: build had member fetch errors", cache_key)
@@ -2026,242 +1563,6 @@ def get_release_sbom_package(
     return sbom_path
 
 
-def create_default_component_metadata(
-    user: Any, team_id: int, custom_metadata: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """
-    Create default metadata for a component.
-
-    Args:
-        user: The user creating the component
-        team_id: The team ID
-        custom_metadata: Optional custom metadata to merge with defaults
-
-    Returns:
-        dict: The component metadata (legacy format for backward compatibility)
-    """
-    from allauth.socialaccount.models import SocialAccount
-
-    # Get user and team information
-    social_account = SocialAccount.objects.filter(user=user, provider="keycloak").first()
-    user_metadata = social_account.extra_data.get("user_metadata", {}) if social_account else {}
-
-    # Only populate if we have actual user metadata
-    default_metadata: dict[str, Any] = {}
-
-    # Only add supplier info if we have company data from Keycloak
-    company_name = user_metadata.get("company")
-    if company_name:
-        supplier_url = user_metadata.get("supplier_url")
-        default_metadata["supplier"] = {"name": company_name, "url": [supplier_url] if supplier_url else None}
-        default_metadata["organization"] = {
-            "name": company_name,
-            "contact": {
-                "name": f"{user.first_name} {user.last_name}".strip(),
-                "email": user.email,
-            },
-        }
-
-    # Add author and supplier info if we have a real user name and email
-    if user.first_name and user.last_name and user.email:
-        user_name = f"{user.first_name} {user.last_name}".strip()
-
-        default_metadata["authors"] = [
-            {
-                "name": user_name,
-                "email": user.email,
-            }
-        ]
-
-        # If no company-specific supplier was set above, use user info
-        if "supplier" not in default_metadata:
-            default_metadata["supplier"] = {"name": user_name, "url": None}
-
-    # If custom metadata is provided, merge it with defaults
-    if custom_metadata:
-        component_metadata = custom_metadata.copy()
-
-        # Add default author/organization info if not provided
-        if "authors" not in component_metadata:
-            component_metadata["authors"] = default_metadata["authors"]
-
-        if "organization" not in component_metadata:
-            component_metadata["organization"] = default_metadata["organization"]
-
-        if "supplier" not in component_metadata:
-            component_metadata["supplier"] = default_metadata["supplier"]
-
-        return component_metadata
-
-    return default_metadata
-
-
-def populate_component_metadata_native_fields(
-    component: Any, user: Any, custom_metadata: dict[str, Any] | None = None
-) -> None:
-    """
-    Populate component native fields with default metadata.
-
-    Args:
-        component: The component instance to populate
-        user: The user creating the component
-        custom_metadata: Optional custom metadata to merge with defaults
-    """
-    from allauth.socialaccount.models import SocialAccount
-
-    # Get user and team information
-    social_account = SocialAccount.objects.filter(user=user, provider="keycloak").first()
-    user_metadata = social_account.extra_data.get("user_metadata", {}) if social_account else {}
-
-    default_profile = None
-    if custom_metadata is None:
-        default_profile = (
-            ContactProfile.objects.filter(team_id=component.team_id, is_default=True)
-            .prefetch_related("entities", "entities__contacts")
-            .first()
-        )
-        if default_profile:
-            component.contact_profile = default_profile
-            # Access fields via first entity (3-level hierarchy)
-            first_entity = default_profile.entities.first()
-            if first_entity:
-                if first_entity.name:
-                    component.supplier_name = first_entity.name
-                if first_entity.website_urls:
-                    component.supplier_url = first_entity.website_urls
-                if first_entity.address:
-                    component.supplier_address = first_entity.address
-
-                # Supplier contacts from entity.contacts
-                component.supplier_contacts.all().delete()
-                for order, contact in enumerate(first_entity.contacts.all()):
-                    component.supplier_contacts.create(
-                        name=contact.name,
-                        email=contact.email,
-                        phone=contact.phone,
-                        order=order,
-                    )
-
-            # Copy authors from profile to component
-            # Authors are now entity contacts with is_author=True
-            component.authors.all().delete()
-            order = 0
-            for entity in default_profile.entities.all():
-                for contact in entity.contacts.filter(is_author=True):
-                    component.authors.create(
-                        name=contact.name,
-                        email=contact.email,
-                        phone=contact.phone,
-                        order=order,
-                    )
-                    order += 1
-    else:
-        component.contact_profile = None
-
-    # Set supplier information
-    if not component.contact_profile_id:
-        company_name = user_metadata.get("company")
-        if company_name:
-            component.supplier_name = company_name
-            supplier_url = user_metadata.get("supplier_url")
-            if supplier_url:
-                component.supplier_url = [supplier_url]
-        elif user.first_name and user.last_name:
-            # Use user name as supplier if no company
-            component.supplier_name = f"{user.first_name} {user.last_name}".strip()
-
-    # Create default author from user if no authors exist yet.
-    # This can happen if the contact profile had no authors, if no profile was used,
-    # or if custom_metadata was provided but did not supply any authors.
-    if not component.authors.exists() and user.first_name and user.last_name and user.email:
-        user_name = f"{user.first_name} {user.last_name}".strip()
-        component.authors.create(
-            name=user_name,
-            email=user.email,
-        )
-
-    # Handle custom metadata if provided
-    if custom_metadata:
-        # Override with custom supplier info
-        supplier = custom_metadata.get("supplier", {})
-        if supplier.get("name"):
-            component.supplier_name = supplier["name"]
-        if supplier.get("url"):
-            component.supplier_url = supplier["url"]
-        if supplier.get("address"):
-            component.supplier_address = supplier["address"]
-
-        # Create custom supplier contacts
-        for contact_data in supplier.get("contacts", []):
-            if contact_data.get("name"):
-                component.supplier_contacts.create(
-                    name=contact_data["name"],
-                    email=contact_data.get("email"),
-                    phone=contact_data.get("phone"),
-                )
-
-        # Override with custom authors
-        authors = custom_metadata.get("authors", [])
-        if authors:
-            # Clear default author if custom authors are provided
-            component.authors.all().delete()
-            for author_data in authors:
-                if author_data.get("name"):
-                    component.authors.create(
-                        name=author_data["name"],
-                        email=author_data.get("email"),
-                        phone=author_data.get("phone"),
-                    )
-
-        # Set lifecycle phase
-        if custom_metadata.get("lifecycle_phase"):
-            component.lifecycle_phase = custom_metadata["lifecycle_phase"]
-
-        # Handle licenses
-        licenses = custom_metadata.get("licenses", [])
-        if licenses:
-            # Clear any existing licenses
-            component.licenses.all().delete()
-
-            # Create new licenses
-            for order, license_data in enumerate(licenses):
-                if isinstance(license_data, str):
-                    # Check if it's a license expression (contains operators)
-                    from sbomify.apps.core.licensing_utils import is_license_expression
-
-                    if is_license_expression(license_data):
-                        component.licenses.create(
-                            license_type="expression",
-                            license_id=license_data,
-                            order=order,
-                        )
-                    else:
-                        component.licenses.create(
-                            license_type="spdx",
-                            license_id=license_data,
-                            order=order,
-                        )
-                elif isinstance(license_data, dict):
-                    # Handle custom licenses
-                    if "name" in license_data:
-                        component.licenses.create(
-                            license_type="custom",
-                            license_name=license_data["name"],
-                            license_url=license_data.get("url"),
-                            license_text=license_data.get("text"),
-                            bom_ref=license_data.get("bom_ref"),
-                            order=order,
-                        )
-                    elif "id" in license_data:
-                        # Handle SPDX license objects
-                        component.licenses.create(
-                            license_type="spdx",
-                            license_id=license_data["id"],
-                            bom_ref=license_data.get("bom_ref"),
-                            order=order,
-                        )
-
-
 # Shared by the upload API and the CBOM backfill command; kept here in the
 # neutral utils module so neither imports the web/API layer for them.
 _SBOM_UNIQUE_CONSTRAINT = "sboms_sbom_unique_component_version_format_qualifiers_bom_type"
@@ -2269,15 +1570,18 @@ _SBOM_UNIQUE_CONSTRAINT = "sboms_sbom_unique_component_version_format_qualifiers
 
 def _contains_crypto_assets(sbom_data: dict[str, Any]) -> bool:
     """True when the document carries ANY crypto asset (components or
-    metadata.component), whatever its bom_type. Feeds ``has_crypto_assets`` so
-    crypto-gated assessments skip dispatch for the (majority) crypto-free rows."""
-    from sbomify.apps.sboms.crypto_inventory import is_crypto_asset
+    metadata.component, or nested in them), whatever its bom_type. Feeds
+    ``has_crypto_assets`` so crypto-gated assessments skip dispatch for the
+    (majority) crypto-free rows."""
+    from sbomify.apps.sboms.crypto_inventory import every_component, is_crypto_asset
 
-    components = sbom_data.get("components")
-    if isinstance(components, list) and any(is_crypto_asset(c) for c in components):
-        return True
     metadata = sbom_data.get("metadata")
-    return isinstance(metadata, dict) and is_crypto_asset(metadata.get("component"))
+    subject = metadata.get("component") if isinstance(metadata, dict) else None
+    return any(
+        is_crypto_asset(component)
+        for components in ([subject], sbom_data.get("components"))
+        for component in every_component(components)
+    )
 
 
 def _states_vulnerabilities(sbom_data: dict[str, Any]) -> bool:

@@ -152,6 +152,23 @@ def unavailable_backend(exc: BaseException | None) -> Backend | None:
     return None
 
 
+def is_server_fault(exc: BaseException) -> bool:
+    """Whether storage or the database failed at its job, rather than refusing the value it was given.
+
+    For a handler that answers 400 to whatever a document makes it raise. It lets
+    these through, since nothing in the document can be changed to help: an
+    outage then becomes the 503 of the middleware, and any other fault a 500.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+    from django.db import InterfaceError, InternalError, OperationalError, ProgrammingError
+
+    if isinstance(exc, OperationalError):
+        # program_limit_exceeded: a value of the document is too long for an index.
+        return getattr(exc.__cause__, "pgcode", None) != "54000"
+    # InternalError is how a read-only server refuses a write, ProgrammingError a column that is not there.
+    return isinstance(exc, (InterfaceError, InternalError, ProgrammingError, BotoCoreError, ClientError))
+
+
 def report_backend_outage(exc: BaseException, where: str) -> Backend | None:
     """Log the shared outage line for ``exc`` if it is one, and say which backend.
 

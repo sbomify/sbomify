@@ -11,7 +11,8 @@ import asyncio
 import json
 import os
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, Awaitable, Callable
+from weakref import WeakValueDictionary
 
 from asgiref.sync import ThreadSensitiveContext
 from django.conf import settings
@@ -33,6 +34,7 @@ django_application = get_asgi_application()
 from channels.routing import ProtocolTypeRouter, URLRouter  # noqa: E402
 
 from sbomify.apps.core.routing import websocket_urlpatterns  # noqa: E402
+from sbomify.apps.core.upload_work import BUSY, DOOR_WAIT_SCOPE_KEY, RETRY_AFTER_SECONDS  # noqa: E402
 from sbomify.apps.core.ws_auth import ResilientAuthMiddlewareStack  # noqa: E402
 from sbomify.apps.mcp import oauth  # noqa: E402
 from sbomify.apps.mcp.auth import (  # noqa: E402
@@ -60,6 +62,28 @@ MCP_SLOT_WAIT_SECONDS = 5.0
 MCP_BODY_SECONDS = 30.0
 MCP_UPLOAD_BODY_SECONDS = 300.0
 
+# How long a large body bound for Django waits for a free slot before it is
+# told to retry. Longer than the MCP wait: these are uploads from people and
+# pipelines, which do better waiting out a burst than failing in it. A third
+# of the edge's response_header_timeout, and no more: that clock starts once
+# the proxy has passed the body on, which for a body just over the threshold
+# is at once, so the wait and the view's own work share it. Past it the
+# caller gets the edge's 504 in place of the 503, for an upload that may
+# still be stored.
+BODY_SLOT_WAIT_SECONDS = 10.0
+
+# How long, and how long without a byte, the door goes on reading a body it
+# has refused before it closes the connection. See ``_refuse``.
+REFUSAL_LINGER_SECONDS = 30.0
+REFUSAL_LINGER_IDLE_SECONDS = 5.0
+
+# The slack a body has once it holds a slot, and the longest it may then go
+# without a byte. From then on it has to keep up with the minimum rate, and
+# bytes sent faster than that buy no silence later, so a slot is not held by
+# a client that has stopped sending: the long allowance before the first byte
+# is for bodies that hold nothing.
+BODY_SLOT_GRACE_SECONDS = 30.0
+
 
 async def _send_error(
     send: Send, status: int, message: str, *, retry_after: int | None = None, www_authenticate: str | None = None
@@ -85,6 +109,13 @@ def _states_large_body(scope: Scope) -> bool:
         return int(length) > settings.MCP_MAX_REQUEST_BYTES
     except ValueError:
         return True
+
+
+def _signed_caller(scope: Scope) -> str | None:
+    """The user whose token, one this site signed, the request carries. See ``signed_token_subject``."""
+    from sbomify.apps.access_tokens.utils import signed_token_subject
+
+    return signed_token_subject(dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1"))
 
 
 def _may_carry_large_body(scope: Scope) -> bool:
@@ -115,13 +146,45 @@ class _BodyCap:
     the transport keeps calling ``receive`` after that to notice a hang-up
     while it streams its answer.
 
-    It also keeps the answer's status and its first and last bytes, so the
-    router can audit a call the app rejected before any tool ran.
+    With ``min_rate`` the deadline moves with the body: every byte received
+    adds the time it takes at that rate. A large upload on a slow link then has
+    the time it needs, while a body that only trickles still runs out.
+
+    With ``admit`` the body has to be let in once it grows past
+    ``admit_after`` bytes: ``admit`` is awaited once, and if it says no the app
+    is told the client hung up and the router answers for it. Once let in, the
+    body's deadline starts again from that moment with ``admit_grace`` of
+    slack, and it may not go ``admit_grace`` without a byte, so what it was
+    let into is not held by a body that has stalled, however fast it came.
+
+    It also keeps the answer's status and, unless ``keep_answer`` is off, its
+    first and last bytes, so the router can audit a call the app rejected
+    before any tool ran.
     """
 
-    def __init__(self, receive: Receive, send: Send, cap: int, seconds: float) -> None:
+    def __init__(
+        self,
+        receive: Receive,
+        send: Send,
+        cap: int,
+        seconds: float,
+        *,
+        keep_answer: bool = True,
+        min_rate: float | None = None,
+        admit: Callable[[], Awaitable[bool]] | None = None,
+        admit_after: int = 0,
+        admit_grace: float = 0.0,
+    ) -> None:
         self._receive = receive
         self._send = send
+        self.keep_answer = keep_answer
+        self.min_rate = min_rate
+        self._admit = admit
+        self._admit_after = admit_after
+        self._admit_grace = admit_grace
+        self._counted_from = 0
+        self._silence: float | None = None
+        self.unadmitted = False
         self.cap = cap
         self.deadline = asyncio.get_running_loop().time() + seconds
         self.seen = 0
@@ -136,15 +199,18 @@ class _BodyCap:
 
     @property
     def cut(self) -> bool:
-        return self.exceeded or self.timed_out
+        return self.exceeded or self.timed_out or self.unadmitted
 
     async def receive(self) -> Any:
         if self.cut:
             return {"type": "http.disconnect"}
         if self.body_done:
             return await self._receive()
+        deadline = self.deadline + ((self.seen - self._counted_from) / self.min_rate if self.min_rate else 0.0)
+        if self._silence is not None:
+            deadline = min(deadline, asyncio.get_running_loop().time() + self._silence)
         try:
-            async with asyncio.timeout_at(self.deadline):
+            async with asyncio.timeout_at(deadline):
                 message = await self._receive()
         except TimeoutError:
             self.timed_out = True
@@ -154,6 +220,15 @@ class _BodyCap:
             if self.seen > self.cap:
                 self.exceeded = True
                 return {"type": "http.disconnect"}
+            if self._admit is not None and self.seen > self._admit_after:
+                admit, self._admit = self._admit, None
+                if not await admit():
+                    self.unadmitted = True
+                    return {"type": "http.disconnect"}
+                if self.min_rate:
+                    self.deadline = asyncio.get_running_loop().time() + self._admit_grace
+                    self._counted_from = self.seen
+                    self._silence = self._admit_grace
             self.body_done = not message.get("more_body", False)
         return message
 
@@ -163,7 +238,7 @@ class _BodyCap:
         if message["type"] == "http.response.start":
             self.started = True
             self.status = message["status"]
-        elif message["type"] == "http.response.body":
+        elif self.keep_answer and message["type"] == "http.response.body":
             chunk = message.get("body", b"")
             self.answer_size += len(chunk)
             if len(self.answer) < _ANSWER_KEPT:
@@ -186,6 +261,63 @@ async def _send_too_large(scope: Scope, send: Send, cap: int, *, may_upload: boo
 async def _send_too_slow(scope: Scope, send: Send, seconds: float) -> None:
     audit_invalid_request(scope, "body_timeout")
     await _send_error(send, 408, f"Request body not received within {seconds:g} seconds.")
+
+
+def _states_at_most(stated: bytes, cap: int) -> bool:
+    """Whether a Content-Length is a number no greater than ``cap``.
+
+    Python refuses to convert more than 4300 digits, which a zero-padded length
+    can reach, so a length it cannot read counts as too large.
+    """
+    try:
+        return stated.isdigit() and int(stated) <= cap
+    except ValueError:
+        return False
+
+
+async def _refuse(
+    receive: Receive, send: Send, status: int, detail: str, *, linger_bytes: int, retry_after: int | None = None
+) -> None:
+    """Answer ``{"detail": ...}`` for a body Django never got to read, and close without losing the answer.
+
+    The connection is closed: the rest of a refused body may still be on its
+    way, and left open the server would go on reading it off the socket with
+    no keep-alive timer running while it does.
+
+    But closing at once loses the answer. A client that sends its whole body
+    before it reads still has bytes in flight; a socket closed with unread
+    bytes queued answers them with a reset, and the reset discards the answer
+    on its way: through a proxy that came out as a 502, straight at the server
+    as a connection error. So the whole answer is sent first, and the door
+    then reads and drops what is left of the body before it ends the response,
+    which is what closes the socket. That is bounded three ways, or a refusal
+    would be a way to keep a connection: ``linger_bytes``,
+    ``REFUSAL_LINGER_SECONDS`` in all, and ``REFUSAL_LINGER_IDLE_SECONDS``
+    without a byte. Past any of them the close is abrupt, as before.
+    """
+    body = json.dumps({"detail": detail}).encode()
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode()),
+        (b"connection", b"close"),
+    ]
+    if retry_after is not None:
+        headers.append((b"retry-after", str(retry_after).encode()))
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body, "more_body": True})
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + REFUSAL_LINGER_SECONDS
+    try:
+        while linger_bytes > 0:
+            async with asyncio.timeout_at(min(deadline, loop.time() + REFUSAL_LINGER_IDLE_SECONDS)):
+                message = await receive()
+            if message["type"] != "http.request" or not message.get("more_body", False):
+                break  # the client hung up, or has sent all it had
+            linger_bytes -= len(message.get("body", b""))
+    except TimeoutError:
+        pass
+    await send({"type": "http.response.body", "body": b""})
 
 
 class MCPRouter:
@@ -223,6 +355,8 @@ class MCPRouter:
     that may upload (``_BodyCap``). A request holds its slot while its body
     arrives, so the body also has ``MCP_BODY_SECONDS`` to arrive in, or
     ``MCP_UPLOAD_BODY_SECONDS`` for a token that may upload, then a 408.
+
+    Django's bodies are counted the same way (``_to_django``).
     """
 
     def __init__(self, django_app: ASGIApp, mcp_app: ASGIApp) -> None:
@@ -230,12 +364,20 @@ class MCPRouter:
         self.mcp_app = mcp_app
         self.mcp_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_REQUESTS)
         self.upload_slots = asyncio.Semaphore(settings.MCP_MAX_CONCURRENT_UPLOADS)
+        self.body_slots = asyncio.Semaphore(settings.REQUEST_BODY_LARGE_SLOTS)
+        # How many of those one caller may hold at once, everyone with no token of ours counted as one. See _to_django.
+        self._share_of_body_slots = max(1, settings.REQUEST_BODY_LARGE_SLOTS // 2)
+        self.stranger_body_slots = asyncio.Semaphore(self._share_of_body_slots)
+        # Kept while one of the caller's requests holds or waits for a slot.
+        self._caller_body_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         if path == MCP_PATH_PREFIX or path.startswith(f"{MCP_PATH_PREFIX}/"):
             wanted = [self.upload_slots, self.mcp_slots] if _may_carry_large_body(scope) else [self.mcp_slots]
             held: list[asyncio.Semaphore] = []
+            loop = asyncio.get_running_loop()
+            began = loop.time()
             # One finally gives back whatever was taken however the request
             # ends: a timeout, a client that hangs up mid-wait (a cancellation,
             # not a timeout), or a normal finish.
@@ -270,6 +412,8 @@ class MCPRouter:
                     if _states_large_body(scope) and not may_upload:
                         await _send_too_large(scope, send, cap, may_upload=False)
                         return
+                    # An upload waits once more, for memory, and the edge's clock runs through both.
+                    scope[DOOR_WAIT_SCOPE_KEY] = loop.time() - began
                     seconds = MCP_UPLOAD_BODY_SECONDS if may_upload else MCP_BODY_SECONDS
                     body = _BodyCap(receive, send, cap, seconds)
                     try:
@@ -288,7 +432,139 @@ class MCPRouter:
                 for slot in held:
                     slot.release()
         else:
-            await self.django_app(scope, receive, send)
+            await self._to_django(scope, receive, send)
+
+    def _body_slots_of(self, caller: str | None) -> asyncio.Semaphore:
+        if caller is None:
+            return self.stranger_body_slots
+        slots = self._caller_body_slots.get(caller)
+        if slots is None:
+            slots = self._caller_body_slots[caller] = asyncio.Semaphore(self._share_of_body_slots)
+        return slots
+
+    async def _to_django(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Django, behind a counted cap and a deadline on the request body.
+
+        Django's ASGI handler spools the whole body to a temporary file before
+        it routes, runs middleware or authenticates, so nothing inside Django
+        can refuse a body by its size: without this, anyone could post without
+        end to any URL, a 404 included. Past ``REQUEST_BODY_MAX_SIZE`` the
+        answer is a 413. A stated length over the cap is refused before a byte
+        of it is read.
+
+        A body has ``REQUEST_BODY_SECONDS`` to arrive, plus the time what has
+        arrived so far takes at ``REQUEST_BODY_MIN_BYTES_PER_SECOND``, then a
+        408. So a body that keeps up with that rate is never cut, whatever its
+        size, and one that stalls or trickles is.
+
+        The cap bounds one body, not how many are on disk at once. Django
+        moves a body to a temporary file past ``FILE_UPLOAD_MAX_MEMORY_SIZE``,
+        and nothing has authenticated anyone by then, so a body that grows
+        past that needs one of this process's ``REQUEST_BODY_LARGE_SLOTS``.
+        One that cannot get a slot within ``BODY_SLOT_WAIT_SECONDS`` is told to
+        retry with a 503. Smaller bodies never wait.
+
+        Nobody is known yet, so a slot is made hard to sit on. It is taken on
+        bytes that arrived, never on a length that was only stated. From then
+        on the body has ``BODY_SLOT_GRACE_SECONDS`` of slack and must keep up
+        with the minimum rate.
+
+        Keeping up costs a megabit a second for each slot, which a stranger
+        can pay. So bodies that carry no token this site signed may hold half
+        of the slots between them and no more, and an upload with a token
+        has the other half to wait for. The same goes for each user with a
+        token: a pipeline that sends fifty uploads at once holds half of the
+        slots, and the next user's upload does not wait for the fifty. What
+        that leaves: with one slot there is no half to keep back, and uploads
+        from a browser session count as a stranger's.
+
+        A slot bounds what is on disk. What is in memory once Django reads it
+        is bounded further in, by ``LargeUploadMiddleware``.
+
+        The slot is kept until Django returns, because that is when it lets
+        go of the temporary files the slot stands for. So the answer may not
+        take long to hand over either: while a slot is held, the app may spend
+        ``BODY_SLOT_GRACE_SECONDS`` in all waiting for the client to take it.
+        Past that the rest of the answer is dropped, Django finishes at once
+        and the server closes the connection.
+        """
+        cap, seconds = settings.REQUEST_BODY_MAX_SIZE, settings.REQUEST_BODY_SECONDS
+        stated = dict(scope.get("headers") or []).get(b"content-length")
+        if stated is not None and not _states_at_most(stated, cap):
+            await _refuse(receive, send, 413, f"Request body over {cap} bytes.", linger_bytes=2 * cap)
+            return
+        held: list[asyncio.Semaphore] = []
+
+        async def admit() -> bool:
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            try:
+                async with asyncio.timeout(BODY_SLOT_WAIT_SECONDS):
+                    for slot in (self._body_slots_of(_signed_caller(scope)), self.body_slots):
+                        await slot.acquire()
+                        held.append(slot)
+            except TimeoutError:
+                while held:
+                    held.pop().release()
+                return False
+            scope[DOOR_WAIT_SCOPE_KEY] = loop.time() - began
+            return True
+
+        waited = 0.0
+        abandoned = False
+
+        async def send_while_held(message: Any) -> None:
+            nonlocal waited, abandoned
+            if not held:
+                await send(message)
+                return
+            if abandoned:
+                return
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            try:
+                async with asyncio.timeout(BODY_SLOT_GRACE_SECONDS - waited):
+                    await send(message)
+            except TimeoutError:
+                abandoned = True
+            waited += loop.time() - began
+
+        # One finally gives the slot back however the request ends, a client
+        # that hangs up while it waits included. A refusal is sent after it,
+        # so the time spent reading on past one is not spent holding a slot.
+        refusal: tuple[int, str, int | None] | None = None
+        try:
+            body = _BodyCap(
+                receive,
+                send_while_held,
+                cap,
+                seconds,
+                keep_answer=False,
+                min_rate=settings.REQUEST_BODY_MIN_BYTES_PER_SECOND,
+                admit=admit,
+                admit_after=settings.FILE_UPLOAD_MAX_MEMORY_SIZE,
+                admit_grace=BODY_SLOT_GRACE_SECONDS,
+            )
+            try:
+                await self.django_app(scope, body.receive, body.send)
+            except Exception:
+                # The app may raise on the hang-up it was told about.
+                if not body.cut:
+                    raise
+            if body.started:
+                return
+            if body.timed_out:
+                refusal = (408, "Request body arrived too slowly.", None)
+            elif body.exceeded:
+                refusal = (413, f"Request body over {cap} bytes.", None)
+            elif body.unadmitted:
+                refusal = (503, BUSY, RETRY_AFTER_SECONDS)
+        finally:
+            while held:
+                held.pop().release()
+        if refusal is not None:
+            status, detail, retry_after = refusal
+            await _refuse(receive, send, status, detail, linger_bytes=2 * cap, retry_after=retry_after)
 
 
 class LifespanApp:

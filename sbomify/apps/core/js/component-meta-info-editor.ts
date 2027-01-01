@@ -1,6 +1,6 @@
 import Alpine from './alpine-init';
 import { getCsrfToken } from './csrf';
-import { isHttpUrl } from './utils';
+import { apiErrorText, isHttpUrl } from './utils';
 import type { ContactProfile, ComponentMetaInfo } from './types';
 import {
     ComponentEvents,
@@ -428,7 +428,7 @@ export function registerComponentMetaInfoEditor() {
 
                 if (!response.ok) {
                     const errorData = await response.json().catch(() => ({}));
-                    throw new Error(errorData.detail || `HTTP ${response.status}`);
+                    throw new Error(apiErrorText(errorData.detail) || `HTTP ${response.status}`);
                 }
 
                 this.hasUnsavedChanges = false;

@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from sbomify.apps.sboms.versioning import CycloneDXSupportedVersion
-
 from ..schemas import (
     CustomLicenseSchema,
+    CycloneDXSupportedVersion,
     SPDXPackage,
     SPDXSchema,
     get_cyclonedx_module,
@@ -233,6 +232,10 @@ def test_validate_cyclonedx_1_3_real_world_sbom(dependencytrack_frontend_sbom):
     assert payload.metadata.component.version == "4.13.6"
     assert payload.metadata.component.group == "@dependencytrack"
     assert payload.metadata.component.purl == "pkg:npm/%40dependencytrack/frontend@4.13.6"
+
+    # The payload keeps no list items, so read those from the model itself.
+    module = get_cyclonedx_module(CycloneDXSupportedVersion.v1_3)
+    payload = module.CyclonedxSoftwareBillOfMaterialsStandard(**dependencytrack_frontend_sbom)
 
     # Verify tools
     assert len(payload.metadata.tools) == 1

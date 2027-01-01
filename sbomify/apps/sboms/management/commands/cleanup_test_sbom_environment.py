@@ -16,6 +16,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--team-id",
             type=str,
+            required=True,
             help="Workspace ID to clean up test data for (flag name retained for compatibility).",
         )
         parser.add_argument(
@@ -25,17 +26,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        team_id = options.get("team_id")
-        dry_run = options.get("dry_run")
-
-        teams: list[Workspace]
-        if team_id:
-            teams = [Workspace.objects.get(id=team_id)]
-        else:
-            teams = list(Workspace.objects.all())
-
-        for team in teams:
-            self.cleanup_team_data(team, dry_run)
+        self.cleanup_team_data(Workspace.objects.get(id=options["team_id"]), options.get("dry_run"))
 
     def cleanup_team_data(self, team: Workspace, dry_run: bool | None) -> None:
         """Clean up test data for a specific workspace"""

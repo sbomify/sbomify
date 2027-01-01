@@ -119,6 +119,13 @@ class TestStripPurlVersion:
         result = strip_purl_version("pkg:pypi/requests?extension=whl")
         assert result == "pkg:pypi/requests?extension=whl"
 
+    @pytest.mark.parametrize(
+        "rest", ["?download_url=https://user@example.com/app.tgz", "#path@x", "?vcs_url=git@example.com:a/b#c@d"]
+    )
+    def test_an_at_sign_after_the_version_is_kept(self, rest):
+        assert strip_purl_version(f"pkg:generic/app{rest}") == f"pkg:generic/app{rest}"
+        assert strip_purl_version(f"pkg:generic/app@1.0{rest}") == f"pkg:generic/app{rest}"
+
     def test_invalid_purl_raises(self):
         with pytest.raises(PURLParseError):
             strip_purl_version("not-a-purl")

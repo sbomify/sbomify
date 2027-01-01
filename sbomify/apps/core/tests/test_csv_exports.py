@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from botocore.exceptions import ClientError
 
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.services import csv_exports
@@ -92,9 +93,8 @@ def inventory(sample_team_with_owner_member):
 def stub_sbom_bytes(inventory, monkeypatch):
     _, _, docs = inventory
 
-    def fake(sbom_id):
-        sbom = SBOM.objects.get(id=sbom_id)
-        return sbom, json.dumps(docs[sbom_id]).encode()
+    def fake(sbom, max_bytes):
+        return sbom, json.dumps(docs[sbom.id]).encode()
 
     monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
     return docs
@@ -110,6 +110,18 @@ class TestInventoryCsv:
         assert "requests,2.32.3,PSF,Apache-2.0,pkg:pypi/requests@2.32.3" in body
         assert "left-pad,1.3.0,npm,MIT,pkg:npm/left-pad@1.3.0" in body
 
+    def test_a_package_nested_in_another_is_in_every_export(self, inventory, stub_sbom_bytes):
+        team, _, docs = inventory
+        inner = {"type": "library", "name": "zlib", "version": "1.3.1", "licenses": [{"license": {"id": "Zlib"}}]}
+        layer = {"type": "container", "name": "layer", "components": [inner]}
+        for sbom_id in docs:
+            docs[sbom_id] = {"components": [{"type": "library", "name": "first"}, layer, {"name": "last"}]}
+
+        rows = csv_exports.export_inventory_csv(team).value.splitlines()
+        assert [row.split(",")[2] for row in rows[1:5]] == ["first", "layer", "zlib", "last"]
+        assert "Zlib,1," in csv_exports.export_licenses_csv(team).value
+        assert "zlib" in csv_exports.export_notice_text(team).value
+
     def test_formula_injection_is_neutralised(self, inventory, stub_sbom_bytes):
         team, _, _ = inventory
         import csv as stdlib_csv
@@ -124,7 +136,7 @@ class TestInventoryCsv:
     def test_unreadable_sbom_gets_an_explicit_row(self, inventory, monkeypatch):
         team, _, docs = inventory
 
-        def broken(sbom_id):
+        def broken(sbom, max_bytes):
             raise csv_exports.SBOMDataError("gone")
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
@@ -145,8 +157,8 @@ class TestInventoryCsv:
         )
         docs[newer.id] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}
 
-        def fake(sbom_id):
-            return SBOM.objects.get(id=sbom_id), json.dumps(docs[sbom_id]).encode()
+        def fake(sbom, max_bytes):
+            return sbom, json.dumps(docs[sbom.id]).encode()
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
         result = csv_exports.export_inventory_csv(team)
@@ -359,7 +371,7 @@ SCOPED = {
 def scoped_packages(inventory, monkeypatch):
     """Two unrelated npm packages that share a bare name and a version."""
     monkeypatch.setattr(
-        csv_exports, "get_sbom_data_bytes", lambda sbom_id: (SBOM.objects.get(id=sbom_id), json.dumps(SCOPED).encode())
+        csv_exports, "get_sbom_data_bytes", lambda sbom, max_bytes: (sbom, json.dumps(SCOPED).encode())
     )
     return inventory
 
@@ -407,8 +419,8 @@ class TestNoticeReport:
             "components": [{"type": "library", "name": "mystery", "version": "0.1"}],
         }
 
-        def fake(sbom_id):
-            return SBOM.objects.get(id=sbom_id), json.dumps(bare).encode()
+        def fake(sbom, max_bytes):
+            return sbom, json.dumps(bare).encode()
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
         result = csv_exports.export_notice_text(team)
@@ -431,8 +443,8 @@ class TestNoticeReport:
             ],
         }
 
-        def fake(sbom_id):
-            return SBOM.objects.get(id=sbom_id), json.dumps(hostile).encode()
+        def fake(sbom, max_bytes):
+            return sbom, json.dumps(hostile).encode()
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
         result = csv_exports.export_notice_html(team)
@@ -495,8 +507,8 @@ class TestNoticeReport:
             ],
         }
 
-        def fake(sbom_id):
-            return SBOM.objects.get(id=sbom_id), json.dumps(odd).encode()
+        def fake(sbom, max_bytes):
+            return sbom, json.dumps(odd).encode()
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", fake)
         result = csv_exports.export_notice_text(team)
@@ -511,7 +523,7 @@ class TestUnreadableSurfacing:
     def test_licenses_csv_counts_unreadable_artifacts(self, inventory, monkeypatch):
         team, _, _ = inventory
 
-        def broken(sbom_id):
+        def broken(sbom, max_bytes):
             raise csv_exports.SBOMDataError("gone")
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
@@ -521,7 +533,7 @@ class TestUnreadableSurfacing:
     def test_notice_lists_unreadable_artifacts(self, inventory, monkeypatch):
         team, _, _ = inventory
 
-        def broken(sbom_id):
+        def broken(sbom, max_bytes):
             raise csv_exports.SBOMDataError("gone")
 
         monkeypatch.setattr(csv_exports, "get_sbom_data_bytes", broken)
@@ -534,3 +546,75 @@ class TestUnreadableSurfacing:
 
         response = client.get("/api/v1/exports/notice?format=pdf", **get_api_headers(token))
         assert response.status_code == 400
+
+
+class _Store:
+    """A bucket that keeps count of what is asked of it."""
+
+    def __init__(self, files: dict[str, bytes], *, tells_size: bool = True) -> None:
+        self.files = files
+        self.tells_size = tells_size
+        self.requests: list[tuple[str, int]] = []
+
+    def get_sbom_data_prefix(self, name: str, length: int) -> bytes | None:
+        data = self.files.get(name)
+        data = None if data is None else data[:length]
+        self.requests.append((name, len(data or b"")))
+        return data
+
+    def get_sbom_size(self, name: str) -> int | None:
+        self.requests.append((name, 0))
+        if not self.tells_size:
+            raise ClientError({"Error": {"Code": "403"}}, "HeadObject")
+        return len(self.files[name])
+
+
+@pytest.mark.django_db
+class TestReads:
+    """What an export asks of the database and the store for each artifact."""
+
+    @pytest.fixture
+    def store(self, monkeypatch):
+        store = _Store({"f.json": json.dumps(CYCLONEDX).encode(), "b.json": json.dumps(SPDX).encode()})
+        monkeypatch.setattr("sbomify.apps.core.object_store.StorageClient", lambda bucket_type: store)
+        return store
+
+    @pytest.mark.parametrize("export", ["inventory", "licenses", "notice"])
+    def test_one_request_per_artifact_and_no_query_for_a_row_it_has(
+        self, inventory, store, django_assert_num_queries, export
+    ):
+        team, _, _ = inventory
+        run = {
+            "inventory": csv_exports.export_inventory_csv,
+            "licenses": csv_exports.export_licenses_csv,
+            "notice": csv_exports.export_notice_text,
+        }[export]
+
+        with django_assert_num_queries(1):
+            assert "MIT" in run(team).value
+
+        assert sorted(name for name, _ in store.requests) == ["b.json", "f.json"]
+
+    @pytest.mark.parametrize("tells_size", [True, False], ids=["states its size", "does not"])
+    def test_an_artifact_over_the_limit_is_named_and_not_downloaded(self, inventory, store, monkeypatch, tells_size):
+        team, _, _ = inventory
+        monkeypatch.setattr(csv_exports, "MAX_PARSE_BYTES", 2_000)
+        monkeypatch.setattr("sbomify.apps.sboms.utils._FIRST_READ_BYTES", 1_000)
+        store.files["f.json"] = json.dumps(CYCLONEDX).encode().ljust(100_000)
+        store.tells_size = tells_size
+
+        body = csv_exports.export_inventory_csv(team).value
+
+        assert "frontend,1.0,(unreadable artifact)" in body
+        assert "left-pad" in body
+        assert sum(size for name, size in store.requests if name == "f.json") <= (1_000 if tells_size else 3_001)
+
+    def test_an_artifact_of_exactly_the_limit_is_exported(self, inventory, store, monkeypatch):
+        team, _, _ = inventory
+        monkeypatch.setattr(csv_exports, "MAX_PARSE_BYTES", len(store.files["f.json"]))
+        monkeypatch.setattr("sbomify.apps.sboms.utils._FIRST_READ_BYTES", 100)
+
+        assert "requests,2.32.3" in csv_exports.export_inventory_csv(team).value
+
+        store.files["f.json"] += b" "
+        assert "requests,2.32.3" not in csv_exports.export_inventory_csv(team).value

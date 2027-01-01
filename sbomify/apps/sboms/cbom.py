@@ -19,31 +19,34 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Iterator
 from functools import cache
 from typing import Any
 
 from django.db.models import QuerySet
 
-from sbomify.apps.sboms.crypto_inventory import is_crypto_asset
+from sbomify.apps.sboms.crypto_inventory import every_component, is_crypto_asset
 
 logger = logging.getLogger(__name__)
 
+# Where a component or a dependency names another by its bom-ref, in CycloneDX 1.6 and 1.7.
+_REF_KEYS = frozenset(
+    "bom-ref ref dependsOn provides signatureAlgorithmRef subjectPublicKeyRef algorithmRef algorithm algorithms "
+    "cryptoRefArray encr prf integ ke auth tools".split()
+)
+
 
 def _document_from_cbom_sbom(cbom: Any) -> dict[str, Any] | None:
-    """Load a CBOM SBOM row's document from S3. ``None`` when absent or unreadable."""
-    from botocore.exceptions import BotoCoreError, ClientError
+    """Load a CBOM SBOM row's document from S3. ``None`` when absent or unreadable.
 
+    A storage fault is raised: a merged CBOM that leaves a member out because of
+    an outage reads as a complete one.
+    """
     from sbomify.apps.core.object_store import StorageClient
 
     if cbom is None or not cbom.sbom_filename:
         return None
-    try:
-        raw = StorageClient("SBOMS").get_sbom_data(cbom.sbom_filename)
-    except (ClientError, BotoCoreError) as exc:
-        # A missing/unreadable object must not 500 the merge — skip this CBOM, but
-        # log so a genuinely misconfigured/unreachable bucket stays diagnosable.
-        logger.warning("Could not load CBOM artifact %s from S3: %s", cbom.sbom_filename, exc)
-        return None
+    raw = StorageClient("SBOMS").get_sbom_data(cbom.sbom_filename)
     if not raw:
         return None
     try:
@@ -144,6 +147,43 @@ def _normalize_crypto_component(comp: dict[str, Any], spec_version: str) -> dict
     return out
 
 
+def _identity(component: dict[str, Any]) -> tuple[Any, ...]:
+    """What two components under one bom-ref must agree on to be one.
+
+    Where each was found may differ, and what is nested in each, which the merge brings together.
+    """
+    return tuple(component.get(key) for key in ("type", "group", "name", "version", "purl", "cryptoProperties"))
+
+
+def _refs(value: Any) -> Iterator[tuple[Any, Any, str]]:
+    """Every place below ``value`` that names a bom-ref, as the dict or list holding it, its key there and the ref."""
+    todo = [("", value)]
+    while todo:
+        field, holder = todo.pop()
+        for key, item in list(holder.items() if isinstance(holder, dict) else enumerate(holder)):
+            name = key if isinstance(holder, dict) else field
+            if isinstance(item, (dict, list)):
+                todo.append((name, item))
+            elif name in _REF_KEYS and isinstance(item, str):
+                yield holder, key, item
+
+
+def _clashing_refs(own: dict[str, tuple[Any, ...]], named: dict[str, tuple[Any, ...]]) -> set[str]:
+    """The refs in ``own`` that stand for something else in ``named``, or for something built on such a ref."""
+    users: dict[str, list[str]] = {}
+    for ref, identity in own.items():
+        for _holder, _key, used in _refs(list(identity)):
+            users.setdefault(used, []).append(ref)
+    clashing: set[str] = set()
+    todo = [ref for ref, identity in own.items() if named.get(ref, identity) != identity]
+    while todo:
+        ref = todo.pop()
+        if ref in named and ref not in clashing:
+            clashing.add(ref)
+            todo.extend(users.get(ref, ()))
+    return clashing
+
+
 def release_cbom_artifacts(release: Any, *, include_non_public: bool) -> QuerySet[Any]:
     """The release's CBOM artifacts that ``build_release_cbom`` reads for this audience.
 
@@ -175,7 +215,8 @@ def build_release_cbom(
 
     components: list[dict[str, Any]] = []
     dependencies: list[dict[str, Any]] = []
-    seen_refs: set[str] = set()
+    kept: dict[str, dict[str, Any]] = {}  # the component each bom-ref names in the merged document
+    named: dict[str, tuple[Any, ...]] = {}  # what each bom-ref stands for in the CBOMs merged so far
     dep_by_ref: dict[str, dict[str, Any]] = {}  # merge dependsOn for a shared source ref
     seen_components: set[Any] = set()
     found = False
@@ -191,25 +232,54 @@ def build_release_cbom(
             continue
         found = True
         # Mirror derive_crypto_inventory: a pure CBOM may carry its sole
-        # crypto asset in metadata.component, and the merged deliverable must
-        # not drop it.
+        # crypto asset in metadata.component, or nested in it, and the merged
+        # deliverable must not drop it.
         source_components = list(document.get("components") or [])
         document_metadata = document.get("metadata")
         meta_component = document_metadata.get("component") if isinstance(document_metadata, dict) else None
-        if is_crypto_asset(meta_component):
+        if any(is_crypto_asset(component) for component in every_component([meta_component])):
             source_components.append(meta_component)
-        for comp in source_components:
-            if not isinstance(comp, dict):
-                continue
+        source = {"components": source_components}
+        # The walk goes into the list a component has once the loop is done with it.
+        for holder in every_component([source]):
+            if "components" in holder:
+                nested = holder["components"] if isinstance(holder["components"], list) else []
+                holder["components"] = [
+                    _normalize_crypto_component(c, spec_version) for c in nested if isinstance(c, dict)
+                ]
+        source_components = source["components"]
+        source_dependencies = document.get("dependencies") or []
+        # A bom-ref is unique within its own document only, so one that stood for
+        # something else in an earlier CBOM gets a name of its own here.
+        own: dict[str, tuple[Any, ...]] = {}
+        for comp in every_component([*source_components, meta_component]):
+            ref = comp.get("bom-ref")
+            if isinstance(ref, str) and ref:
+                own.setdefault(ref, _identity(comp))
+        if renamed := {ref: f"{cbom_sbom.id}:{ref}" for ref in _clashing_refs(own, named)}:
+            for holder, key, ref in _refs([source_components, source_dependencies]):
+                holder[key] = renamed.get(ref, ref)
+        for ref, identity in own.items():
+            named.setdefault(renamed.get(ref, ref), identity)
+        pending = [(comp, components) for comp in reversed(source_components)]
+        while pending:
+            comp, siblings = pending.pop()
             ref = comp.get("bom-ref")
             # Only dedupe on a real string bom-ref; a malformed non-string ref is
             # unhashable and can't be a dedup key, so keep the component as-is.
-            if isinstance(ref, str) and ref:
-                if ref in seen_refs:
-                    continue
-                seen_refs.add(ref)
-            components.append(_normalize_crypto_component(comp, spec_version))
-        for dep in document.get("dependencies") or []:
+            earlier = kept.get(ref) if isinstance(ref, str) else None
+            if earlier is None:
+                siblings.append(comp)
+                if isinstance(ref, str) and ref:
+                    kept[ref] = comp
+                continue
+            # A repeat is not listed again, but what this CBOM nests in it may be new.
+            nested = comp.get("components", [])
+            pending.extend((child, earlier.setdefault("components", [])) for child in reversed(nested))
+        for comp in every_component(source_components):
+            if isinstance(ref := comp.get("bom-ref"), str) and ref:
+                kept.setdefault(ref, comp)
+        for dep in source_dependencies:
             if not isinstance(dep, dict):
                 continue
             ref = dep.get("ref")

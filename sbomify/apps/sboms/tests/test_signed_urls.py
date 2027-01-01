@@ -11,6 +11,7 @@ from django.test import Client
 from sbomify.apps.access_tokens.utils import token_fingerprint
 from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
+from sbomify.apps.core.tests.s3_fixtures import s3_sboms_mock  # noqa: F401
 from sbomify.apps.core.tests.shared_fixtures import team_with_business_plan  # noqa: F401
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM
@@ -560,30 +561,26 @@ class TestSignedURLIntegration:
         self.product.components.add(self.public_document_component)
         self.product.components.add(self.private_document_component)
 
-    def test_product_sbom_contains_signed_urls(self):
+    def test_product_sbom_contains_signed_urls(self, s3_sboms_mock):  # noqa: F811
         """Test that product SBOMs contain signed URLs for private components."""
-        with patch("sbomify.apps.sboms.apis.StorageClient") as mock_s3_client:
-            mock_s3_instance = MagicMock()
-            mock_s3_instance.get_sbom_data.return_value = b"""{
-                "bomFormat": "CycloneDX",
-                "specVersion": "1.6",
-                "metadata": {
-                    "component": {
-                        "name": "Test Component",
-                        "type": "library",
-                        "version": "1.0.0"
-                    }
+        s3_sboms_mock.uploaded_files[self.private_sbom.sbom_filename] = b"""{
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "metadata": {
+                "component": {
+                    "name": "Test Component",
+                    "type": "library",
+                    "version": "1.0.0"
                 }
-            }"""
-            mock_s3_client.return_value = mock_s3_instance
+            }
+        }"""
+        self.client.force_login(self.user)
 
-            self.client.force_login(self.user)
+        response = self.client.get(f"/api/v1/products/{self.product.id}/download")
 
-            url = f"/api/v1/products/{self.product.id}/download"
-            response = self.client.get(url)
-
-            assert response.status_code == 200
-            assert "application/json" in response.get("Content-Type", "")
+        assert response.status_code == 200
+        assert "application/json" in response.get("Content-Type", "")
+        assert f"/api/v1/sboms/{self.private_sbom.id}/download/signed?token=".encode() in response.content
 
     def test_unauthenticated_access_to_private_product_sbom(self):
         """Test that unauthenticated users can't access private product SBOMs."""

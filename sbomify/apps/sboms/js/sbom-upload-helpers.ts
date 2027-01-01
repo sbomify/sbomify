@@ -1,4 +1,5 @@
-export const MAX_UPLOAD_SIZE = 100 * 1024 * 1024;
+// The server passes its configured ceiling; this is only the fallback.
+export const DEFAULT_MAX_UPLOAD_SIZE_MB = 100;
 export const ALLOWED_MIME_TYPES = ['application/json', 'text/xml', 'application/xml'];
 export const ALLOWED_EXTENSIONS = ['.json', '.spdx', '.cdx', '.xml'];
 
@@ -23,9 +24,9 @@ export function buildUploadEndpoint(componentId: string, bomType: UploadBomType,
     return `${base}?${query}`
 }
 
-export function validateUploadFile(file: File, bomType: UploadBomType): string | null {
-    if (file.size > MAX_UPLOAD_SIZE) {
-        return 'File size must be 100MB or smaller'
+export function validateUploadFile(file: File, bomType: UploadBomType, maxSizeMb: number = DEFAULT_MAX_UPLOAD_SIZE_MB): string | null {
+    if (file.size > maxSizeMb * 1024 * 1024) {
+        return `File size must be ${maxSizeMb}MB or smaller`
     }
 
     const dotIndex = file.name.lastIndexOf('.')
