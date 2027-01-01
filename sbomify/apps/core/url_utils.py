@@ -9,7 +9,7 @@ on custom domains.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from django.conf import settings
 from django.db.models import Model
@@ -51,7 +51,7 @@ def is_linkable_url(url: str) -> bool:
     hyphen there for an option.
     """
     try:
-        parsed = urlparse(url)
+        parsed = urlsplit(url)
     except ValueError:
         return False
     if parsed.scheme == "mailto":
