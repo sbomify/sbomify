@@ -1374,7 +1374,7 @@ def compute_release_aggregate_fingerprint(release: Any) -> str:
     reliance on a delimiter byte that a name/URL could itself contain. (ADR-004:
     member artifacts are immutable, so the filename is a faithful fingerprint.)
     """
-    digest = hashlib.sha256(b"v7")
+    digest = hashlib.sha256(b"v8")
 
     def feed(*parts: Any) -> None:
         for part in parts:
