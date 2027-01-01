@@ -18,6 +18,76 @@ If you plan to contribute often or have a larger change to make, it is best to
 setup an environment for contribution, which is what the rest of these
 guidelines describe.
 
+## Reporting bugs
+
+Report bugs in the [GitHub issue tracker](https://github.com/sbomify/sbomify/issues).
+Search the existing issues first. If yours is new, open one and include:
+
+- The sbomify version. It is in the page footer. Say if you use
+  [app.sbomify.com](https://app.sbomify.com) or host sbomify yourself.
+- The steps that lead to the bug
+- What you expected, and what happened instead
+- Log lines or screenshots, if they help
+
+Issues are public. Remove tokens, names and customer data before you post.
+
+**Do not report a vulnerability in an issue.** Follow the
+[security policy](SECURITY.md#reporting-a-vulnerability) instead.
+
+## Requirements for a pull request
+
+### Coding style
+
+Contributions must follow these style guides:
+
+| Language | Style guide | Checked by |
+| --- | --- | --- |
+| Python | [PEP 8](https://peps.python.org/pep-0008/), with lines of up to 120 characters and the formatting of [Black](https://black.readthedocs.io/en/stable/the_black_code_style/current_style.html). Type hints are required. | `ruff check`, `ruff format`, `mypy` |
+| TypeScript | The [typescript-eslint recommended rules](https://typescript-eslint.io/users/configs/#recommended). Plain JavaScript is not accepted. | `bun lint`, `bun run type-check` |
+| Django templates | The [djLint rules](https://djlint.com/docs/linter/) | `djlint` |
+| Markdown | The [markdownlint rules](https://github.com/DavidAnson/markdownlint#rules--aliases) | `markdownlint` |
+
+The settings are in `pyproject.toml`, `eslint.config.js` and
+`.markdownlint.json`. CI runs these checks on every pull request. Run them
+yourself with `uv run pre-commit run --all-files`.
+
+Project conventions, such as naming, UI text and Django views, are in
+[AGENTS.md](AGENTS.md#key-conventions). For the stack, and for how dependencies
+are handled, see [DEVELOPER.md](DEVELOPER.md).
+
+### Tests
+
+Every major change must add or update automated tests in the same pull request.
+A major change is a new feature, a change in behaviour, a new or changed API
+endpoint, or a new or changed permission rule.
+
+- New functionality needs tests that cover it.
+- Changed behaviour needs its existing tests updated.
+- A bug fix needs a regression test, one that fails without the fix.
+
+This applies to Python and to TypeScript. Put new Python tests in the `tests`
+directory of the app, they run with pytest. Put new TypeScript tests next to the
+code in a `*.spec.ts` file, they run with `bun test`.
+
+### Signed commits
+
+Sign your commits. The `master` branch accepts only
+[signed commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
+
+## Code review
+
+Every change to `master` goes through a pull request.
+
+- CI runs the style checks, the tests, a build of the Docker image and the code
+  scans. Correct what they report.
+- GitHub Copilot may also review a pull request.
+- The change must meet the requirements above. In UI code, a raw hex colour or
+  text that breaks the [copy rules](AGENTS.md#copy-anything-a-user-reads) is a
+  review blocker.
+- GitHub allows the merge when every review thread is resolved, every commit is
+  signed and CodeQL reports no new error and no new security alert of high
+  severity or above.
+
 ## Development Environment Setup
 
 ### GitHub Repository Clone
@@ -70,7 +140,7 @@ To prepare your dedicated GitHub repository:
    ```sh
    # edit, edit, edit
    git add *
-   git commit -m 'A useful commit message'
+   git commit -S -m 'A useful commit message'
    git push
    ```
 

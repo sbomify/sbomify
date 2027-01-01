@@ -64,6 +64,26 @@ For more information, see [sbomify.com](https://sbomify.com).
 - Authenticated with scoped personal access tokens: the tools an agent is offered follow its token's scopes
 - See [docs/mcp.md](docs/mcp.md) for connecting a client, the settings, and troubleshooting
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+[report a bug](CONTRIBUTING.md#reporting-bugs) and what a
+[pull request needs](CONTRIBUTING.md#requirements-for-a-pull-request). Report
+vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+### Repositories
+
+These repositories are part of sbomify. All of them are in active development.
+
+| Repository | Purpose | Part of an sbomify release |
+| --- | --- | --- |
+| [sbomify](https://github.com/sbomify/sbomify) | This repository: the web application, the API and the Helm chart | Yes |
+| [py-libtea](https://github.com/sbomify/py-libtea) | Python library for the Transparency Exchange API (TEA) | Yes, as the `libtea` package |
+| [sbom-tools](https://github.com/sbomify/sbom-tools) | Builds the vulnerability scanner that sbomify runs, and the tools that sbomify-action runs | Yes, the `osv-scanner` binary |
+| [sbomify-action](https://github.com/sbomify/sbomify-action) | GitHub Action that generates SBOMs and uploads them to sbomify | No, it has its own releases |
+
+The other repositories are on the [organisation page](https://github.com/sbomify).
+
 ## Architecture Decision Records (ADRs)
 
 We use Architecture Decision Records (ADRs) to document significant architectural decisions made in this project. ADRs provide context and rationale for decisions, helping current and future contributors understand why certain approaches were chosen.
@@ -81,6 +101,8 @@ For detailed information about the deployment process, including:
 See [docs/deployment.md](docs/deployment.md).
 
 For full production deployment instructions, see [the deployment guide](docs/deployment.md).
+
+To check the signature of a release, see [Verify a release](docs/verifying-releases.md).
 
 ### Kubernetes
 
@@ -498,31 +520,32 @@ python manage.py dt_tracked_scope
 
 ### Running test cases
 
-Before running tests, you need to up docker-compose.tests.yml:
+The tests run in Docker. Start the test services first:
 
 ```bash
 docker compose -f docker-compose.tests.yml up -d
 ```
 
-Run the tests using Django's test profile:
+Then run the tests in the `tests` container:
 
 ```bash
 # Run all tests with coverage
-uv run coverage run -m pytest
+docker compose -f docker-compose.tests.yml exec tests uv run coverage run -m pytest
 
 # Run specific test groups
-uv run coverage run -m pytest core/tests/
-uv run coverage run -m pytest sboms/tests/
-uv run coverage run -m pytest teams/tests/
+docker compose -f docker-compose.tests.yml exec tests uv run pytest sbomify/apps/core/tests/
+docker compose -f docker-compose.tests.yml exec tests uv run pytest sbomify/apps/sboms/tests/
+docker compose -f docker-compose.tests.yml exec tests uv run pytest sbomify/apps/teams/tests/
 
 # Run with debugger on failure
-uv run coverage run -m pytest --pdb -x -s
+docker compose -f docker-compose.tests.yml exec tests uv run pytest --pdb -x -s
 
 # Generate coverage report
-uv run coverage report
+docker compose -f docker-compose.tests.yml exec tests uv run coverage report
 ```
 
-Test coverage must be at least 80% to pass CI checks.
+CI runs the tests on every pull request. The coverage target is 80%:
+`coverage report` fails below it.
 
 ### E2E Snapshot (Screenshot) Tests
 
@@ -737,24 +760,5 @@ uv run pre-commit run
 
 ### Docker Compose Configuration
 
-A `docker-compose.prod.yml` file is available for production-like setups. **Note:** This configuration is not fully tested and is not recommended for use in real production environments as-is. The provided settings are for demonstration and staging purposes only and will be updated and improved in the future.
-
-For production deployments, generate a secure signing salt for signed URLs:
-
-```bash
-# Generate a secure signing salt for signed URLs
-export SIGNED_URL_SALT="$(openssl rand -hex 32)"
-```
-
-The `SIGNED_URL_SALT` is used to sign download URLs for private components in product SBOMs.
-
-To try a production-like stack:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml build
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-```
-
-You will need to set appropriate environment variables and ensure your reverse proxy, storage, and database are configured securely.
-
-> **Warning:** Do not use the provided production compose setup as-is for real deployments. Review and harden all settings, secrets, and network exposure before using in production.
+Use `docker-compose.yml` with `bin/deploy.sh`. The [deployment guide](docs/deployment.md)
+has the steps, the environment variables and the secrets you need to set.
