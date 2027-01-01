@@ -39,6 +39,15 @@ x-dev-env: &dev-env
   VITE_DEV_SERVER_PORT: ${VITE_DEV_SERVER_PORT:-5170}
 
 services:
+  # On loopback, for Django and database tools run on the host.
+  sbomify-db:
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+  sbomify-redis:
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+
   keycloak:
     logging: *default-logging
     image: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}

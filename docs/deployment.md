@@ -44,6 +44,79 @@ later with `REDIS_IMAGE`: neither reads the other's data files, so stop the
 stack and remove `<project>_sbomify_valkey_data` first, or the new server exits
 at startup.
 
+### Upgrading from published database ports
+
+Earlier versions of `docker-compose.yml` published PostgreSQL (5432) and Valkey
+(6379) on every interface of the host. Docker opens published ports ahead of
+host firewalls such as ufw, so they were reachable from the network unless
+something in front of the host blocked them.
+
+Download the new `docker-compose.yml` and deploy. Both containers are recreated
+without a published port and keep their volumes. `POSTGRES_PORT` and
+`REDIS_PORT` no longer have an effect outside development.
+
+To reach the database from the host, run the client in the container:
+
+```bash
+docker compose exec sbomify-db psql -U sbomify sbomify
+```
+
+If a tool on the host needs the port, publish it on loopback in a
+`docker-compose.override.yml`, which Compose reads when no `-f` is given:
+
+```yaml
+services:
+  sbomify-db:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+### Upgrading from default secrets
+
+`docker-compose.yml` has development values for four secrets. They are public,
+so sbomify no longer starts on them in production. The log names each one it
+found. An install that sets all four needs no change.
+
+| Variable | New value | What changes |
+| --- | --- | --- |
+| `SECRET_KEY` | `openssl rand -base64 32` | Everyone signs in again. Personal access tokens have to be created again. |
+| `SIGNED_URL_SALT` | `openssl rand -base64 32` | Download links already handed out stop working. |
+| `KEYCLOAK_CLIENT_SECRET` or `OIDC_CLIENT_SECRET` | The client secret at your identity provider | If the client there uses `dev-client-secret`, generate a new one there first. |
+| `DATABASE_PASSWORD` | `openssl rand -hex 32` | See below. |
+
+Put the new values in the file that has your other settings. The commands in
+this guide and `deploy.sh` read `override.env`. If your settings are in `.env`,
+add the values there and leave `--env-file ./override.env` out of the commands,
+or move everything to `override.env`. **Do not split them over the two files:**
+`--env-file` replaces `.env`, so a setting that is only in `.env`, such as the
+database name or the storage endpoint, goes back to its default without a
+warning.
+
+In a Compose override file, do not set them on `sbomify-backend` alone. The
+migrations, the worker and the scheduler check them too.
+
+On a new install whose database has never started, setting `DATABASE_PASSWORD`
+is enough. An existing database keeps the password its volume was created with,
+which is `sbomify` if you never set one. **Setting only the variable then locks
+sbomify out of the database.** Change the password in the database first. This
+needs no old password and leaves the data as it is:
+
+```bash
+docker compose exec sbomify-db psql -U sbomify -d sbomify -c '\password'
+```
+
+Then set `DATABASE_PASSWORD` to the same value and deploy. Do the two together:
+until the deploy, the running app cannot open new database connections.
+
+For an external database, change the password there instead.
+
+Download the new `deploy.sh` as well. It checks the configuration before it
+replaces anything that runs. To run that check yourself:
+
+```bash
+docker compose --env-file ./override.env run --rm --no-deps sbomify-backend python manage.py check
+```
+
 ## Quick Start
 
 ```bash
@@ -61,8 +134,10 @@ APP_BASE_URL=https://your-domain.com
 # Generate secrets (run these commands and paste the output below):
 # openssl rand -base64 32
 # openssl rand -base64 32
+# openssl rand -hex 32
 SECRET_KEY=PASTE_GENERATED_SECRET_HERE
 SIGNED_URL_SALT=PASTE_GENERATED_SALT_HERE
+DATABASE_PASSWORD=PASTE_GENERATED_PASSWORD_HERE
 
 # Keycloak (setup externally first)
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -104,8 +179,9 @@ docker compose ps
 The deploy script:
 
 1. Pulls and verifies the image signature
-2. Deploys all services
-3. Cleans up unused resources
+2. Checks that the new image starts with your configuration
+3. Deploys all services
+4. Cleans up unused resources
 
 > **Production:** Use a reverse proxy (nginx/Caddy) for SSL termination. App runs on port 8000.
 
@@ -156,6 +232,9 @@ APP_BASE_URL=https://your-domain.com
 SECRET_KEY=your-generated-secret-key
 # Generate with: openssl rand -base64 32
 SIGNED_URL_SALT=your-generated-salt
+# Generate with: openssl rand -hex 32. The bundled database takes it when it is
+# first created. To change it later, see "Upgrading from default secrets".
+DATABASE_PASSWORD=your-generated-password
 
 # Keycloak
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -254,7 +333,7 @@ docker compose logs -f sbomify-backend
 ### Scale Services
 
 ```bash
-docker compose up -d --scale sbomify-backend=3 --scale sbomify-worker=2
+docker compose --env-file ./override.env up -d --scale sbomify-backend=3 --scale sbomify-worker=2
 ```
 
 ### Database Operations

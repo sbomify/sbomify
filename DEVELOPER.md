@@ -19,7 +19,8 @@ Before starting the development environment, you must add the following entry to
 To set up your local environment, simply run:
 
 ```bash
-docker-compose up
+./bin/developer_mode.sh build
+./bin/developer_mode.sh start
 ```
 
 This command will handle starting all required services for development.
@@ -236,7 +237,7 @@ We use **Sentry** to catch and track bugs in both the backend and frontend. Ensu
 
 ## Getting Started
 
-1. Run `docker-compose up` to start all necessary services.
+1. Run `./bin/developer_mode.sh start` to start all necessary services.
 2. Configure your environment file as needed.
 3. Install dependencies for:
    - Python: Use `uv sync`.
