@@ -20,6 +20,7 @@ from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifac
 from sbomify.apps.oidc.models import OIDCBinding
 from sbomify.apps.oidc.services import provision_bot_user_for_binding
 from sbomify.apps.sboms.models import SBOM
+from sbomify.apps.tea.models import TeaRemoteArtifact, TeaRemoteRelease, TeaSubscription
 
 pytestmark = pytest.mark.django_db
 
@@ -312,3 +313,62 @@ def test_bot_reads_a_release_diff_only_on_a_product_it_publishes_to(bot_token, o
 
     assert diff(own_release, own_next) == 200
     assert diff(other_release, other_next) == 404
+
+
+# ---------------------------------------------------------------------------
+# Remote TEA artifacts. Pinning one changes what a release contains, so it
+# follows the rule the other release endpoints apply to the bot.
+# ---------------------------------------------------------------------------
+
+
+def _remote_artifact(product: Product, name: str) -> TeaRemoteArtifact:
+    component = Component.objects.create(
+        team=product.team, name=name, component_type=Component.ComponentType.TEA_SUBSCRIPTION
+    )
+    product.components.add(component)
+    subscription = TeaSubscription.objects.create(
+        component=component,
+        api_base_url="https://tea.example.com/tea/v1.0.0",
+        spec_version="1.0.0",
+        remote_component_uuid=f"uuid-{name}",
+        remote_name=name,
+    )
+    remote_release = TeaRemoteRelease.objects.create(subscription=subscription, uuid=f"r-{name}", version="1.0")
+    return TeaRemoteArtifact.objects.create(
+        release=remote_release, uuid=f"a-{name}", version=1, name=name, snapshot={}, snapshot_fingerprint=name
+    )
+
+
+def _pin(token: str, release: Release, artifact: TeaRemoteArtifact):
+    return Client().post(
+        f"/api/v1/tea-subscriptions/releases/{release.id}/pins",
+        data=json.dumps({"remote_artifact_id": artifact.id}),
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {token}",
+    )
+
+
+def test_bot_cannot_reach_the_remote_pins_of_a_product_it_does_not_publish_to(bot_token, other_release):
+    artifact = _remote_artifact(other_release.product, "theirs")
+
+    for path in ("pins", "pinnable"):
+        url = f"/api/v1/tea-subscriptions/releases/{other_release.id}/{path}"
+        assert _get(url, bot_token).status_code == 404, path
+    assert _pin(bot_token, other_release, artifact).status_code == 404
+    assert not other_release.artifacts.filter(remote_artifact__isnull=False).exists()
+
+
+def test_bot_cannot_pin_from_another_products_subscription(bot_token, own_release, other_release):
+    artifact = _remote_artifact(other_release.product, "theirs")
+
+    assert _pin(bot_token, own_release, artifact).status_code == 404
+    assert not own_release.artifacts.filter(remote_artifact__isnull=False).exists()
+
+
+def test_bot_lists_and_pins_the_remote_artifacts_of_its_own_product(bot_token, own_release):
+    artifact = _remote_artifact(own_release.product, "ours")
+    base = f"/api/v1/tea-subscriptions/releases/{own_release.id}"
+
+    assert [item["id"] for item in _get(f"{base}/pinnable", bot_token).json()] == [artifact.id]
+    assert _pin(bot_token, own_release, artifact).status_code == 201
+    assert [item["remote_artifact_id"] for item in _get(f"{base}/pins", bot_token).json()] == [artifact.id]

@@ -49,6 +49,9 @@ EARLY_WARNING_WITHIN = timedelta(hours=24)
 NOTIFICATION_WITHIN = timedelta(hours=72)
 VULNERABILITY_FINAL_REPORT_WITHIN = timedelta(days=14)
 
+# How far ahead of ours a client's clock may be before a time counts as the future.
+CLOCK_SKEW = timedelta(minutes=5)
+
 
 def add_one_month(moment: datetime) -> datetime:
     """The same day next month, or that month's last day when it is shorter."""

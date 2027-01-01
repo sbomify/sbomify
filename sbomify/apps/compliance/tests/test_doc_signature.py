@@ -15,11 +15,17 @@ Covers:
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 from django.test import Client
 from django.urls import reverse
+from freezegun import freeze_time
+from PIL import Image, ImageFile
 
 from sbomify.apps.compliance.models import (
     CRAAssessment,
@@ -28,8 +34,15 @@ from sbomify.apps.compliance.models import (
     OSCALAssessmentResult,
     OSCALCatalog,
 )
-from sbomify.apps.core.models import Product
+from sbomify.apps.compliance.services.document_generation_service import (
+    _build_document_context,
+    _render_template,
+    declaration_is_signed,
+    generate_document,
+)
+from sbomify.apps.core.models import Component, Product
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.sboms.models import SBOM
 
 pytestmark = pytest.mark.django_db
 
@@ -89,6 +102,26 @@ def _put(client: Client, assessment_id: str, payload: dict) -> tuple[int, dict]:
     return resp.status_code, body
 
 
+def _add_component(product: Product, name: str, component_type: str = Component.ComponentType.BOM) -> Component:
+    component = Component.objects.create(name=name, team=product.team, component_type=component_type)
+    product.components.add(component)
+    return component
+
+
+def _sign(client: Client, assessment: CRAAssessment) -> None:
+    status, body = _put(
+        client,
+        assessment.id,
+        {
+            "place": "Berlin, Germany",
+            "name": "Ada Signer",
+            "function": "Managing Director",
+            "image": _TINY_PNG_DATA_URL,
+        },
+    )
+    assert status == 200, body
+
+
 class TestSignatureProperty:
     def test_is_signed_false_until_all_fields_present(self, assessment):
         assert not assessment.is_signed
@@ -130,6 +163,17 @@ class TestSignatureGet:
         assert body["place"] == ""
         assert body["is_signed"] is False
         assert body["signed_at"] is None
+
+    def test_a_signature_does_not_cover_a_changed_declaration(self, assessment, web_client):
+        _sign(web_client, assessment)
+        url = f"/api/v1/compliance/cra/{assessment.id}/signature"
+        assert web_client.get(url).json()["is_signed"] is True
+
+        Product.objects.filter(pk=assessment.product_id).update(name="Other product")
+
+        body = web_client.get(url).json()
+        assert body["is_signed"] is False
+        assert body["signed_at"] is not None
 
 
 class TestSignaturePut:
@@ -255,6 +299,35 @@ class TestSignaturePut:
         assert status == 400
         assert body["error_code"] == "signature_invalid_image"
 
+    @pytest.mark.parametrize(
+        ("size", "expected"),
+        [
+            ((5120, 800), None),  # the pad at five times its CSS size
+            ((13000, 13000), "signature_image_too_large"),  # some 20 KB of file
+        ],
+    )
+    def test_limits_the_image_in_pixels(self, assessment, web_client, size, expected):
+        png = io.BytesIO()
+        Image.new("1", size).save(png, "PNG")
+        image = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode("ascii")
+        status, body = _put(
+            web_client, assessment.id, {"place": "Berlin", "name": "Rana", "function": "Maintainer", "image": image}
+        )
+        assert (status, body.get("error_code")) == (400 if expected else 200, expected)
+
+    @pytest.mark.parametrize("weasyprint_loaded", [False, True])
+    @pytest.mark.parametrize("missing", [2000, 12])  # in the middle of the picture, and the end marker only
+    def test_rejects_a_png_that_is_cut_off(self, assessment, web_client, monkeypatch, missing, weasyprint_loaded):
+        # Importing WeasyPrint sets this for the whole process, and Pillow then loads what there is of a file.
+        monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", weasyprint_loaded)
+        png = io.BytesIO()
+        Image.effect_noise((300, 100), 50).save(png, "PNG")
+        image = "data:image/png;base64," + base64.b64encode(png.getvalue()[:-missing]).decode("ascii")
+        status, body = _put(
+            web_client, assessment.id, {"place": "Berlin", "name": "Rana", "function": "Maintainer", "image": image}
+        )
+        assert (status, body["error_code"]) == (400, "signature_invalid_image")
+
     def test_rejects_non_png_bytes(self, assessment, web_client):
         """Valid base64 of arbitrary bytes (e.g. JPEG, HTML, plain
         text) must be rejected. Without the PNG-magic check the DoC
@@ -283,32 +356,198 @@ class TestDoCTemplateSignatureBlock:
 
         assert result.ok
         text = result.value or ""
-        # Underscores remain — none of the four fields were captured.
+        # Underscores remain: none of the fields were captured.
         assert "**Place:** _______________" in text
+        assert "**Date:** _______________" in text
         assert "**Name:** _______________" in text
         assert "**Function:** _______________" in text
         assert "**Signature:** _______________" in text
 
-    def test_renders_filled_block_when_signed(self, assessment):
+    def test_renders_filled_block_when_signed(self, assessment, web_client):
         from sbomify.apps.compliance.services.document_generation_service import get_document_preview
 
-        assessment.signature_place = "Berlin, Germany"
-        assessment.signature_name = "Rana Aurangzaib"
-        assessment.signature_function = "Lead Maintainer"
-        assessment.signature_image = _TINY_PNG_DATA_URL
-        assessment.save()
+        _sign(web_client, assessment)
+        assessment.refresh_from_db()
 
         result = get_document_preview(assessment, CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY)
 
         assert result.ok
         text = result.value or ""
         assert "**Place:** Berlin, Germany" in text
-        assert "**Name:** Rana Aurangzaib" in text
-        assert "**Function:** Lead Maintainer" in text
+        assert "**Name:** Ada Signer" in text
+        assert "**Function:** Managing Director" in text
         # The signature line emits a Markdown image (rendered into <img>
         # by the public reader) rather than an underscore placeholder.
         assert f"![Signature]({_TINY_PNG_DATA_URL})" in text
         assert "**Signature:** _______________" not in text
+
+
+@pytest.fixture
+def documents():
+    """An object store that keeps what is written, by key."""
+    stored: dict[str, bytes] = {}
+    with patch("sbomify.apps.core.object_store.StorageClient") as client:
+        client.return_value.upload_data_as_file.side_effect = lambda bucket, key, data: stored.update({key: data})
+        yield stored
+
+
+class TestSignatureBelongsToWhatWasSigned:
+    """The block names a person, so it stands only on the text they signed, under the day they signed it."""
+
+    DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
+
+    def _generate(self, assessment, documents) -> tuple[CRAGeneratedDocument, str]:
+        """Generate the declaration in a new request, and return it with its stored text."""
+        result = generate_document(CRAAssessment.objects.get(pk=assessment.pk), self.DECLARATION)
+        assert result.ok, result.error
+        return result.value, documents[result.value.storage_key].decode()
+
+    def test_a_later_generation_keeps_the_day_it_was_signed(self, assessment, web_client, documents):
+        with freeze_time("2026-03-02 10:00"):
+            _sign(web_client, assessment)
+        with freeze_time("2026-03-09 10:00"):
+            first, text = self._generate(assessment, documents)
+        with freeze_time("2026-08-01 10:00"):
+            CRAGeneratedDocument.objects.update(is_stale=True)
+            second, later_text = self._generate(assessment, documents)
+
+        assert "**Date:** 2026-03-02" in text
+        assert later_text == text
+        assert (second.version, second.generated_at, second.is_stale) == (1, first.generated_at, False)
+
+    @pytest.mark.parametrize(
+        ("model", "change"),
+        [
+            (Product, {"name": "Other product"}),
+            (CRAAssessment, {"product_category": "class_ii", "conformity_assessment_procedure": "module_h"}),
+            (CRAAssessment, {"support_period_end": "2040-01-01"}),
+        ],
+    )
+    def test_a_changed_declaration_is_unsigned(self, assessment, web_client, documents, model, change):
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+        assert "![Signature]" in signed
+
+        model.objects.update(**change)
+        document, text = self._generate(assessment, documents)
+
+        assert document.version == 2
+        for field in ("Place", "Date", "Name", "Function", "Signature"):
+            assert f"**{field}:** _______________" in text
+        assert "Ada Signer" not in text
+
+    def test_undoing_the_change_restores_the_signed_text(self, assessment, web_client, documents):
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+        Product.objects.update(name="Other product")
+        self._generate(assessment, documents)
+
+        Product.objects.update(name="Sig Test Product")
+
+        assert self._generate(assessment, documents)[1] == signed
+
+    def test_signing_again_covers_the_changed_declaration(self, assessment, web_client, documents):
+        _sign(web_client, assessment)
+        Product.objects.update(name="Other product")
+        assert "![Signature]" not in self._generate(assessment, documents)[1]
+
+        _sign(web_client, assessment)
+
+        text = self._generate(assessment, documents)[1]
+        assert "Other product" in text
+        assert "![Signature]" in text
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(lambda p, c: c.sbom_set.all().delete(), id="its only SBOM is deleted"),
+            pytest.param(lambda p, c: c.delete(), id="its only component is deleted"),
+            pytest.param(lambda p, c: SBOM.objects.create(name="new", component=c, format="spdx"), id="SPDX upload"),
+            pytest.param(lambda p, c: _add_component(p, "Bootloader"), id="a component without an SBOM"),
+            pytest.param(
+                lambda p, c: _add_component(p, "Radio", Component.ComponentType.TEA_SUBSCRIPTION),
+                id="a component followed on another server",
+            ),
+        ],
+    )
+    def test_the_products_sboms_do_not_end_a_signature(self, assessment, web_client, documents, change):
+        """The declaration points to the package's SBOM list, so it reads the same whatever the list says."""
+        component = _add_component(assessment.product, "Firmware")
+        SBOM.objects.create(name="fw", component=component, format="cyclonedx")
+        _sign(web_client, assessment)
+        _, signed = self._generate(assessment, documents)
+
+        change(assessment.product, component)
+
+        assert declaration_is_signed(CRAAssessment.objects.get(pk=assessment.pk))
+        document, text = self._generate(assessment, documents)
+        assert (document.version, text) == (1, signed)
+        assert "![Signature]" in text
+
+
+class TestSignatureFromBeforeTheTextWasRecorded:
+    """It stays on the declaration on file, and does not move to one that says something else."""
+
+    DECLARATION = CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY
+
+    @pytest.fixture
+    def on_file(self, assessment) -> str:
+        """A declaration as the previous release wrote it: in its words, and dated the day it was generated."""
+        component = _add_component(assessment.product, "Firmware")
+        SBOM.objects.create(name="fw", component=component, format="cyclonedx")
+        CRAAssessment.objects.update(
+            signature_place="Berlin",
+            signature_name="Ada Signer",
+            signature_function="Managing Director",
+            signature_image=_TINY_PNG_DATA_URL,
+            signed_at=datetime(2026, 3, 1, tzinfo=UTC),
+        )
+        assessment.refresh_from_db()
+        context = _build_document_context(assessment, self.DECLARATION)
+        text = _render_template(self.DECLARATION, {**context, "is_signed": True, "signature_date": "2026-03-09"})
+        now = (
+            "- `sboms/`: the Software Bills of Materials in this package. "
+            "`sboms/README.md` names each component that has one and each that lacks one ("
+        )
+        assert text.count(now) == 1
+        text = text.replace(now, "- `sboms/*.cdx.json` \N{EM DASH} Software Bill of Materials in CycloneDX format (")
+        with freeze_time("2026-03-09 10:00"):
+            CRAGeneratedDocument.objects.create(
+                assessment=assessment,
+                document_kind=self.DECLARATION,
+                storage_key=f"compliance/{assessment.pk}/declaration_of_conformity.md",
+                content_hash=hashlib.sha256(text.encode()).hexdigest(),
+            )
+        return text
+
+    def _generate(self, assessment, documents) -> tuple[int, str, bool]:
+        """Generate the declaration in a new request: its version, its stored text, and whether it is signed."""
+        assessment = CRAAssessment.objects.get(pk=assessment.pk)
+        result = generate_document(assessment, self.DECLARATION)
+        assert result.ok, result.error
+        return result.value.version, documents[result.value.storage_key].decode(), declaration_is_signed(assessment)
+
+    def test_it_stands_while_the_declaration_reads_the_same(self, assessment, documents, on_file):
+        assert self._generate(assessment, documents) == (1, on_file, True)
+
+        _add_component(assessment.product, "Bootloader")
+        assert self._generate(assessment, documents) == (1, on_file, True)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(lambda: Product.objects.update(name="Other product"), id="another name"),
+            pytest.param(lambda: SBOM.objects.all().delete(), id="no CycloneDX SBOM for the package"),
+        ],
+    )
+    def test_it_ends_when_the_declaration_no_longer_holds(self, assessment, documents, on_file, change):
+        change()
+
+        version, text, is_signed = self._generate(assessment, documents)
+
+        assert (version, is_signed) == (2, False)
+        assert "![Signature]" not in text
+        assert "sboms/*.cdx.json" not in text
 
 
 class TestImageRendering:

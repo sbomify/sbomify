@@ -134,7 +134,13 @@ def _public_frameworks(team: Workspace, product: Product | None = None) -> Servi
         if not categories:
             continue
         refreshed, finished = monitored_catalogs.get(catalog.source, (set(), None))
-        is_monitored = catalog.id in refreshed
+        # A sync never writes a product's own status, so the provider does not vouch for one shown as passing.
+        set_by_hand = any(
+            control["is_product_specific"] and control["status"] == ControlStatus.Status.COMPLIANT
+            for category in detail.value or []
+            for control in category["controls"]
+        )
+        is_monitored = catalog.id in refreshed and not set_by_hand
         verified_at = finished if is_monitored else None
         # Never carry internal totals, scores, notes or non-passing statuses into
         # a public context. Counts here describe only the visible passing controls.

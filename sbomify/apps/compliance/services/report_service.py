@@ -17,6 +17,7 @@ from django.utils import timezone
 from sbomify.apps.compliance.audit import log_cra_report_event
 from sbomify.apps.compliance.models import CRAAssessment, CRAReport, CRAReportFiling
 from sbomify.apps.compliance.reporting import (
+    CLOCK_SKEW,
     DEADLINE_STAGES,
     STAGE_LABELS,
     Stage,
@@ -46,6 +47,11 @@ _PRODUCT_TYPES: dict[str, tuple[str, str]] = {
 }
 
 _DATE_FIELDS = ("aware_at", "occurred_at", "measure_available_at")
+_AWARE_IN_FUTURE = "The time you became aware is in the future. Enter it in UTC."
+
+
+def _in_future(moment: datetime) -> bool:
+    return moment > timezone.now() + CLOCK_SKEW
 
 
 def _schedule(report: CRAReport) -> None:
@@ -172,6 +178,8 @@ def create_report(
 
     if kind not in CRAReport.Kind.values:
         return ServiceResult.failure("Choose a vulnerability or an incident.", status_code=400)
+    if _in_future(aware_at):
+        return ServiceResult.failure(_AWARE_IN_FUTURE, status_code=400)
     product = Product.objects.filter(pk=product_id, team=team).first()
     if product is None:
         return ServiceResult.failure("Product not found", status_code=404)
@@ -237,8 +245,11 @@ def update_report(
     if errors:
         return ServiceResult.failure("; ".join(f"{key}: {error}" for key, error in errors.items()), 400)
     dates = dates or {}
-    if "aware_at" in dates and dates["aware_at"] is None:
-        return ServiceResult.failure("When you became aware is required.", 400)
+    if "aware_at" in dates:
+        if dates["aware_at"] is None:
+            return ServiceResult.failure("When you became aware is required.", 400)
+        if _in_future(dates["aware_at"]):
+            return ServiceResult.failure(_AWARE_IN_FUTURE, 400)
 
     with transaction.atomic():
         report = _lock(report)
@@ -272,7 +283,7 @@ def update_report(
             user=user,
             team_id=report.team_id,
             report_id=report.pk,
-            detail={"fields": sorted(changed)},
+            detail={"changed": sorted(changed)},
         )
         _announce(report, "updated")
     _schedule(report)
@@ -328,6 +339,9 @@ def record_filing(
     limit = CRAReportFiling._meta.get_field("srp_reference").max_length or 0
     if len(srp_reference) > limit:
         return ServiceResult.failure(f"The ENISA reference is at most {limit} characters.", status_code=400)
+    # Nor can its time, which also dates an incident's final report.
+    if filed_at and _in_future(filed_at):
+        return ServiceResult.failure("The filing time is in the future. Enter it in UTC.", status_code=400)
 
     try:
         with transaction.atomic():
@@ -335,6 +349,11 @@ def record_filing(
             if revision is not None and revision != report.revision:
                 return ServiceResult.failure(
                     "This report changed after you opened it. Check the values, then record the filing again.", 409
+                )
+            # The form asks for minutes, so a filing in the minute of becoming aware still counts.
+            if filed_at and filed_at < report.aware_at.replace(second=0, microsecond=0):
+                return ServiceResult.failure(
+                    "The filing time is before you became aware. Correct whichever of the two is wrong.", 400
                 )
             if stage not in filable_stages(report):
                 if report.is_closed and stage != Stage.USERS_INFORMED:

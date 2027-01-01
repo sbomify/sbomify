@@ -379,6 +379,15 @@ class CRAAssessment(models.Model):
         related_name="+",
         help_text="User who saved the signature on this assessment.",
     )
+    # Empty on a signature given before this was recorded: see
+    # ``_signed_before_texts_were_recorded``.
+    signed_content_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="SHA-256 of the declaration this signature was given for, with its signature block empty.",
+    )
 
     @property
     def authorized_rep_is_recorded(self) -> bool:
@@ -448,6 +457,9 @@ class CRAAssessment(models.Model):
     @property
     def is_signed(self) -> bool:
         """Whether the manufacturer signature block is fully captured.
+
+        Not whether it covers the declaration as it reads now, which is for
+        ``declaration_is_signed`` to say.
 
         Mirrors the API's signing rules so that records populated outside
         the API (admin, manual SQL, future migration) don't render as

@@ -257,7 +257,8 @@ def invite(request: HttpRequest, workspace_key: str) -> HttpResponseForbidden | 
         invite_user_form = InviteUserForm(can_grant_owner=can_grant_owner)
         context["invite_user_form"] = invite_user_form
 
-    return render(request, "teams/invite.html.j2", context)
+    # A form that comes back from a POST was refused. The status says so to the audit log.
+    return render(request, "teams/invite.html.j2", context, status=400 if request.method == "POST" else 200)
 
 
 @require_http_methods(["GET", "POST"])

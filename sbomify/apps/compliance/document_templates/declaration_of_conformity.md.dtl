@@ -94,7 +94,7 @@ The object of the declaration described above is in conformity with Regulation (
 
 The following artifacts accompanying this declaration demonstrate conformity:
 
-- `sboms/*.cdx.json` — Software Bill of Materials in CycloneDX format (_Annex I Part II(1)_)
+- {# The first wording is for signatures given before their text was recorded. Changing the second one ends every signature given for it. #}{% if names_cyclonedx %}`sboms/*.cdx.json` — Software Bill of Materials in CycloneDX format{% else %}`sboms/`: the Software Bills of Materials in this package. `sboms/README.md` names each component that has one and each that lacks one{% endif %} (_Annex I Part II(1)_)
 - `documents/vulnerability-disclosure-policy.md` — Coordinated Vulnerability Disclosure policy (_Annex I Part II(5)-(6)_)
 - `documents/risk-assessment.md` — Cybersecurity risk assessment (_Annex VII §3_)
 - `documents/user-instructions.md` — User information and instructions (_Annex II_)
@@ -110,7 +110,7 @@ The following artifacts accompanying this declaration demonstrate conformity:
 
 {# All-or-nothing: ``is_signed`` is true only when every Annex V Section 8 field is present, so a partial save (text without image, or vice-versa) renders as fully blank rather than a half-signed DoC that an auditor could mistake for the real thing. #}
 - **Place:** {% if is_signed %}{{ signature_place }}{% else %}_______________{% endif %}
-- **Date:** {{ date }}
+- **Date:** {% if is_signed %}{{ signature_date }}{% else %}_______________{% endif %}
 - **Name:** {% if is_signed %}{{ signature_name }}{% else %}_______________{% endif %}
 - **Function:** {% if is_signed %}{{ signature_function }}{% else %}_______________{% endif %}
 - **Signature:** {% if is_signed %}![Signature]({{ signature_image }}){% else %}_______________{% endif %}

@@ -53,6 +53,15 @@ class TestExportControlsCsv:
         assert row_cc71[3] == ControlStatus.Status.NOT_IMPLEMENTED
         assert row_cc71[5] == ""  # No Last Updated for unset status
 
+    def test_a_cell_that_starts_a_formula_is_written_as_text(self, sample_catalog, sample_controls, sample_user) -> None:
+        sample_controls[0].title = "@SUM(1+1)"
+        sample_controls[0].save()
+        upsert_status(sample_controls[0], None, ControlStatus.Status.PARTIAL, sample_user, notes="=1+1")
+
+        rows = list(csv.reader(io.StringIO(export_controls_csv(sample_catalog.team, sample_catalog).value)))
+
+        assert (rows[1][1], rows[1][4]) == ("'@SUM(1+1)", "'=1+1")
+
     def test_csv_empty_catalog(self, sample_catalog) -> None:
         """A catalog with no controls should still return a header."""
         from sbomify.apps.controls.models import Control

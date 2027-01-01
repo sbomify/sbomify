@@ -8,10 +8,13 @@ from unittest.mock import patch
 import pytest
 
 from sbomify.apps.compliance.models import (
+    CRAAssessment,
     OSCALFinding,
 )
+from sbomify.apps.compliance.services.export_service import export_lock
 from sbomify.apps.compliance.services.wizard_service import get_or_create_assessment
 from sbomify.apps.core.models import Product
+from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.teams.models import ContactEntity, ContactProfile, ContactProfileContact
 
@@ -457,7 +460,8 @@ class TestCreateExport:
 
         # Mark steps 1-4 complete and answer all findings (required for export)
         assessment_with_contacts.completed_steps = [1, 2, 3, 4]
-        assessment_with_contacts.save(update_fields=["completed_steps"])
+        assessment_with_contacts.is_eu_established = True
+        assessment_with_contacts.save(update_fields=["completed_steps", "is_eu_established"])
 
         from sbomify.apps.compliance.models import OSCALFinding
 
@@ -481,6 +485,69 @@ class TestCreateExport:
         data = response.json()
         assert "content_hash" in data
         assert "manifest" in data
+
+
+@patch("sbomify.apps.compliance.services.export_service.build_export_package")
+@patch("sbomify.apps.compliance.services.document_generation_service.regenerate_all", return_value=ServiceResult.success())
+class TestStartingAnExport:
+    @pytest.fixture
+    def export(self, authenticated_api_client, assessment):
+        assessment.completed_steps = [1, 2, 3, 4]
+        assessment.is_eu_established = True
+        assessment.save(update_fields=["completed_steps", "is_eu_established"])
+        OSCALFinding.objects.filter(assessment_result=assessment.oscal_assessment_result).update(status="satisfied")
+        client, token = authenticated_api_client
+        client.raise_request_exception = False
+        return lambda: client.post(f"/api/v1/compliance/cra/{assessment.id}/export", **get_api_headers(token))
+
+    def test_a_second_one_is_refused_while_the_first_runs(self, regenerate, build, export, assessment):
+        with export_lock(assessment):
+            response = export()
+
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "export_running"
+        regenerate.assert_not_called()
+        build.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("answer", "representative", "refused"),
+        [(None, "", True), (False, "EU Rep GmbH", True), (False, "", False)],
+        ids=["unanswered", "half-entered", "no representative"],
+    )
+    def test_the_eu_representation_must_be_complete(
+        self, regenerate, build, export, assessment, answer, representative, refused
+    ):
+        """What the Step 5 page asks for. A representative is optional, but not half of one."""
+        build.return_value = ServiceResult.failure("built", status_code=502)
+        assessment.is_eu_established, assessment.authorized_rep_name = answer, representative
+        assessment.save(update_fields=["is_eu_established", "authorized_rep_name"])
+
+        response = export()
+
+        assert response.json()["error"] == (" ".join(assessment.eu_representation_problems) if refused else "built")
+        assert response.status_code == (400 if refused else 502)
+        assert build.called is not refused
+
+    def test_another_assessment_is_not_held_up(self, regenerate, build, export):
+        build.return_value = ServiceResult.failure("built", status_code=502)
+        with export_lock(CRAAssessment(id="another")):
+            assert export().json()["error"] == "built"
+
+    def test_a_failed_one_lets_the_next_start(self, regenerate, build, export):
+        build.side_effect = [RuntimeError("boom"), ServiceResult.failure("built", status_code=502)]
+
+        assert export().status_code == 500
+        assert export().json()["error"] == "built"
+
+        regenerate.return_value = ServiceResult.failure("no documents", status_code=502)
+        assert export().json()["error"] == "no documents"
+        assert export().json()["error"] == "no documents"
+
+    def test_a_cache_outage_does_not_stop_exports(self, regenerate, build, export):
+        """The production cache ignores its own outages and answers None."""
+        build.return_value = ServiceResult.failure("built", status_code=502)
+        with patch("sbomify.apps.compliance.services.export_service.cache.add", return_value=None):
+            assert export().json()["error"] == "built"
 
 
 class TestDownloadExport:

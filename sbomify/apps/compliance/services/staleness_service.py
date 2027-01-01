@@ -21,6 +21,17 @@ STALENESS_MAP: dict[str, list[str]] = {
         DocumentKind.DECLARATION_OF_CONFORMITY,
         DocumentKind.SECURITY_TXT,
     ],
+    # Two scope answers that the declaration does not print.
+    "intended_use": [
+        DocumentKind.RISK_ASSESSMENT,
+        DocumentKind.USER_INSTRUCTIONS,
+    ],
+    "target_markets": [
+        DocumentKind.RISK_ASSESSMENT,
+        DocumentKind.SECURITY_TXT,
+        DocumentKind.EARLY_WARNING,
+        DocumentKind.FULL_NOTIFICATION,
+    ],
     "manufacturer_contact": [
         DocumentKind.VDP,
         DocumentKind.SECURITY_TXT,
@@ -107,7 +118,7 @@ def check_staleness(assessment: CRAAssessment) -> ServiceResult[dict[str, Any]]:
     from sbomify.apps.sboms.models import SBOM
 
     latest_sbom_date = (
-        SBOM.objects.filter(component__products__id=assessment.product_id)
+        SBOM.objects.filter(component__products__id=assessment.product_id, bom_type=SBOM.BomType.SBOM)
         .aggregate(latest=Max("created_at"))
         .get("latest")
     )

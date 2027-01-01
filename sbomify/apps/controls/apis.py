@@ -716,12 +716,12 @@ def list_evidence(request: HttpRequest, control_id: str) -> tuple[int, Any]:
     if not can(request, "workspace:read", team):
         return 403, ErrorResponse(detail="Forbidden")
 
-    control_status, cs_err = _resolve_control_status(control_id, team)
-    if cs_err:
-        return cs_err
+    try:
+        control = Control.objects.get(id=control_id, catalog__team=team)
+    except Control.DoesNotExist:
+        return 404, ErrorResponse(detail="Control not found")
 
-    assert control_status is not None
-    evidence_qs = ControlEvidence.objects.filter(control_status=control_status)
+    evidence_qs = ControlEvidence.objects.filter(control_status__control=control, control_status__product__isnull=True)
     return 200, [
         ControlEvidenceSchema(
             id=ev.id,
@@ -884,7 +884,7 @@ def public_controls_summary(request: HttpRequest, workspace_key: str) -> HttpRes
     except Workspace.DoesNotExist:
         return 404, ErrorResponse(detail="Workspace not found")
 
-    if not team.is_public:
+    if team.key != workspace_key or not team.is_public:
         return 404, ErrorResponse(detail="Workspace not found")
 
     result = get_public_controls(team)
@@ -936,7 +936,7 @@ def public_product_controls_summary(
     except Workspace.DoesNotExist:
         return 404, ErrorResponse(detail="Workspace not found")
 
-    if not team.is_public:
+    if team.key != workspace_key or not team.is_public:
         return 404, ErrorResponse(detail="Workspace not found")
 
     try:

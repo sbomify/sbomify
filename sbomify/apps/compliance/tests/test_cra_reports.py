@@ -972,6 +972,34 @@ class TestFilingEvents:
 
 
 @pytest.mark.django_db
+class TestReportTimes:
+    """A filing can never be corrected, and an incident's final report is due from the time of its notification."""
+
+    @pytest.mark.parametrize(("ahead", "ok"), [(timedelta(minutes=2), True), (timedelta(hours=2), False)])
+    def test_nobody_became_aware_in_the_future(self, team, owner, product, report, ahead, ok):
+        moment = timezone.now() + ahead
+
+        created = report_service.create_report(team, owner, kind="incident", product_id=product.id, aware_at=moment)
+        updated = report_service.update_report(report, owner, dates={"aware_at": moment})
+
+        assert (created.ok, updated.ok) == (ok, ok)
+        report.refresh_from_db()
+        assert report.aware_at == (moment if ok else AWARE)
+
+    @pytest.mark.parametrize("filed_at", [AWARE - timedelta(minutes=1), timezone.now() + timedelta(days=30)])
+    def test_a_filing_time_that_cannot_be_is_refused(self, report, owner, filed_at):
+        result = report_service.record_filing(report, owner, stage=Stage.NOTIFICATION, filed_at=filed_at)
+
+        assert not result.ok and result.status_code == 400
+        assert not report.filings.exists()
+
+    def test_a_filing_in_the_minute_of_becoming_aware_counts(self, report, owner):
+        CRAReport.objects.filter(pk=report.pk).update(aware_at=AWARE + timedelta(seconds=37))
+
+        assert report_service.record_filing(report, owner, stage=Stage.EARLY_WARNING, filed_at=AWARE).ok
+
+
+@pytest.mark.django_db
 class TestBrokerDown:
     def test_a_saved_filing_survives_a_broker_failure_and_is_scheduled_later(
         self, team, owner, report, django_capture_on_commit_callbacks

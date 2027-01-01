@@ -59,10 +59,10 @@ class _Store:
             raise RuntimeError("storage unavailable")
         self.uploads[key] = data
 
-    def get_file_data(self, bucket, key):
-        return b""
+    def upload_file(self, bucket, path, key):
+        self.upload_data_as_file(bucket, key, Path(path).read_bytes())
 
-    def get_sbom_data(self, filename):
+    def get_file_data(self, bucket, key):
         return b""
 
 
@@ -262,7 +262,10 @@ class TestSignExport:
         assert len(events) == 1
         assert events[0].package_id == package.id
         assert events[0].content_hash == SIGNED_DIGEST
-        assert (events[0].signed_by, events[0].issuer) == (SIGNER, GOOGLE)
+        assert events[0].issuer == GOOGLE
+        # The package names the signer, who may be a person. The trail points to the package.
+        assert SIGNER not in events[0].getMessage()
+        assert not hasattr(events[0], "signed_by")
         assert events[0].user_id == sample_user.id
 
 
@@ -271,6 +274,9 @@ class TestExportAuditEvent:
     def test_every_export_is_audited_with_its_hash(self, assessment_with_docs, sample_user):
         with (
             patch("sbomify.apps.compliance.services.export_service.StorageClient", return_value=_Store()),
+            patch(
+                "sbomify.apps.compliance.services.export_service._get_generated_doc_content", return_value=b"doc text"
+            ),
             _records("sbomify.compliance.audit") as records,
         ):
             result = build_export_package(assessment_with_docs, sample_user)

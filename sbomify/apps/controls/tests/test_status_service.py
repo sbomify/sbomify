@@ -132,3 +132,67 @@ class TestGetControlsSummary:
         assert result.ok
         assert result.value["total"] == 0
         assert result.value["percentage"] == 0.0
+
+
+@pytest.mark.django_db
+class TestSyncedCatalog:
+    """A connected provider sets the workspace's statuses. A product's own status is not part of its sync."""
+
+    @pytest.fixture
+    def connection(self, sample_catalog):
+        from sbomify.apps.controls.models import ControlCatalog
+        from sbomify.apps.integrations.models import Integration
+
+        sample_catalog.source = ControlCatalog.Source.VANTA
+        sample_catalog.save()
+        return Integration.objects.create(team=sample_catalog.team, provider=Integration.Provider.VANTA)
+
+    @pytest.fixture
+    def product(self, sample_catalog):
+        from sbomify.apps.core.models import Product
+
+        return Product.objects.create(team=sample_catalog.team, name="Router")
+
+    @pytest.fixture
+    def can_edit(self, rf, sample_user, sample_catalog):
+        from sbomify.apps.controls.services.page_context import controls_table_context
+
+        def ask(product=None) -> bool:
+            request = rf.get("/")
+            request.user, request.session = sample_user, {}
+            return controls_table_context(request, sample_catalog, product)["can_edit"]
+
+        return ask
+
+    def test_a_workspace_status_is_changed_at_the_provider(
+        self, connection, can_edit, sample_controls, sample_user
+    ) -> None:
+        control = sample_controls[0]
+        one = upsert_status(control, None, "compliant", sample_user)
+        several = bulk_update_statuses([{"control_id": control.id, "status": "compliant"}], sample_user)
+
+        assert (one.status_code, several.status_code) == (409, 400)
+        assert "Change it in Vanta" in one.error and several.error == one.error
+        assert not ControlStatus.objects.exists()
+        assert can_edit() is False
+
+    def test_a_product_status_stays_editable(self, connection, can_edit, product, sample_controls, sample_user) -> None:
+        first, second = sample_controls[:2]
+        update = {"control_id": second.id, "status": "compliant", "product_id": product.id}
+
+        assert upsert_status(first, product, "compliant", sample_user).ok
+        assert bulk_update_statuses([update], sample_user).ok
+        assert can_edit(product) is True
+
+    @pytest.mark.parametrize("needs_reconnecting", [False, True])
+    def test_a_catalog_nothing_syncs_can_be_edited_again(
+        self, connection, can_edit, sample_controls, sample_user, needs_reconnecting
+    ) -> None:
+        if needs_reconnecting:
+            connection.status = connection.Status.REVOKED
+            connection.save()
+        else:
+            connection.delete()
+
+        assert upsert_status(sample_controls[0], None, "compliant", sample_user).ok
+        assert can_edit() is True

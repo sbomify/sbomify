@@ -777,6 +777,55 @@ def custom_domain_challenge(team_pk: int, domain: str) -> str:
     return salted_hmac("sbomify.custom-domain-challenge", f"{team_pk}:{domain}", algorithm="sha256").hexdigest()
 
 
+#: Where a custom domain answers the verification probe.
+DOMAIN_CHECK_PATH = "/.well-known/com.sbomify.domain-check"
+
+#: Below the custom domain itself, where a CNAME leaves no room for another record.
+DOMAIN_PROOF_LABEL = "_sbomify-verification"
+# Two callers wait for the answer: a certificate request and a page that saves a domain.
+DOMAIN_PROOF_TIMEOUT_SECONDS = 3
+
+
+def domain_proof_required() -> bool:
+    """Whether a custom domain needs its owner's TXT record.
+
+    Workspaces of strangers share a deployment that has billing. Without
+    billing it is one organization's own, often on a network with no public DNS.
+    """
+    from sbomify.apps.billing.config import is_billing_enabled
+
+    return is_billing_enabled()
+
+
+def domain_proof_value(team_pk: int) -> str:
+    """The TXT record that names one workspace. Public, as DNS is, and the same for each of its domains."""
+    from django.utils.crypto import salted_hmac
+
+    return f"sbomify-verification={salted_hmac('sbomify.custom-domain-proof', str(team_pk)).hexdigest()[:32]}"
+
+
+def domain_names_workspace(team_pk: int, domain: str) -> bool:
+    """Whether the owner of ``domain`` chose this workspace, by its TXT record.
+
+    That the domain points here proves nothing about the workspace: every
+    custom domain points at the same place. Only its owner can write its DNS.
+    """
+    if not domain_proof_required():
+        return True
+
+    import dns.exception
+    import dns.resolver
+
+    try:
+        answer = dns.resolver.resolve(
+            f"{DOMAIN_PROOF_LABEL}.{domain}.", "TXT", lifetime=DOMAIN_PROOF_TIMEOUT_SECONDS, search=False
+        )
+    except (dns.exception.DNSException, OSError):
+        return False
+    wanted = domain_proof_value(team_pk).encode()
+    return any(b"".join(record.strings).strip() == wanted for record in answer)
+
+
 def invalidate_custom_domain_cache(domain: str | None) -> None:
     """
     Invalidate the cache for a custom domain.

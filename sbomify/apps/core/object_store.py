@@ -13,6 +13,7 @@ import functools
 import hashlib
 import logging
 import re
+import shutil
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -246,7 +247,10 @@ class S3ObjectStoreClient(ObjectStoreClient):
         self._resource.Bucket(bucket_name).upload_file(file_path, key)
 
     def download_file(self, bucket_name: str, key: str, file_path: str) -> None:
-        self._resource.Bucket(bucket_name).download_file(key, file_path)
+        # One GET. boto3's own download_file asks for a HEAD first, which a store may refuse.
+        body = self._resource.Bucket(bucket_name).Object(key).get()["Body"]
+        with open(file_path, "wb") as file:
+            shutil.copyfileobj(body, file)
 
     @property
     def _client(self) -> Any:

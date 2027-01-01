@@ -46,7 +46,8 @@ class TestIssuingOwnerInvitations:
 
         response = _invite(_client_for(team, admin), team, "admin1-alt@example.com", "owner")
 
-        assert response.status_code == 200
+        assert response.status_code == 400
+        assert 'value="admin1-alt@example.com"' in response.content.decode()
         assert not Invitation.objects.filter(team=team).exists()
 
     def test_admin_cannot_invite_themselves_as_owner(self, team, make_member):

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 
+from sbomify.apps.compliance.audit import log_assessment_event
 from sbomify.apps.compliance.models import (
     CRAAssessment,
     CRAExportPackage,
@@ -231,6 +232,7 @@ def get_or_create_assessment(
         existing = CRAAssessment.objects.get(product=product)
         return ServiceResult.success(existing)
 
+    log_assessment_event("cra.assessment.created", user=user, assessment=assessment)
     return ServiceResult.success(assessment)
 
 
@@ -406,18 +408,13 @@ def _build_step_2_context(assessment: CRAAssessment) -> ServiceResult[dict[str, 
             else:
                 check["waived"] = False
                 unwaived_fail_count += 1
-        # Cross-check the waiver-adjusted count against the run's
-        # own ``fail_count`` summary. If the run reports failures
-        # that didn't materialise as ``failing_checks`` entries
-        # (e.g. a truncated payload where ``findings`` was dropped
-        # but ``summary`` survived), trust the higher number so an
-        # unwaivable failure can't silently bypass the Annex I
-        # Part II(1) gate. The overlay adjustments below still
-        # apply — any trusted unwaived failure keeps
-        # ``effectively_passing`` false.
+        # A failure the run counts but does not list (e.g. a truncated
+        # payload where ``findings`` was dropped but ``summary``
+        # survived) has no waiver, so it still holds the Annex I
+        # Part II(1) gate.
         summary_fail_count = bsi.get("fail_count")
-        if isinstance(summary_fail_count, int) and summary_fail_count > unwaived_fail_count:
-            unwaived_fail_count = summary_fail_count
+        if isinstance(summary_fail_count, int):
+            unwaived_fail_count += max(0, summary_fail_count - len(failing))
         bsi["unwaived_fail_count"] = unwaived_fail_count
         # Component now "effectively passing" if every failing check
         # is waived AND the scan itself completed + the format is
@@ -774,8 +771,7 @@ def save_step_data(
 
         log_step_save(
             user=user,
-            assessment_id=str(result.value.pk),
-            team_id=result.value.team_id,
+            assessment=result.value,
             step=step,
             before=before,
             after=_audit_snapshot(result.value, step),
@@ -939,9 +935,12 @@ def _save_step_1(
                 status_code=400,
             )
     else:
-        chosen = _CATEGORY_DEFAULT_PROCEDURE.get(
-            assessment.product_category, CRAAssessment.ConformityProcedure.MODULE_A
-        )
+        # Absent means unchanged, unless the category no longer allows the stored one.
+        chosen = assessment.conformity_assessment_procedure
+        if chosen not in allowed:
+            chosen = _CATEGORY_DEFAULT_PROCEDURE.get(
+                assessment.product_category, CRAAssessment.ConformityProcedure.MODULE_A
+            )
 
     # Class I + Module A requires harmonised standard (CRA Art 32(2))
     if (
@@ -1059,6 +1058,10 @@ def _save_step_2(
     user: User,
 ) -> ServiceResult[CRAAssessment]:
     """Save Step 2: SBOM Compliance.
+
+    The step reports on the SBOMs and does not require a passing one: it can
+    be completed without. The export package and its declaration then say
+    which components have an SBOM.
 
     Accepts an optional ``waivers`` payload: a dict mapping BSI
     finding id to ``{"justification": str}``. Every entry is stamped
@@ -1222,6 +1225,8 @@ def _save_step_3(
             saved.append(finding)
         # Mirrored as one batch, inside the same transaction as the answers.
         sync_cra_findings(saved, user)
+        # An answer taken back reopens steps on the row, and the save below writes them.
+        assessment.refresh_from_db(fields=["status", "completed_steps"])
 
         # Update vulnerability handling fields. Reject wrong-type
         # inputs with a controlled 400 — Step 1 already behaves this
@@ -1328,6 +1333,12 @@ def _save_step_4(
             val = data[field]
             if not isinstance(val, str):
                 continue
+            # A stored address is not checked again, so an old one does not block the rest of the step.
+            if field == "support_email" and val.strip() and val != assessment.support_email:
+                try:
+                    validate_email(val.strip())
+                except DjangoValidationError:
+                    return ServiceResult.failure(f"{field} must be a valid email address", status_code=400)
             setattr(assessment, field, val)
 
     _mark_step_complete(assessment, 4)
@@ -1636,6 +1647,7 @@ def save_scope_screening(
     log_scope_screening_change(
         user=user,
         product_id=str(product.id),
+        product_name=product.name,
         team_id=product.team_id,
         before=before,
         after=after,
@@ -1644,8 +1656,7 @@ def save_scope_screening(
         flipped_assessment, prior_status, after_status, reason = transition
         log_assessment_stale_transition(
             user=user,
-            assessment_id=str(flipped_assessment.pk),
-            team_id=flipped_assessment.team_id,
+            assessment=flipped_assessment,
             before_status=prior_status,
             after_status=after_status,
             reason=reason,

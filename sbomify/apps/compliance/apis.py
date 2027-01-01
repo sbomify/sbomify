@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 from typing import Any
 
 from django.http import HttpRequest, HttpResponse
@@ -14,6 +15,7 @@ from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import User
 
+from .audit import log_assessment_event
 from .models import CRAAssessment, CRAExportPackage, OSCALFinding, OSCALObservation
 from .permissions import check_cra_access
 from .schemas import (
@@ -374,6 +376,15 @@ def create_observation(
         method=payload.method,
         evidence_document=evidence_doc,
     )
+    log_assessment_event(
+        "cra.evidence.added",
+        user=request.user,  # type: ignore[arg-type]
+        assessment=result,
+        finding_id=str(finding.pk),
+        observation_id=str(obs.pk),
+        method=obs.method,
+        evidence_document_id=payload.evidence_document_id or None,
+    )
 
     return 201, ObservationSchema(
         id=obs.id,
@@ -403,7 +414,7 @@ def generate_document(request: HttpRequest, assessment_id: str, kind: str) -> _R
 
     from .services.document_generation_service import generate_document as _generate
 
-    gen = _generate(result, kind)
+    gen = _generate(result, kind, request.user)  # type: ignore[arg-type]
     if not gen.ok:
         return gen.status_code or 400, ErrorResponse(error=gen.error or "Unknown error")
 
@@ -510,11 +521,6 @@ def download_document_pdf(request: HttpRequest, assessment_id: str, kind: str) -
 _SIGNATURE_FIELD_MAX = 255
 _SIGNATURE_IMAGE_MAX_BYTES = 64 * 1024  # ~64 KB ceiling for the canvas PNG payload.
 _SIGNATURE_DATA_URL_PREFIX = "data:image/png;base64,"
-# PNG signature — every valid PNG starts with these 8 bytes (ISO/IEC 15948).
-# Used to reject payloads that pass the data-URL prefix check but carry
-# something other than an actual PNG (a transposed JPEG, a hand-crafted
-# blob with the right header, base64-encoded HTML, etc.).
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 @router.get(
@@ -522,17 +528,23 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
     response={200: SignatureResponseSchema, 403: ErrorResponse, 404: ErrorResponse},
 )
 def get_doc_signature(request: HttpRequest, assessment_id: str) -> _Response:
-    """Read the manufacturer signature block stored on the assessment."""
+    """Read the manufacturer signature block stored on the assessment.
+
+    ``is_signed`` is false when the declaration changed after it was signed.
+    """
     result = _get_assessment_or_error(request, assessment_id)
     if not isinstance(result, CRAAssessment):
         return result
+
+    from .services.document_generation_service import declaration_is_signed
+
     return 200, SignatureResponseSchema(
         place=result.signature_place,
         name=result.signature_name,
         function=result.signature_function,
         image=result.signature_image,
         signed_at=result.signed_at.isoformat() if result.signed_at else None,
-        is_signed=result.is_signed,
+        is_signed=declaration_is_signed(result),
     )
 
 
@@ -565,6 +577,9 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
     from datetime import datetime, timezone
 
     from django.db import transaction
+    from PIL import Image
+
+    from .services.pdf_service import MAX_IMAGE_PIXELS
 
     result = _get_assessment_or_error(request, assessment_id, require_mutable=True)
     if not isinstance(result, CRAAssessment):
@@ -588,17 +603,8 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
                 error_code="signature_field_too_long",
             )
 
-    # Image validation runs in four stages so a payload that survives
-    # the prefix check can't slip past as malformed bytes:
-    #   1. data-URL prefix gate
-    #   2. strict base64 decode (rejects whitespace / invalid alphabet)
-    #   3. PNG magic-byte check on the decoded payload
-    #   4. decoded-byte size cap (the previous version capped the
-    #      base64 string length, which over-counted by ~33%)
-    # We don't decode the IDAT or count non-blank pixels — the front
-    # end already enforces ``pad.isEmpty()``, and a bytes-level PNG
-    # check is sufficient to keep the DoC renderer / WeasyPrint from
-    # blowing up on garbage server-side.
+    # Prefix, strict base64, then the PNG itself, read by Pillow. The size in
+    # pixels has its own limit, because a small file can hold a huge image.
     image = payload.image
     if not image.startswith(_SIGNATURE_DATA_URL_PREFIX):
         return 400, ErrorResponse(
@@ -619,19 +625,28 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             error="Signature image must be valid base64.",
             error_code="signature_invalid_image",
         )
-    if not decoded.startswith(_PNG_MAGIC):
+    try:
+        with Image.open(io.BytesIO(decoded), formats=["PNG"]) as png:
+            pixels = png.width * png.height
+            # open() reads the header only, so a cut off file passes it. load() is no
+            # check either: WeasyPrint makes Pillow accept such files process-wide.
+            png.verify()
+    except Exception:  # Pillow has no common base for what a damaged file raises
         return 400, ErrorResponse(
             error="Signature image must be a valid PNG.",
             error_code="signature_invalid_image",
         )
-    if len(decoded) > _SIGNATURE_IMAGE_MAX_BYTES:
+    if len(decoded) > _SIGNATURE_IMAGE_MAX_BYTES or pixels > MAX_IMAGE_PIXELS:
         return 400, ErrorResponse(
             error="Signature image is too large.",
             error_code="signature_image_too_large",
         )
 
+    from .services.document_generation_service import unsigned_declaration_hash
+
     user = request.user if request.user.is_authenticated else None
     with transaction.atomic():
+        result.signed_content_hash = unsigned_declaration_hash(result)
         result.signature_place = place
         result.signature_name = name
         result.signature_function = function
@@ -646,6 +661,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
                 "signature_image",
                 "signed_at",
                 "signed_by",
+                "signed_content_hash",
                 "updated_at",
             ]
         )
@@ -657,6 +673,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             assessment=result,
             document_kind=CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY,
         ).update(is_stale=True)
+    log_assessment_event("cra.declaration.signed", user=user, assessment=result, signed_at=result.signed_at)
 
     return 200, SignatureResponseSchema(
         place=result.signature_place,
@@ -697,19 +714,28 @@ def create_export(request: HttpRequest, assessment_id: str) -> _Response:
     if unanswered > 0:
         return 400, ErrorResponse(error=f"{unanswered} control(s) still unanswered", error_code="controls_unanswered")
 
-    # Auto-regenerate missing/stale documents before building the export
+    if problems := result.eu_representation_problems:
+        return 400, ErrorResponse(error=" ".join(problems), error_code="eu_representation_incomplete")
+
     from .services.document_generation_service import regenerate_all
-
-    regen = regenerate_all(result)
-    if not regen.ok:
-        return regen.status_code or 502, ErrorResponse(error=regen.error or "Document generation failed")
-
-    from .services.export_service import build_export_package
+    from .services.export_service import build_export_package, export_lock
 
     user: User = request.user  # type: ignore[assignment]
-    export = build_export_package(result, user)
-    if not export.ok:
-        return export.status_code or 400, ErrorResponse(error=export.error or "Unknown error")
+    with export_lock(result) as acquired:
+        if not acquired:
+            return 409, ErrorResponse(
+                error="A package is already being made for this product. Try again in a few minutes.",
+                error_code="export_running",
+            )
+
+        # Auto-regenerate missing/stale documents before building the export
+        regen = regenerate_all(result, user)
+        if not regen.ok:
+            return regen.status_code or 502, ErrorResponse(error=regen.error or "Document generation failed")
+
+        export = build_export_package(result, user)
+        if not export.ok:
+            return export.status_code or 400, ErrorResponse(error=export.error or "Unknown error")
 
     assert export.value is not None
     pkg = export.value
@@ -905,7 +931,7 @@ def refresh_stale(request: HttpRequest, assessment_id: str) -> _Response:
 
     from .services.document_generation_service import regenerate_stale
 
-    refreshed = regenerate_stale(result)
+    refreshed = regenerate_stale(result, request.user)  # type: ignore[arg-type]
     if not refreshed.ok:
         return refreshed.status_code or 400, ErrorResponse(error=refreshed.error or "Unknown error")
 

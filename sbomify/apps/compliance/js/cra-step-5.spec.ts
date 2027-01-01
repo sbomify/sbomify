@@ -232,6 +232,35 @@ describe('craStep5 export', () => {
     expect(c.signFile).toBeNull();
     expect(errors).toEqual(['The export is ready, but this page could not load it. Reload the page to sign it.']);
   });
+
+  test('when the proxy stops waiting, the page says how to get the bundle', async () => {
+    stubPage(unsignedExport);
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 504,
+      json: async () => JSON.parse('<html></html>'),
+    })) as unknown as typeof fetch;
+    const c = craStep5();
+    c.init();
+
+    await c.exportBundle();
+
+    expect(errors).toEqual([
+      'The bundle is taking a while to make. Reload this page in a few minutes to download it.',
+    ]);
+    expect(c.isExporting).toBe(false);
+  });
+
+  test('the last bundle can be downloaded again', async () => {
+    stubPage(unsignedExport);
+    const c = craStep5();
+    c.init();
+
+    expect(await c.downloadBundle('pkg-1')).toBe(true);
+
+    expect(calls[calls.length - 1].url).toBe('/api/v1/compliance/cra/a1/export/pkg-1/download');
+    expect(opened).toEqual(['https://s3/zip']);
+  });
 });
 
 describe('craStep5 signature response', () => {

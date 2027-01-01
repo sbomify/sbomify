@@ -17,6 +17,8 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect, render
 from django.views import View
 
+from sbomify.apps.audit.models import Outcome
+from sbomify.apps.audit.recorder import Target, record
 from sbomify.apps.core.authz import ADMINISTER
 from sbomify.apps.core.domain.exceptions import ExternalServiceError
 from sbomify.apps.core.htmx import HtmxFragmentMixin, htmx_error_response, htmx_success_response
@@ -129,6 +131,13 @@ class IntegrationsView(HtmxFragmentMixin, TeamRoleRequiredMixin, LoginRequiredMi
                 if card["provider"]["key"] == spec.key:
                     card["credentials_error"] = result.error or f"Could not connect {spec.name}."
                     card["credentials_client_id"] = client_id.strip()
+            # HTMX does not swap in an error status, and a 200 alone is recorded as a success.
+            record(
+                "integration.connect",
+                workspace=team,
+                target=Target("integration", "", spec.key),
+                outcome=Outcome.FAILURE,
+            )
             return render(request, "integrations/integrations_panel.html.j2", context)
 
         if spec.syncs:

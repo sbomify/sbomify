@@ -14,16 +14,23 @@ is kept. The design decisions are in [ADR-010](ADR/0010-append-only-audit-log.md
 | Signing in and out | `auth.signed_in`, `auth.signed_out` | one event in each workspace the person is an internal member of |
 | An MCP tool call, read or write | `agent.tool_call` | `{"tool": "create_contact_profile", "writes": true}` |
 | Exporting the log | `audit_log.exported` | the format and the filters used |
+| Work on the CRA record of a product | `cra.scope_screening.write`, `cra.assessment.*`, `cra.finding.update`, `cra.evidence.added`, `cra.document.generated`, `cra.declaration.signed`, `cra.export.*`, `cra.report.*` | `cra.finding.update` with `{"control_id": "…", "changes": {"status": {"from": "unanswered", "to": "satisfied"}}, "changed": ["notes"]}` |
+| Importing control mappings in bulk | `control_mapping.imported` | how many were added |
+| A provider that refuses a connection made on the Integrations tab | `integration.connect` | outcome `failure`, with the provider as the target |
 | Any other state-changing request | `request.post`, `request.put`, `request.patch`, `request.delete` | the route, the status, and the `*_action` field of the settings form submitted |
 
 The tracked models are listed in `TRACKED` in `sbomify/apps/audit/signals.py`:
 the workspace itself, members, invitations, parties, API tokens, products,
 components, the links between them, artifacts, documents, a product's VEX
 rules, releases, the supersession links between releases, trusted publishers,
-advisories and integrations. An update is recorded only when a watched field changes, so
+advisories, integrations, control catalogs, control statuses, their evidence and
+the mappings between controls. An update is recorded only when a watched field changes, so
 housekeeping writes such as a token's last-used time are not. Fields whose value
 is a secret or long free text (an integration's credentials, a product's
-description, the reason given for a supersession) are recorded by name only.
+description, the reason given for a supersession, the notes on a control) are
+recorded by name only. The `cra.*` events do the same for notes, justifications
+and anything that names a person, such as the authorised representative. They are
+listed in `sbomify/apps/compliance/audit.py`.
 
 ### Release lifecycle
 
@@ -53,7 +60,8 @@ fails, becomes a `request.*` event. It is filed under the workspace its URL or
 workspace-bound token names, and only when the person is a member of that
 workspace: an outsider cannot write into another workspace's log. A new endpoint is therefore covered before anyone adds it to
 `TRACKED`. Refusals (401 and 403) are recorded with outcome `denied`, other
-errors with `failure`. Request bodies are never recorded.
+errors with `failure`, and so is a form that answers with an error message.
+Request bodies are never recorded.
 
 Reads are not recorded, except through MCP, where every tool call is: an
 agent's reads are part of what it did on someone's behalf.
@@ -114,6 +122,10 @@ removed, and old entries removed while still inside retention. A gap that
 retention made is not reported. Sequence numbers never restart, even after
 every event of a workspace has expired.
 
+`verify_audit_chains` checks every workspace on Sundays at 04:00 UTC and logs
+an `audit_chain_broken` error for each one that does not verify. Alert on that
+line.
+
 Each row records the hash format it was sealed with (`hash_version`). Changing
 what the hash covers means adding `audit_events_canonical_v2`, never editing v1.
 
@@ -126,6 +138,9 @@ owner can change retention: the purge applies a shortened window at once, so an
 admin could otherwise erase the history of their own actions. Changing retention
 is itself recorded as `workspace.updated`, and a refused attempt is recorded too,
 with the outcome `denied`.
+
+An event holds the email address, IP address and user agent of the person who
+acted. It cannot be edited, so they stay in it until its retention ends.
 
 `purge_expired_audit_events` runs daily at 03:30 UTC and deletes exactly what
 the delete trigger allows. Events of a deleted workspace are kept for the

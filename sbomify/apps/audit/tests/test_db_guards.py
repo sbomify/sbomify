@@ -10,6 +10,7 @@ from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
 from sbomify.apps.audit import db as audit_db
+from sbomify.apps.audit.cron import verify_audit_chains
 from sbomify.apps.audit.models import AuditEvent
 from sbomify.apps.audit.services import purge_expired
 
@@ -242,6 +243,24 @@ def test_verify_chain_catches_a_wiped_chain(enterprise):
         _event(enterprise.pk)
     _delete_by_hand(enterprise.pk, "true")
     assert not audit_db.verify_chain(enterprise.pk).ok
+
+
+def test_the_weekly_check_reports_each_chain_that_does_not_verify(enterprise, sample_team, mocker):
+    log = mocker.patch("sbomify.apps.audit.cron.logger")
+    beheaded = 987654
+    for workspace_id in (enterprise.pk, sample_team.pk, beheaded):
+        _event(workspace_id)
+        _event(workspace_id)
+    verify_audit_chains.fn()
+    log.error.assert_not_called()
+
+    _delete_by_hand(enterprise.pk, "chain_seq = 2")
+    with transaction.atomic():
+        _sql("ALTER TABLE audit_chain_heads DISABLE TRIGGER audit_chain_heads_no_delete")
+        _sql("DELETE FROM audit_chain_heads WHERE workspace_id = %s", [beheaded])
+        _sql("ALTER TABLE audit_chain_heads ENABLE TRIGGER audit_chain_heads_no_delete")
+    verify_audit_chains.fn()
+    assert {call.args[1] for call in log.error.call_args_list} == {enterprise.pk, beheaded}
 
 
 def test_a_test_database_can_be_flushed_even_after_the_migration_blocked_it():
