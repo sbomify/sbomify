@@ -3334,7 +3334,8 @@ def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
 def _listed_artifact_counts(releases: list[Release], reads_internal: Callable[[Product], bool]) -> dict[str, int]:
     """How many ``_listed_artifacts`` each release has for this reader, in one query. A release with none is absent.
 
-    Outside the workspace an artifact of a private component does not exist, as in ``_build_release_response``.
+    Artifacts of private components are left out for readers outside the workspace. A token that may
+    only read has them counted, though the release's own answer covers them for managers alone.
     """
     rows = ReleaseArtifact.objects.filter(release__in=releases, remote_artifact__isnull=True)
     if outside := [release for release in releases if not reads_internal(release.product)]:
