@@ -1,0 +1,133 @@
+"""What the API answers to input the database, a date or an address parser cannot take."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from django.test import Client
+
+from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.tests.shared_fixtures import get_api_headers
+from sbomify.apps.tea.mappers import TEA_API_VERSION
+
+pytestmark = pytest.mark.django_db
+
+NULL_IN_URL = [
+    "components/{component}/sboms?version=%00",
+    "components/%00",
+    "exports/findings.csv?artifact_id=%00",
+    "release-diff?from_release_id=x&to_release_id=%00",
+    "workspaces/{workspace}/suppliers?search=a%00b",
+    "advisories/?search=%00",
+]
+NULL_IN_BODY = [
+    ("components/{component}/cle/support-definitions", {"support_id": "s", "description": "a\0b"}),
+    ("releases/{release}/cle/support-definitions", {"support_id": "s", "description": "a\0b"}),
+    ("products/{product}/links", {"link_type": "website", "title": "a\0b", "url": "https://example.com"}),
+]
+
+
+@pytest.fixture
+def call(authenticated_api_client, team_with_business_plan):
+    """Send a request to either version, with the ids of one product, component and release filled in."""
+    client, token = authenticated_api_client
+    product = Product.objects.create(name="product", team=team_with_business_plan)
+    component = Component.objects.create(name="component", team=team_with_business_plan)
+    release = Release.objects.create(name="1.0", product=product)
+    ids = {
+        "workspace": team_with_business_plan.key,
+        "product": product.pk,
+        "component": component.pk,
+        "release": release.pk,
+    }
+
+    def send(method: str, path: str, body: Any = None, *, version: str = "v2", raw: bytes | None = None) -> Any:
+        return client.generic(
+            method,
+            f"/api/{version}/{path.format(**ids)}",
+            json.dumps(body) if raw is None else raw,
+            content_type="application/json",
+            **get_api_headers(token),
+        )
+
+    return send
+
+
+class TestNullCharacter:
+    @pytest.mark.parametrize("version", ["v1", "v2"])
+    @pytest.mark.parametrize("path", NULL_IN_URL)
+    def test_it_is_refused_in_a_url(self, call, path, version):
+        response = call("GET", path, version=version)
+
+        assert response.status_code == 422, response.content
+        body = response.json()
+        assert body["error_code"] == "VALIDATION_ERROR"
+        assert body["detail"][0]["msg"] == "Text must not contain a null character"
+
+    @pytest.mark.parametrize("version", ["v1", "v2"])
+    @pytest.mark.parametrize("path,body", NULL_IN_BODY)
+    def test_it_is_refused_in_a_json_body(self, call, path, body, version):
+        response = call("POST", path, body, version=version)
+
+        assert response.status_code == 422, response.content
+        assert response.json()["detail"][0]["loc"] == ["body"]
+
+    @pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+    def test_it_is_refused_in_every_encoding_json_is_read_in(self, call, encoding):
+        path, body = NULL_IN_BODY[-1]
+
+        response = call("POST", path, raw=json.dumps(body).encode(encoding))
+
+        assert response.status_code == 422, response.content
+
+    def test_the_answer_names_the_parameter(self, call):
+        in_path = call("GET", "components/%00")
+        in_query = call("GET", "advisories/?page=1&search=a&search=%00&search=b")
+
+        assert in_path.json()["detail"][0]["loc"] == ["path", "component_id"]
+        assert in_query.json()["detail"][0]["loc"] == ["query", "search"]
+
+    def test_the_tea_api_refuses_it_in_its_own_error_body(self, call):
+        response = Client().get(f"/tea/v{TEA_API_VERSION}/products?workspace_key=%00")
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "error": "INVALID_REQUEST",
+            "message": "workspace_key: Text must not contain a null character",
+        }
+
+    def test_a_file_keeps_every_byte(self, call, mocker):
+        store = mocker.MagicMock()
+        mocker.patch("sbomify.apps.core.object_store._create_store", return_value=store)
+        component = Component.objects.get(name="component")
+        component.component_type = Component.ComponentType.DOCUMENT
+        component.save()
+        content = b"\0\\u0000\xff"
+
+        response = call("POST", "documents/?component_id={component}&name=file&version=1", raw=content)
+
+        assert response.status_code == 201, response.content
+        assert content in store.put_object.call_args.args
+
+    def test_text_that_spells_the_escape_is_kept(self, call):
+        title = "a \\u0000 in C"
+
+        response = call(
+            "POST", "products/{product}/links", {"link_type": "website", "title": title, "url": "https://example.com"}
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.json()["title"] == title
+
+    def test_a_body_that_is_not_json_is_still_a_400(self, call):
+        response = call("POST", "products/{product}/links", raw=b'{"title": "\\u0000"')
+
+        assert response.status_code == 400, response.content
+        assert response.json()["detail"].startswith("Cannot parse request body")
+
+    def test_a_caller_with_no_credentials_is_told_that_first(self, team_with_business_plan):
+        response = Client().get(f"/api/v2/workspaces/{team_with_business_plan.key}/suppliers?search=%00")
+
+        assert response.status_code == 401
