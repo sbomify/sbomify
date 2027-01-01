@@ -118,6 +118,8 @@ the [chart README](../charts/sbomify/README.md).
 8. Set up the identity provider: confirmed email addresses, a second factor and
    protection against password guessing. Do not set `OIDC_TRUST_EMAIL` unless the
    provider owns every address in those domains.
+9. Use TLS for a mail server on another host: set `EMAIL_USE_TLS=True`. Use an
+   `https` address for a Dependency-Track server.
 
 ### While it runs
 
