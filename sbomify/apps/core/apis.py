@@ -4126,17 +4126,24 @@ def aggregate_audience(request: HttpRequest, release: Release) -> dict[str, Any]
 
     A workspace member downloading a public product's release gets the full
     aggregate, gated and private members included; everyone else gets the
-    public view. The authorized build bypasses the public aggregate cache.
+    public view. The authorized build bypasses the public aggregate cache, so
+    a member gets the public view too when it holds the same SBOMs.
     """
-    include_non_public = bool(
+    from sbomify.apps.core.services.release_links import aggregate_sbom_artifacts
+
+    public: dict[str, Any] = {"include_non_public": False, "readable_product_ids": None}
+    if not (
         getattr(request, "user", None) and request.user.is_authenticated and _can_read_release(request, release.product)
-    )
-    return {
-        "include_non_public": include_non_public,
-        # Linked releases reach that full view only on products this reader may read in
-        # full: an OIDC bot gets the rest of them as the public does.
-        "readable_product_ids": _readable_linked_product_ids(request, release) if include_non_public else None,
-    }
+    ):
+        return public
+    # Linked releases reach that full view only on products this reader may read in
+    # full: an OIDC bot gets the rest of them as the public does.
+    full = {"include_non_public": True, "readable_product_ids": _readable_linked_product_ids(request, release)}
+
+    def _sbom_ids(audience: dict[str, Any]) -> list[str | None]:
+        return [artifact.sbom_id for artifact in aggregate_sbom_artifacts(release, **audience)]
+
+    return public if release.product.is_public and _sbom_ids(full) == _sbom_ids(public) else full
 
 
 def _download_filename(product_name: str, release_name: str, extension: str) -> str:

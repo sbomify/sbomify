@@ -80,6 +80,33 @@ def test_a_products_sbom_is_the_one_of_its_latest_release_for_every_reader(
 
 
 @pytest.mark.django_db
+def test_a_member_shares_the_public_build_while_it_holds_the_same_sboms(
+    team_with_business_plan, s3_sboms_mock, authenticated_api_client  # noqa: F811
+):
+    product = Product.objects.create(name="Gateway", team=team_with_business_plan, is_public=True)
+    members = [_make_member_sbom(team_with_business_plan, s3_sboms_mock, name) for name in ("alpha", "beta")]
+    product.components.add(*(sbom.component for sbom in members))
+    latest = Release.get_or_create_latest_release(product)
+    client, token = authenticated_api_client
+    headers = get_api_headers(token)
+    urls = (
+        reverse("api-1:download_product_sbom", args=[product.id]),
+        reverse("api-1:download_release", args=[latest.id]),
+    )
+
+    visitor = Client().get(urls[0]).content
+    s3_sboms_mock.get_calls.clear()
+    assert [client.get(url, **headers).content for url in urls] == [visitor, visitor]
+    assert not {sbom.sbom_filename for sbom in members} & set(s3_sboms_mock.get_calls)
+
+    members[1].component.visibility = Component.Visibility.GATED
+    members[1].component.save()
+    for url in urls:
+        assert b"beta" in client.get(url, **headers).content
+        assert b"beta" not in Client().get(url).content
+
+
+@pytest.mark.django_db
 class TestAggregateCache:
     def test_cache_hit_serves_without_refetching_members(
         self, tmp_path, team_with_business_plan, s3_sboms_mock  # noqa: F811
