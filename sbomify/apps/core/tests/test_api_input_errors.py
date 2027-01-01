@@ -210,12 +210,23 @@ class TestCycloneDXMetadata:
 
         assert response.status_code == 400, response.content
 
-    def test_a_version_longer_than_cyclonedx_allows_is_refused(self, call):
-        body = {"component": {"name": "app", "type": "application"}}
+    @pytest.mark.parametrize(
+        "spec_version,status", [("1.3", 200), ("1.4", 200), ("1.5", 200), ("1.6", 400), ("1.7", 400)]
+    )
+    def test_a_version_is_held_to_the_length_its_cyclonedx_version_allows(self, call, spec_version, status):
+        version = "1" * 1025
 
-        response = call("POST", f"artifacts/cyclonedx/1.6/{{component}}/metadata?sbom_version={'1' * 1025}", body)
+        response = call(
+            "POST",
+            f"artifacts/cyclonedx/{spec_version}/{{component}}/metadata?sbom_version={version}",
+            {"component": {"name": "app", "type": "application"}},
+        )
 
-        assert response.status_code == 422, response.content
+        assert response.status_code == status, response.content
+        if status == 200:
+            assert response.json()["component"]["version"] == version
+        else:
+            assert "component.version" in response.json()["detail"]
 
     def test_valid_metadata_is_still_enriched(self, call):
         component = Component.objects.get(name="component")
