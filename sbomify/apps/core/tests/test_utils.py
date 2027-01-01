@@ -6,7 +6,6 @@ import pytest
 from django.http import HttpRequest
 from django.template import Context, Template
 
-from sbomify.apps.billing.stripe_pricing_service import StripePricingService
 from sbomify.apps.core.utils import (
     generate_id,
     get_client_ip,
@@ -57,24 +56,15 @@ def test_generate_id():
 
 
 @pytest.mark.django_db
-def test_schema_org_metadata_tag(mocker):
+def test_schema_org_metadata_tag():
     """
     Test that the schema_org_metadata template tag outputs correct schema.org JSON-LD and valid syntax.
     """
-    # Mock the Stripe pricing service
-    mocker.patch.object(
-        StripePricingService,
-        "get_all_plans_pricing",
-        return_value={
-            "business": {"monthly_price_discounted": 199.0, "annual_price_discounted": 1908.0},
-            "starter": {"monthly_price_discounted": 49.0, "annual_price_discounted": 499.0},
-        },
-    )
     # Create a BillingPlan for each plan
     from sbomify.apps.billing.models import BillingPlan
 
-    BillingPlan.objects.create(key="business", name="Business")
-    BillingPlan.objects.create(key="starter", name="Starter")
+    BillingPlan.objects.create(key="business", name="Business", monthly_price=199, annual_price=1908)
+    BillingPlan.objects.create(key="starter", name="Starter", monthly_price=49, annual_price=499)
 
     template = Template("""
     {% load schema_tags %}

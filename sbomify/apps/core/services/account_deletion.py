@@ -3,22 +3,37 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from contextlib import suppress
+from functools import partial
+from typing import TYPE_CHECKING
 
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
-from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.utils import timezone
 
 from sbomify.apps.core.services.results import ServiceResult
 
 if TYPE_CHECKING:
+    from django.db.models import QuerySet
+
     from sbomify.apps.core.models import User
+    from sbomify.apps.teams.models import Workspace
 
 logger = logging.getLogger(__name__)
 
 SOFT_DELETE_GRACE_DAYS = 14
+
+
+def _has_other_members(team: Workspace, user: User) -> bool:
+    """Whether anyone besides ``user`` belongs to the workspace.
+
+    A deleted account keeps its membership until it is purged and does not
+    count. A deactivated one does: it can be switched back on.
+    """
+    from sbomify.apps.teams.models import Member
+
+    return Member.objects.filter(team=team, user__deleted_at__isnull=True).exclude(user=user).exists()
 
 
 def validate_account_deletion(user: User) -> ServiceResult[None]:
@@ -29,15 +44,14 @@ def validate_account_deletion(user: User) -> ServiceResult[None]:
     Users must transfer ownership or remove members before deleting their account.
     """
     from sbomify.apps.teams.models import Member
+    from sbomify.apps.teams.queries import has_another_owner
 
     owner_memberships = Member.objects.filter(user=user, role="owner").select_related("team")
 
     for membership in owner_memberships:
         team = membership.team
-        other_owners = Member.objects.filter(team=team, role="owner").exclude(user=user).count()
-        other_members = Member.objects.filter(team=team).exclude(user=user).count()
 
-        if other_owners == 0 and other_members > 0:
+        if not has_another_owner(team.pk, user.pk) and _has_other_members(team, user):
             return ServiceResult.failure(
                 f"You are the sole owner of workspace '{team.display_name}' which has other members. "
                 "Please transfer ownership or remove all members before deleting your account.",
@@ -47,59 +61,38 @@ def validate_account_deletion(user: User) -> ServiceResult[None]:
     return ServiceResult.success()
 
 
-def invalidate_user_sessions(user: User) -> int:
-    """Invalidate all active sessions for a user."""
-    deleted_count = 0
-    active_sessions = list(Session.objects.filter(expire_date__gte=timezone.now()))
+def _workspaces_without_others(user: User) -> QuerySet[Workspace]:
+    """The workspaces that have no person in them besides ``user``.
 
-    for session in active_sessions:
-        try:
-            data = session.get_decoded()
-            if str(data.get("_auth_user_id")) == str(user.id):
-                session.delete()
-                deleted_count += 1
-        except Exception as e:
-            logger.debug("Could not process session %s: %s", session.session_key, type(e).__name__)
-            continue
+    Bots are CI identities, not people. Another deleted account still counts here,
+    unlike in ``_has_other_members``: it can be restored until it is purged, and
+    its workspace has to be there then.
+    """
+    from sbomify.apps.teams.models import Member, Workspace
 
-    return deleted_count
+    other_people = Member.objects.exclude(user=user).exclude(role="bot")
+    return Workspace.objects.filter(member__user=user).exclude(member__in=other_people)
 
 
-def _get_orphaned_workspaces(user: User) -> Any:
-    """Find workspaces where user is sole owner AND sole member."""
-    from django.db.models import Count
-
-    from sbomify.apps.teams.models import Member
-
-    owner_memberships = (
-        Member.objects.filter(user=user, role="owner")
-        .select_related("team")
-        .annotate(member_count=Count("team__member"))
-    )
-
-    return [m.team for m in owner_memberships if m.member_count == 1]
-
-
-def cleanup_stripe_for_workspace(
-    subscription_id: str | None,
-    customer_id: str | None,
-    raise_retryable: bool = False,
-) -> bool:
+def cleanup_stripe_for_workspace(subscription_id: str | None, customer_id: str | None) -> bool:
     """Cancel Stripe subscription and delete customer using pre-collected IDs.
 
-    Called outside transaction.atomic() to avoid holding DB locks during HTTP calls,
-    by both paths that remove a workspace: deleting an account and deleting a single
-    workspace. Returns True if cleanup succeeded or was not needed, False on error.
+    Run by ``cleanup_stripe_for_deleted_workspace``, off the request, for every
+    path that removes a workspace. Returns True if cleanup succeeded or was not
+    needed, False on an error that trying again cannot fix.
 
-    ``raise_retryable`` lets a caller that can try again say so. A rate limit, a
-    connection failure or a Stripe 5xx arrives here as ``BillingRetryableError``,
-    which is a ``StripeError`` and would otherwise be reported as permanent, so a
-    background worker would give up on an outage that clears in a minute. The
-    account-deletion path leaves it off and stays best-effort, because it runs
-    inline with nothing to retry it.
+    A rate limit, a connection failure or a Stripe 5xx is raised as
+    ``BillingRetryableError``, so the task comes back to it. Safe to run again:
+    Stripe answers "no such object" for what an earlier run already canceled or
+    deleted, and that counts as done.
     """
     from sbomify.apps.billing.config import is_billing_enabled
-    from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeClient, StripeError
+    from sbomify.apps.billing.stripe_client import (
+        BillingRetryableError,
+        StripeClient,
+        StripeError,
+        StripeResourceMissingError,
+    )
 
     if not is_billing_enabled():
         return True
@@ -111,19 +104,18 @@ def cleanup_stripe_for_workspace(
     try:
         client = StripeClient()
         if subscription_id:
-            client.cancel_subscription(subscription_id, prorate=True)
+            with suppress(StripeResourceMissingError):
+                client.cancel_subscription(subscription_id, prorate=True)
             cancelled = True
             logger.info("Canceled Stripe subscription")
         if customer_id:
-            client.delete_customer(customer_id)
+            with suppress(StripeResourceMissingError):
+                client.delete_customer(customer_id)
             logger.info("Deleted Stripe customer")
         return True
     except BillingRetryableError:
         # Transient. Caught before its parent, as the webhook view does it.
-        if raise_retryable:
-            raise
-        logger.warning("Stripe cleanup hit a transient failure and there is nothing to retry it")
-        return False
+        raise
     except StripeError as e:
         # Callers warn that the subscription may still bill, so say which half
         # failed: a customer that would not delete leaves a record to tidy, not
@@ -138,44 +130,35 @@ def cleanup_stripe_for_workspace(
         return False
 
 
-def _disable_keycloak_user(user: User) -> bool:
-    """Disable (not delete) user in Keycloak. Returns True if successful or not needed."""
-    try:
-        social_account = SocialAccount.objects.get(user=user, provider="keycloak")
-    except SocialAccount.DoesNotExist:
-        return True
+def _queue_keycloak_change(user: User, action: str) -> None:
+    """Have a worker make the change at Keycloak once the current transaction commits.
 
-    if not getattr(settings, "USE_KEYCLOAK", True):
-        return True
+    The message carries the Keycloak user ID, so it can still be retried after
+    the purge has taken the only row that held it.
+    """
+    from sbomify.apps.core.tasks import end_keycloak_access
 
-    from sbomify.apps.core.keycloak_utils import KeycloakManager
+    if not settings.USE_KEYCLOAK:
+        return
 
-    try:
-        manager = KeycloakManager()
-        return manager.disable_user(social_account.uid)
-    except Exception as e:
-        logger.error("Failed to disable Keycloak user: %s", type(e).__name__)
-        return False
+    def queue(uid: str) -> None:
+        try:
+            end_keycloak_access.send(action, uid)
+        except Exception:
+            logger.critical("Could not queue the %s of Keycloak user %s. Do it by hand.", action, uid, exc_info=True)
+
+    for uid in SocialAccount.objects.filter(user=user, provider="keycloak").values_list("uid", flat=True):
+        transaction.on_commit(partial(queue, uid))
 
 
-def _delete_keycloak_user(user: User) -> bool:
-    """Delete user from Keycloak. Returns True if successful or not needed."""
-    try:
-        social_account = SocialAccount.objects.get(user=user, provider="keycloak")
-    except SocialAccount.DoesNotExist:
-        return True
+def _disable_keycloak_user(user: User) -> None:
+    """Disable (not delete) user in Keycloak."""
+    _queue_keycloak_change(user, "disable")
 
-    if not getattr(settings, "USE_KEYCLOAK", True):
-        return True
 
-    from sbomify.apps.core.keycloak_utils import KeycloakManager
-
-    try:
-        manager = KeycloakManager()
-        return manager.delete_user(social_account.uid)
-    except Exception as e:
-        logger.error("Failed to delete Keycloak user: %s", type(e).__name__)
-        return False
+def _delete_keycloak_user(user: User) -> None:
+    """Delete user from Keycloak."""
+    _queue_keycloak_change(user, "delete")
 
 
 def soft_delete_user_account(user: User) -> ServiceResult[str]:
@@ -183,28 +166,30 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
     Soft-delete a user account.
 
     Steps (within atomic transaction):
-    1. Lock user row to prevent concurrent requests
+    1. Lock the workspaces the user owns, then the user row, to prevent concurrent requests
     2. Validate deletion is allowed
-    3. Collect orphaned workspace Stripe info
-    4. Delete orphaned workspaces
-    5. Clean up invitations
-    6. Revoke API tokens
-    7. Set is_active=False and deleted_at=now
+    3. Delete orphaned workspaces and queue the cancellation of their Stripe subscriptions
+    4. Clean up invitations
+    5. Revoke API tokens
+    6. Set is_active=False and deleted_at=now, and end every session
 
     After commit:
-    8. Cancel Stripe subscriptions for orphaned workspaces
-    9. Disable in Keycloak (if linked)
-    10. Invalidate sessions
+    7. Queue disabling the user in Keycloak (if linked)
     """
     from django.contrib.auth import get_user_model
 
-    User = get_user_model()
+    from sbomify.apps.teams.models import Workspace
+    from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
 
-    # Collect Stripe info inside transaction, clean up outside to avoid holding DB locks during HTTP calls
-    orphaned_stripe_info = []
+    User = get_user_model()
 
     # Atomic guard: lock the row to prevent concurrent deletion requests
     with transaction.atomic():
+        # Two owners leaving at once must not each count the other as the one who
+        # stays. Workspace rows first, the lock order member changes use.
+        owned = Workspace.objects.filter(member__user=user, member__role="owner")
+        list(owned.select_for_update(of=("self",)).order_by("pk"))
+
         locked_user = (
             User.objects.select_for_update().filter(pk=user.pk, is_active=True, deleted_at__isnull=True).first()
         )
@@ -215,21 +200,9 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
         if not result.ok:
             return ServiceResult.failure(result.error, status_code=result.status_code)  # type: ignore[arg-type]
 
-        orphaned_workspaces = _get_orphaned_workspaces(locked_user)
-
-        for team in orphaned_workspaces:
-            limits = team.billing_plan_limits or {}
-            orphaned_stripe_info.append(
-                {
-                    "team_key": team.key,
-                    "subscription_id": limits.get("stripe_subscription_id"),
-                    "customer_id": limits.get("stripe_customer_id"),
-                }
-            )
-
-        for team in orphaned_workspaces:
+        for team in _workspaces_without_others(locked_user).filter(pk__in=owned):
             logger.info("Deleting orphaned workspace %s (team_key=%s)", team.name, team.key)
-            team.delete()
+            delete_workspace_with_billing_cleanup(team)
 
         from sbomify.apps.teams.models import Invitation
         from sbomify.apps.teams.queries import invitation_email
@@ -247,24 +220,12 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
 
         locked_user.is_active = False
         locked_user.deleted_at = timezone.now()
-        locked_user.save(update_fields=["is_active", "deleted_at"])
+        # An inactive account has no session. Every session also carries a hash of
+        # the password, so the ones open now stay ended if the account is restored.
+        locked_user.set_unusable_password()
+        locked_user.save(update_fields=["is_active", "deleted_at", "password"])
 
-    # External service calls after local commit succeeds — no DB locks held.
-    # If Stripe cleanup fails, we log CRITICAL and continue. The user's local data is already
-    # deleted, so we must not roll back. Orphaned subscriptions surface via CRITICAL log alerts
-    # and can be resolved manually in the Stripe dashboard using the team_key.
-    for info in orphaned_stripe_info:
-        if not cleanup_stripe_for_workspace(info["subscription_id"], info["customer_id"]):
-            logger.critical(
-                "Stripe cleanup failed for team %s during account deletion — subscription may be orphaned",
-                info["team_key"],
-            )
-
-    if not _disable_keycloak_user(locked_user):
-        logger.warning("Keycloak disable failed after soft-delete committed — will retry on hard-delete")
-
-    sessions_invalidated = invalidate_user_sessions(locked_user)
-    logger.info("Invalidated %d sessions during account deletion", sessions_invalidated)
+    _disable_keycloak_user(locked_user)
 
     logger.info("Soft-deleted user account. Hard delete scheduled after %d days.", SOFT_DELETE_GRACE_DAYS)
 
@@ -276,17 +237,24 @@ def soft_delete_user_account(user: User) -> ServiceResult[str]:
 
 
 def hard_delete_user(user: User) -> bool:
-    """Permanently delete a soft-deleted user. Called by periodic purge task."""
+    """Permanently delete a soft-deleted user. Called by periodic purge task.
+
+    A workspace with no other person in it goes with them, and its subscription
+    is canceled: nobody would be left who could open it or stop the payments.
+    """
     if user.is_active or user.deleted_at is None:
         logger.warning("Attempted hard delete on active user — skipping")
         return False
 
-    if not _delete_keycloak_user(user):
-        logger.warning("Keycloak deletion failed — proceeding with DB deletion")
-
     logger.info("Hard-deleting user account")
 
+    from sbomify.apps.teams.utils import delete_workspace_with_billing_cleanup
+
     with transaction.atomic():
+        for team in _workspaces_without_others(user):
+            logger.info("Deleting workspace %s, which has no members left", team.key)
+            delete_workspace_with_billing_cleanup(team)
+        _delete_keycloak_user(user)
         user.delete()
 
     return True

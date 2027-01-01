@@ -310,8 +310,8 @@ class TestDefaultPlanOnSignup:
 
 class TestTrialExpirationDowngrade:
     def test_expired_trial_downgrades_to_community(self, community_plan, business_plan):
-        """When trial expires, team should be downgraded to community plan."""
-        from sbomify.apps.billing.billing_processing import handle_trial_period
+        """When Stripe cancels an expired trial, team should be downgraded to community plan."""
+        from sbomify.apps.billing.billing_processing import handle_subscription_updated
 
         expired_ts = int((timezone.now() - timezone.timedelta(days=1)).timestamp())
         team = Workspace.objects.create(
@@ -333,12 +333,13 @@ class TestTrialExpirationDowngrade:
         mock_sub.status = "trialing"
         mock_sub.trial_end = expired_ts
         mock_sub.metadata = {"plan_key": "business"}
+        canceled = MagicMock(id="sub_test", status="canceled", trial_end=expired_ts, cancel_at_period_end=False)
 
         with (
-            patch("sbomify.apps.billing.billing_processing.apply_community_downgrade"),
+            patch("sbomify.apps.billing.billing_processing.stripe_client.get_subscription", return_value=canceled),
             patch("sbomify.apps.billing.billing_processing.notify_billing_managers"),
         ):
-            handle_trial_period(mock_sub, team)
+            handle_subscription_updated(mock_sub)
 
         team.refresh_from_db()
         assert team.billing_plan == "community"

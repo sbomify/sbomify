@@ -16,7 +16,8 @@ from ..config import is_billing_enabled
 logger = getLogger(__name__)
 
 
-@dramatiq.actor(queue_name="default", max_retries=3)
+# Twelve retries, each about twice as long after the last, span an outage of half a day.
+@dramatiq.actor(queue_name="default", max_retries=12, on_retry_exhausted="report_abandoned_cleanup")
 def cleanup_stripe_for_deleted_workspace(
     subscription_id: str | None,
     customer_id: str | None,
@@ -31,12 +32,12 @@ def cleanup_stripe_for_deleted_workspace(
 
     A permanent failure logs CRITICAL and stops, because retrying cannot help
     and the subscription needs a person. Anything else is left to raise so
-    dramatiq retries it.
+    dramatiq retries it, and ``report_abandoned_cleanup`` speaks up when the
+    retries run out.
     """
     from sbomify.apps.core.services.account_deletion import cleanup_stripe_for_workspace
 
-    # raise_retryable: an outage must come back here, not stop at one CRITICAL.
-    if cleanup_stripe_for_workspace(subscription_id, customer_id, raise_retryable=True):
+    if cleanup_stripe_for_workspace(subscription_id, customer_id):
         return
     logger.critical(
         "Stripe cleanup failed for deleted workspace %s; its subscription may still bill",

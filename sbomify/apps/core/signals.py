@@ -8,7 +8,7 @@ from typing import Any
 from allauth.account.signals import user_signed_up
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 
 from sbomify.logging import getLogger
@@ -741,6 +741,18 @@ def report_usage_on_delete(sender: Any, instance: Any, **kwargs: Any) -> None:
     from sbomify.apps.core.tasks import schedule_installation_usage_report
 
     schedule_installation_usage_report()
+
+
+@receiver(pre_delete, sender="core.User")
+def delete_requests_filed_by_invitation(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """Take along the access requests that only this user's invitations filed.
+
+    The inviter is what tells them from a request somebody made, and deleting the
+    user clears it.
+    """
+    from sbomify.apps.documents.access_models import AccessRequest
+
+    AccessRequest.objects.filed_by_invitation().filter(decided_by=instance).delete()
 
 
 @receiver(post_migrate)

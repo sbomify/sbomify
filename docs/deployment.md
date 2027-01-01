@@ -228,7 +228,8 @@ Set `GITHUB_API_TOKEN` to raise the limit to 5,000 requests an hour. Create a
 [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
 with **Public repositories (read-only)** access and no permissions. The
 attestations it reads belong to public repositories, so it needs nothing more.
-The worker is the service that uses it.
+The worker is the service that uses it. The backend also uses it to look up the
+repository of a new trusted publisher, once the 60 requests are used up.
 
 ## Common Tasks
 
@@ -451,6 +452,50 @@ Configure before deploying sbomify:
    - Valid redirect URIs: `https://your-domain.com/*`
    - Valid web origins: `https://your-domain.com`
 3. **Get Client Secret**: From admin console → Clients → sbomify → Credentials
+4. **Let sbomify manage users**: See below.
+
+### Removing users
+
+sbomify and Keycloak tell each other when someone leaves:
+
+- **Disable or delete a user in Keycloak**, and within 15 minutes sbomify deactivates their
+  account. Their sessions and personal access tokens stop working. Nothing is deleted: enable
+  the user again and everything works as before.
+- **Someone deletes their sbomify account**, and sbomify disables them in Keycloak at once and
+  deletes them there after 14 days, together with the account.
+
+sbomify does both as the client's own service account, which needs one role:
+
+1. Clients → sbomify → Settings: turn on **Service account roles**.
+2. Clients → sbomify → Service account roles → Assign role: the client role
+   `realm-management` → `manage-users`.
+
+Or with `kcadm.sh`:
+
+```bash
+kcadm.sh add-roles -r sbomify --uusername service-account-sbomify \
+  --cclientid realm-management --rolename manage-users
+```
+
+Without the role, neither happens. Someone removed in Keycloak keeps their sessions and tokens
+until they expire, and the worker logs a warning every 15 minutes. Someone who deletes their
+sbomify account stays in Keycloak. The worker tries again for about a month, then logs the
+Keycloak user ID at `CRITICAL` so you can delete the user by hand.
+
+- If the realm also serves other applications, set `USE_KEYCLOAK=false`. sbomify then leaves
+  the realm's users alone, and no longer notices when one is removed.
+- To deactivate someone in sbomify only, turn off `is_active` in the admin. sbomify reactivates
+  only the accounts it deactivated itself, which are in the group "Deactivated by Keycloak".
+- If too many users are missing from the realm at once, sbomify takes it for the wrong realm or an
+  old backup, logs an error and deactivates none of them. Too many is more than 10 and more than a
+  fifth of all accounts, or more than 2 and more than half. If they did leave, turn off
+  `is_active` for them in the admin.
+- If `OIDC_DISCOVERY_URL` points at a Keycloak realm, set `USE_KEYCLOAK=true` and
+  `KEYCLOAK_SERVER_URL`. sbomify otherwise takes it for another provider.
+- To give someone their account back within the 14 days, turn on `is_active` and clear
+  `deleted_at` in sbomify, then enable the user in Keycloak.
+- The worker makes these calls, so it needs the `KEYCLOAK_*` settings too. The Compose file and
+  the Helm chart pass them to it.
 
 ## Using another OIDC provider
 
@@ -514,11 +559,13 @@ claims invitations sent to it. Only trust a provider that controls the addresses
 issues: with Entra ID, use your tenant-specific discovery URL and list only domains
 verified in that tenant, because an Entra user's `email` attribute is otherwise free text.
 
-Two features need Keycloak's Admin API and stay off with another provider:
+These features need Keycloak's Admin API and stay off with another provider:
 
 - Profile and email changes made at the provider are not synced. The claims are read when
   the account is created, and `email_verified` is refreshed on each sign in.
 - Deleting an account in sbomify does not delete the user at the provider.
+- Removing someone at the provider stops new sign-ins only. To end their sessions and tokens
+  too, turn off `is_active` for them in the sbomify admin.
 
 ## S3 Storage Setup
 

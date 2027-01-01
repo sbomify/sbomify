@@ -4,9 +4,7 @@ The shell every allauth page renders inside.
 
 allauth ships its own layouts/base.html: a bare <!DOCTYPE html> with no
 stylesheet and no script. Only login and account_deactivated were overridden
-here, so every other auth page rendered through that one, unstyled. Password
-reset, set password, email confirmation and reauthenticate are all pages a user
-reaches from a link in an email, and all of them arrived looking like nothing.
+here, so every other auth page rendered through that one, unstyled.
 
 Overriding the layout rather than the pages fixes them together, and keeps any
 allauth page added later inside the same shell. Django finds this first because

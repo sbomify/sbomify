@@ -1,5 +1,6 @@
 """OIDC logout remains usable after local sign-out and reauthentication."""
 
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -120,3 +121,11 @@ def test_signed_out_page_sends_a_signed_in_user_home(client: Client) -> None:
 
     assert response.status_code == 302
     assert response.url == reverse("core:home")
+
+
+def test_keycloak_waits_for_an_answer_before_it_signs_someone_out() -> None:
+    """Its page is for a sign-out it cannot tell the person asked for. Ours sends the ID token that skips it."""
+    page = Path(settings.BASE_DIR, "keycloak/themes/sbomify/login/logout-confirm.ftl").read_text()
+
+    assert "<script" not in page
+    assert 'name="confirmLogout" id="kc-logout" type="submit"' in page

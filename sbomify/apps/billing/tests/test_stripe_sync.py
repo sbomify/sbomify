@@ -496,6 +496,7 @@ class TestSyncIntegration:
             mock_subscription = MagicMock()
             mock_subscription.id = "sub_test_new"  # Different ID to avoid idempotency check
             mock_subscription.status = "active"
+            mock_subscription.created = 1700000000
             mock_subscription.current_period_end = int((timezone.now() + datetime.timedelta(days=30)).timestamp())
             mock_subscription.cancel_at_period_end = False
             mock_subscription.cancel_at = None

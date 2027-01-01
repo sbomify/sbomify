@@ -253,16 +253,70 @@ def test_a_transient_stripe_failure_is_retried_not_alerted(settings, mocker):
     log.critical.assert_not_called()
 
 
-def test_account_deletion_stays_best_effort_on_a_transient_failure(mocker, settings):
-    """It runs inline with nothing to retry it, so it must not raise into the flow."""
-    from sbomify.apps.billing.stripe_client import BillingRetryableError
+def test_a_second_run_finishes_what_the_first_one_started(settings, mocker):
+    """The first run canceled the subscription and lost Stripe before the customer."""
+    from sbomify.apps.billing.stripe_client import BillingRetryableError, StripeResourceMissingError
+    from sbomify.apps.billing.tasks import cleanup_stripe_for_deleted_workspace
+
+    settings.BILLING = True
+    stripe = mocker.patch("sbomify.apps.billing.stripe_client.StripeClient").return_value
+    stripe.cancel_subscription.side_effect = [None, StripeResourceMissingError("no such subscription")]
+    stripe.delete_customer.side_effect = [BillingRetryableError("stripe is unreachable"), None]
+    log = mocker.patch("sbomify.apps.billing.tasks.logger")
+
+    with pytest.raises(BillingRetryableError):
+        cleanup_stripe_for_deleted_workspace("sub_test123", "cus_test123", "ws-key")
+    cleanup_stripe_for_deleted_workspace("sub_test123", "cus_test123", "ws-key")
+
+    assert stripe.delete_customer.call_count == 2
+    log.critical.assert_not_called()
+
+
+def test_running_after_everything_is_gone_is_a_success(settings, mocker):
+    """The broker can deliver a message twice."""
+    from sbomify.apps.billing.stripe_client import StripeResourceMissingError
     from sbomify.apps.core.services.account_deletion import cleanup_stripe_for_workspace
 
     settings.BILLING = True
-    stripe = mocker.patch("sbomify.apps.billing.stripe_client.StripeClient")
-    stripe.return_value.cancel_subscription.side_effect = BillingRetryableError("stripe is unreachable")
+    stripe = mocker.patch("sbomify.apps.billing.stripe_client.StripeClient").return_value
+    stripe.cancel_subscription.side_effect = StripeResourceMissingError("no such subscription")
+    stripe.delete_customer.side_effect = StripeResourceMissingError("no such customer")
 
-    assert cleanup_stripe_for_workspace("sub_test123", "cus_test123") is False
+    assert cleanup_stripe_for_workspace("sub_test123", "cus_test123") is True
+
+
+def test_the_cleanup_outlasts_a_long_outage_and_says_when_it_gives_up(mocker):
+    from sbomify.apps.billing.tasks import cleanup_stripe_for_deleted_workspace
+    from sbomify.apps.core import tasks
+    from sbomify.sentry_config import REPORT_ON_RETRY_EXHAUSTION_ONLY
+
+    actor = cleanup_stripe_for_deleted_workspace
+    assert actor.options["max_retries"] >= 12
+    assert actor.options["on_retry_exhausted"] == tasks.report_abandoned_cleanup.actor_name
+    assert actor.actor_name in REPORT_ON_RETRY_EXHAUSTION_ONLY
+
+    log = mocker.patch.object(tasks, "logger")
+    message = actor.message("sub_test123", "cus_test123", "ws-key")
+    tasks.report_abandoned_cleanup(message.asdict(), {"retries": 12, "max_retries": 12})
+
+    said = log.critical.call_args[0]
+    assert "ws-key" in said
+    assert "sub_test123" not in said
+
+
+def test_a_broker_outage_does_not_stop_the_delete_half_way(
+    client, paid_owner, paid_team, settings, mocker, django_capture_on_commit_callbacks
+):
+    log = mocker.patch("sbomify.apps.teams.utils.logger")
+    mocker.patch("sbomify.apps.billing.tasks.cleanup_stripe_for_deleted_workspace.broker.enqueue", side_effect=OSError)
+    client.force_login(paid_owner)
+    _setup_session(client, paid_team, "owner")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post(reverse("workspaces:teams_dashboard"), {"_method": "DELETE", "key": paid_team.key})
+
+    assert response.status_code == 302
+    assert paid_team.key in log.critical.call_args[0]
 
 
 def test_a_customer_only_cleanup_does_not_claim_a_cancellation(mocker, settings):

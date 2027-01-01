@@ -210,10 +210,11 @@ class TestTheSeatTransitionIsOneStep:
     def test_every_acceptance_releases_the_invitation_under_the_lock(self) -> None:
         sites = self._accepting_sites()
 
-        # Four acceptance paths today: the settings page, the login auto-accept,
-        # the emailed accept link, and NDA acceptance. If this number changes,
-        # a path was added or removed and wants checking rather than updating.
-        assert len(sites) == 4, sites
+        # Five acceptance paths today: the settings page, the login auto-accept,
+        # the emailed accept link for a new and for an existing member, and NDA
+        # acceptance. If this number changes, a path was added or removed and
+        # wants checking rather than updating.
+        assert len(sites) == 5, sites
 
 
 @pytest.mark.django_db

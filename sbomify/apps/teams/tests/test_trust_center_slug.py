@@ -1,4 +1,4 @@
-"""Tests for renaming the Trust Center subdomain slug."""
+"""Tests for choosing and renaming the Trust Center subdomain slug."""
 
 import pytest
 from django.contrib.messages import get_messages
@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
-from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.models import Member, Workspace, generate_unique_slug
 
 
 def _post_slug(client: Client, team: Workspace, new_slug: str):
@@ -157,3 +157,34 @@ def test_guest_cannot_rename_slug(sample_team_with_owner_member: Member):  # noq
     assert response.status_code == 403
     team.refresh_from_db()
     assert team.slug == "acme"
+
+
+@pytest.mark.django_db
+def test_the_next_free_slug_takes_one_query(django_assert_num_queries):
+    for _ in range(4):
+        Workspace.objects.create(name="Alex's Workspace")
+    Workspace.objects.filter(slug="alex-3").update(slug="renamed")
+
+    with django_assert_num_queries(1):
+        assert generate_unique_slug("Alex") == "alex-3"
+
+
+@pytest.mark.django_db
+def test_a_long_name_makes_room_for_the_suffix():
+    first, second = (Workspace.objects.create(name="a" * 80).slug for _ in range(2))
+
+    assert first == "a" * 63
+    assert second == "a" * 61 + "-2"
+
+
+@pytest.mark.django_db
+def test_a_slug_taken_after_it_was_chosen_is_chosen_again(mocker):
+    """What two sign-ups with the same first name in the same moment run into."""
+    Workspace.objects.create(name="Alex's Workspace")
+    mocker.patch("sbomify.apps.teams.models.generate_unique_slug", side_effect=["alex", "alex-2"])
+
+    second = Workspace.objects.create(name="Alex's Workspace")
+
+    second.refresh_from_db()
+    assert second.slug == "alex-2"
+    assert second.key

@@ -146,3 +146,32 @@ def send_expiry_warnings() -> int:
 @dramatiq.actor(queue_name="token_expiry", max_retries=1, time_limit=300000)
 def warn_expiring_tokens() -> None:
     logger.info("Sent %s token expiry warnings", send_expiry_warnings())
+
+
+# Longer than anything queued with the token waits: a plugin run looks it up by ID.
+OIDC_TOKEN_RETENTION_DAYS = 7
+OIDC_TOKEN_PURGE_BATCH_SIZE = 1000
+
+
+@cron("10 4 * * *")  # type: ignore[untyped-decorator]  # Daily at 4:10 AM UTC
+@dramatiq.actor(queue_name="token_purge_cron", max_retries=1, time_limit=1800000)
+def purge_expired_oidc_tokens() -> None:
+    """Delete the tokens of trusted publishing that expired a while ago.
+
+    Every CI run gets a new one, good for minutes, and nobody lists them. A
+    personal token stays when it expires, so its owner sees what ran out. A VEX
+    or advisory proposal keeps the description of the token that sent it.
+    """
+    from datetime import timedelta
+
+    from sbomify.apps.access_tokens.models import AccessToken
+    from sbomify.apps.access_tokens.utils import TOKEN_TYPE_OIDC
+
+    expired = AccessToken.objects.filter(
+        token_type=TOKEN_TYPE_OIDC, expires_at__lt=timezone.now() - timedelta(days=OIDC_TOKEN_RETENTION_DAYS)
+    )
+    purged = 0
+    while keys := list(expired.values_list("pk", flat=True)[:OIDC_TOKEN_PURGE_BATCH_SIZE]):
+        expired.filter(pk__in=keys).delete()
+        purged += len(keys)
+    logger.info("Deleted %d expired trusted publishing tokens", purged)

@@ -121,6 +121,21 @@ def test_user_workspaces_refreshes_when_ttl_expires(sample_team_with_owner_membe
 
 
 @pytest.mark.django_db
+def test_user_workspaces_leaves_a_fresh_session_alone(sample_team_with_owner_member: Member):  # noqa: F811
+    """The sidebar calls it on every page, and a changed session is written to the database."""
+    request = RequestFactory().get("/")
+    request.user = sample_team_with_owner_member.user
+    SessionMiddleware(lambda r: None).process_request(request)
+    first = user_workspaces({"request": request})
+    request.session.modified = False
+    context = {"request": request}
+
+    assert user_workspaces(context) == first
+    assert context["current_workspace_key"] == sample_team_with_owner_member.team.key
+    assert request.session.modified is False
+
+
+@pytest.mark.django_db
 def test_teams_dashboard_only_accessible_when_logged_in(
     sample_user: AbstractBaseUser,  # noqa: F811
 ):
@@ -629,7 +644,9 @@ def test_accept_invitation_removes_access_requests_when_guest_upgraded(django_us
     assert AccessRequest.objects.filter(team=team, user=user, status=AccessRequest.Status.APPROVED).count() == 1
     assert AccessRequest.objects.filter(team=team, user=user).count() == 1
 
-    # Create an admin invitation for the same user
+    # Create an admin invitation for the same user. The seat it takes is free.
+    community_plan.max_users = 2
+    community_plan.save()
     invitation = Invitation.objects.create(team=team, email=user.email, role="admin")
 
     client = Client()
@@ -766,7 +783,7 @@ def test_accept_invitation_workspace_full_status_page(django_user_model):
 
     team = Workspace.objects.create(name="Capacity Limited Workspace")
     Member.objects.create(user=owner, team=team, role="owner", is_default_team=True)
-    invitation = Invitation.objects.create(team=team, email=invited_user.email, role="guest")
+    invitation = Invitation.objects.create(team=team, email=invited_user.email, role="member")
 
     client = Client()
     assert client.login(username="capacity-guest", password="secret")
@@ -1151,6 +1168,18 @@ def test_is_payment_restricted_returns_false_when_billing_disabled():
     )
     assert team.is_payment_restricted is False
     assert team.is_in_grace_period is False
+
+
+@override_settings(BILLING=True, PAYMENT_GRACE_PERIOD_DAYS=3)
+@pytest.mark.parametrize(("hours", "restricted"), [(71, False), (73, True)])
+def test_the_grace_period_ends_after_the_days_the_notice_names(hours, restricted):
+    failed_at = timezone.now() - timedelta(hours=hours)
+    team = Workspace(
+        billing_plan_limits={"subscription_status": "past_due", "payment_failed_at": failed_at.isoformat()}
+    )
+
+    assert team.is_payment_restricted is restricted
+    assert team.is_in_grace_period is not restricted
 
 
 @pytest.mark.django_db

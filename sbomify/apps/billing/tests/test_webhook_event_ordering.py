@@ -6,6 +6,9 @@ to a workspace describes a state that has since changed. The handlers ignore it,
 except that they still record a payment it reports, and they always apply a
 deletion, since Stripe never revives a deleted subscription. For the same reason,
 a payment event leaves a canceled subscription canceled.
+
+An event's copy of the subscription can show a trial whose end has passed. Whether
+that trial was paid for, extended or canceled is read from Stripe, never from the date.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import stripe
 
 from sbomify.apps.billing import billing_processing, email_notifications
 from sbomify.apps.billing.stripe_client import BillingRetryableError
+from sbomify.apps.sboms.models import Component
 from sbomify.apps.teams.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -24,8 +28,13 @@ pytestmark = pytest.mark.django_db
 def _no_side_channels(mocker):
     mocker.patch("sbomify.apps.core.posthog_service.capture")
     mocker.patch("sbomify.apps.core.posthog_service.group_identify")
+
+
+@pytest.fixture(autouse=True)
+def stripe_client(mocker):
     client = mocker.patch("sbomify.apps.billing.billing_processing.stripe_client")
     client.get_subscription.return_value = _subscription("active")
+    return client
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +117,7 @@ def test_only_an_update_that_applies_clears_the_subscription_cache(workspace, mo
 def test_an_update_clears_the_subscription_cache_before_its_trial_handling_can_fail(workspace, mocker):
     invalidate = mocker.patch.object(billing_processing, "invalidate_subscription_cache")
     mocker.patch.object(billing_processing, "handle_trial_period", side_effect=BillingRetryableError("db blip"))
-    trialing = _subscription("trialing", trial_end=100)
+    trialing = _subscription("trialing", trial_end=1893456000)
 
     with pytest.raises(BillingRetryableError):
         billing_processing.handle_subscription_updated(trialing, event=_event("evt_trial", 90))
@@ -178,10 +187,9 @@ def test_a_payment_after_the_cancellation_is_recorded_without_reactivating_it(wo
     notify.assert_called_once_with(workspace, email_notifications.notify_payment_succeeded)
 
 
-def test_a_trial_that_expired_here_gets_its_plan_back_when_stripe_converts_it(workspace):
-    # The trial ended here before Stripe's conversion events arrived.
-    trialing = _subscription("trialing", trial_end=100)
-    billing_processing.handle_subscription_updated(trialing, event=_event("evt_trial", 90))
+def test_a_workspace_already_moved_off_its_plan_gets_it_back_when_stripe_converts_the_trial(workspace):
+    limits = {**workspace.billing_plan_limits, "subscription_status": "canceled", "latest_event_created": 90}
+    Workspace.objects.filter(pk=workspace.pk).update(billing_plan="community", billing_plan_limits=limits)
     # Stripe charges an hour after the trial ends, and that payment lands before the update.
     billing_processing.handle_payment_succeeded(_invoice(), event=_event("evt_paid", 3700))
     billing_processing.handle_subscription_updated(_subscription("active"), event=_event("evt_active", 100))
@@ -189,6 +197,102 @@ def test_a_trial_that_expired_here_gets_its_plan_back_when_stripe_converts_it(wo
     workspace.refresh_from_db()
     assert workspace.billing_plan_limits["subscription_status"] == "active"
     assert workspace.billing_plan == "business"
+
+
+@pytest.fixture
+def trial(workspace) -> Workspace:
+    """A workspace on trial, as it was stored before events recorded when they were created."""
+    limits = {**workspace.billing_plan_limits, "subscription_status": "trialing", "is_trial": True, "trial_end": 100}
+    Workspace.objects.filter(pk=workspace.pk).update(billing_plan_limits=limits)
+    workspace.refresh_from_db()
+    return workspace
+
+
+@pytest.fixture
+def private(trial) -> Component:
+    return Component.objects.create(name="Private", team=trial, visibility=Component.Visibility.PRIVATE)
+
+
+def _late_trial_event(event_id: str = "evt_trial", created: int = 90) -> None:
+    billing_processing.handle_subscription_updated(
+        _subscription("trialing", trial_end=100), event=_event(event_id, created)
+    )
+
+
+@pytest.mark.parametrize("status", ["active", "past_due"])
+def test_a_late_trial_event_takes_the_status_stripe_has_now(trial, private, stripe_client, notify, status):
+    stripe_client.get_subscription.return_value = _subscription(status, trial_end=100)
+
+    _late_trial_event()
+    _late_trial_event()
+
+    trial.refresh_from_db()
+    private.refresh_from_db()
+    assert trial.billing_plan == "business"
+    assert trial.billing_plan_limits["subscription_status"] == status
+    assert trial.billing_plan_limits["is_trial"] is False
+    assert private.visibility == Component.Visibility.PRIVATE
+    assert email_notifications.notify_trial_expired not in [call.args[1] for call in notify.call_args_list]
+
+
+@pytest.mark.parametrize("trial_end", [100, 1893456000], ids=["not_charged_yet", "extended"])
+def test_a_late_trial_event_leaves_a_trial_stripe_still_runs(trial, private, stripe_client, notify, trial_end):
+    stripe_client.get_subscription.return_value = _subscription("trialing", trial_end=trial_end)
+
+    _late_trial_event()
+
+    trial.refresh_from_db()
+    private.refresh_from_db()
+    assert trial.billing_plan == "business"
+    assert trial.billing_plan_limits["subscription_status"] == "trialing"
+    assert trial.billing_plan_limits["trial_end"] == trial_end
+    assert private.visibility == Component.Visibility.PRIVATE
+    assert email_notifications.notify_trial_expired not in [call.args[1] for call in notify.call_args_list]
+
+
+def test_a_trial_stripe_canceled_moves_to_community_and_says_so_once(trial, private, stripe_client, notify):
+    stripe_client.get_subscription.return_value = _subscription("canceled", trial_end=100)
+
+    _late_trial_event("evt_trial", 90)
+    _late_trial_event("evt_trial", 90)
+    _late_trial_event("evt_trial_again", 91)
+
+    trial.refresh_from_db()
+    private.refresh_from_db()
+    assert trial.billing_plan == "community"
+    assert trial.billing_plan_limits["subscription_status"] == "canceled"
+    assert trial.billing_plan_limits["is_trial"] is False
+    assert private.visibility == Component.Visibility.PUBLIC
+    assert [call.args[1] for call in notify.call_args_list] == [email_notifications.notify_trial_expired]
+
+
+@pytest.mark.parametrize("deleted_first", [True, False])
+def test_a_canceled_trial_ends_the_same_in_either_order(trial, private, stripe_client, deleted_first):
+    canceled = _subscription("canceled", trial_end=100)
+    stripe_client.get_subscription.return_value = canceled
+    deliveries = [
+        lambda: billing_processing.handle_subscription_deleted(canceled, event=_event("evt_deleted", 101)),
+        _late_trial_event,
+    ]
+
+    for deliver in deliveries if deleted_first else reversed(deliveries):
+        deliver()
+
+    trial.refresh_from_db()
+    assert trial.billing_plan == "community"
+    assert trial.billing_plan_limits["subscription_status"] == "canceled"
+
+
+def test_a_late_trial_event_waits_until_stripe_answers(trial, private, stripe_client):
+    before = Workspace.objects.filter(pk=trial.pk).values().get()
+    stripe_client.get_subscription.side_effect = BillingRetryableError("Stripe is unavailable")
+
+    with pytest.raises(BillingRetryableError):
+        _late_trial_event()
+
+    assert Workspace.objects.filter(pk=trial.pk).values().get() == before
+    private.refresh_from_db()
+    assert private.visibility == Component.Visibility.PRIVATE
 
 
 def test_a_late_payment_does_not_let_the_newest_event_apply_twice(workspace, notify):

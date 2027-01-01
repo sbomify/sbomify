@@ -52,6 +52,7 @@ class TestSuccess:
                 "id": 12345,
                 "full_name": "octo-org/Example",  # GitHub returns canonical case
                 "owner": {"id": 67890, "login": "octo-org"},
+                "private": False,
             },
         )
 
@@ -65,7 +66,7 @@ class TestSuccess:
         """Hits ``/repos/{owner}/{repo}`` with the expected headers."""
         resp = MagicMock()
         resp.status_code = 200
-        resp.json.return_value = {"id": 1, "full_name": "a/b", "owner": {"id": 2, "login": "a"}}
+        resp.json.return_value = {"id": 1, "full_name": "a/b", "owner": {"id": 2, "login": "a"}, "private": False}
         get_mock = mocker.patch("sbomify.apps.oidc.github_api.requests.get", return_value=resp)
 
         resolve_repository("a/b")
@@ -76,6 +77,35 @@ class TestSuccess:
         assert call.kwargs["headers"]["Accept"] == "application/vnd.github+json"
         assert call.kwargs["headers"]["X-GitHub-Api-Version"] == "2022-11-28"
         assert "User-Agent" in call.kwargs["headers"]
+
+
+class TestTheOperatorsToken:
+    """The server's own IP gets 60 requests an hour. The token is for when they are used up."""
+
+    @staticmethod
+    def _limited_then_found(mocker: Any, *, private: bool = False) -> MagicMock:
+        limited = MagicMock(status_code=403, text="API rate limit exceeded for 1.2.3.4")
+        found = MagicMock(status_code=200)
+        found.json.return_value = {"id": 1, "full_name": "a/b", "owner": {"id": 2, "login": "a"}, "private": private}
+        return mocker.patch("sbomify.apps.oidc.github_api.requests.get", side_effect=[limited, found])
+
+    def test_a_used_up_limit_still_resolves(self, mocker: Any, settings: Any) -> None:
+        settings.GITHUB_API_TOKEN = "operator-token"
+        get = self._limited_then_found(mocker)
+
+        assert resolve_repository("a/b").repository_id == 1
+        assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer operator-token"
+
+    @pytest.mark.parametrize(("token", "kind"), [("", "rate_limited"), ("operator-token", "not_found")])
+    def test_a_private_repository_is_not_found_with_the_token_either(
+        self, mocker: Any, settings: Any, token: str, kind: str
+    ) -> None:
+        settings.GITHUB_API_TOKEN = token
+        self._limited_then_found(mocker, private=True)
+
+        with pytest.raises(GitHubResolveError) as exc_info:
+            resolve_repository("a/b")
+        assert exc_info.value.kind == kind
 
 
 class TestFailureMapping:

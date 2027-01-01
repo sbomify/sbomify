@@ -24,6 +24,7 @@ def _subscription(**fields: Any) -> stripe.Subscription:
             "cancel_at": None,
             "cancel_at_period_end": False,
             "trial_end": None,
+            "current_period_end": 1893456000,
             "metadata": {"plan_key": "business"},
             "items": {"object": "list", "data": [{"id": "si_1", "price": {"id": "price_unknown"}}]},
             **fields,
@@ -91,10 +92,10 @@ def team(team_with_business_plan):
 
 
 @pytest.mark.parametrize("payment_first", [True, False], ids=["payment_first", "update_first"])
-def test_trial_that_expired_here_then_converted(notify, team, payment_first):
+def test_trial_that_ended_then_converted(notify, team, payment_first):
     _update("trialing", T0, trial_end=T0 - 3600)
     team.refresh_from_db()
-    assert team.billing_plan_limits["subscription_status"] == "canceled"
+    assert team.billing_plan_limits["subscription_status"] == "active"
 
     if payment_first:
         _payment(T0 + 3700)

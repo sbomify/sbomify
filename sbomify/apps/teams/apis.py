@@ -16,7 +16,7 @@ from django.http import HttpRequest
 from ninja import File, Router
 from ninja.files import UploadedFile
 from ninja.security import django_auth
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.access_tokens.throttling import OnDemandTLSRateThrottle
@@ -27,6 +27,7 @@ from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.utils import token_to_number
+from sbomify.apps.teams.branding import sanitize_hex_color
 from sbomify.apps.teams.models import (
     ContactEntity,
     ContactProfile,
@@ -258,15 +259,26 @@ def update_team_branding_field(
             except Exception as e:
                 logger.warning(f"Failed to delete old {field} file {old_filename}: {e}")
         update_data[field] = ""
+    elif field in ["brand_color", "accent_color"] and data.value:
+        # The check ignores spaces around the color, so they are not stored either.
+        update_data[field] = str(data.value).strip()
+        if not sanitize_hex_color(update_data[field], ""):
+            return 400, {
+                "detail": f"Send {field} as a hex color such as #4263EB.",
+                "error_code": ErrorCode.VALIDATION_ERROR,
+            }
     else:
         update_data[field] = data.value
 
-    team.branding_info = update_data
-    team.save()
+    # Everything that reads the branding rebuilds it from what is stored, so only what fits is stored.
+    updated_branding_data = _normalize_branding_payload(update_data)
+    try:
+        updated_branding = BrandingInfo(**updated_branding_data)
+    except ValidationError:
+        return 400, {"detail": f"Invalid value for {field}.", "error_code": ErrorCode.VALIDATION_ERROR}
+    team.branding_info = updated_branding.model_dump()
+    team.save(update_fields=["branding_info"])
 
-    # Create a new BrandingInfo object with the updated data to get correct URLs
-    updated_branding_data = _normalize_branding_payload(team.branding_info)
-    updated_branding = BrandingInfo(**updated_branding_data)
     response_data = {
         **updated_branding_data,
         "icon_url": updated_branding.brand_icon_url,
@@ -589,7 +601,7 @@ def upload_branding_file(
         with transaction.atomic():
             update_data[file_type] = new_filename
             team.branding_info = update_data
-            team.save()
+            team.save(update_fields=["branding_info"])
 
         # Only delete old file after successful database commit
         if old_filename:
@@ -1270,7 +1282,7 @@ def update_team(request: HttpRequest, team_key: str, payload: TeamUpdateSchema) 
                 if payload.is_public is False and not _private_workspace_allowed(team):
                     return 403, {"detail": "Disabling the Trust Center is available on Business or Enterprise plans."}
                 team.is_public = payload.is_public
-            team.save()
+            team.save(update_fields=list(payload.model_dump(exclude_none=True)))
 
         # The navbar reads the session's current_team; without this the old
         # name survives every reload until the session cache expires. The
@@ -1323,7 +1335,7 @@ def patch_team(request: HttpRequest, team_key: str, payload: TeamPatchSchema) ->
                 return 403, {"detail": "Disabling the Trust Center is available on Business or Enterprise plans."}
             for field, value in update_data.items():
                 setattr(team, field, value)
-            team.save()
+            team.save(update_fields=list(update_data))
 
         refresh_current_team_session(request, team)
         _refresh_workspace_list_session(request)
@@ -1853,6 +1865,8 @@ def list_workspace_invitations(request: HttpRequest, team_key: str) -> tuple[int
         403: ErrorResponse,
         404: ErrorResponse,
         409: ErrorResponse,
+        429: ErrorResponse,
+        502: ErrorResponse,
     },
 )
 def create_workspace_invitation(

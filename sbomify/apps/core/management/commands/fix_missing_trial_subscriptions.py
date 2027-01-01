@@ -1,251 +1,154 @@
 """
-Management command to fix users who have missing trial subscriptions due to empty email addresses.
+Management command to start the trials that failed because the owner had no email address.
 
-This command identifies users who:
-1. Have empty or missing email addresses
-2. Have teams but no billing subscriptions
-3. Should have trial subscriptions but don't due to the email bug
+Sign-up once created a user without the email address the identity provider sent.
+Stripe refused the trial, and the workspace was left without plan limits. Every
+other way to create a workspace writes limits, free ones included, so workspaces
+without limits whose owner has no email address are the ones this command repairs.
+Those whose owner has an email address by now are listed, and repaired with --user-id.
 
-It then attempts to fix their email addresses and create the missing trial subscriptions.
+It can take the address from the owner's social account and then start the trial.
+It only shows what it would do unless --apply is given.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.core.validators import EmailValidator
-from django.db import transaction
+from django.core.validators import validate_email
 from django.db.models import Q
-from django.utils import timezone
 
 from sbomify.apps.billing.config import is_billing_enabled
-from sbomify.apps.billing.models import BillingPlan
-from sbomify.apps.billing.stripe_client import StripeClient
 from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.utils import setup_trial_subscription
 
-logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
 class Command(BaseCommand):
-    help = "Fix users with missing trial subscriptions due to empty email addresses"
+    help = "Start the trials that failed because the workspace owner had no email address"
 
-    def add_arguments(self, parser: Any) -> Any:
-        parser.add_argument(
+    def add_arguments(self, parser: Any) -> None:
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument(
             "--dry-run",
             action="store_true",
-            help="Show what would be done without making changes",
+            help="Show what would be done without making changes. This is the default",
+        )
+        mode.add_argument(
+            "--apply",
+            action="store_true",
+            help="Make the changes",
         )
         parser.add_argument(
             "--fix-emails",
             action="store_true",
-            help="Attempt to fix email addresses from social accounts",
+            help="Set a missing email address from the owner's social accounts",
         )
         parser.add_argument(
             "--create-subscriptions",
             action="store_true",
-            help="Create missing trial subscriptions for users with valid emails",
+            help="Start the missing trial where the owner has an email address",
         )
         parser.add_argument(
             "--user-id",
             type=int,
-            help="Fix a specific user by ID",
+            help="Only this owner, who may have an email address by now",
         )
 
-    def handle(self, *args: Any, **options: Any) -> Any:
-        dry_run = options["dry_run"]
-        fix_emails = options["fix_emails"]
-        create_subscriptions = options["create_subscriptions"]
-        user_id = options["user_id"]
+    def handle(self, *args: Any, **options: Any) -> None:
+        apply: bool = options["apply"]
+        fix_emails: bool = options["fix_emails"]
+        create_subscriptions: bool = options["create_subscriptions"]
+        user_id: int | None = options["user_id"]
 
         if not is_billing_enabled():
             self.stdout.write(self.style.WARNING("Billing is not enabled. No subscriptions will be created."))
             return
 
         if not fix_emails and not create_subscriptions:
-            self.stdout.write(
-                self.style.WARNING(
-                    "Please specify --fix-emails and/or --create-subscriptions. "
-                    "Use --dry-run to see what would be done."
-                )
-            )
+            self.stdout.write(self.style.WARNING("Please specify --fix-emails and/or --create-subscriptions."))
             return
 
-        if user_id:
-            users = User.objects.filter(id=user_id)
-            if not users.exists():
-                raise CommandError(f"User with ID {user_id} not found")
+        workspaces = Workspace.objects.filter(
+            Q(billing_plan__isnull=True) | Q(billing_plan=Workspace.Plan.COMMUNITY), billing_plan_limits__isnull=True
+        )
+        owners = Member.objects.filter(
+            team__in=workspaces, role="owner", user__is_active=True, user__deleted_at__isnull=True
+        )
+        owners = owners.select_related("user", "team").order_by("pk")
+        if user_id is None:
+            selected = owners.filter(user__email="")
+        elif User.objects.filter(pk=user_id).exists():
+            selected = owners.filter(user_id=user_id)
         else:
-            # Find teams without billing subscriptions using efficient query
-            teams_without_billing = Workspace.objects.filter(
-                Q(billing_plan_limits__isnull=True) | ~Q(billing_plan_limits__has_key="stripe_subscription_id")
-            )
+            raise CommandError(f"User with ID {user_id} not found")
 
-            # Get unique users who own these teams
-            owner_members = Member.objects.filter(team__in=teams_without_billing, role="owner").select_related("user")
+        emails = trials = failures = 0
+        settled: set[int] = set()
+        # One object per owner, so an address found for one workspace holds for the next.
+        users: dict[int, Any] = {}
 
-            user_ids = set(member.user.id for member in owner_members)
-            users = User.objects.filter(id__in=user_ids)
-
-        if not users.exists():
-            self.stdout.write(self.style.SUCCESS("No users found with teams missing billing subscriptions."))
-            return
-
-        self.stdout.write(f"Found {users.count()} users with teams missing billing subscriptions")
-
-        stripe_client = StripeClient()
-        fixed_emails = 0
-        created_subscriptions = 0
-        errors = 0
-
-        for user in users:
-            self.stdout.write(f"\nProcessing user: {user.username} (ID: {user.id})")
-            self.stdout.write(f"  Current email: {user.email or '(empty)'}")
-
-            # Show user's teams
-            user_teams = Workspace.objects.filter(members=user)
-            for team in user_teams:
-                has_billing = team.billing_plan_limits and team.billing_plan_limits.get("stripe_subscription_id")
-                status = "✓ Has billing" if has_billing else "✗ Missing billing"
-                self.stdout.write(f"  Team: {team.name} ({team.key}) - {status}")
-
-            # Try to fix email address if needed
-            if fix_emails and not user.email:
-                if self.fix_user_email(user, dry_run):
-                    fixed_emails += 1
-                    self.stdout.write(self.style.SUCCESS(f"  ✓ Fixed email address: {user.email}"))
-                elif not user.email:
-                    self.stdout.write(
-                        self.style.WARNING(
-                            f"  ✗ Could not fix email address for {user.username} - skipping subscription creation"
-                        )
-                    )
-                    errors += 1
-                    continue
-
-            # Check if user has email
-            if not user.email:
-                self.stdout.write(
-                    self.style.WARNING(f"  ✗ User {user.username} has no email - cannot create subscription")
-                )
-                errors += 1
+        for owner in selected:
+            user, workspace = users.setdefault(owner.user_id, owner.user), owner.team
+            # A co-owner had it, or it got a plan while this ran.
+            if workspace.pk in settled or not workspaces.filter(pk=workspace.pk).exists():
                 continue
 
-            # Create trial subscription
-            if create_subscriptions:
-                if self.create_trial_subscription(user, stripe_client, dry_run):
-                    created_subscriptions += 1
-                    self.stdout.write(self.style.SUCCESS(f"  ✓ Created trial subscription for {user.username}"))
-                else:
-                    errors += 1
-                    self.stdout.write(self.style.ERROR(f"  ✗ Failed to create trial subscription for {user.username}"))
+            self.stdout.write(f"\nWorkspace {workspace.name} ({workspace.key}), owner {user.username} (ID: {user.pk})")
 
-        # Summary
-        self.stdout.write("\n" + "=" * 50)
-        self.stdout.write("SUMMARY:")
-        if dry_run:
-            self.stdout.write(self.style.WARNING("DRY RUN - No changes were made"))
-        else:
-            self.stdout.write(f"Fixed email addresses: {fixed_emails}")
-            self.stdout.write(f"Created trial subscriptions: {created_subscriptions}")
-            self.stdout.write(f"Errors: {errors}")
+            if not user.email and fix_emails and (email := self.recovered_email(user)):
+                self.stdout.write(f"  {'Setting' if apply else 'Would set'} the owner's email address to {email}")
+                user.email = email
+                if apply:
+                    user.save(update_fields=["email"])
+                emails += 1
 
-    def fix_user_email(self, user: Any, dry_run: Any = False) -> Any:
-        """Attempt to fix a user's email address from their social accounts."""
-        from allauth.socialaccount.models import SocialAccount
-        from django.core.exceptions import ValidationError as DjangoValidationError
+            if not user.email:
+                self.stdout.write(self.style.WARNING("  Skipped: the owner has no email address"))
+                continue
 
-        validator = EmailValidator()
+            if not create_subscriptions:
+                continue
 
-        # Look for social accounts with email information
-        social_accounts = SocialAccount.objects.filter(user=user)
-
-        # Try different possible email fields
-        email_fields = ["email", "emailAddress", "mail"]
-
-        for social_account in social_accounts:
-            extra_data = social_account.extra_data or {}
-
-            for email_field in email_fields:
-                email = extra_data.get(email_field)
-
-                if email and email.strip():
-                    email = email.strip()
-
-                    # Validate email format
-                    try:
-                        validator(email)
-                        if not dry_run:
-                            user.email = email
-                            user.save(update_fields=["email"])
-                            logger.info(f"Fixed email for user {user.username} from {email_field}: {email}")
-                        return True
-                    except DjangoValidationError:
-                        logger.warning(f"Invalid email format from {email_field} for user {user.username}: {email}")
-                        continue
-
-        return False
-
-    def create_trial_subscription(self, user: Any, stripe_client: Any, dry_run: Any = False) -> Any:
-        """Create a trial subscription for a user."""
-        try:
-            # Get the user's default team through the Member model
-            default_member = Member.objects.filter(user=user, is_default_team=True).first()
-            if default_member:
-                team = default_member.team
+            settled.add(workspace.pk)
+            self.stdout.write(f"  {'Starting' if apply else 'Would start'} a Business trial, billed to {user.email}")
+            if not apply or setup_trial_subscription(user, workspace):
+                trials += 1
             else:
-                # No default team, just get the first team
-                first_member = Member.objects.filter(user=user).first()
-                team = first_member.team if first_member else None  # type: ignore[assignment]
+                failures += 1
+                self.stdout.write(self.style.ERROR("  Failed, see the log. The workspace is on the Community plan now"))
 
-            if not team:
-                self.stdout.write(self.style.WARNING(f"  No team found for user {user.username}"))
-                return False
-
-            # Check if team already has a subscription
-            if team.billing_plan_limits and team.billing_plan_limits.get("stripe_subscription_id"):
-                self.stdout.write(self.style.WARNING(f"  Team {team.name} already has a subscription"))
-                return True
-
-            if dry_run:
-                self.stdout.write(f"  Would create trial subscription for team {team.name}")
-                return True
-
-            # Create the trial subscription
-            business_plan = BillingPlan.objects.get(key="business")
-
-            with transaction.atomic():
-                customer = stripe_client.create_customer(
-                    email=user.email, name=team.name, metadata={"team_key": team.key}
+        if user_id is None:
+            # Nothing says why these have no limits, so a person decides.
+            for owner in owners.exclude(user__email="").exclude(team__in=settled):
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"\nNot selected: workspace {owner.team.name} ({owner.team.key}) has no plan limits, but its "
+                        f"owner has an email address. If its trial failed, use --user-id={owner.user_id}"
+                    )
                 )
 
-                subscription = stripe_client.create_subscription(
-                    customer_id=customer.id,
-                    price_id=business_plan.stripe_price_monthly_id,
-                    trial_days=settings.TRIAL_PERIOD_DAYS,
-                    metadata={"team_key": team.key, "plan_key": "business"},
-                )
+        self.stdout.write(f"\nEmail addresses: {emails}. Trials: {trials}. Failures: {failures}.")
+        if not apply:
+            self.stdout.write(self.style.WARNING("DRY RUN: no changes were made. Use --apply to make them."))
 
-                team.billing_plan = "business"
-                team.billing_plan_limits = {
-                    "max_products": business_plan.max_products,
-                    "max_components": business_plan.max_components,
-                    "stripe_customer_id": customer.id,
-                    "stripe_subscription_id": subscription.id,
-                    "subscription_status": "trialing",
-                    "is_trial": True,
-                    "trial_end": subscription.trial_end,
-                    "last_updated": timezone.now().isoformat(),
-                }
-                team.save()
-
-                logger.info(f"Created trial subscription for team {team.key} ({team.name})")
-                return True
-
-        except Exception as e:
-            logger.error(f"Failed to create trial subscription for user {user.username}: {str(e)}")
-            return False
+    def recovered_email(self, user: Any) -> str:
+        """The first valid address in the user's social accounts that no other account has, or ""."""
+        for social_account in user.socialaccount_set.order_by("pk"):
+            data = social_account.extra_data or {}
+            # OpenID Connect claims are at the top in older rows, one level down in newer ones.
+            for claims in (data, data.get("userinfo") or {}, data.get("id_token") or {}):
+                for field in ("email", "emailAddress", "mail"):
+                    email = str(claims.get(field) or "").strip().lower()
+                    try:
+                        validate_email(email)
+                    except ValidationError:
+                        continue
+                    if not User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
+                        return email
+                    self.stdout.write(self.style.WARNING(f"  {email} belongs to another account"))
+        return ""

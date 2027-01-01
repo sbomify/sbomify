@@ -80,9 +80,9 @@ def check_member_removal(actor: Any, target: Member) -> MemberRemovalDenial | No
                 )
 
     if target.role == ROLE_OWNER:
-        from sbomify.apps.teams.queries import count_team_owners
+        from sbomify.apps.teams.queries import has_another_owner
 
-        if count_team_owners(target.team_id) <= 1:
+        if not has_another_owner(target.team_id, target.user_id):
             return MemberRemovalDenial(
                 "Cannot delete the only owner of the workspace. Please assign another owner first.",
                 level=messages.WARNING,
@@ -157,9 +157,9 @@ def check_role_change(actor: Any, target: Member, new_role: str) -> MemberRemova
             return MemberRemovalDenial("Only workspace owners can make someone an owner.")
 
     if target.role == ROLE_OWNER and new_role != ROLE_OWNER:
-        from sbomify.apps.teams.queries import count_team_owners
+        from sbomify.apps.teams.queries import has_another_owner
 
-        if count_team_owners(target.team_id) <= 1:
+        if not has_another_owner(target.team_id, target.user_id):
             return MemberRemovalDenial(
                 "Cannot change the role of the only owner of the workspace. Please assign another owner first.",
                 level=messages.WARNING,

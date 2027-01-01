@@ -668,36 +668,18 @@ class TestATrialRunsItsFullLength:
         downgrade.assert_not_called()
         assert team.billing_plan != "community"
 
-    def test_a_trial_past_its_end_expires(self, mocker, sample_team_with_owner_member):
+    def test_the_end_date_alone_does_not_end_a_trial(self, mocker, sample_team_with_owner_member):
+        """Stripe takes a while to charge the card, and says trialing until then."""
         from sbomify.apps.billing import billing_processing
 
         downgrade = mocker.patch("sbomify.apps.billing.billing_processing.apply_community_downgrade")
-        mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
+        notify = mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
         team = sample_team_with_owner_member.team
 
         billing_processing.handle_trial_period(self._subscription(-1), team)
 
         team.refresh_from_db()
-        downgrade.assert_called_once()
-        assert team.billing_plan == "community"
-
-    def test_a_plan_restored_after_the_claim_keeps_its_settings(self, mocker, sample_team_with_owner_member):
-        from sbomify.apps.billing import billing_processing
-        from sbomify.apps.teams.models import Workspace
-
-        downgrade = mocker.patch("sbomify.apps.billing.billing_processing.apply_community_downgrade")
-        mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
-        team = sample_team_with_owner_member.team
-        real_save = Workspace.save
-
-        def save_then_restore(self, *args, **kwargs):
-            real_save(self, *args, **kwargs)
-            if self.billing_plan == "community":
-                # A payment recovers and restores the paid plan right after the claim commits.
-                Workspace.objects.filter(pk=self.pk).update(billing_plan="business")
-
-        mocker.patch.object(Workspace, "save", save_then_restore)
-
-        billing_processing.handle_trial_period(self._subscription(-1), team)
-
         downgrade.assert_not_called()
+        notify.assert_not_called()
+        assert team.billing_plan != "community"
+        assert team.billing_plan_limits["trial_days_remaining"] == 0

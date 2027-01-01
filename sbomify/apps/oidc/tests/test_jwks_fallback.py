@@ -206,6 +206,33 @@ class TestTheFreshPathIsPreferred:
         assert cache.get(_JWKS_FALLBACK_CACHE_KEY)["keys"][0]["kid"] == rsa_keypair["jwk"]["kid"]
 
 
+class TestAKeyOfAnotherKindIsSetAside:
+    """The document lists every key GitHub publishes, not only the ones we use."""
+
+    @staticmethod
+    def _serve(mocker, keys: Any) -> None:
+        _cold_cache()
+        response = mocker.MagicMock()
+        response.json.return_value = {"keys": keys}
+        mocker.patch("sbomify.apps.oidc.utils.requests.get", return_value=response)
+
+    @pytest.mark.parametrize("other", [{"kty": "EC", "kid": "ec", "crv": "P-256", "x": "a", "y": "b"}, "junk", None])
+    def test_a_token_signed_by_the_rsa_key_still_verifies(
+        self, mocker, rsa_keypair, github_claims_factory, other: Any
+    ) -> None:
+        self._serve(mocker, [other, rsa_keypair["jwk"]])
+
+        assert verify_github_oidc_token(github_claims_factory())["iss"]
+        assert cache.get(_JWKS_CACHE_KEY) == {"keys": [rsa_keypair["jwk"]]}
+
+    def test_a_document_without_a_usable_key_is_refused(self, mocker) -> None:
+        self._serve(mocker, [{"kty": "EC", "kid": "ec"}])
+
+        with pytest.raises(OIDCJWKSUnavailable):
+            _fetch_github_jwks()
+        assert cache.get(_JWKS_CACHE_KEY) is None
+
+
 class TestAKidMissDuringAnOutageIsNotTheTokensFault:
     """The fallback answers with the document that was already in hand, so a
     kid it does not contain proves nothing about the token — GitHub may have

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.utils import timezone
 
+from sbomify.apps.core.authz import ROLE_BOT, ROLE_GUEST
 from sbomify.apps.core.domain.exceptions import PermissionDeniedError
 
 from .models import Invitation, Member, Workspace
@@ -16,15 +17,28 @@ def count_team_members(team_id: int | str) -> int:
     # Exclude synthetic ``bot`` Members provisioned by OIDC bindings —
     # they're not human seats and must not inflate the billing counter
     # or any UI that surfaces "members" to workspace admins.
-    return Member.objects.filter(team_id=int(team_id)).exclude(role="bot").count()
+    # Guests are Trust Center readers from outside and hold no seat either.
+    return Member.objects.filter(team_id=int(team_id)).exclude(role__in=(ROLE_BOT, ROLE_GUEST)).count()
 
 
-def count_team_owners(team_id: int | str) -> int:
-    return Member.objects.filter(team_id=int(team_id), role="owner").count()
+def has_another_owner(team_id: int | str, user_id: int) -> bool:
+    """Whether someone besides ``user_id`` can act as the workspace's owner.
+
+    A deleted account keeps its membership until it is purged, and a deactivated
+    one keeps it for good. Neither can sign in, so neither counts.
+    """
+    return (
+        Member.objects.filter(team_id=int(team_id), role="owner", user__is_active=True, user__deleted_at__isnull=True)
+        .exclude(user_id=user_id)
+        .exists()
+    )
 
 
 def count_team_pending_invites(team_id: int | str) -> int:
-    return Invitation.objects.filter(team_id=int(team_id), expires_at__gt=timezone.now()).count()
+    """Unexpired invitations that hold a seat. One for a guest does not."""
+    return (
+        Invitation.objects.filter(team_id=int(team_id), expires_at__gt=timezone.now()).exclude(role=ROLE_GUEST).count()
+    )
 
 
 def get_team_user_counts(team_id: int | str) -> tuple[int, int, int]:

@@ -455,7 +455,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             return self._redirect_with_tab(request, workspace_key)
 
         team.is_public = desired_visibility
-        team.save()
+        team.save(update_fields=["is_public"])
 
         refresh_current_team_session(request, team)
 
@@ -715,7 +715,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         desired_tea_enabled = self._parse_checkbox_value(tea_values, default=team.tea_enabled)
 
         team.tea_enabled = desired_tea_enabled
-        team.save()
+        team.save(update_fields=["tea_enabled"])
 
         refresh_current_team_session(request, team)
 
@@ -739,7 +739,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
         team.publish_vulnerability_posture = self._parse_checkbox_value(
             values, default=team.publish_vulnerability_posture
         )
-        team.save()
+        team.save(update_fields=["publish_vulnerability_posture"])
 
         refresh_current_team_session(request, team)
 
