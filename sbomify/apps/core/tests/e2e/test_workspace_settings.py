@@ -156,8 +156,13 @@ class TestWorkspaceSettingsSnapshot:
         )
 
     def test_workspace_settings_trust_center_snapshot(
-        self, authenticated_page: Page, team_with_business_plan: Any, snapshot: Any, width: int
+        self, authenticated_page: Page, team_with_business_plan: Any, snapshot: Any, width: int, mocker: Any
     ) -> None:
+        # The record's value comes from the workspace's id, which depends on the tests before this one.
+        mocker.patch(
+            "sbomify.apps.teams.views.team_custom_domain.domain_proof_value",
+            return_value="sbomify-verification=0123456789abcdef0123456789abcdef",
+        )
         team_with_business_plan.is_public = True
         team_with_business_plan.save(update_fields=["is_public"])
         self._shoot(

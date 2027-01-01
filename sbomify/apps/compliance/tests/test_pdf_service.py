@@ -181,6 +181,15 @@ class TestRasterOnlyUrlFetcher:
         assert pdf.startswith(b"%PDF-")
         fromstring.assert_not_called()
 
+    @pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data", "https://example.com/logo.png"])
+    def test_rendering_opens_no_connection(self, url):
+        with patch("socket.create_connection", side_effect=OSError) as connect:
+            pdf = markdown_to_pdf(f"# Doc\n\n![Logo]({url})\n\n![Signature]({_TINY_PNG_DATA_URL})", title="Doc")
+
+        assert pdf is not None
+        assert b"/Subtype /Image" in pdf
+        connect.assert_not_called()
+
 
 @pytest.fixture
 def product(sample_team_with_owner_member):

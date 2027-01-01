@@ -13,14 +13,14 @@ import requests
 from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import DisallowedHost
-from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseNotFound, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.http import http_date
 
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.schemas import ErrorCode
 from sbomify.apps.core.utils import get_client_ip
-from sbomify.apps.teams.utils import normalize_host
+from sbomify.apps.teams.utils import DOMAIN_CHECK_PATH, domain_proof_required, normalize_host
 
 if TYPE_CHECKING:
     from sbomify.apps.teams.models import Workspace
@@ -309,8 +309,6 @@ class CustomDomainContextMiddleware:
             slug = host[: -(len(self._trust_center_domain) + 1)]
             team = self._get_team_for_slug(slug)
             if team is None:
-                from django.http import HttpResponseNotFound
-
                 return HttpResponseNotFound("Workspace not found")
             setattr(request, "is_custom_domain", True)
             setattr(request, "is_trust_center_subdomain", True)
@@ -328,8 +326,12 @@ class CustomDomainContextMiddleware:
             setattr(request, "is_trust_center_subdomain", False)
             setattr(request, "custom_domain_team", team)
 
-            if team and not team.custom_domain_validated and team.custom_domain_verification_failures:
-                self._probe_soon(team, host)
+            if team and not team.custom_domain_validated:
+                if team.custom_domain_verification_failures:
+                    self._probe_soon(team, host)
+                # Until its owner has named this workspace, the domain answers the verification and nothing else.
+                if domain_proof_required() and request.path != DOMAIN_CHECK_PATH:
+                    return HttpResponseNotFound("This domain is not verified yet.")
 
             return self.get_response(request)
 

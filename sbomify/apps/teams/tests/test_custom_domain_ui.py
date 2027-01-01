@@ -227,6 +227,22 @@ class TestTeamBrandingViewCustomDomain:
         # Should show DNS configuration instructions
         assert "CNAME" in content
 
+    @pytest.mark.parametrize("billing", [True, False])
+    def test_the_ownership_record_is_shown_where_it_is_needed(self, business_team, sample_user, billing):
+        """The TXT record names the workspace, and is there to copy before the domain is saved."""
+        from sbomify.apps.teams.utils import domain_proof_value
+
+        client = Client()
+        setup_authenticated_client_session(client, business_team, sample_user)
+
+        with override_settings(BILLING=billing):
+            response = client.get(f"/workspaces/{business_team.key}/custom-domain", HTTP_HX_REQUEST="true")
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert (domain_proof_value(business_team.pk) in content) is billing
+        assert ("_sbomify-verification." in content) is billing
+
     @override_settings(APP_BASE_URL="https://app.sbomify.io", CLOUDFLARE_DCV_HOSTNAME="abc123.dcv.cloudflare.com")
     def test_dcv_hostname_shown_when_configured(self, business_team, sample_user):
         """DCV delegation instructions should appear when CLOUDFLARE_DCV_HOSTNAME is configured."""

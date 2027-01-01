@@ -327,6 +327,19 @@ def test_a_list_of_credential_names_is_not_a_header() -> None:
     assert report["extra"] == {"header": ["b'authorization'", "[redacted]"], "note": "sent [redacted]"}
 
 
+def test_the_password_in_an_address_is_hidden_and_the_host_is_kept() -> None:
+    event = {
+        "exception": {"values": [{"value": "Error connecting to rediss://default:S3cret%2Fvalue@cache.internal:6379/0"}]},
+        "extra": {"parsed": "S3cret/value", "plain": "http://cache.internal:6379/0 for ops@example.com"},
+    }
+
+    report = hide_secrets(event, {})
+
+    message = report["exception"]["values"][0]["value"]
+    assert message == "Error connecting to rediss://default:[redacted]@cache.internal:6379/0"
+    assert report["extra"] == {"parsed": "[redacted]", "plain": "http://cache.internal:6379/0 for ops@example.com"}
+
+
 def test_a_query_string_kept_without_its_question_mark_is_covered() -> None:
     """How a span and a breadcrumb hold the query of an outgoing request."""
     event = {

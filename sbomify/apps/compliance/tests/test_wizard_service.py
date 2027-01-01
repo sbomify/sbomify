@@ -744,6 +744,25 @@ class TestSaveStepData:
         assert a.support_email == "support@acme.test"
         assert 4 in a.completed_steps
 
+    def test_step_4_refuses_a_support_email_that_is_not_an_address(self, assessment, sample_user):
+        result = save_step_data(assessment, 4, {"support_email": "![logo](https://example.com/a.png)"}, sample_user)
+
+        assert (result.ok, result.status_code) == (False, 400)
+        assessment.refresh_from_db()
+        assert "logo" not in assessment.support_email
+
+    def test_step_4_still_saves_beside_an_old_malformed_support_email(self, assessment, sample_user):
+        """The form sends every field, so refusing the stored value would block the whole step."""
+        assessment.support_email = "call us"
+        assessment.save()
+
+        result = save_step_data(
+            assessment, 4, {"support_email": "call us", "update_frequency": "quarterly"}, sample_user
+        )
+
+        assert result.ok
+        assert result.value.update_frequency == "quarterly"
+
     def test_step_5_requires_previous_steps(self, assessment, sample_user):
         result = save_step_data(assessment, 5, {}, sample_user)
         assert not result.ok

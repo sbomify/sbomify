@@ -293,6 +293,7 @@ class TestMembersTabRefresh:
         assert 'id="settings-content"' in response.content.decode()
 
 
+@pytest.mark.usefixtures("every_claim_proven")
 class TestCustomDomain:
     DOMAIN = "trust.broadcast.example"
 

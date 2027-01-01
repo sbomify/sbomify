@@ -65,6 +65,16 @@ a package by ecosystem, name and version, so for its findings the agent leaves `
 advisory is in the scan but not in the package named, `get_fix_prompt` refuses the call and says the
 package is what does not match.
 
+Page 1 of `list_vulnerabilities` always reads what is open now. The pages after it continue that list
+for up to five minutes, so a scan or a decision made in between neither skips nor repeats a row. Ask
+for page 1 again to see what changed.
+
+A new list is read when page 1 is asked for again, when the five minutes are over, and when an SBOM
+on the page asked for has been deleted. Rows can then sit on other pages. After asking for page 1
+again, go on with page 2 and not with the page that was next, or rows are skipped. Calls with the
+same credential and the same filters share one list, so two agents that walk it at the same time need
+a token each.
+
 ### Signing in instead of using a token
 
 A client that speaks MCP OAuth, such as Claude Code, can connect with no token to copy. In Claude

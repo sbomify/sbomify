@@ -272,7 +272,7 @@ def update_report(
             user=user,
             team_id=report.team_id,
             report_id=report.pk,
-            detail={"fields": sorted(changed)},
+            detail={"changed": sorted(changed)},
         )
         _announce(report, "updated")
     _schedule(report)

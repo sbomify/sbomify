@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.template import Context, Engine
 
+from sbomify.apps.compliance.audit import log_assessment_event
 from sbomify.apps.compliance.models import (
     CRAAssessment,
     CRAGeneratedDocument,
@@ -24,6 +25,7 @@ from sbomify.apps.compliance.services._reference_data import (
 from sbomify.apps.compliance.services._reference_data import (
     load_harmonised_standards as _load_harmonised_standards,
 )
+from sbomify.apps.core.models import User
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.teams.services.contacts import get_manufacturer, get_security_contact
 
@@ -303,6 +305,16 @@ def _sanitize_url(value: str) -> str:
     return cleaned
 
 
+def _sanitize_email(value: str) -> str:
+    """An email address as typed, or escaped when it could build a link, an image or HTML.
+
+    Escaping every address would print a backslash in ``first-last@example.com``.
+    An address with no bracket, backtick or quote cannot carry markup.
+    """
+    cleaned = _sanitize(value or "")
+    return _sanitize(cleaned, escape_markdown=True) if any(c in cleaned for c in '[]()`<>"') else cleaned
+
+
 def _build_common_context(assessment: CRAAssessment) -> dict[str, Any]:
     """Build context shared across all templates."""
     product = assessment.product
@@ -367,14 +379,14 @@ def _build_common_context(assessment: CRAAssessment) -> dict[str, Any]:
             assessment.authorized_rep_mandate_reference, escape_markdown=True
         ),
         "manufacturer_address": _sanitize(manufacturer.address, escape_markdown=True) if manufacturer else "",
-        "manufacturer_email": _sanitize(manufacturer.email) if manufacturer else "",
+        "manufacturer_email": _sanitize_email(manufacturer.email) if manufacturer else "",
         "manufacturer_website": (
             _sanitize_url(str(manufacturer.website_urls[0])) if manufacturer and manufacturer.website_urls else ""
         ),
-        "security_contact_email": _sanitize(security_contact.email) if security_contact else "",
+        "security_contact_email": _sanitize_email(security_contact.email) if security_contact else "",
         "security_contact_url": _sanitize_url(assessment.security_contact_url),
         "vdp_url": _sanitize_url(assessment.vdp_url),
-        "csirt_contact_email": _sanitize(assessment.csirt_contact_email),
+        "csirt_contact_email": _sanitize_email(assessment.csirt_contact_email),
         "csirt_country": _sanitize(assessment.csirt_country)[:2].upper(),
         "acknowledgment_timeline_days": assessment.acknowledgment_timeline_days,
         "date": date.today().isoformat(),
@@ -517,7 +529,7 @@ def _build_document_context(assessment: CRAAssessment, kind: str) -> dict[str, A
         base["update_frequency"] = _sanitize(assessment.update_frequency or "", escape_markdown=True)
         base["update_method"] = _sanitize(assessment.update_method or "", escape_markdown=True)
         base["update_channel_url"] = _sanitize_url(assessment.update_channel_url or "")
-        base["support_email"] = _sanitize(assessment.support_email or "")
+        base["support_email"] = _sanitize_email(assessment.support_email)
         base["support_url"] = _sanitize_url(assessment.support_url or "")
         base["support_phone"] = _sanitize(assessment.support_phone or "", escape_markdown=True)
         base["support_hours"] = _sanitize(assessment.support_hours or "", escape_markdown=True)
@@ -559,9 +571,10 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
     intended use, finding notes/justifications, signature fields,
     update / support descriptions, data-deletion instructions) are
     additionally passed ``escape_markdown=True`` to neutralise raw
-    ``<``, ``[``, ``*``, etc. Constrained-syntax fields whose model
-    validator rules out those characters (emails, country codes,
-    market codes) are sanitized without the extra markdown pass.
+    ``<``, ``[``, ``*``, etc. Emails go through ``_sanitize_email``.
+    Constrained-syntax fields that cannot hold those characters
+    (country codes, market codes) are sanitized without the extra
+    markdown pass.
     The unescaped pass-through that this autoescape flag controls
     therefore only matters for the catalog and enum-display strings,
     which are curator-controlled.
@@ -576,8 +589,12 @@ def _render_template(kind: str, context: dict[str, Any]) -> str:
 def generate_document(
     assessment: CRAAssessment,
     kind: str,
+    user: User | None = None,
 ) -> ServiceResult[CRAGeneratedDocument]:
-    """Render a Django template, upload to S3, create/update CRAGeneratedDocument."""
+    """Render a Django template, upload to S3, create/update CRAGeneratedDocument.
+
+    ``user`` is who the audit log names for the new version.
+    """
     valid_kinds = {c[0] for c in CRAGeneratedDocument.DocumentKind.choices}
     if kind not in valid_kinds:
         return ServiceResult.failure(f"Unknown document kind: {kind}", status_code=400)
@@ -636,16 +653,24 @@ def generate_document(
         doc.is_stale = False
         doc.save()
 
+    log_assessment_event(
+        "cra.document.generated",
+        user=user,
+        assessment=assessment,
+        kind=doc.document_kind,
+        version=doc.version,
+        content_hash=doc.content_hash,
+    )
     return ServiceResult.success(doc)
 
 
-def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_all(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate all document kinds. Returns count on full success, failure if any fail."""
     total = len(CRAGeneratedDocument.DocumentKind.choices)
     failed_kinds: list[str] = []
     count = 0
     for kind, _ in CRAGeneratedDocument.DocumentKind.choices:
-        result = generate_document(assessment, kind)
+        result = generate_document(assessment, kind, user)
         if result.ok:
             count += 1
         else:
@@ -658,12 +683,12 @@ def regenerate_all(assessment: CRAAssessment) -> ServiceResult[int]:
     return ServiceResult.success(count)
 
 
-def regenerate_stale(assessment: CRAAssessment) -> ServiceResult[int]:
+def regenerate_stale(assessment: CRAAssessment, user: User | None = None) -> ServiceResult[int]:
     """Regenerate only stale documents. Returns count."""
     stale_docs = CRAGeneratedDocument.objects.filter(assessment=assessment, is_stale=True)
     count = 0
     for doc in stale_docs:
-        result = generate_document(assessment, doc.document_kind)
+        result = generate_document(assessment, doc.document_kind, user)
         if result.ok:
             count += 1
     return ServiceResult.success(count)
