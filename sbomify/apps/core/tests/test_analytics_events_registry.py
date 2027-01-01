@@ -173,6 +173,7 @@ class TestCoverageOfShippedEvents:
         "billing:payment_failed",
         "billing:payment_succeeded",
         "billing:checkout_completed",
+        "billing:plan_limit_reached",
         "billing:enterprise_contact_submitted",
         # vulnerability_scanning:*
         "vulnerability_scan:initiated",
