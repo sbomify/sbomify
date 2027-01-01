@@ -20,6 +20,7 @@ from django.shortcuts import render
 from django.views import View
 
 from sbomify.apps.core.errors import error_response
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     custom_domain_redirect,
     get_public_path,
@@ -156,6 +157,7 @@ class TrustCenterAdvisoryDetailView(_TrustCenterAdvisoryViewBase):
                 )
             )
 
+        keep_outage_copy(request)
         return render(
             request,
             "core/trust_center_advisory_detail.html.j2",

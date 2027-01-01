@@ -266,9 +266,11 @@ class CustomDomainContextMiddleware:
     the associated Team to the request.
 
     Performance:
-    - Uses Redis caching similar to DynamicHostValidationMiddleware
-    - Cache hit: microseconds (no DB query)
-    - Cache miss: Single DB query to fetch Team, cached for 24 hours
+    - The app's own hosts: in-memory comparison (no cache/DB hit)
+    - Every other host: the cache only knows which workspace a host belongs to,
+      for 24 hours. The workspace itself is read on every request, so that one
+      that was deleted, turned private or changed its domain is gone at once.
+      WhiteNoise answers static files before this, without that query.
 
     Attributes added to request:
     - request.is_custom_domain: Boolean indicating if on a custom domain
@@ -340,6 +342,10 @@ class CustomDomainContextMiddleware:
 
         return self.get_response(request)
 
+    def is_app_host(self, host: str) -> bool:
+        """Whether the host is one of the app's own, which belong to no workspace."""
+        return host == self._app_host or host in ("sbomify-backend", "localhost", "127.0.0.1", "testserver")
+
     def _is_custom_domain(self, host: str) -> bool:
         """
         Check if the host is a custom domain (not the main app domain).
@@ -347,13 +353,7 @@ class CustomDomainContextMiddleware:
         Returns:
             bool: True if this is a custom domain, False if it's the main app domain
         """
-        # If it's the main app host, it's not a custom domain
-        if self._app_host and host == self._app_host:
-            return False
-
-        # Static hosts are not custom domains
-        static_hosts = frozenset(["sbomify-backend", "localhost", "127.0.0.1", "testserver"])
-        if host in static_hosts:
+        if self.is_app_host(host):
             return False
 
         # If we get here, it could be a custom domain

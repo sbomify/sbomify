@@ -176,6 +176,7 @@ DJANGO_VITE = {
 # Ensure WhiteNoise is configured
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "sbomify.apps.core.backend_unavailable.BackendUnavailableMiddleware",
     "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
     "sbomify.apps.access_tokens.throttling.RateLimitHeadersMiddleware",
@@ -183,7 +184,6 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "sbomify.apps.core.middleware.RenamedSessionKeysMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -239,10 +239,10 @@ CACHES = {
 API_TOKEN_RATE_LIMIT = "1000000/min"
 API_TOKEN_HEAVY_RATE_LIMIT = "1000000/min"
 
-# Disable TEA response caching during tests. LocMemCache lacks
-# ``delete_pattern``, so workspace-scoped cache invalidation is a no-op
-# under tests; switching off the cache keeps API responses fresh and
-# avoids stale-read failures in mutation-then-read scenarios.
+# Disable TEA response caching during tests. It is invalidated on commit, and
+# the transaction a test runs in never commits; switching off the cache keeps
+# API responses fresh and avoids stale-read failures in mutation-then-read
+# scenarios.
 TEA_CACHE_TTL = 0
 # Tests that talk to a live_server opt in with override_settings.
 TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS = False

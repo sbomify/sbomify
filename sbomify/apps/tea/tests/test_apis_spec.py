@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.conf import settings
 from django.test import Client
 from django.utils import timezone
 
@@ -130,6 +131,25 @@ class TestPaging:
 
         assert [r["version"] for r in ascending["results"]] == ["2.0.0", "v1.0.0-conformance"]
         assert [r["version"] for r in descending["results"]] == ["v1.0.0-conformance", "2.0.0"]
+
+    @pytest.mark.parametrize("filters", [{}, {"idType": "PURL", "idValue": "pkg:pypi/x"}], ids=["all", "by-purl"])
+    def test_a_release_is_published_and_sorted_by_its_version_not_its_name(self, tea_conformance_data, filters):
+        """The version is what discovery matches first. A release that has none is known by its name."""
+        team, product = tea_conformance_data[:2]
+        ProductIdentifier.objects.create(
+            product=product, team=team, identifier_type=ProductIdentifier.IdentifierType.PURL, value="pkg:pypi/x"
+        )
+        spring = Release.objects.create(product=product, name="Spring LTS", version="4.2.0")
+        Release.objects.create(product=product, name="Autumn", version="5.0.0")
+
+        _, ascending = get(f"{BASE}/productReleases", team, sortField="version", **filters)
+        _, descending = get(f"{BASE}/productReleases", team, sortField="version", sortOrder="desc", **filters)
+        _, single = get(f"{BASE}/productRelease/{spring.uuid}", team)
+
+        versions = ["4.2.0", "5.0.0", "v1.0.0-conformance"]
+        assert [r["version"] for r in ascending["results"]] == versions
+        assert [r["version"] for r in descending["results"]] == versions[::-1]
+        assert single["version"] == "4.2.0"
 
     def test_component_releases_are_paged(self, tea_conformance_data):
         team, component = tea_conformance_data[0], tea_conformance_data[3]
@@ -283,3 +303,22 @@ class TestArtifacts:
         assert (missing.status_code, body) == (404, {"error": "SIGNATURE_NOT_FOUND"})
         assert (found.status_code, found["Location"]) == (302, "https://signatures.example.com/sbom.sig")
 
+    def test_a_stored_signature_is_downloaded_through_tea(self, tea_conformance_data, mocker):
+        """TEA keeps signatureUrl for signatures hosted elsewhere. Adding one to a published revision
+        would also show a subscriber that its pinned artifact changed."""
+        mocker.patch("boto3.resource")
+        mocker.patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", return_value=b"signature")
+        team, sbom = tea_conformance_data[0], tea_conformance_data[4]
+        _, unsigned = get(f"{BASE}/artifact/{sbom.uuid}/latest", team)
+
+        sbom.signature_blob_key = "sbom.sig"
+        sbom.save()
+        _, signed = get(f"{BASE}/artifact/{sbom.uuid}/latest", team)
+
+        assert signed == unsigned
+        for version in ("latest", "1"):
+            response, _ = get(f"{BASE}/artifact/{sbom.uuid}/{version}/signature/download", team)
+            assert response.status_code == 302
+            assert response["Location"] == f"{settings.APP_BASE_URL}/api/v1/sboms/sbom/{sbom.id}/signature"
+        # The redirect target serves the signature to a caller who is not signed in.
+        assert Client().get(f"/api/v1/sboms/sbom/{sbom.id}/signature").content == b"signature"

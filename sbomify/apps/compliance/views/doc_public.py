@@ -93,6 +93,7 @@ class ProductDoCPublicView(View):
         # Safe: markdown_to_html escapes all input via html.escape() before adding markup.
         doc_html = mark_safe(markdown_to_html(content))  # nosec B703 B308  # noqa: S308
 
+        # No keep_outage_copy: a copy could be shown after the declaration went out of date.
         return render(
             request,
             "compliance/doc_public.html.j2",

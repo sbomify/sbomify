@@ -794,6 +794,8 @@ def invalidate_custom_domain_cache(domain: str | None) -> None:
     try:
         from django.core.cache import cache
 
+        from sbomify.apps.core.stale_cache import forget_outage_copies
+
         # Cache keys used by various middleware components
         cache_keys = [
             f"allowed_host:{domain}",  # DynamicHostValidationMiddleware
@@ -808,6 +810,7 @@ def invalidate_custom_domain_cache(domain: str | None) -> None:
 
         for cache_key in cache_keys:
             cache.delete(cache_key)
+        transaction.on_commit(lambda: forget_outage_copies(domain))
 
         logger.debug(f"Invalidated all caches for custom domain: {domain}")
     except Exception as e:
@@ -828,6 +831,8 @@ def invalidate_trust_center_slug_cache(slug: str | None) -> None:
         from django.conf import settings
         from django.core.cache import cache
 
+        from sbomify.apps.core.stale_cache import forget_outage_copies
+
         cache.delete(f"trust_center_team:{slug}")
 
         # And the ask decision for this slug's hostname, for the same reason as
@@ -836,10 +841,19 @@ def invalidate_trust_center_slug_cache(slug: str | None) -> None:
         trust_center_domain = getattr(settings, "TRUST_CENTER_DOMAIN", "")
         if trust_center_domain:
             cache.delete(on_demand_tls_cache_key(f"{slug}.{trust_center_domain}".lower()))
+            transaction.on_commit(lambda: forget_outage_copies(f"{slug}.{trust_center_domain}"))
 
         logger.debug(f"Invalidated trust center slug cache for: {slug}")
     except Exception as e:
         logger.warning(f"Failed to invalidate trust center slug cache for {slug}: {e}")
+
+
+def trust_center_hosts(workspace: Workspace) -> list[str]:
+    """The hosts a workspace's Trust Center answers on, in the form incoming ones take after normalize_host."""
+    hosts = [workspace.custom_domain]
+    if workspace.slug and settings.TRUST_CENTER_DOMAIN:
+        hosts.append(normalize_host(f"{workspace.slug}.{settings.TRUST_CENTER_DOMAIN}"))
+    return [host for host in hosts if host]
 
 
 def remove_member_safely(request: HttpRequest, membership: Member, active_tab: str | None = None) -> HttpResponse:

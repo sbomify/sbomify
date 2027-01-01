@@ -70,3 +70,46 @@ async def test_a_refused_tool_call_is_recorded_as_denied(mcp_owner, make_token):
     [event] = await sync_to_async(_events)(bound)
     assert event.action == "agent.tool_call"
     assert event.outcome == Outcome.DENIED
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        ("create_release", {"name": ""}, "Invalid release"),
+        ("create_advisory", {"title": ""}, "Invalid advisory"),
+        ("add_advisory_product", {"advisory_id": "x", "applies_to": "x" * 101}, "Invalid advisory product"),
+        ("create_contact_profile", {"name": "ACME", "email": ""}, "Invalid contact profile"),
+        (
+            "create_contact_profile",
+            {"name": "x" * 256, "supplier_name": "ACME", "email": "security@acme.example"},
+            "Invalid contact profile",
+        ),
+        ("update_contact_profile", {"name": ""}, "Invalid contact profile"),
+    ],
+)
+async def test_input_the_request_schema_refuses_is_the_callers_mistake(
+    mcp_owner,
+    make_token,
+    product_in_bound_workspace,
+    contact_profile_in_bound_workspace,
+    tool,
+    arguments,
+    message,
+):
+    """Recorded as a failure, an empty title read like a fault of the server."""
+    _, bound, _ = mcp_owner
+    await sync_to_async(_enterprise)(bound)
+    token = await sync_to_async(make_token)()
+    if "product" in tool or "release" in tool:
+        arguments = arguments | {"product_id": product_in_bound_workspace.pk}
+    if tool == "update_contact_profile":
+        arguments = arguments | {"profile_id": contact_profile_in_bound_workspace.pk}
+
+    async with mcp_http() as client:
+        response = await call(client, "tools/call", token=token.encoded_token, name=tool, arguments=arguments)
+
+    [event] = [e for e in await sync_to_async(_events)(bound) if e.action == "agent.tool_call"]
+    assert event.outcome == Outcome.DENIED
+    assert message in response.text

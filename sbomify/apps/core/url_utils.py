@@ -8,6 +8,7 @@ on custom domains.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -39,6 +40,15 @@ def normalize_base_url(url: str) -> str:
 def get_base_url() -> str:
     """Return a normalized APP_BASE_URL with a guaranteed scheme."""
     return normalize_base_url(getattr(settings, "APP_BASE_URL", ""))
+
+
+def is_workspace_host(host: str, workspace: Workspace) -> bool:
+    """Whether ``host`` is one of the workspace's own domains, spelled as the workspace spells it.
+
+    A caller can write one domain in any number of ways (case, port), and all of
+    them reach the workspace. Check this before storing a response under its host.
+    """
+    return host in (workspace.custom_domain, f"{workspace.slug}.{settings.TRUST_CENTER_DOMAIN}")
 
 
 def get_public_url_base(request: HttpRequest, team: Workspace | None = None) -> str:
@@ -247,23 +257,50 @@ def custom_domain_redirect(team: Workspace, path: str, secure: bool = True) -> H
     return HttpResponseRedirect(target)
 
 
-def get_component_public_slug(component: BaseComponent, request: HttpRequest) -> str:
-    """Choose a collision-safe gated identifier with one scan per workspace/request."""
+def _once_per_request(request: HttpRequest, key: tuple[str, Any], read: Callable[[], dict[str, str]]) -> dict[str, str]:
+    """Keep a slug map for the rest of the request.
+
+    A slug is worked out from a name, so finding one reads the names of its
+    whole workspace or product. Not kept any longer: a rename or an item that
+    turns private counts from the next request on.
+    """
+    maps = getattr(request, "_slug_maps", None)
+    if maps is None:
+        maps = {}
+        setattr(request, "_slug_maps", maps)
+    if key not in maps:
+        maps[key] = read()
+    return maps[key]  # type: ignore[no-any-return]
+
+
+def _product_slug_owners(request: HttpRequest, team_id: int) -> dict[str, str]:
+    """The public product each slug of a workspace leads to: the first one by name."""
+    from sbomify.apps.core.models import Product
+
+    def read() -> dict[str, str]:
+        owners: dict[str, str] = {}
+        for product_id, name in Product.objects.filter(team_id=team_id, is_public=True).values_list("id", "name"):
+            owners.setdefault(slugify(name, allow_unicode=True), product_id)
+        return owners
+
+    return _once_per_request(request, ("product", team_id), read)
+
+
+def _component_slug_owners(request: HttpRequest, team_id: int) -> dict[str, str]:
+    """The public or gated component each slug of a workspace leads to.
+
+    Public wins a tie. Names are unique per workspace, the slugs derived from
+    them are not: "Foo Bar" and "Foo-Bar" are two components sharing one URL. A
+    gated component takes the slug only when no public one answers to it, and is
+    reachable by id either way.
+    """
     from sbomify.apps.core.models import Component
 
-    if not component.slug:
-        return component.id
-    if component.visibility != Component.Visibility.GATED:
-        return component.slug
-    cache = getattr(request, "_component_slug_owners", None)
-    if cache is None:
-        cache = {}
-        setattr(request, "_component_slug_owners", cache)
-    if component.team_id not in cache:
+    def read() -> dict[str, str]:
         owners: dict[str, str] = {}
         public_slugs: set[str] = set()
         for component_id, name, visibility in Component.objects.filter(
-            team_id=component.team_id,
+            team_id=team_id,
             visibility__in=(Component.Visibility.PUBLIC, Component.Visibility.GATED),
         ).values_list("id", "name", "visibility"):
             slug = slugify(name, allow_unicode=True)
@@ -272,8 +309,41 @@ def get_component_public_slug(component: BaseComponent, request: HttpRequest) ->
                 public_slugs.add(slug)
             elif slug not in owners:
                 owners[slug] = component_id
-        cache[component.team_id] = owners
-    return component.slug if cache[component.team_id].get(component.slug) == component.id else component.id
+        return owners
+
+    return _once_per_request(request, ("component", team_id), read)
+
+
+def _release_slugs(request: HttpRequest | None, product: Product) -> dict[str, str]:
+    """The slug of each release of a product, in the order that decides who a shared one leads to."""
+    from sbomify.apps.core.models import Release
+
+    def read() -> dict[str, str]:
+        names = Release.objects.filter(product=product).values_list("id", "name")
+        return {release_id: slugify(name, allow_unicode=True) for release_id, name in names}
+
+    return read() if request is None else _once_per_request(request, ("release", product.pk), read)
+
+
+def get_product_public_slug(product: Product, request: HttpRequest) -> str:
+    """The slug where it leads back to the product on this custom domain, its ID otherwise."""
+    team = get_public_custom_domain_workspace(request)
+    slug = product.slug
+    if slug and team is not None and _product_slug_owners(request, team.id).get(slug) == product.id:
+        return slug
+    return product.id
+
+
+def get_component_public_slug(component: BaseComponent, request: HttpRequest) -> str:
+    """Choose a collision-safe gated identifier with one scan per workspace/request."""
+    from sbomify.apps.core.models import Component
+
+    if not component.slug:
+        return component.id
+    if component.visibility != Component.Visibility.GATED:
+        return component.slug
+    owner = _component_slug_owners(request, component.team_id).get(component.slug)
+    return component.slug if owner == component.id else component.id
 
 
 def get_public_path(resource_type: str, resource_id: str, is_custom_domain: bool = False, **kwargs: Any) -> str:
@@ -656,20 +726,11 @@ def resolve_product_identifier(
         # Slugify the identifier to normalize it
         slug = slugify(identifier, allow_unicode=True)
 
-        # NOTE: This is O(n) where n = number of public products per team.
-        # For teams with many products, consider adding a database slug field with an index.
-        # Current approach is acceptable for typical team sizes (< 100 products).
-        for product in Product.objects.filter(team=custom_domain_team, is_public=True):
-            if slugify(product.name, allow_unicode=True) == slug:
-                return product
-
-        # Fallback: try by ID within the team (for backward compatibility)
-        try:
-            return Product.objects.get(pk=identifier, team=custom_domain_team, is_public=True)
-        except Product.DoesNotExist:
-            pass
-
-        return None
+        # NOTE: This is O(n) where n = number of public products per team, over their names only.
+        # For teams with many thousands, add a database slug field with an index.
+        # Without an owner the identifier is tried as an ID within the team (for backward compatibility).
+        product_id = _product_slug_owners(request, custom_domain_team.id).get(slug, identifier)
+        return Product.objects.filter(pk=product_id, team=custom_domain_team, is_public=True).first()
     else:
         # On main app: find by ID, optionally filtering for public
         try:
@@ -727,27 +788,11 @@ def resolve_component_identifier(
         # the slug scan; exact ID matches above are still access-checked by callers.
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
 
-        # Public wins a tie. Names are unique per workspace, the slugs derived
-        # from them are not — "Foo Bar" and "Foo-Bar" are two components sharing
-        # one URL — so widening this scan puts gated components in a contest they
-        # were not in before. A link that already resolved to the public one must
-        # keep resolving to it; the gated component takes the slug only when no
-        # public component answers to it, and is reachable by id either way.
-        gated_match = None
-
         # NOTE: O(n) scan - see resolve_product_identifier for rationale
-        for component in Component.objects.filter(team=custom_domain_team, visibility__in=listable):
-            if slugify(component.name, allow_unicode=True) != slug:
-                continue
-            if component.visibility == Component.Visibility.PUBLIC:
-                return component
-            if gated_match is None:
-                gated_match = component
-
-        if gated_match is not None:
-            return gated_match
-
-        return None
+        owner_id = _component_slug_owners(request, custom_domain_team.id).get(slug)
+        if owner_id is None:
+            return None
+        return Component.objects.filter(pk=owner_id, team=custom_domain_team, visibility__in=listable).first()
     else:
         # On main app: find by ID only
         try:
@@ -756,20 +801,16 @@ def resolve_component_identifier(
             return None
 
 
-def get_release_public_slugs(product: "Product") -> dict[str, str]:
+def get_release_public_slugs(product: "Product", request: HttpRequest | None = None) -> dict[str, str]:
     """Map each release ID of a product to the identifier its custom-domain URL should use.
 
     A release is reachable by slug and by ID. The slug is used only where
     ``resolve_release_identifier`` would map it back to the same release: two
     releases whose names slugify alike share one slug URL, which serves the
-    first, so the others keep their ID.
+    first, so the others keep their ID. With the request, a page that asks again
+    does not read the names again.
     """
-    from sbomify.apps.core.models import Release
-
-    slugs = {
-        release.id: slugify(release.name, allow_unicode=True)
-        for release in Release.objects.filter(product=product).only("id", "name")
-    }
+    slugs = _release_slugs(request, product)
     owners: dict[str, str] = {}
     for release_id, slug in slugs.items():
         owners.setdefault(slug, release_id)
@@ -807,74 +848,12 @@ def resolve_release_identifier(
         slug = slugify(identifier, allow_unicode=True)
 
         # NOTE: O(n) scan - see resolve_product_identifier for rationale
-        for release in Release.objects.filter(product=product):
-            if slugify(release.name, allow_unicode=True) == slug:
-                return release
-
-        # Fallback: try by ID within the product
-        try:
-            return Release.objects.get(pk=identifier, product=product)
-        except Release.DoesNotExist:
-            pass
-
-        return None
+        # Without an owner the identifier is tried as an ID within the product.
+        owner_id = next((pk for pk, taken in _release_slugs(request, product).items() if taken == slug), identifier)
+        return Release.objects.filter(pk=owner_id, product=product).first()
     else:
         # On main app: find by ID and validate it belongs to the product
         try:
             return Release.objects.get(pk=identifier, product=product)
         except Release.DoesNotExist:
-            return None
-
-
-def resolve_document_identifier(
-    request: HttpRequest,
-    identifier: str,
-) -> "Model | None":
-    """
-    Resolve a document by identifier (slug on custom domains, ID otherwise).
-
-    On custom domains, the identifier is treated as a slug and looked up
-    within the custom domain's team's components. On the main app domain,
-    the identifier is treated as a document ID.
-
-    Args:
-        request: The HTTP request
-        identifier: The document identifier (slug or ID)
-
-    Returns:
-        Document instance or None if not found
-    """
-    from sbomify.apps.documents.models import Document
-
-    is_custom_domain = getattr(request, "is_custom_domain", False)
-    custom_domain_team = get_public_custom_domain_workspace(request)
-
-    if is_custom_domain:
-        if custom_domain_team is None:
-            return None
-
-        # On custom domain: find by slug within the team's public components
-        slug = slugify(identifier, allow_unicode=True)
-
-        # NOTE: O(n) scan - see resolve_product_identifier for rationale
-        for document in Document.objects.filter(  # type: ignore[misc]
-            component__team=custom_domain_team,
-            component__visibility=Component.Visibility.PUBLIC,
-            public_access_allowed=True,
-        ):
-            if slugify(document.name, allow_unicode=True) == slug:
-                return document
-
-        # Fallback: try by ID within the team
-        try:
-            return Document.objects.get(pk=identifier, component__team=custom_domain_team)
-        except Document.DoesNotExist:
-            pass
-
-        return None
-    else:
-        # On main app: find by ID only
-        try:
-            return Document.objects.get(pk=identifier)
-        except Document.DoesNotExist:
             return None

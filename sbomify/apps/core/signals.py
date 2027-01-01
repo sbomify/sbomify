@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_migrate, post_save, pre_save
 from django.dispatch import receiver
 
+from sbomify.apps.core.stale_cache import forget_outage_copies_of
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -43,6 +44,49 @@ def queue_signed_up_event(sender: Any, request: Any, user: Any, **kwargs: Any) -
     sociallogin = kwargs.get("sociallogin")
     signup_method = sociallogin.account.provider if sociallogin else "email"
     queue_client_event(request, events.USER_SIGNED_UP, {"signup_method": signup_method})
+
+
+@receiver(post_save, sender="sboms.Product")
+@receiver(post_save, sender="core.Product")
+@receiver(post_save, sender="sboms.Component")
+@receiver(post_save, sender="core.Component")
+def forget_outage_copies_of_hidden_item(sender: Any, instance: Any, created: bool, **kwargs: Any) -> None:
+    """Drop the kept copies of a Trust Center's pages when an item on them is not public any more.
+
+    All of its pages: lists and parent pages name the item too. An edit to a
+    public item keeps them, because an older copy still beats an error page.
+    """
+    is_public = instance.is_public if hasattr(instance, "is_public") else instance.visibility == "public"
+    if not created and not is_public:
+        forget_outage_copies_of(instance.team)
+
+
+@receiver(post_save, sender="security_advisories.SecurityAdvisory")
+def forget_outage_copies_of_hidden_advisory(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """Drop them as well when an advisory is withdrawn or restricted. A draft was never on a page."""
+    if instance.status != "draft" and (instance.status, instance.visibility) != ("published", "public"):
+        forget_outage_copies_of(instance.team)
+
+
+@receiver(post_delete, sender="sboms.Product")
+@receiver(post_delete, sender="core.Product")
+@receiver(post_delete, sender="sboms.Component")
+@receiver(post_delete, sender="core.Component")
+@receiver(post_delete, sender="core.Release")
+@receiver(post_delete, sender="sboms.SBOM")
+@receiver(post_delete, sender="documents.Document")
+@receiver(post_delete, sender="security_advisories.SecurityAdvisory")
+def forget_outage_copies_of_deleted_item(sender: Any, instance: Any, origin: Any, **kwargs: Any) -> None:
+    """Drop them as well when the item is gone."""
+    if getattr(origin, "model", type(origin)) is not sender:
+        # It goes along with its component, product or workspace, which drops them once for all of it.
+        return
+    if hasattr(instance, "component_id"):
+        forget_outage_copies_of(instance.component.team)
+    elif hasattr(instance, "product_id"):
+        forget_outage_copies_of(instance.product.team)
+    else:
+        forget_outage_copies_of(instance.team)
 
 
 @receiver(post_save, sender="sboms.SBOM")
