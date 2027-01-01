@@ -5,7 +5,12 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+
+from sbomify.apps.core.cron import purge_expired_sessions
 
 User = get_user_model()
 
@@ -119,3 +124,35 @@ class TestPurgeSoftDeletedUsers:
             purge_soft_deleted_users()
 
         assert not User.objects.filter(id=user2_id).exists()
+
+
+class TestPurgeExpiredSessions:
+    """Tests for the purge_expired_sessions cron task."""
+
+    @pytest.fixture
+    def sessions(self, db, monkeypatch):
+        monkeypatch.setattr("sbomify.apps.core.cron.SESSION_PURGE_BATCH_SIZE", 2)
+        now = timezone.now()
+        for number in range(5):
+            Session.objects.create(
+                session_key=f"expired-{number}", session_data="", expire_date=now - timedelta(days=number, minutes=1)
+            )
+        Session.objects.create(session_key="live", session_data="", expire_date=now + timedelta(minutes=1))
+
+    def test_only_expired_sessions_go_and_in_small_steps(self, sessions):
+        with CaptureQueriesContext(connection) as queries:
+            purge_expired_sessions()
+
+        assert list(Session.objects.values_list("session_key", flat=True)) == ["live"]
+        assert len([q for q in queries if q["sql"].startswith("DELETE")]) == 3
+
+    def test_a_session_renewed_during_the_run_stays(self, sessions):
+        def renew(execute, sql, params, many, context):
+            if sql.startswith("DELETE"):
+                Session.objects.filter(pk="expired-0").update(expire_date=timezone.now() + timedelta(days=1))
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(renew):
+            purge_expired_sessions()
+
+        assert set(Session.objects.values_list("session_key", flat=True)) == {"expired-0", "live"}

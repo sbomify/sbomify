@@ -24,11 +24,8 @@ class SbomDownloadView(View):
         access_result = check_component_access(request, component)
 
         if not access_result.has_access:
-            # Check if this is a request from a public page (via query param or session)
-            # Using query param is more reliable than HTTP_REFERER which can be spoofed/absent
-            is_from_public_page = request.GET.get("from_public") == "true" or request.session.get(
-                "viewing_public_component"
-            ) == str(component.id)
+            # The public pages add from_public=true to their download links.
+            is_from_public_page = request.GET.get("from_public") == "true"
 
             # Provide helpful error message for gated components
             if component.visibility == component.Visibility.GATED:

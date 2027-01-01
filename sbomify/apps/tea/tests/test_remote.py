@@ -6,10 +6,12 @@ import socket
 
 import pytest
 from django.test import override_settings
+from libtea.exceptions import TeaRequestError
 from libtea.models import TeaWellKnown
 
-from sbomify.apps.core.domain.exceptions import ValidationError
+from sbomify.apps.core.domain.exceptions import ExternalServiceError, ValidationError
 from sbomify.apps.tea.services import remote
+from sbomify.apps.tea.tests.fakes import too_many_requests
 
 PUBLIC = "93.184.216.34"
 
@@ -96,3 +98,17 @@ def test_an_advertised_endpoint_on_a_private_address_is_refused(dns, mocker):
 
     with pytest.raises(ValidationError, match="public internet"):
         remote.connect("tea.example.com")
+
+
+@pytest.mark.parametrize(
+    "error,message",
+    [
+        (too_many_requests(), "The server is busy. Try again in a minute."),
+        (TeaRequestError("Client error: HTTP 400"), "The server's answer is not valid TEA 1.0."),
+    ],
+)
+def test_a_server_that_limits_requests_is_busy_not_broken(mocker, error, message):
+    with pytest.raises(ExternalServiceError) as raised:
+        remote.read(mocker.Mock(side_effect=error))
+
+    assert str(raised.value) == message

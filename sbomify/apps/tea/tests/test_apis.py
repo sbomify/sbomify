@@ -6,9 +6,12 @@ import uuid as uuid_module
 from datetime import datetime, timezone
 
 import pytest
+from django.core.cache import cache
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 
-from sbomify.apps.core.models import ComponentRelease, Product, Release
+from sbomify.apps.core.models import ComponentRelease, Product, Release, ReleaseArtifact
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import SBOM, ProductIdentifier
 from sbomify.apps.tea.mappers import TEA_API_VERSION
@@ -789,6 +792,56 @@ class TestTEAProductReleasesQueryEndpoint:
         assert response.status_code == 200
         data = response.json()
         assert len(data["results"]) == 0
+
+
+@pytest.mark.django_db
+class TestTEAProductReleasePage:
+    """A page of product releases is built at once: its cost does not follow the number of releases on it."""
+
+    def _release(self, team, component, number):
+        """A product with one release that ships its own version of the component."""
+        product = Product.objects.create(team=team, name=f"Product {number}", is_public=True)
+        product.components.add(component)
+        release = Release.objects.create(product=product, name=f"v{number}")
+        for bom_type in (SBOM.BomType.SBOM, SBOM.BomType.VEX):
+            sbom = SBOM.objects.create(
+                component=component, name="lib", version=str(number), format="cyclonedx", bom_type=bom_type
+            )
+            ReleaseArtifact.objects.get_or_create(release=release, sbom=sbom)
+        return release
+
+    def _page(self, team):
+        cache.clear()
+        with CaptureQueriesContext(connection) as queries:
+            response = Client().get(f"{TEA_URL_PREFIX}/productReleases?workspace_key={team.key}&pageSize=100")
+        assert response.status_code == 200
+        return {row["version"]: row for row in response.json()["results"]}, len(queries)
+
+    def test_the_queries_do_not_grow_with_the_releases(self, tea_enabled_component):
+        team = tea_enabled_component.team
+        for number in range(2):
+            self._release(team, tea_enabled_component, number)
+        self._page(team)
+        few, cost = self._page(team)
+
+        for number in range(2, 8):
+            self._release(team, tea_enabled_component, number)
+        many, cost_of_many = self._page(team)
+
+        assert len(many) == len(few) + 6
+        assert cost_of_many == cost
+
+    def test_each_release_names_the_component_release_it_ships(self, tea_enabled_component):
+        for number in range(3):
+            self._release(tea_enabled_component.team, tea_enabled_component, number)
+
+        rows, _ = self._page(tea_enabled_component.team)
+
+        for number in range(3):
+            shipped = ComponentRelease.objects.get(component=tea_enabled_component, version=str(number))
+            assert rows[f"v{number}"]["components"] == [
+                {"uuid": str(tea_enabled_component.uuid), "release": str(shipped.uuid)}
+            ]
 
 
 @pytest.mark.django_db

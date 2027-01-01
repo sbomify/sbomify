@@ -7,6 +7,7 @@ from django.views import View
 from sbomify.apps.core.apis import get_product, list_all_releases
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import LATEST_RELEASE_NAME
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
@@ -28,6 +29,7 @@ class ProductReleasesPublicView(View):
         product_obj = resolve_product_identifier(request, product_id, require_public=True)
         if not product_obj:
             return error_response(request, HttpResponseNotFound("Product not found"))
+        keep_outage_copy(request, (product_id, product_obj))
 
         # Use the resolved product's ID for API calls
         resolved_id = product_obj.id

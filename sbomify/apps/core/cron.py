@@ -12,6 +12,28 @@ from sbomify.logging import getLogger
 logger = getLogger(__name__)
 
 
+SESSION_PURGE_BATCH_SIZE = 1000
+
+
+@cron("45 3 * * *")  # type: ignore[untyped-decorator]  # Daily at 3:45 AM UTC
+@dramatiq.actor(queue_name="session_purge_cron", max_retries=1, time_limit=1800000)
+def purge_expired_sessions() -> None:
+    """Delete the sessions that have expired, which Django leaves in the table.
+
+    In small steps, so that a large backlog never holds a long lock. A run that
+    is cut short keeps what it deleted, and the next one goes on from there.
+    """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone
+
+    expired = Session.objects.filter(expire_date__lt=timezone.now())
+    purged = 0
+    while keys := list(expired.values_list("pk", flat=True)[:SESSION_PURGE_BATCH_SIZE]):
+        # Asked again on the way out: a session renewed in between has not expired.
+        purged += expired.filter(pk__in=keys).delete()[0]
+    logger.info("session_purge deleted=%d", purged)
+
+
 @cron("0 3 * * *")  # type: ignore[untyped-decorator]  # Daily at 3:00 AM UTC
 @dramatiq.actor(queue_name="user_purge_cron", max_retries=1, time_limit=300000)
 def purge_soft_deleted_users() -> Any:

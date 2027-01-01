@@ -10,8 +10,11 @@ from urllib.parse import urlparse
 
 import pytest
 from django.core.cache import cache
+from django.db import connection
+from django.db.models.signals import post_init
+from django.test.utils import CaptureQueriesContext
 
-from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.models import Component, Product, Release, ReleaseLink
 from sbomify.apps.teams.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -371,3 +374,76 @@ class TestUrlGeneration:
             item_id="sbom123",
         )
         assert url == "/components/my-component/sboms/sbom123/"
+
+
+class TestSlugLookupCost:
+    """A slug is found by the names of its workspace, so a page reads those once and only those."""
+
+    HOST = "trust.example.com"
+
+    def _objects_loaded(self, client, url):
+        loaded = []
+
+        def count(sender, instance, **kwargs):
+            loaded.append(sender)
+
+        post_init.connect(count)
+        try:
+            assert client.get(url, HTTP_HOST=self.HOST).status_code == 200
+        finally:
+            post_init.disconnect(count)
+        return len(loaded)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "/product/my-test-product/",
+            "/product/my-test-product/release/v100/",
+            "/component/my-test-component/",
+        ],
+    )
+    def test_a_page_loads_no_more_objects_in_a_large_workspace(
+        self, client, url, product_with_slug, component_with_slug, release_with_slug
+    ):
+        team = product_with_slug.team
+        client.get(url, HTTP_HOST=self.HOST)
+        small = self._objects_loaded(client, url)
+
+        # Named and dated to come first, so that a search in order would meet them all.
+        Product.objects.bulk_create(Product(team=team, name=f"A {n}", is_public=True) for n in range(20))
+        Component.objects.bulk_create(Component(team=team, name=f"A {n}", visibility="public") for n in range(20))
+        if "/release/" in url:  # The product page lists them.
+            Release.objects.bulk_create(Release(product=product_with_slug, name=f"build {n}") for n in range(20))
+
+        assert self._objects_loaded(client, url) == small
+
+    def test_links_to_one_product_read_its_releases_once(self, client, custom_domain_team, release_with_slug):
+        toolchain = Product.objects.create(team=custom_domain_team, name="Toolchain", is_public=True)
+        linked = [Release.objects.create(product=toolchain, name=f"build {n}") for n in range(4)]
+        url = "/product/my-test-product/release/v100/"
+
+        def queries():
+            with CaptureQueriesContext(connection) as captured:
+                assert client.get(url, HTTP_HOST=self.HOST).status_code == 200
+            return len(captured)
+
+        ReleaseLink.objects.create(release=release_with_slug, linked_release=linked[0])
+        queries()
+        one = queries()
+        ReleaseLink.objects.bulk_create(ReleaseLink(release=release_with_slug, linked_release=r) for r in linked[1:])
+
+        assert queries() == one
+
+    def test_a_slug_follows_a_rename_and_leaves_with_a_product_that_turns_private(self, client, product_with_slug):
+        def status(slug):
+            return client.get(f"/product/{slug}/", HTTP_HOST=self.HOST).status_code
+
+        assert (status("my-test-product"), status("renamed")) == (200, 404)
+
+        product_with_slug.name = "Renamed"
+        product_with_slug.save()
+        assert (status("my-test-product"), status("renamed")) == (404, 200)
+
+        product_with_slug.is_public = False
+        product_with_slug.save()
+        assert status("renamed") == 404

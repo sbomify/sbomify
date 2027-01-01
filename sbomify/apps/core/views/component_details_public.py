@@ -11,6 +11,7 @@ from sbomify.apps.core.apis import get_component
 from sbomify.apps.core.authz import READ_INTERNAL
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
+from sbomify.apps.core.stale_cache import keep_outage_copy
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
     custom_domain_redirect,
@@ -42,6 +43,10 @@ class ComponentDetailsPublicView(View):
 
         if component_obj.visibility == SbomComponent.Visibility.PRIVATE:
             return error_response(request, HttpResponseForbidden("Access denied"))
+
+        # A gated page says what its reader may open, so no copy of one is kept.
+        if component_obj.visibility == SbomComponent.Visibility.PUBLIC:
+            keep_outage_copy(request, (component_id, component_obj))
 
         # Use the resolved component's ID for API calls
         resolved_id = component_obj.id
@@ -114,11 +119,6 @@ class ComponentDetailsPublicView(View):
 
         # Now check actual access (which includes NDA check)
         access_result = check_component_access(request, component_obj, team)
-
-        # Set session flag to indicate user is viewing a public component
-        # This helps download views provide better error messages
-        request.session["viewing_public_component"] = str(component_obj.id)
-        request.session.save()
 
         # Check if user would have access but hasn't signed the current NDA
         # This handles cases where user is a member or has approved request but NDA is required

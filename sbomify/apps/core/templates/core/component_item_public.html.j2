@@ -73,7 +73,7 @@
                 {% elif component.component_type == 'document' %}
                     {% url 'documents:document_download' item.id as download_url %}
                 {% endif %}
-                <c-buttons.secondary href="{{ download_url }}" class="no-underline">
+                <c-buttons.secondary href="{{ download_url }}?from_public=true" class="no-underline">
                 <i class="fas fa-download" aria-hidden="true"></i>
                 Download {{ item_kind }}
                 </c-buttons.secondary>

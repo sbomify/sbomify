@@ -329,6 +329,8 @@ API_V1_SUNSET = _sunset_date("API_V1_SUNSET", "none")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Before anything that reads the database: static files load while it is down.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     # Turns a 500 caused by an unreachable Postgres or Redis into a 503 with
     # Retry-After. Outside the stale cache so a Trust Center page is replayed
     # first, and only what that cannot answer becomes a 503.
@@ -343,7 +345,6 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "sbomify.apps.core.middleware.RenamedSessionKeysMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
@@ -1225,6 +1226,8 @@ if _trust_center_raw:
         _parsed_trust_center = urlparse(f"//{_trust_center_raw}")
     # Use netloc to preserve port for local/dev usage (e.g. "trustcenters.test:8000").
     TRUST_CENTER_DOMAIN = _parsed_trust_center.netloc or _parsed_trust_center.hostname or ""
+    # As browsers send it, because it is compared with the Host header.
+    TRUST_CENTER_DOMAIN = TRUST_CENTER_DOMAIN.lower().removesuffix(":443").removesuffix(":80")
 
 # How long a public Trust Center page is kept to be served while the database is
 # unavailable (see core/stale_cache.py). 0 turns it off.
@@ -1394,6 +1397,10 @@ API_ANONYMOUS_RATE_LIMIT = os.environ.get("API_ANONYMOUS_RATE_LIMIT", "120/min")
 # Caddy then refuses to issue. Set above the handshake rate real traffic
 # produces; the decision cache in front of the endpoint absorbs the repeats.
 ON_DEMAND_TLS_RATE_LIMIT = os.environ.get("ON_DEMAND_TLS_RATE_LIMIT", "600/min")
+
+# The TEA API, per client IP and apart from the anonymous budget above. A TEA client
+# makes about three requests a release, so reading a product with 50 releases takes 150.
+TEA_RATE_LIMIT = os.environ.get("TEA_RATE_LIMIT") or "600/min"
 
 # OIDC Trusted Publishing — see sbomify.apps.oidc.
 # Action workflows request an ID token with this audience; the backend
