@@ -1,13 +1,14 @@
 """Reading another TEA server: where its API is, whether sbomify may connect, and what it lists.
 
 Every server address here comes from a user, and sbomify's own servers make the
-requests, so an address is checked before every client built for it. That
+requests, so each connection is made to an address that was checked for it. That
 includes the API base a server's ``.well-known/tea`` advertises: libtea checks
 neither it nor the domain it was fetched from.
 """
 
 from __future__ import annotations
 
+import codecs
 import ipaddress
 import logging
 import re
@@ -15,23 +16,29 @@ import socket
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, TypeVar
-from urllib.parse import urlsplit
+from typing import Any, TypeVar, cast
+from urllib.parse import urljoin, urlsplit
 
+import requests
+import urllib3
 from django.conf import settings
 from libtea import TeaClient
-from libtea.discovery import fetch_well_known, parse_tei, select_best_endpoint
+from libtea.discovery import parse_tei, select_best_endpoint
 from libtea.exceptions import TeaConnectionError, TeaDiscoveryError, TeaError, TeaNotFoundError, TeaServerError
-from libtea.models import Collection, Identifier
+from libtea.models import Collection, Identifier, TeaWellKnown
+from requests.adapters import HTTPAdapter
 
 from sbomify.apps.core.domain.exceptions import ExternalServiceError, NotFoundError, ValidationError
-from sbomify.apps.core.net import is_public_address
+from sbomify.apps.core.net import CheckedAdapter, is_public_address
+from sbomify.apps.plugins.utils import get_http_session
 
 log = logging.getLogger(__name__)
 
 TEA_VERSION = "1.0.0"
 TIMEOUT = 15.0
 MAX_RETRIES = 1
+MAX_DISCOVERY_REDIRECTS = 5
+MAX_DISCOVERY_BYTES = 1024 * 1024
 # Most components a product release preview reads, one collection each.
 PREVIEW_LIMIT = 25
 # Names that reach cloud metadata or cluster services without a link-local address.
@@ -51,7 +58,10 @@ class RemoteServer:
 
     def client(self) -> TeaClient:
         check_address(self.base_url)
-        return TeaClient(self.base_url, timeout=TIMEOUT, max_retries=MAX_RETRIES, spec_version=self.spec_version)
+        client = TeaClient(self.base_url, timeout=TIMEOUT, max_retries=MAX_RETRIES, spec_version=self.spec_version)
+        # libtea takes no session or adapter of ours, so the one it built gets ours mounted.
+        _check_connections(client._http._session)
+        return client
 
 
 @dataclass(frozen=True)
@@ -66,8 +76,8 @@ class TeiMatch:
     product_release_uuids: list[str] = field(default_factory=list)
 
 
-def check_address(url: str) -> None:
-    """Refuse an address sbomify should not connect to on a user's behalf."""
+def check_address(url: str) -> list[str]:
+    """The addresses of a server. Refuses one sbomify should not connect to on a user's behalf."""
     allow_private = settings.TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS
     parts = urlsplit(url)
     if parts.scheme != "https" and not (allow_private and parts.scheme == "http"):
@@ -85,11 +95,49 @@ def check_address(url: str) -> None:
         resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as exc:
         raise ExternalServiceError(f"No server answers at {host}.", service="tea") from exc
-    for *_, sockaddr in resolved:
-        address = ipaddress.ip_address(sockaddr[0])
+    addresses = [ipaddress.ip_address(sockaddr[0]) for *_, sockaddr in resolved]
+    for address in addresses:
         # Link-local covers the cloud metadata addresses, which stay refused in development too.
         if address.is_link_local or not (allow_private or is_public_address(address)):
             raise ValidationError("sbomify only connects to servers on the public internet.")
+    return [str(address) for address in addresses]
+
+
+def _check_connections(session: requests.Session) -> None:
+    """Make the session connect only to addresses ``check_address`` passed, with the retries it had."""
+    replaced = cast(HTTPAdapter, session.get_adapter("https://"))
+    adapter = CheckedAdapter(check_address, max_retries=replaced.max_retries)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    # requests reads the whole body of a redirect, with no limit, even when told not to
+    # follow it. Nothing here lets it follow one, so it does not have to know of them.
+    session.get_redirect_target = lambda resp: None  # type: ignore[method-assign]
+
+
+def fetch_well_known(domain: str) -> TeaWellKnown:
+    """A domain's TEA discovery document, read only from addresses ``check_address`` passed.
+
+    libtea's function of this name takes no session, so it can't be given that check.
+    """
+    url = f"https://{domain}/.well-known/tea"
+    if urlsplit(url).netloc != domain:
+        raise TeaDiscoveryError(f"Invalid domain: {domain!r}")
+    try:
+        with get_http_session() as session:
+            _check_connections(session)
+            for _ in range(MAX_DISCOVERY_REDIRECTS + 1):
+                with session.get(url, timeout=TIMEOUT, allow_redirects=False, stream=True) as response:
+                    if response.is_redirect:
+                        url = urljoin(url, response.headers["Location"])
+                        continue
+                    response.raise_for_status()
+                    body = response.raw.read(MAX_DISCOVERY_BYTES + 1, decode_content=True)
+                if len(body) > MAX_DISCOVERY_BYTES:
+                    raise TeaDiscoveryError(f"The discovery document is over {MAX_DISCOVERY_BYTES} bytes")
+                return TeaWellKnown.model_validate_json(body.removeprefix(codecs.BOM_UTF8))
+    except (requests.RequestException, urllib3.exceptions.HTTPError, ValueError) as exc:
+        raise TeaDiscoveryError(f"No discovery document at {url}: {exc}") from exc
+    raise TeaDiscoveryError(f"More than {MAX_DISCOVERY_REDIRECTS} redirects")
 
 
 def connect(server: str) -> RemoteServer:
@@ -109,12 +157,12 @@ def connect(server: str) -> RemoteServer:
 
 
 def _from_domain(domain: str) -> RemoteServer:
-    host, _, port_text = domain.partition(":")
+    port_text = domain.partition(":")[2]
     if port_text and not port_text.isdigit():
         raise ValidationError("That is not a server address.")
     check_address(f"https://{domain}/")
     try:
-        well_known = fetch_well_known(host, timeout=TIMEOUT, port=int(port_text) if port_text else None)
+        well_known = fetch_well_known(domain)
     except TeaDiscoveryError as exc:
         log.info("No TEA discovery document at %s: %s", domain, exc)
         raise ExternalServiceError(f"{domain} publishes no TEA discovery document.", service="tea") from exc
