@@ -283,6 +283,7 @@ def build_run_findings_page(request: Any, run_id: str, params: Any = None) -> Se
     """
     from sbomify.apps.plugins.apis import _readable_sbom
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.public_assessment_utils import reads_every_result
     from sbomify.apps.plugins.result_store import ResultObjectMissing
     from sbomify.apps.plugins.templatetags.plugins_extras import vulnerability_findings
     from sbomify.apps.vulnerability_scanning.euvd import euvd_ids_for_serialization
@@ -304,7 +305,7 @@ def build_run_findings_page(request: Any, run_id: str, params: Any = None) -> Se
     if run is None:
         return missing
     sbom = _readable_sbom(request, str(run.sbom_id))
-    if sbom is None:
+    if sbom is None or not reads_every_result(request, sbom.component):
         return missing
 
     is_security = run.category == "security"

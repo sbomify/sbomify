@@ -17,6 +17,8 @@ Two rules, deliberately both:
 A run is deleted only when *both* rules agree, so the pair is a floor rather
 than a race. The newest run per (sbom, plugin) can never qualify whatever its
 age, because deleting it would empty a card with no newer result to replace it.
+Neither can the newest one that scanned, nor the newest completed one that did
+not: when every later run failed, they are the last known result.
 """
 
 from __future__ import annotations
@@ -57,11 +59,16 @@ def prunable_run_ids(
     ones prunable, while a pair with few runs keeps them however old they are.
     That is why the age test wraps the ranked query instead of joining its
     filter, where Django would apply it before ranking.
+
+    ``outcome_rank`` ranks the completed runs of a pair that scanned, and apart
+    from them those that were skipped or met an error, so it protects two runs
+    at most. A run from before those columns reads as a scan.
     """
-    from django.db.models import F, Window
+    from django.db.models import Case, F, Q, When, Window
     from django.db.models.functions import RowNumber
 
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.plugins.sdk.enums import RunStatus
 
     # A quota of 0 would make rank>=0 true for the newest run, contradicting the
     # guarantee above; a negative floor would push the cutoff into the future
@@ -71,6 +78,7 @@ def prunable_run_ids(
     min_age_days = max(0, min_age_days)
 
     cutoff = timezone.now() - timedelta(days=min_age_days)
+    did_not_scan = Q(result_skipped=True) | Q(result_summary__error_count__gt=0)
 
     beyond_quota = (
         AssessmentRun.objects.order_by()
@@ -79,9 +87,20 @@ def prunable_run_ids(
                 RowNumber(),
                 partition_by=[F("sbom_id"), F("plugin_name")],
                 order_by=[F("created_at").desc(), F("id").desc()],
-            )
+            ),
+            outcome_rank=Window(
+                RowNumber(),
+                partition_by=[
+                    F("sbom_id"),
+                    F("plugin_name"),
+                    F("status"),
+                    Case(When(did_not_scan, then=False), default=True),
+                ],
+                order_by=[F("created_at").desc(), F("id").desc()],
+            ),
         )
         .filter(rank__gt=keep_per_plugin)
+        .exclude(status=RunStatus.COMPLETED.value, outcome_rank=1)
         .values("id")
     )
     return list(
@@ -112,18 +131,16 @@ def prune_assessment_runs(
 
     batch_size = max(1, batch_size)
     removed = 0
+    offloaded: list[str] = []
     for start in range(0, len(doomed), batch_size):
         batch = doomed[start : start + batch_size]
         with transaction.atomic():
-            # A run whose payload was offloaded is the only pointer to its
-            # objects, so they go once the row has: never a row pointing at a
-            # deleted object. If deleting them fails after the commit, the
-            # orphan sweep in the daily task collects them by run id. Every row of the batch is locked while its key is
-            # read and the row deleted, not only rows already offloaded: an
-            # offload writes its key in one UPDATE that waits on the same lock,
-            # so one landing mid-batch is either seen here or finds the row gone
-            # and writes nothing, deleting what it stored.
-            offloaded = [
+            # Every row of the batch is locked while its key is read and the row
+            # deleted, not only rows already offloaded: an offload writes its key
+            # in one UPDATE that waits on the same lock, so one landing mid-batch
+            # is either seen here or finds the row gone and writes nothing,
+            # deleting what it stored.
+            offloaded += [
                 key
                 for key in AssessmentRun.objects.select_for_update()
                 .filter(id__in=batch)
@@ -136,7 +153,10 @@ def prune_assessment_runs(
             # run whole, findings blob included, just to delete it.
             _, per_model = AssessmentRun.objects.filter(id__in=batch).only("id").delete()
         removed += per_model.get("plugins.AssessmentRun", 0)
-        delete_result_objects(offloaded)
     if removed:
         logger.info(f"[RETENTION] pruned {removed} assessment runs")
+    # Once every row has gone: no row ever points at a deleted object, and an
+    # object store that does not answer cannot stop the prune. What a failure
+    # leaves here, the orphan sweep in the daily task collects by run id.
+    delete_result_objects(offloaded)
     return removed

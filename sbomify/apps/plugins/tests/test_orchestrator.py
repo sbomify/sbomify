@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -14,7 +15,7 @@ from sbomify.apps.plugins.orchestrator import (
     PluginOrchestrator,
     PluginOrchestratorError,
 )
-from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
+from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason, RunStatus
 from sbomify.apps.plugins.sdk.results import (
     AssessmentResult,
@@ -333,13 +334,32 @@ def test_only_the_first_attempt_of_a_manual_run_asks_a_plugin_to_start_over(
     orchestrator = PluginOrchestrator()
     existing = None
     if retry:
-        existing = orchestrator.run_assessment(sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason).id
+        with patch.object(MockPlugin, "assess", side_effect=RetryLaterError("busy")):
+            with pytest.raises(RetryLaterError) as waiting:
+                orchestrator.run_assessment(sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason)
+        existing = waiting.value.assessment_run_id
 
     orchestrator.run_assessment(
         sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=run_reason, existing_run_id=existing
     )
 
     assert assess.call_args.kwargs["context"].rerun_requested is requested
+
+
+@pytest.mark.django_db
+def test_a_manual_run_queued_with_its_row_still_starts_over(test_sbom, mock_sbom_data, mocker) -> None:
+    """The row exists before the first attempt, so having one does not make the attempt a retry."""
+    mocker.patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(test_sbom, mock_sbom_data))
+    assess = mocker.spy(MockPlugin, "assess")
+    queued = AssessmentRun.objects.create(
+        sbom=test_sbom, plugin_name="mock-plugin", plugin_version="1.0.0", run_reason="manual", status="pending"
+    )
+
+    PluginOrchestrator().run_assessment(
+        sbom_id=test_sbom.id, plugin=MockPlugin(), run_reason=RunReason.MANUAL, existing_run_id=str(queued.id)
+    )
+
+    assert assess.call_args.kwargs["context"].rerun_requested is True
 
 
 class TestDependencyChecking:
@@ -451,6 +471,29 @@ class TestDependencyChecking:
         assert result["satisfied"] is False
         assert result["passing_plugins"] == []
         assert "sbom-verification" in result["failed_plugins"]
+
+    @pytest.mark.parametrize("check", ["_check_one_of", "_check_all_of"])
+    @pytest.mark.parametrize("newest_passes", [True, False])
+    def test_a_category_is_judged_by_the_newest_run_of_each_plugin(self, test_sbom, db, check, newest_passes) -> None:
+        """A pass that a later run took back no longer satisfies the gate, and no plugin is on both lists."""
+        for passes in (not newest_passes, newest_passes):
+            AssessmentRun.objects.create(
+                sbom_id=test_sbom.id,
+                plugin_name="sbom-verification",
+                plugin_version="1.0.0",
+                category="attestation",
+                run_reason="manual",
+                status=RunStatus.COMPLETED.value,
+                result={"summary": {"fail_count": int(not passes), "error_count": 0, "pass_count": int(passes)}},
+            )
+
+        result = getattr(PluginOrchestrator(), check)(test_sbom.id, [{"type": "category", "value": "attestation"}])
+
+        assert result == {
+            "satisfied": newest_passes,
+            "passing_plugins": ["sbom-verification"] if newest_passes else [],
+            "failed_plugins": [] if newest_passes else ["sbom-verification"],
+        }
 
     def test_check_one_of_by_plugin_name(self, test_sbom, db) -> None:
         """Test _check_one_of with specific plugin dependency."""

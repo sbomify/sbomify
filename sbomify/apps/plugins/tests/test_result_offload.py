@@ -26,6 +26,7 @@ from django.utils import timezone
 from pytest_mock import MockerFixture
 
 from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.tests.shared_fixtures import owner_request
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.offload import (
     DEFAULT_OFFLOAD_AFTER_DAYS,
@@ -458,18 +459,41 @@ class TestTheMove:
 
     def test_the_sweep_holds_one_page_of_candidates_at_a_time(self, sbom, bucket, mocker):
         """A first pass over a large table must not load every candidate up
-        front, so each page is ranked on its own SBOMs and plugins."""
+        front, so each page is ranked on its own SBOMs and plugins. A pair whose
+        runs fill many pages is ranked once: ranking reads all of them."""
         from sbomify.apps.plugins import offload
 
         current = _run(sbom, days_ago=400)
         older = [_run(sbom, days_ago=day) for day in (500, 600, 700)]
+        other = [_run(sbom, "dependency-track", days_ago=day) for day in (450, 460)]
         ranked = mocker.spy(offload, "current_run_ids")
 
-        assert offload_assessment_results(batch_size=2) == len(older)
+        assert offload_assessment_results(batch_size=2) == len(older) + 1
 
-        assert ranked.call_count == 2
+        assert [call.args for call in ranked.call_args_list if call.args[0]] == [
+            ({sbom.id}, {"osv"}),
+            ({sbom.id}, {"dependency-track"}),
+        ]
+        assert AssessmentRun.objects.get(pk=other[0].pk).result_object_key == ""
         assert AssessmentRun.objects.get(pk=current.pk).result_object_key == ""
         assert all(AssessmentRun.objects.get(pk=run.pk).result_object_key for run in older)
+
+    def test_an_old_run_that_settles_during_the_sweep_is_left_for_the_next_one(self, sbom, bucket):
+        """It is the newest completed run now, and its pair was ranked before it had a result."""
+        for day in (500, 600, 700):
+            _run(sbom, days_ago=day)
+        settles_late = _run(sbom, days_ago=400, status="running")
+        AssessmentRun.objects.filter(pk=settles_late.pk).update(result=None)
+
+        def settle(progress) -> None:
+            AssessmentRun.objects.filter(pk=settles_late.pk, status="running").update(
+                status="completed", result=_result(), completed_at=timezone.now()
+            )
+
+        offload_assessment_results(batch_size=1, on_progress=settle)
+
+        settles_late.refresh_from_db()
+        assert settles_late.result is not None
 
     def test_a_dry_run_counts_across_pages(self, sbom, bucket):
         _run(sbom, days_ago=400)
@@ -760,7 +784,7 @@ class TestAMissingPayloadIsNotAnEmptyOne:
 
 @pytest.mark.django_db
 class TestTheApiDegradesRatherThanFailing:
-    def test_an_unreadable_payload_serialises_without_it(self, sbom, bucket, rf, monkeypatch):
+    def test_an_unreadable_payload_serialises_without_it(self, sbom, bucket):
         """One bad object must not blank the assessments response for the SBOM,
         the same treatment a result failing schema validation already gets."""
         from sbomify.apps.plugins.apis import get_sbom_assessments
@@ -770,16 +794,13 @@ class TestTheApiDegradesRatherThanFailing:
         offload_assessment_results()
         bucket.objects.clear()
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        request = rf.get("/")
-        request.user = None
-        response = get_sbom_assessments(request, sbom.id)
+        response = get_sbom_assessments(owner_request(sbom.component.team), sbom.id)
 
         by_id = {run.id: run for run in response.all_runs}
         assert by_id[str(superseded.id)].result is None
         assert by_id[str(current.id)].result is not None
 
-    def test_an_offloaded_history_row_is_served_from_storage_without_findings(self, sbom, bucket, rf, monkeypatch):
+    def test_an_offloaded_history_row_is_served_from_storage_without_findings(self, sbom, bucket):
         """A history row is the result minus its findings, inline or moved: the
         stored payload supplies the envelope, never the findings array."""
         from sbomify.apps.plugins.apis import get_sbom_assessments
@@ -788,10 +809,7 @@ class TestTheApiDegradesRatherThanFailing:
         superseded = _run(sbom, days_ago=800, result=_result(total=2))
         offload_assessment_results()
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        request = rf.get("/")
-        request.user = None
-        response = get_sbom_assessments(request, sbom.id)
+        response = get_sbom_assessments(owner_request(sbom.component.team), sbom.id)
 
         served = {run.id: run for run in response.all_runs}[str(superseded.id)]
         assert served.result is not None
@@ -873,7 +891,7 @@ class TestRetentionReclaimsTheStoredPayload:
         for run in superseded:
             assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
 
-    def test_each_prune_batch_deletes_its_own_objects(self, sbom, bucket):
+    def test_the_objects_of_every_prune_batch_are_deleted_together(self, sbom, bucket):
         from sbomify.apps.plugins.retention import prune_assessment_runs
 
         _run(sbom, days_ago=400)
@@ -882,7 +900,7 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert prune_assessment_runs(keep_per_plugin=1, min_age_days=0, batch_size=2) == 3
 
-        assert bucket.batch_deletes == 2
+        assert bucket.batch_deletes == 1
         for run in superseded:
             assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
 
@@ -896,33 +914,40 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert bucket.batch_deletes == 0
 
-    def test_a_failed_batch_leaves_no_row_pointing_at_a_deleted_object(self, sbom, bucket):
-        """The batch that failed lost its rows and kept its objects, for the
-        orphan sweep. The batches after it were never started, so their rows
-        and objects are both still there for the next prune."""
-        from sbomify.apps.plugins.result_store import delete_orphaned_result_objects
-        from sbomify.apps.plugins.retention import prune_assessment_runs
+    def test_an_object_store_outage_does_not_stop_the_daily_prune(self, sbom, bucket, monkeypatch):
+        """Nearly every run old enough to prune was offloaded, so each batch has
+        objects to delete. The rows of all of them go at the first attempt, the
+        records they left at the retry, and the objects once the store answers."""
+        from sbomify.apps.plugins import retention
+        from sbomify.apps.plugins.tasks import prune_assessment_runs_task
+        from sbomify.apps.vulnerability_scanning.models import FindingRecord
 
-        _run(sbom, days_ago=400)
-        superseded = [_run(sbom, days_ago=800 + index) for index in range(2)]
-        assert offload_assessment_results() == 2
+        prune = retention.prune_assessment_runs
+        monkeypatch.setattr(
+            retention, "prune_assessment_runs", lambda: prune(keep_per_plugin=1, min_age_days=0, batch_size=1)
+        )
+        current = _run(sbom, days_ago=400)
+        for index in range(3):
+            _run(sbom, days_ago=800 + index)
+        assert offload_assessment_results() == 3
+        FindingRecord.objects.create(digest=b"o" * 32, advisory_id="CVE-2026-0001", severity="low")
 
-        def unreachable(bucket_name: str, keys: list[str]) -> None:
+        def unreachable(*args: Any) -> None:
             raise ConnectionError("object store unreachable")
 
-        bucket.delete_objects = unreachable  # type: ignore[method-assign]
-        with pytest.raises(ConnectionError):
-            prune_assessment_runs(keep_per_plugin=1, min_age_days=0, batch_size=1)
-        del bucket.delete_objects
+        with monkeypatch.context() as outage:
+            for call in ("delete_object", "delete_objects", "iter_cached_aggregates"):
+                outage.setattr(bucket, call, unreachable)
+            with pytest.raises(ConnectionError):
+                prune_assessment_runs_task.fn()
+            assert list(AssessmentRun.objects.values_list("pk", flat=True)) == [current.pk]
+            with pytest.raises(ConnectionError):
+                prune_assessment_runs_task.fn()
+            assert not FindingRecord.objects.exists()
 
-        left = list(AssessmentRun.objects.filter(pk__in=[run.pk for run in superseded]))
-        assert len(left) == 1
-        assert left[0].result_object_key in bucket.objects
-
-        assert delete_orphaned_result_objects() == 1
-        assert prune_assessment_runs(keep_per_plugin=1, min_age_days=0) == 1
-        for run in superseded:
-            assert not [key for key in bucket.objects if key.startswith(f"{RESULT_PREFIX}{run.id}/")]
+        assert [key for key in bucket.objects if key.startswith(RESULT_PREFIX)]
+        prune_assessment_runs_task.fn()
+        assert not bucket.objects
 
     def test_an_earlier_revision_of_a_pruned_run_is_left_to_the_orphan_sweep(self, sbom, bucket):
         """The row names only its current revision, so the prune deletes that
@@ -1026,9 +1051,9 @@ class TestRetentionReclaimsTheStoredPayload:
 
         assert list(bucket.objects) == [f"{RESULT_PREFIX}{live.id}/a.json"]
 
-    def test_the_daily_task_collects_orphans_before_it_prunes(self, mocker):
-        """First, so the retry of a run that failed mid-delete collects what
-        that attempt left behind."""
+    def test_the_daily_task_collects_orphans_after_it_prunes(self, mocker):
+        """An object store that cannot be listed does not stop the prune, and a
+        retry still collects what a failed delete left behind."""
         from sbomify.apps.plugins.tasks import prune_assessment_runs_task
 
         calls = mocker.Mock()
@@ -1039,7 +1064,7 @@ class TestRetentionReclaimsTheStoredPayload:
 
         prune_assessment_runs_task.fn()
 
-        assert [name for name, *_ in calls.mock_calls] == ["orphans", "shared", "prune"]
+        assert [name for name, *_ in calls.mock_calls] == ["prune", "orphans", "shared"]
 
 
 @pytest.mark.django_db
@@ -1049,32 +1074,31 @@ class TestTheRunFindingsCardReadsStorage:
     would list no findings at all, the one answer an unreachable payload must
     never give."""
 
-    def _page(self, run, sbom, rf, monkeypatch):
+    def _page(self, run, sbom):
         from sbomify.apps.plugins.services.run_findings import build_run_findings_page
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        return build_run_findings_page(rf.get("/"), str(run.id))
+        return build_run_findings_page(owner_request(sbom.component.team), str(run.id))
 
-    def test_an_offloaded_run_pages_the_same_findings(self, sbom, bucket, rf, monkeypatch):
+    def test_an_offloaded_run_pages_the_same_findings(self, sbom, bucket):
         _run(sbom, days_ago=400)
         superseded = _run(sbom, days_ago=800)
-        before = self._page(superseded, sbom, rf, monkeypatch)
+        before = self._page(superseded, sbom)
         assert offload_assessment_results() == 1
         superseded.refresh_from_db()
 
-        after = self._page(superseded, sbom, rf, monkeypatch)
+        after = self._page(superseded, sbom)
 
         assert before.ok and len(before.value.findings) == 2
         assert after.ok and after.value.panel == before.value.panel
 
-    def test_an_unreadable_payload_is_an_error_not_an_empty_page(self, sbom, bucket, rf, monkeypatch):
+    def test_an_unreadable_payload_is_an_error_not_an_empty_page(self, sbom, bucket):
         _run(sbom, days_ago=400)
         superseded = _run(sbom, days_ago=800)
         assert offload_assessment_results() == 1
         superseded.refresh_from_db()
         bucket.objects.clear()
 
-        page = self._page(superseded, sbom, rf, monkeypatch)
+        page = self._page(superseded, sbom)
 
         assert not page.ok and page.status_code == 503
 

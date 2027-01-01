@@ -263,7 +263,7 @@ class TestChecksumPluginEndToEnd:
 class TestEnqueueAssessmentTransactionSafety:
     """Tests for transaction-safe task enqueueing behavior."""
 
-    def test_enqueue_assessment_deferred_until_commit(self, mocker) -> None:
+    def test_enqueue_assessment_deferred_until_commit(self, mocker, test_sbom) -> None:
         """Verify task dispatch is deferred until transaction commits.
 
         This test ensures that when enqueue_assessment() is called inside a
@@ -275,7 +275,7 @@ class TestEnqueueAssessmentTransactionSafety:
 
         with transaction.atomic():
             enqueue_assessment(
-                sbom_id="test-sbom-id",
+                sbom_id=test_sbom.id,
                 plugin_name="checksum",
                 run_reason=RunReason.ON_UPLOAD,
             )
@@ -285,11 +285,11 @@ class TestEnqueueAssessmentTransactionSafety:
         # After transaction commits, task should be sent
         mock_send.assert_called_once()
         call_kwargs = mock_send.call_args.kwargs["kwargs"]
-        assert call_kwargs["sbom_id"] == "test-sbom-id"
+        assert call_kwargs["sbom_id"] == test_sbom.id
         assert call_kwargs["plugin_name"] == "checksum"
         assert call_kwargs["run_reason"] == "on_upload"
 
-    def test_enqueue_assessment_immediate_outside_transaction(self, mocker) -> None:
+    def test_enqueue_assessment_immediate_outside_transaction(self, mocker, test_sbom) -> None:
         """Verify task is sent immediately when called outside a transaction.
 
         When not inside an explicit transaction (autocommit mode), the task
@@ -299,7 +299,7 @@ class TestEnqueueAssessmentTransactionSafety:
 
         # Call outside any transaction block
         enqueue_assessment(
-            sbom_id="test-sbom-id",
+            sbom_id=test_sbom.id,
             plugin_name="checksum",
             run_reason=RunReason.MANUAL,
         )
@@ -307,7 +307,7 @@ class TestEnqueueAssessmentTransactionSafety:
         # Task should be sent immediately
         mock_send.assert_called_once()
 
-    def test_enqueue_assessment_not_sent_on_rollback(self, mocker) -> None:
+    def test_enqueue_assessment_not_sent_on_rollback(self, mocker, test_sbom) -> None:
         """Verify task is NOT sent if transaction is rolled back.
 
         If the transaction fails and rolls back, the on_commit callback
@@ -318,7 +318,7 @@ class TestEnqueueAssessmentTransactionSafety:
         try:
             with transaction.atomic():
                 enqueue_assessment(
-                    sbom_id="test-sbom-id",
+                    sbom_id=test_sbom.id,
                     plugin_name="checksum",
                     run_reason=RunReason.ON_UPLOAD,
                 )

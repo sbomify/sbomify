@@ -1006,6 +1006,28 @@ class TestGetLatestAssessmentRunsForSbom:
 
 
 @pytest.mark.django_db
+def test_a_rerun_in_progress_takes_no_badge_off_the_page(team, public_component, sbom, ntia_plugin):
+    """It has no outcome yet, so the last one still stands."""
+    from sbomify.apps.plugins import public_assessment_utils as public
+
+    product = Product.objects.create(name="Rerun", team=team, is_public=True)
+    product.components.add(public_component)
+    run = {"sbom": sbom, "plugin_name": ntia_plugin.name, "plugin_version": "1.0.0", "category": "compliance"}
+    passed = AssessmentRun.objects.create(
+        **run, run_reason="on_upload", status="completed", result={"summary": {"pass_count": 7, "fail_count": 0}}
+    )
+    AssessmentRun.objects.create(**run, run_reason="manual", status="pending")
+
+    assert public._get_latest_assessment_runs_for_sbom(str(sbom.id)) == [passed]
+    for passing in (
+        public.get_sbom_passing_assessments(str(sbom.id)),
+        public.get_products_latest_sbom_assessments_batch([product])[str(product.id)],
+        public.get_components_latest_sbom_assessments_batch([public_component])[str(public_component.id)],
+    ):
+        assert [assessment.plugin_name for assessment in passing] == [ntia_plugin.name]
+
+
+@pytest.mark.django_db
 class TestBatchVisibilityIncludesGated:
     """Regression test: get_products_latest_sbom_assessments_batch must include
     GATED components, not just PUBLIC, so the badges shown on the workspace

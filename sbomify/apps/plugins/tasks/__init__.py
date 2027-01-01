@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import batched
 from typing import Any, TypedDict
@@ -46,7 +47,16 @@ from sbomify.apps.core.utils import broadcast_to_workspace, push_notification
 from sbomify.task_utils import format_task_error
 
 from ..announce import announce_assessment_settled
-from ..orchestrator import PluginOrchestrator, PluginOrchestratorError, SBOMGoneError
+from ..latest import BACKGROUND_REFRESHES
+from ..orchestrator import (
+    DocumentWaitsError,
+    PluginOrchestrator,
+    PluginOrchestratorError,
+    RunTakenError,
+    SBOMGoneError,
+    load_plugin_class,
+    plugin_applies_to,
+)
 from ..sdk.base import RetryLaterError
 from ..sdk.enums import RunReason, RunStatus, ScanMode
 from ..services.access import plugin_plan_requirement, team_has_plugin_access
@@ -97,7 +107,7 @@ FAILURE_BACKOFF_HOURS = (0, 2, 4, 8, 24)
 # five-deep streak spans a day or two even once the waits are stretching it. A
 # slower sweep puts its failures further apart, but it is also the sweep this
 # backoff cannot affect: the ladder tops out at 24 hours and
-# ``weekly_osv_scan_task`` already skips anything scanned in the last 168, so
+# ``weekly_osv_scan_task`` already skips anything scanned in the last 144, so
 # whatever this returned for it would be a subset of what its own window
 # excludes. If the ceiling ever grows past a sweep's ``skip_hours``, this
 # horizon has to grow with it.
@@ -336,6 +346,9 @@ def _backed_off_sbom_ids(plugin_name: str, team_ids: set[int], since: Any) -> se
 # worker is held while it runs down.
 RETRY_LATER_DELAYS_MS = [minutes * 60 * 1000 for minutes in (2, 4, 8, 16, 32, 60, 60, 60, 60, 60)]
 
+#: How long a large document waits before it asks again whether the one before it is done.
+DOCUMENT_WAITS_MS = 15_000
+
 
 def _capture_scan_completed(
     sbom_id: str, plugin_name: str, status: str, run_reason: str, workspace_key: str | None = None
@@ -432,8 +445,6 @@ def run_assessment_task(
     # Ensure database connection is fresh
     connection.ensure_connection()
 
-    # Track retry info if RetryLaterError occurs (set inside atomic block)
-    # This allows the transaction to commit before scheduling the retry
     retry_later_info: dict[str, Any] | None = None
     # Stays None only when the orchestrator skips: the retry branch below always returns.
     assessment_run = None
@@ -458,42 +469,39 @@ def run_assessment_task(
             except AccessToken.DoesNotExist:
                 logger.warning(f"[TASK_run_assessment] Token {triggered_by_token_id} not found")
 
-        # Run the assessment within a transaction for atomicity
-        with transaction.atomic():
-            orchestrator = PluginOrchestrator()
-            try:
-                assessment_run = orchestrator.run_assessment_by_name(
-                    sbom_id=sbom_id,
-                    plugin_name=plugin_name,
-                    run_reason=reason,
-                    config=config,
-                    triggered_by_user=triggered_by_user,
-                    triggered_by_token=triggered_by_token,
-                    existing_run_id=_existing_run_id,
-                    release_id=release_id,
-                )
-            except RetryLaterError as e:
-                # Capture retry info inside atomic block so transaction commits
-                # with the AssessmentRun in PENDING state (not rolled back)
-                retry_later_info = {
-                    "run_id": getattr(e, "assessment_run_id", None),
-                    "error": e,
-                }
-                # Don't re-raise - let transaction commit with the PENDING run
+        # Not in a transaction: the orchestrator commits the run before the work and the result after it.
+        try:
+            assessment_run = PluginOrchestrator().run_assessment_by_name(
+                sbom_id=sbom_id,
+                plugin_name=plugin_name,
+                run_reason=reason,
+                config=config,
+                triggered_by_user=triggered_by_user,
+                triggered_by_token=triggered_by_token,
+                existing_run_id=_existing_run_id,
+                release_id=release_id,
+            )
+        except RetryLaterError as e:
+            retry_later_info = {
+                "run_id": getattr(e, "assessment_run_id", None),
+                "error": e,
+            }
 
-        # Handle retry AFTER transaction commits (AssessmentRun is now persisted)
         if retry_later_info:
             run_id = retry_later_info["run_id"]
             retry_error = retry_later_info["error"]
 
-            if _retry_later_count < len(RETRY_LATER_DELAYS_MS):
-                delay_ms = RETRY_LATER_DELAYS_MS[_retry_later_count]
+            # Waiting for its turn is no attempt, so it uses up none.
+            waits = isinstance(retry_error, DocumentWaitsError)
+            if waits or _retry_later_count < len(RETRY_LATER_DELAYS_MS):
+                delay_ms = DOCUMENT_WAITS_MS if waits else RETRY_LATER_DELAYS_MS[_retry_later_count]
+                retry_count = _retry_later_count if waits else _retry_later_count + 1
                 if retry_error.retry_after_seconds is not None:
                     delay_ms = max(delay_ms, retry_error.retry_after_seconds * 1000)
                 logger.info(
                     f"[TASK_run_assessment] Transient condition for SBOM {sbom_id} "
                     f"(run: {run_id or 'unknown'}): {retry_error}. "
-                    f"Scheduling retry {_retry_later_count + 1}/{len(RETRY_LATER_DELAYS_MS)} "
+                    f"Scheduling retry {retry_count}/{len(RETRY_LATER_DELAYS_MS)} "
                     f"in {delay_ms // 1000}s"
                 )
 
@@ -506,10 +514,20 @@ def run_assessment_task(
                     "triggered_by_user_id": triggered_by_user_id,
                     "triggered_by_token_id": triggered_by_token_id,
                     "release_id": release_id,
-                    "_retry_later_count": _retry_later_count + 1,
+                    "_retry_later_count": retry_count,
                 }
                 if run_id is not None:
                     retry_kwargs["_existing_run_id"] = run_id
+
+                # Re-enqueue the task with incremented retry count. Sent before the
+                # row says when: a worker that dies in between leaves two messages,
+                # and the later one finds nothing to do. The other way round it
+                # would leave none.
+                assessment_actor(run_reason).send_with_options(
+                    args=(),
+                    kwargs=retry_kwargs,
+                    delay=delay_ms,
+                )
 
                 # The stranded-run sweep must allow this wait, even when the
                 # external service's reset is hours after the first attempt.
@@ -520,19 +538,12 @@ def run_assessment_task(
                         retry_at=timezone.now() + timedelta(milliseconds=delay_ms)
                     )
 
-                # Re-enqueue the task with incremented retry count
-                run_assessment_task.send_with_options(
-                    args=(),
-                    kwargs=retry_kwargs,
-                    delay=delay_ms,
-                )
-
                 # Return a pending status - the task will continue later
                 response: dict[str, Any] = {
                     "status": "pending_retry",
                     "plugin_name": plugin_name,
                     "message": f"Transient condition, retry scheduled in {delay_ms // 1000}s",
-                    "retry_count": _retry_later_count + 1,
+                    "retry_count": retry_count,
                 }
                 if run_id is not None:
                     response["assessment_run_id"] = run_id
@@ -590,18 +601,8 @@ def run_assessment_task(
         # reads "Pending" forever on the artifact page. Guard on status so a
         # row a concurrent retry already progressed is never deleted.
         if assessment_run is None:
-            if _existing_run_id:
-                from .. import models as plugin_models
-
-                deleted, _ = plugin_models.AssessmentRun.objects.filter(
-                    id=_existing_run_id, status=RunStatus.PENDING.value
-                ).delete()
-                if deleted:
-                    logger.info(
-                        f"[TASK_run_assessment] Removed eager pending run {_existing_run_id} "
-                        f"for skipped plugin '{plugin_name}' on SBOM {sbom_id}"
-                    )
-                    announce_assessment_settled(sbom_id, plugin_name, "skipped")
+            if _drop_pending_run(_existing_run_id, sbom_id, plugin_name):
+                announce_assessment_settled(sbom_id, plugin_name, "skipped")
             _capture_scan_completed(sbom_id, plugin_name, "skipped", run_reason)
             return {
                 "status": "skipped",
@@ -652,6 +653,17 @@ def run_assessment_task(
             "error": assessment_run.error_message or None,
         }
 
+    except RunTakenError as e:
+        logger.info(f"[TASK_run_assessment] Not ours to run: {e}")
+        if e.free_at is not None:
+            # The worker that has it may be gone. Looked at again once its claim has run
+            # out, when the run is either settled or free to take over. The retries of the
+            # message bound how many workers one artifact can bring down.
+            wait = max(e.free_at - timezone.now(), timedelta())
+            raise dramatiq.Retry(str(e), delay=int(wait.total_seconds() * 1000) + 1000) from e
+        _announce_settled_again(e.run_id)
+        return {"status": "skipped", "reason": str(e), "sbom_id": sbom_id, "task": "run_assessment"}
+
     except SBOMGoneError as e:
         # The artifact was deleted between queueing and running. Nothing to
         # assess and nothing to fix, so it is reported as the ordinary outcome
@@ -663,6 +675,8 @@ def run_assessment_task(
 
     except PluginOrchestratorError as e:
         logger.error(f"[TASK_run_assessment] Orchestrator error: {e}")
+        # The run never began, so nothing else will settle the row it was given.
+        _drop_pending_run(_existing_run_id, sbom_id, plugin_name)
         announce_assessment_settled(sbom_id, plugin_name, RunStatus.FAILED.value)
         _capture_scan_completed(sbom_id, plugin_name, RunStatus.FAILED.value, run_reason)
         return format_task_error("run_assessment", sbom_id, str(e))
@@ -670,6 +684,59 @@ def run_assessment_task(
     except Exception as e:
         logger.exception(f"[TASK_run_assessment] Unexpected error: {e}")
         raise  # Re-raise for Dramatiq retry
+
+
+#: The same work for a scheduled scan, on a queue of its own. A sweep queues one for every
+#: tracked SBOM at once, and in the shared queue an upload or a re-run waited behind all of
+#: them. A worker consumes every queue and takes the lowest number first, so these run
+#: whenever nothing else is waiting.
+run_scheduled_assessment_task = dramatiq.actor(
+    run_assessment_task.fn,
+    actor_name="run_scheduled_assessment_task",
+    queue_name="plugins_scheduled",
+    priority=10,
+    **run_assessment_task.options,
+)
+
+
+def assessment_actor(run_reason: str) -> Any:
+    """The actor whose queue a run asked for with this reason waits in."""
+    return run_scheduled_assessment_task if run_reason == RunReason.SCHEDULED_REFRESH else run_assessment_task
+
+
+def _announce_settled_again(run_id: str) -> None:
+    """Repeat what follows a settled run, for a worker that died after the result was committed.
+
+    Safe to repeat: pages only repaint, and a dependent that has seen the result is not run again.
+    """
+    from ..models import AssessmentRun
+    from ..signals import enqueue_dependents_for_completion
+
+    run = AssessmentRun.objects.defer("result").filter(id=run_id).first()
+    if run is not None and run.status not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+        announce_assessment_settled(str(run.sbom_id), run.plugin_name, run.status)
+        enqueue_dependents_for_completion(run)
+
+
+def _drop_pending_run(run_id: str | None, sbom_id: str, plugin_name: str) -> bool:
+    """Remove the row a queued run was given, unless the run got further than pending. Returns whether it did."""
+    from ..models import AssessmentRun
+
+    if run_id is None:
+        return False
+    with transaction.atomic():
+        # delete() picks the rows first and then removes them by id, whatever became of them since.
+        # A row that is locked belongs to a worker that is about to change it.
+        run = (
+            AssessmentRun.objects.select_for_update(skip_locked=True)
+            .filter(id=run_id, sbom_id=sbom_id, plugin_name=plugin_name, status=RunStatus.PENDING.value)
+            .first()
+        )
+        if run is None:
+            return False
+        run.delete()
+    logger.info(f"[PLUGIN] Removed pending run {run_id} of '{plugin_name}' on SBOM {sbom_id}")
+    return True
 
 
 def announce_assessment_started(
@@ -750,51 +817,71 @@ def _create_pending_assessment_run(
     run_reason: RunReason,
     triggered_by_user: User | None,
     triggered_by_token: AccessToken | None,
+    registered: Any = None,
 ) -> str | None:
     """Eagerly create an ``AssessmentRun`` in PENDING state.
 
-    Called by ``enqueue_assessment`` when a delay is configured (e.g.
-    attestation plugins are deferred by ``ATTESTATION_DELAY_MS`` to give
-    GitHub time to publish attestations). Without this eager row, the
-    SBOM page lists every other plugin's card immediately while the
-    delayed plugin's card materialises only after the delay elapses,
-    which reads as a missing plugin to operators.
+    Called for a re-run and by ``enqueue_assessment``. While the run waits for
+    a worker, the row is what the page shows, what keeps the next request or
+    scheduled scan from asking for the same work again, and what the stranded
+    sweep sends again if the message is lost.
 
     Returns the new run's ID on success so ``run_assessment_task`` can
     reuse the row via ``_existing_run_id`` instead of creating a fresh
-    one. Returns ``None`` when the plugin isn't registered or eager
-    creation fails — the task layer falls back to lazy creation in that
-    case so we never block enqueueing on this UX detail.
+    one. Callers that already hold the plugin's registry row pass it to skip
+    the lookup. Returns ``None`` when the plugin isn't registered or eager
+    creation fails: the task layer falls back to lazy creation in that
+    case, so enqueueing is never blocked on the row.
     """
     from ..models import AssessmentRun, RegisteredPlugin
     from ..sdk.enums import RunStatus
 
-    try:
-        registered = RegisteredPlugin.objects.only("name", "version", "category").get(name=plugin_name)
-    except RegisteredPlugin.DoesNotExist:
+    if registered is None:
+        registered = RegisteredPlugin.objects.only("name", "version", "category").filter(name=plugin_name).first()
+    if registered is None:
         logger.warning(f"[PLUGIN] Cannot eagerly create pending run — plugin '{plugin_name}' is not registered")
         return None
 
     try:
-        run = AssessmentRun.objects.create(
-            sbom_id=sbom_id,
-            plugin_name=registered.name,
-            plugin_version=registered.version,
-            # Config hash is recomputed when the worker actually runs the
-            # plugin (using the merged config), so leave it empty here.
-            plugin_config_hash="",
-            category=registered.category,
-            run_reason=run_reason.value,
-            status=RunStatus.PENDING.value,
-            triggered_by_user=triggered_by_user,
-            triggered_by_token=triggered_by_token,
-        )
+        # Its own savepoint: an upload writes these rows in the transaction that stores the SBOM.
+        with transaction.atomic():
+            run = AssessmentRun.objects.create(
+                sbom_id=sbom_id,
+                plugin_name=registered.name,
+                plugin_version=registered.version,
+                # Config hash is recomputed when the worker actually runs the
+                # plugin (using the merged config), so leave it empty here.
+                plugin_config_hash="",
+                category=registered.category,
+                run_reason=run_reason.value,
+                status=RunStatus.PENDING.value,
+                triggered_by_user=triggered_by_user,
+                triggered_by_token=triggered_by_token,
+            )
     except Exception as exc:
         logger.warning(f"[PLUGIN] Failed to eagerly create pending run for {plugin_name} on SBOM {sbom_id}: {exc}")
         return None
 
-    announce_assessment_started(sbom_id, registered.name)
     return str(run.id)
+
+
+@dataclass
+class _Batch:
+    """What the assessments queued together for one SBOM share."""
+
+    sbom: Any = None
+    registered: dict[str, Any] = field(default_factory=dict)
+    announced: bool = False
+    broker_down: bool = False
+
+
+def _runs_on(registered: Any, sbom: Any) -> bool:
+    """Whether the plugin would assess this artifact at all. One that cannot be asked runs, and reports why."""
+    try:
+        metadata = load_plugin_class(registered.plugin_class_path)().get_metadata()
+    except Exception:
+        return True
+    return plugin_applies_to(metadata, sbom.bom_type, sbom.has_crypto_assets)
 
 
 def enqueue_assessment(
@@ -806,24 +893,24 @@ def enqueue_assessment(
     triggered_by_token: AccessToken | None = None,
     delay_ms: int | None = None,
     release_id: str | None = None,
+    _batch: _Batch | None = None,
 ) -> bool:
     """Enqueue an assessment to be run asynchronously.
 
     This is the primary interface for triggering assessments. It serializes
     the arguments and sends the task to the Dramatiq queue. It refuses a plugin
-    the workspace's billing plan does not include, and returns whether it accepted the
-    request. Inside a transaction, the send still waits for the commit.
+    the workspace's billing plan does not include or that does not assess this kind of
+    artifact, and returns whether it accepted the request. Inside a transaction, the send
+    still waits for the commit.
 
     The task dispatch is wrapped in transaction.on_commit() to ensure that
     the SBOM and any related data are visible to the worker when the task
     runs. If called outside a transaction, the task is sent immediately.
 
-    When ``delay_ms`` is set (currently used for attestation-category
-    plugins to give GitHub time to publish attestations), an
-    ``AssessmentRun`` row is created in PENDING state immediately and
-    its ID is threaded through to the deferred task so the SBOM page
-    surfaces the plugin's card right away rather than waiting for the
-    delay window to expire.
+    An ``AssessmentRun`` row is created in PENDING state immediately and its ID
+    is threaded through to the task. So a request that was accepted is never
+    lost: a message that could not be sent is sent by the stranded sweep, and
+    the row keeps the same work from being asked for twice while it waits.
 
     Args:
         sbom_id: The SBOM's primary key.
@@ -838,6 +925,7 @@ def enqueue_assessment(
         release_id: Optional ID of the triggering Release. Passed as an
             informational hint via SBOMContext.release_id (not persisted on
             AssessmentRun — releases use the M2M populated at completion).
+        _batch: Internal, shared by the assessments queued for one upload.
 
     Example:
         >>> from sbomify.apps.plugins.tasks import enqueue_assessment
@@ -851,16 +939,26 @@ def enqueue_assessment(
     # Every path that starts a run comes through here, so this is where the plan
     # decides. Checking only when a workspace enables a plugin let a workspace that
     # later left the plan keep running it.
-    if plugin_plan_requirement(plugin_name) is not None:
-        from sbomify.apps.sboms.models import SBOM
+    from sbomify.apps.sboms.models import SBOM
 
-        sbom = SBOM.objects.select_related("component__team").filter(id=sbom_id).first()
-        if sbom is None:
-            logger.info(f"[PLUGIN] Skipped {plugin_name}: SBOM {sbom_id} not found")
-            return False
-        if not team_has_plugin_access(sbom.component.team, plugin_name):
-            logger.info(f"[PLUGIN] Skipped {plugin_name} for SBOM {sbom_id}: the workspace's plan does not include it")
-            return False
+    from ..models import RegisteredPlugin
+
+    batch = _batch or _Batch()
+    sbom = batch.sbom or SBOM.objects.select_related("component__team").filter(id=sbom_id).first()
+    if sbom is None:
+        logger.info(f"[PLUGIN] Skipped {plugin_name}: SBOM {sbom_id} not found")
+        return False
+    batch.sbom = sbom
+    if plugin_plan_requirement(plugin_name) is not None and not team_has_plugin_access(
+        sbom.component.team, plugin_name
+    ):
+        logger.info(f"[PLUGIN] Skipped {plugin_name} for SBOM {sbom_id}: the workspace's plan does not include it")
+        return False
+    registered = batch.registered.get(plugin_name) or RegisteredPlugin.objects.filter(name=plugin_name).first()
+    if registered is not None and not _runs_on(registered, sbom):
+        logger.debug(f"[PLUGIN] Skipped {plugin_name} for SBOM {sbom_id}: it does not assess {sbom.bom_type} artifacts")
+        return False
+    workspace_key = sbom.component.team.key
 
     # Capture values at call time for the closure, as on_commit callbacks execute after this function returns
     task_sbom_id = sbom_id
@@ -872,21 +970,51 @@ def enqueue_assessment(
     task_delay_ms = delay_ms
     task_release_id = release_id
 
-    # Materialise the pending row eagerly when the task is delayed so the
-    # UI reflects the plugin as queued during the delay window.
-    task_existing_run_id: str | None = None
-    if delay_ms:
-        task_existing_run_id = _create_pending_assessment_run(
-            sbom_id=sbom_id,
-            plugin_name=plugin_name,
-            run_reason=run_reason,
-            triggered_by_user=triggered_by_user,
-            triggered_by_token=triggered_by_token,
+    task_existing_run_id = _create_pending_assessment_run(
+        sbom_id=sbom_id,
+        plugin_name=plugin_name,
+        run_reason=run_reason,
+        triggered_by_user=triggered_by_user,
+        triggered_by_token=triggered_by_token,
+        registered=registered,
+    )
+    # Pages do not show a background refresh until it has a result, and one message
+    # repaints everything they show about an SBOM.
+    if task_existing_run_id and not batch.announced and task_run_reason not in BACKGROUND_REFRESHES:
+        batch.announced = True
+        announce_assessment_started(
+            sbom_id, plugin_name, component_id=str(sbom.component_id), workspace_key=workspace_key
         )
+
+    def _send_or_leave_to_the_sweep() -> None:
+        """Send the task, or leave a run that cannot be sent for the next stranded sweep."""
+        from ..models import AssessmentRun
+        from ..stranded import STRANDED_AFTER
+
+        # Each attempt waits for the broker, and the upload that asked waits with it.
+        if not batch.broker_down:
+            try:
+                _send_task()
+                return
+            except Exception:
+                batch.broker_down = True
+                if run_reason is RunReason.SCHEDULED_REFRESH:
+                    # The scan of every workspace stops here, and the next one asks for the rest.
+                    raise
+                logger.warning(f"[PLUGIN] Could not send {task_plugin_name} for SBOM {task_sbom_id}", exc_info=True)
+        if task_existing_run_id is None:
+            return
+        try:
+            AssessmentRun.objects.filter(id=task_existing_run_id, status=RunStatus.PENDING.value).update(
+                retry_at=timezone.now() - STRANDED_AFTER
+            )
+        except DatabaseError:
+            # Then it is an hour old before the sweep takes it.
+            logger.warning(f"[PLUGIN] Could not mark run {task_existing_run_id} as unsent", exc_info=True)
 
     def _send_task() -> None:
         """Send the assessment task to the queue."""
-        run_assessment_task.send_with_options(
+        assessment_actor(task_run_reason).send_with_options(
             args=(),
             kwargs={
                 "sbom_id": task_sbom_id,
@@ -901,37 +1029,24 @@ def enqueue_assessment(
             },
             delay=task_delay_ms,
         )
-        delay_info = f", delay={task_delay_ms}ms, pending_run={task_existing_run_id}" if task_delay_ms else ""
+        delay_info = f", delay={task_delay_ms}ms" if task_delay_ms else ""
         logger.info(
             f"[PLUGIN] Enqueued assessment for SBOM {task_sbom_id} with plugin {task_plugin_name} "
-            f"(reason: {task_run_reason}{delay_info})"
+            f"(reason: {task_run_reason}{delay_info}, run: {task_existing_run_id})"
         )
 
     # Defer task dispatch until after transaction commits to ensure SBOM is visible to workers.
     # If called outside a transaction (autocommit mode), the callback runs immediately.
-    transaction.on_commit(_send_task)
+    transaction.on_commit(_send_or_leave_to_the_sweep)
 
     from sbomify.apps.core.posthog_service import capture
 
     def _capture_scan_initiated() -> None:
-        """Resolve workspace after transaction commits and capture the event."""
-        groups: dict[str, str] | None = None
-        distinct_id = "system"
-        try:
-            from sbomify.apps.sboms.models import SBOM as SBOMModel
-
-            sbom = SBOMModel.objects.select_related("component__team").filter(pk=task_sbom_id).first()
-            if sbom and sbom.component and sbom.component.team and sbom.component.team.key:
-                workspace_key: str = sbom.component.team.key or ""
-                groups = {"workspace": workspace_key}
-                distinct_id = workspace_key
-        except Exception:
-            logger.debug("Could not resolve workspace key for SBOM %s", task_sbom_id)
         capture(
-            distinct_id,
+            workspace_key or "system",
             "vulnerability_scan:initiated",
             {"sbom_id": task_sbom_id, "plugin": task_plugin_name, "reason": task_run_reason},
-            groups=groups,
+            groups={"workspace": workspace_key} if workspace_key else None,
         )
 
     # Like vulnerability_scan:completed, a scheduled refresh is not counted.
@@ -1161,8 +1276,10 @@ def detach_release_from_runs_task(sbom_id: str, release_id: str) -> dict[str, An
     release from every AssessmentRun M2M for the SBOM and calls each
     continuous plugin's ``sync_release_tags`` hook with the canonical set
     (minus the just-removed release). It re-reads the full set, as the attach
-    path does, so the order of attach and detach does not matter. No built-in
-    plugin overrides the hook today.
+    path does. No built-in plugin overrides the hook today.
+
+    An SBOM can be back in the release before this runs, and the attach that
+    put it back may have run already. Then there is nothing left to detach.
 
     Args:
         sbom_id: The SBOM primary key.
@@ -1173,10 +1290,13 @@ def detach_release_from_runs_task(sbom_id: str, release_id: str) -> dict[str, An
     """
     connection.ensure_connection()
 
-    from sbomify.apps.core.models import Release
+    from sbomify.apps.core.models import Release, ReleaseArtifact
 
     from ..models import AssessmentRun, AssessmentRunRelease
     from ..sdk.enums import RunStatus
+
+    if ReleaseArtifact.objects.filter(sbom_id=sbom_id, release_id=release_id).exists():
+        return {"detached_runs": 0, "synced_plugins": []}
 
     # Remove the M2M rows for this (sbom, release) pair across all runs.
     # Note: if the Release itself was deleted, the M2M rows are already
@@ -1319,8 +1439,8 @@ def enqueue_assessments_for_sbom(
         return []
 
     # Filter to only enabled plugins in the registry and get their categories
-    available_plugins: dict[str, _PluginInfo] = {
-        p.name: {"category": p.category}
+    available_plugins = {
+        p.name: p
         for p in RegisteredPlugin.objects.filter(
             is_enabled=True,
             name__in=enabled_plugins,
@@ -1328,13 +1448,13 @@ def enqueue_assessments_for_sbom(
     }
 
     enqueued = []
+    batch = _Batch(registered=available_plugins)
     for plugin_name in enabled_plugins:
         if plugin_name not in available_plugins:
             logger.warning(f"[PLUGIN] Plugin '{plugin_name}' enabled for team {team_id} but not available in registry")
             continue
 
-        plugin_info = available_plugins[plugin_name]
-        plugin_category = plugin_info["category"]
+        plugin_category = available_plugins[plugin_name].category
 
         # Filter by category when only_categories is specified
         if only_categories is not None and plugin_category not in only_categories:
@@ -1355,6 +1475,7 @@ def enqueue_assessments_for_sbom(
             triggered_by_token=triggered_by_token,
             delay_ms=delay_ms,
             release_id=release_id,
+            _batch=batch,
         )
         if queued:
             enqueued.append(plugin_name)
@@ -1538,13 +1659,8 @@ def enqueue_assessments_for_existing_sboms_task(
 
     except Exception as e:
         logger.exception(f"[TASK_bulk_enqueue] Unexpected error for team {team_id}: {e}")
-        return {
-            "team_id": team_id,
-            "error": str(e),
-            "sboms_found": 0,
-            "assessments_enqueued": 0,
-            "plugins_processed": [],
-        }
+        # Raised so that it is retried: an SBOM that already has a run is skipped.
+        raise
 
 
 # --- Scheduled security plugin scanning tasks ---
@@ -1566,7 +1682,23 @@ def _is_paid_team(team: Any) -> bool:
     return team.billing_plan in ("business", "enterprise")
 
 
-def _run_scheduled_security_scans(
+def _run_scheduled_security_scans(*, task_name: str, **sweep: Any) -> dict[str, Any]:
+    """Run one scheduled sweep, unless the same one is already running.
+
+    Two schedulers can run side by side during a deploy, and each starts every
+    sweep. A sweep reads what was scanned recently once, before it queues
+    anything, so two at a time would each queue every SBOM.
+    """
+    from sbomify.apps.vulnerability_scanning.services.dt_release_tree import try_lock
+
+    with try_lock(f"scheduled-scans:{task_name}") as alone:
+        if not alone:
+            logger.info(f"[TASK_{task_name}] Skipped, the same sweep is already running")
+            return {"status": "skipped", "error": "the same sweep is already running"}
+        return _queue_scheduled_scans(task_name=task_name, **sweep)
+
+
+def _queue_scheduled_scans(
     plugin_name: str,
     plan_filter: Callable[..., bool],
     skip_hours: int,
@@ -1585,7 +1717,9 @@ def _run_scheduled_security_scans(
     Args:
         plugin_name: Registered plugin slug (e.g. "osv", "dependency-track").
         plan_filter: Callable(team) -> bool selecting teams for this cadence.
-        skip_hours: Skip SBOMs scanned within this many hours.
+        skip_hours: Skip SBOMs scanned within this many hours. Shorter than the time
+            between two sweeps by more than a scan waits in the queue: it counts from
+            when the scan began, so one that is due at the next sweep is not skipped.
         task_name: Short label used in log messages.
         only_cyclonedx: If True, restrict to CycloneDX SBOMs (required for DT).
         workspace_key: Only this workspace.
@@ -1645,12 +1779,12 @@ def _run_scheduled_security_scans(
         cutoff = now - timedelta(hours=skip_hours)
         recent_sbom_ids: set[str] = set(
             AssessmentRun.objects.filter(
-                # A scan waiting out its retries is in flight however long ago it
-                # was created: its next attempt is due at retry_at. Without this the
-                # hourly sweep starts a second scan of the same SBOM. Only pending
-                # and running runs are read by retry_at, so both branches stay on
-                # the (status, created_at) index.
-                Q(created_at__gte=cutoff) | Q(status__in=["pending", "running"], retry_at__gte=cutoff),
+                # A scan that is waiting for a worker, at work or waiting out its
+                # retries is in flight however long ago it was asked for. Without
+                # this a backlog older than the window is queued once more by every
+                # sweep. The stranded sweep keeps such a run from standing for good.
+                # Both branches stay on the (status, created_at) index.
+                Q(created_at__gte=cutoff) | Q(status__in=["pending", "running"]),
                 plugin_name=plugin_name,
                 status__in=["completed", "running", "pending"],
                 sbom__component__team_id__in=team_ids,
@@ -1749,7 +1883,8 @@ def _run_scheduled_security_scans(
 
     except Exception as e:
         logger.exception(f"[TASK_{task_name}] Failed: {e}")
-        return {**stats, "status": "failed", "error": str(e)}
+        # Raised so that it is retried: a scan that is already queued is not queued again.
+        raise
 
 
 @cron("0 2 * * Sun")  # type: ignore[untyped-decorator]  # Weekly on Sundays at 2 AM
@@ -1769,7 +1904,7 @@ def weekly_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False
     """Weekly OSV vulnerability scan for Community teams.
 
     Scans eligible SBOMs (with at least one release association) for Community-plan
-    teams. Skips SBOMs with an OSV run within 7 days.
+    teams. Skips SBOMs with an OSV run within 6 days.
 
     Returns:
         Dictionary with scan statistics.
@@ -1777,7 +1912,7 @@ def weekly_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False
     return _run_scheduled_security_scans(
         plugin_name="osv",
         plan_filter=_is_community_team,
-        skip_hours=168,  # 7 days
+        skip_hours=144,  # 6 days
         task_name="weekly_osv_scan",
         workspace_key=workspace_key,
         dry_run=dry_run,
@@ -1801,7 +1936,7 @@ def daily_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False)
     """Daily OSV vulnerability scan for Business/Enterprise teams.
 
     Scans eligible SBOMs (with at least one release association) for paid teams.
-    Skips SBOMs with an OSV run within 24 hours.
+    Skips SBOMs with an OSV run within 20 hours.
 
     Returns:
         Dictionary with scan statistics.
@@ -1809,7 +1944,7 @@ def daily_osv_scan_task(workspace_key: str | None = None, dry_run: bool = False)
     return _run_scheduled_security_scans(
         plugin_name="osv",
         plan_filter=_is_paid_team,
-        skip_hours=24,
+        skip_hours=20,
         task_name="daily_osv_scan",
         workspace_key=workspace_key,
         dry_run=dry_run,
@@ -1855,7 +1990,7 @@ def hourly_dt_scan_task(workspace_key: str | None = None, dry_run: bool = False)
 @cron("*/20 * * * *")  # type: ignore[untyped-decorator]  # Every 20 minutes
 @dramatiq.actor(queue_name="plugins", max_retries=1, time_limit=600000)
 def sweep_stranded_runs_task() -> None:
-    """Settle assessment runs that nothing will come back for.
+    """Send again, or settle, assessment runs that nothing will come back for.
 
     A run is written before its work is queued, so a lost message leaves a row
     in PENDING with nothing scheduled against it. overall_status is pending
@@ -1904,13 +2039,15 @@ def prune_assessment_runs_task() -> None:
         logger.warning("[TASK_prune_assessment_runs] Skipping retention while the legacy finding table is locked")
         return
 
-    # Before the prune, so a retry collects what a failed delete left behind.
+    removed = retention.prune_assessment_runs()
+    # A pruned run's finding rows go with it, and the records they shared with no
+    # other run are left behind.
+    records = delete_orphaned_records()
+    # Last: an object store that does not answer must not let the table grow. When
+    # the prune could not delete its objects, the retry has no rows left to prune
+    # and gets here.
     orphans = result_store.delete_orphaned_result_objects()
     shared = result_store.delete_unreferenced_findings_objects()
-    removed = retention.prune_assessment_runs()
-    # After it: a pruned run's finding rows go with it, and the records they
-    # shared with no other run are left behind.
-    records = delete_orphaned_records()
     logger.info(
         f"[TASK_prune_assessment_runs] removed {removed} runs, {orphans} orphaned result objects, "
         f"{shared} unreferenced shared findings objects, {records} unreferenced finding records"

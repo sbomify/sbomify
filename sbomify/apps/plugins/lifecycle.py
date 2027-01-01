@@ -33,12 +33,14 @@ rather than "when the component got the problem".
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
-from sbomify.apps.plugins.sdk.enums import RunStatus
+from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -73,6 +75,12 @@ def run_scanned(run: Any) -> bool:
     return True
 
 
+def scanned_runs(completed: QuerySet[Any]) -> QuerySet[Any]:
+    """The ``completed`` runs that carry evidence, told as :func:`run_scanned` does but from the summary columns."""
+    no_errors = Q(result_summary__error_count__isnull=True) | Q(result_summary__error_count=0)
+    return completed.exclude(result_skipped=True).filter(no_errors)
+
+
 def _advisories(result: dict[str, Any]) -> dict[str, str]:
     """Advisory id to severity for the real vulnerabilities in a result."""
     from sbomify.apps.vulnerability_scanning.utils import is_vulnerability
@@ -94,7 +102,8 @@ def record_run(run: Any) -> dict[str, int]:
     Returns counts of what changed, which is what the tests assert against and
     what makes a no-op run visible in logs.
     """
-    from sbomify.apps.plugins.models import VulnerabilityLifecycle
+    from sbomify.apps.plugins.latest import newer_than
+    from sbomify.apps.plugins.models import AssessmentRun, VulnerabilityLifecycle
 
     if not run_scanned(run):
         logger.debug(f"[LIFECYCLE] run {getattr(run, 'id', '?')} carries no evidence; leaving lifecycle untouched")
@@ -115,51 +124,64 @@ def record_run(run: Any) -> dict[str, int]:
     # them queue here is the semantics, not a cost.
     from sbomify.apps.core.models import Component
 
-    component = Component.objects.select_for_update().filter(pk=component_id).first()
+    # NO KEY: folds still queue behind each other, but a new SBOM of the
+    # component, whose foreign key only needs the row to keep its id, does not.
+    component = Component.objects.select_for_update(no_key=True).filter(pk=component_id).first()
+
+    # Two scans of one SBOM can overlap. Every reader goes by the one that began later, so once
+    # that one is in, what the other did not find yet is not resolved. Asked under the lock.
+    completed = AssessmentRun.objects.filter(
+        newer_than(run),
+        sbom_id=run.sbom_id,
+        plugin_name=run.plugin_name,
+        category=AssessmentCategory.SECURITY.value,
+        status=RunStatus.COMPLETED.value,
+    )
+    if scanned_runs(completed).exists():
+        return {"opened": 0, "seen": 0, "resolved": 0}
 
     now = timezone.now()
     present = _advisories(run.result)
 
-    existing = {
-        row.advisory_id: row
-        for row in VulnerabilityLifecycle.objects.select_for_update().filter(component_id=component_id)
-    }
+    lifecycles = VulnerabilityLifecycle.objects.filter(component_id=component_id)
+    existing = {row.advisory_id: row for row in lifecycles.select_for_update()}
 
-    opened_ids: list[str] = []
-    seen = 0
-    for advisory_id, severity in present.items():
-        row = existing.get(advisory_id)
-        if row is None:
-            VulnerabilityLifecycle.objects.create(
+    # A scan usually reports what the last one did, so every group of rows is one statement.
+    opened_ids = [advisory_id for advisory_id in present if advisory_id not in existing]
+    VulnerabilityLifecycle.objects.bulk_create(
+        [
+            VulnerabilityLifecycle(
                 component_id=component_id,
                 advisory_id=advisory_id,
-                severity=severity,
+                severity=present[advisory_id],
                 first_seen_at=now,
                 last_seen_at=now,
             )
-            opened_ids.append(advisory_id)
-            continue
-        row.last_seen_at = now
-        row.severity = severity or row.severity
-        # A finding that comes back was not resolved after all. Clearing the
-        # date rather than opening a second row keeps first_seen_at meaning
-        # "when this component first had this problem".
-        row.resolved_at = None
-        row.save(update_fields=["last_seen_at", "severity", "resolved_at"])
-        seen += 1
+            for advisory_id in opened_ids
+        ],
+        batch_size=1000,
+    )
+
+    still_present = [existing[advisory_id] for advisory_id in present if advisory_id in existing]
+    # A finding that comes back was not resolved after all. Clearing the
+    # date rather than opening a second row keeps first_seen_at meaning
+    # "when this component first had this problem".
+    lifecycles.filter(pk__in=[row.pk for row in still_present]).update(last_seen_at=now, resolved_at=None)
+    rerated: dict[str, list[str]] = defaultdict(list)
+    for row in still_present:
+        if (severity := present[row.advisory_id]) and severity != row.severity:
+            rerated[severity].append(row.pk)
+    for severity, row_ids in rerated.items():
+        lifecycles.filter(pk__in=row_ids).update(severity=severity)
 
     # Only close what no other scanner still reports. OSV and Dependency Track
     # see different things, so one must not resolve the other's findings.
-    peers = _still_reported_by_peers(component_id, run.plugin_name)
-    stale = [
-        row
-        for advisory_id, row in existing.items()
-        if advisory_id not in present and row.resolved_at is None and advisory_id not in peers
-    ]
-    for row in stale:
-        row.resolved_at = now
-        row.save(update_fields=["resolved_at"])
+    missing = [row for row in existing.values() if row.advisory_id not in present and row.resolved_at is None]
+    peers = _still_reported_by_peers(component_id, run.plugin_name) if missing else set()
+    stale = [row.pk for row in missing if row.advisory_id not in peers]
+    lifecycles.filter(pk__in=stale).update(resolved_at=now)
 
+    seen = len(still_present)
     opened = len(opened_ids)
     logger.info(
         f"[LIFECYCLE] component {component_id} via {run.plugin_name}: "
@@ -191,20 +213,24 @@ def _still_reported_by_peers(component_id: str, plugin_name: str) -> set[str]:
     back to its last real evidence instead of silently releasing the finding.
 
     Two phases so the fat ``result`` blob is fetched once per peer instead of
-    once per run: the ids are picked from small columns first. Deliberately not
-    DISTINCT ON, which is Postgres-only.
+    once per run: the ids are picked first, one index probe per SBOM and
+    security plugin rather than a walk over the component's whole run history.
     """
+    from sbomify.apps.plugins.latest import latest_run_ids
     from sbomify.apps.plugins.models import AssessmentRun
+    from sbomify.apps.sboms.models import SBOM
 
-    candidates = (
-        AssessmentRun.objects.filter(sbom__component_id=component_id, status=RunStatus.COMPLETED.value)
+    scanned = AssessmentRun.objects.filter(
+        category=AssessmentCategory.SECURITY.value, status=RunStatus.COMPLETED.value
+    ).exclude(result_skipped=True)
+    per_sbom = latest_run_ids(scanned, SBOM.objects.filter(component_id=component_id).values("id"))
+    newest_per_peer: dict[str, Any] = {}
+    for run_id, peer in (
+        AssessmentRun.objects.filter(id__in=per_sbom)
         .exclude(plugin_name=plugin_name)
-        .exclude(result_skipped=True)
         .order_by("plugin_name", "-created_at", "-id")
         .values_list("id", "plugin_name")
-    )
-    newest_per_peer: dict[str, Any] = {}
-    for run_id, peer in candidates:
+    ):
         newest_per_peer.setdefault(peer, run_id)
     if not newest_per_peer:
         return set()

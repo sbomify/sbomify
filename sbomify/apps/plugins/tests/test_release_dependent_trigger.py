@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from sbomify.apps.core.tests.shared_fixtures import owner_request
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason
 from sbomify.apps.plugins.sdk.results import PluginMetadata
 
@@ -857,11 +858,7 @@ class TestSkippedRunsNotCountedAsPassing:
             ],
         )
 
-        # Call the endpoint function directly with a fake request
-        from unittest.mock import MagicMock
-
-        fake_request = MagicMock()
-        response = get_sbom_assessment_badge(fake_request, sbom.id)
+        response = get_sbom_assessment_badge(owner_request(sample_team_with_owner_member.team), sbom.id)
 
         assert response.skipped_count == 1
         assert len(response.plugins) == 1

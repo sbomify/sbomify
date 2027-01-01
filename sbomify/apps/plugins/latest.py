@@ -14,6 +14,25 @@ from typing import Any
 
 from django.db.models import OuterRef, QuerySet, Subquery
 
+from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
+
+#: Refreshes of a result that nobody asked for. The result stands until a new one is there.
+BACKGROUND_REFRESHES = (RunReason.SCHEDULED_REFRESH.value, RunReason.DEPENDENCY_CHANGED.value)
+
+
+def shown_runs() -> QuerySet[Any]:
+    """The runs a page shows: all but a refresh nobody asked for that has not settled.
+
+    Taken as the newest run, such a refresh would put a spinner over the result
+    it renews, every hour for a Dependency Track scan.
+    """
+    from sbomify.apps.plugins.models import AssessmentRun
+
+    return AssessmentRun.objects.exclude(
+        run_reason__in=BACKGROUND_REFRESHES,
+        status__in=(RunStatus.PENDING.value, RunStatus.RUNNING.value),
+    )
+
 
 def latest_run_ids(runs: QuerySet[Any], sbom_ids: Any) -> list[Any]:
     """Ids of the newest of ``runs`` per (SBOM, plugin), grouped by SBOM, plugins in name order.
@@ -191,7 +210,7 @@ def pair_superseded_run_ids(run: Any) -> set[Any]:
     small columns: the pair's runs and their release sets.
     """
     from sbomify.apps.plugins.models import AssessmentRun
-    from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunStatus
+    from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 
     pair = AssessmentRun.objects.filter(
         sbom_id=run.sbom_id,

@@ -12,7 +12,7 @@ from sbomify.apps.plugins.apis import (
     _resolve_dt_servers,
     get_team_plugin_settings,
 )
-from sbomify.apps.plugins.models import RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.teams.models import Member, Workspace
 
@@ -637,6 +637,8 @@ class TestHourlyDTScanTaskPluginSettings:
             sbom_filename="dt-test.json",
             component=component,
         )
+        # The upload asked for a scan of its own, and while that waits the sweep adds none.
+        AssessmentRun.objects.filter(sbom=sbom).delete()
         product = Product.objects.create(
             team=business_team,
             name="DT Test Product",

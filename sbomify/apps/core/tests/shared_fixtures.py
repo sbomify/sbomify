@@ -9,7 +9,8 @@ from typing import Any, Dict, Generator
 
 import pytest
 from django.contrib.auth.base_user import AbstractBaseUser
-from django.test import Client, TestCase
+from django.http import HttpRequest
+from django.test import Client, RequestFactory, TestCase
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
@@ -199,6 +200,19 @@ def register_plugin(name: str, category: str = "security") -> None:
         name=name,
         defaults={"display_name": name, "category": category, "version": "1.0.0", "plugin_class_path": f"tests.{name}"},
     )
+
+
+def owner_request(team: Workspace) -> HttpRequest:
+    """A request from the workspace's owner, for calling an endpoint function directly."""
+    from django.contrib.auth import get_user_model
+
+    member = Member.objects.filter(team=team, role="owner").first()
+    if member is None:
+        user = get_user_model().objects.create_user(username=f"owner-{team.pk}")
+        member = Member.objects.create(team=team, user=user, role="owner")
+    request = RequestFactory().get("/")
+    request.user = member.user
+    return request
 
 
 # ============================================================================

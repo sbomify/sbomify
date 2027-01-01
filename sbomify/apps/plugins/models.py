@@ -119,6 +119,17 @@ class RegisteredPlugin(models.Model):
         beta = " [BETA]" if self.is_beta else ""
         return f"{self.display_name} v{self.version}{beta} ({status})"
 
+    def workspace_config(self, config: Any) -> dict[str, Any]:
+        """The part of a workspace's ``config`` for this plugin that a workspace may set.
+
+        That is what ``config_schema`` declares. Every other key, such as the path of a
+        scanner, is the operator's and comes from ``default_config``.
+        """
+        if not isinstance(config, dict):
+            return {}
+        declared = {field.get("key") for field in self.config_schema or []}
+        return {key: value for key, value in config.items() if key in declared}
+
 
 class TeamPluginSettings(models.Model):
     """Team-specific plugin configuration.
@@ -228,7 +239,8 @@ class AssessmentRun(models.Model):
         result: JSON containing the AssessmentResult.
         result_schema_version: Version of the result schema.
         raw_output_key: S3 key for raw tool output (optional).
-        created_at: When the record was created.
+        created_at: When the record was created. While the run is at work and once it
+            is settled, when that attempt began, so runs rank in the order of their work.
     """
 
     class Meta:

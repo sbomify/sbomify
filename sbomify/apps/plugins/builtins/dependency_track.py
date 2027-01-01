@@ -142,6 +142,17 @@ class DependencyTrackPlugin(AssessmentPlugin):
             supported_bom_types=["sbom"],
         )
 
+    @staticmethod
+    def _recorded_spec_version(context: SBOMContext | None) -> str | None:
+        """The CycloneDX version the upload was validated against, or None when only the document can say."""
+        if context is None or context.sbom_format != "cyclonedx" or not context.format_version:
+            return None
+        return context.format_version if re.fullmatch(r"\d+\.\d+", context.format_version) else None
+
+    def needs_document(self, context: SBOMContext) -> bool:
+        """The workspace's tree uploads the SBOM, so a CycloneDX one is not read here at all."""
+        return self._recorded_spec_version(context) is None
+
     def assess(
         self,
         sbom_id: str,
@@ -171,17 +182,20 @@ class DependencyTrackPlugin(AssessmentPlugin):
         """
         logger.info(f"[DT] Starting vulnerability scan for SBOM {sbom_id}")
 
-        try:
-            sbom_bytes = sbom_path.read_bytes()
-        except Exception as e:
-            logger.error(f"[DT] Failed to read SBOM file: {e}")
-            return self._create_error_result(f"Failed to read SBOM: {e}")
+        declared_spec = self._recorded_spec_version(context)
+        sbom_bytes = b""
+        if declared_spec is None:
+            try:
+                sbom_bytes = sbom_path.read_bytes()
+            except Exception as e:
+                logger.error(f"[DT] Failed to read SBOM file: {e}")
+                return self._create_error_result(f"Failed to read SBOM: {e}")
 
         # Dependency Track reads CycloneDX only, so the tree uploads any other
         # format as a derived CycloneDX copy rather than skipping it. The
         # stored artifact is never modified and the findings come back against
         # it (ADR-004).
-        needs_conversion = not self._validate_cyclonedx(sbom_bytes)
+        needs_conversion = declared_spec is None and not self._validate_cyclonedx(sbom_bytes)
         # Labelled once. assess() runs again on every poll of a scan already in
         # flight, and the label is read twice per call, so deriving it here
         # keeps the JSON decoding for provenance to one pass over the bytes
@@ -302,7 +316,7 @@ class DependencyTrackPlugin(AssessmentPlugin):
                 sbom_id=sbom_id,
                 project_name=holder.dt_name,
                 converted_from=source_label,
-                declared_spec=None if needs_conversion else _cyclonedx_spec_version(sbom_bytes),
+                declared_spec=declared_spec or _cyclonedx_spec_version(sbom_bytes),
             )
         except RetryLaterError:
             raise
@@ -324,7 +338,10 @@ class DependencyTrackPlugin(AssessmentPlugin):
             raise RetryLaterError("Dependency Track lost this SBOM; it is being uploaded again")
         except Exception as e:
             logger.error("[DT] Failed to poll results for SBOM %s: %s", sbom_id, e)
-            return self._create_error_result(f"Failed to poll DT results: {e}")
+            # The exception names the server, which the workspace is not shown.
+            return self._create_error_result(
+                "sbomify could not read the results from Dependency Track, and tries again at the next scan."
+            )
         # The tree may have put another SBOM in the project while this one was read.
         if not type(holder).objects.filter(pk=holder.pk, sbom_id=sbom.id).exists():
             raise RetryLaterError("Dependency Track's project moved on to another SBOM while it was read")

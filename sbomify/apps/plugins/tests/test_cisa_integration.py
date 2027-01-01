@@ -4,7 +4,7 @@ Tests the complete workflow from SBOM creation through plugin assessment.
 """
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from django.test import TestCase
@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.plugins.builtins.cisa_2026 import CISAMinimumElementsPlugin
+from sbomify.apps.core.tests.shared_fixtures import owner_request
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.apps.plugins.tasks import run_assessment_task
@@ -407,10 +408,7 @@ class TestCISAPluginAPIIntegration(TestCase):
             },
         )
 
-        # Mock request
-        mock_request = MagicMock()
-
-        response = get_sbom_assessments(mock_request, str(sbom.id))
+        response = get_sbom_assessments(owner_request(self.team), str(sbom.id))
 
         assert response.status_summary.overall_status == "all_pass"
         assert len(response.latest_runs) == 1
@@ -449,8 +447,7 @@ class TestCISAPluginAPIIntegration(TestCase):
             },
         )
 
-        mock_request = MagicMock()
-        response = get_sbom_assessment_badge(mock_request, str(sbom.id))
+        response = get_sbom_assessment_badge(owner_request(self.team), str(sbom.id))
 
         assert response.overall_status == "has_failures"
         assert response.failing_count == 1
@@ -527,8 +524,7 @@ class TestCISAPluginAPIIntegration(TestCase):
             },
         )
 
-        mock_request = MagicMock()
-        response = get_sbom_assessments(mock_request, str(sbom.id))
+        response = get_sbom_assessments(owner_request(self.team), str(sbom.id))
 
         # Should have both plugins in results
         assert len(response.latest_runs) == 2
