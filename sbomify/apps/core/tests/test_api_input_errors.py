@@ -76,6 +76,13 @@ class TestNullCharacter:
         assert response.status_code == 422, response.content
         assert response.json()["detail"][0]["loc"] == ["body"]
 
+    @pytest.mark.parametrize("metadata", [{"k": ["a\0"]}, {"a\0": 1}], ids=["list item", "key"])
+    def test_it_is_refused_at_any_depth_of_a_json_body(self, call, metadata):
+        response = call("PATCH", "components/{component}", {"metadata": metadata})
+
+        assert response.status_code == 422, response.content
+        assert response.json()["detail"][0]["loc"] == ["body"]
+
     @pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
     def test_it_is_refused_in_every_encoding_json_is_read_in(self, call, encoding):
         path, body = NULL_IN_BODY[-1]
