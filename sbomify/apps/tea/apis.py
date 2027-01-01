@@ -758,13 +758,15 @@ def get_product(
     return 200, _build_product_response(product)
 
 
+# The "_v2" in the cache keys of the three product release endpoints below keeps them from reading answers
+# cached when a release's version was its name. A first page in that order does not fit the pages after it.
 @router.get(
     "/product/{uuid}/releases",
     response={200: TEAPaginatedProductReleaseResponse, 400: TEAErrorResponse, 404: TEAErrorResponse},
     summary="List the releases of a TEA Product",
     description="A version sorts as a string, in the database's collation.",
 )
-@_cached(_page_key("product_releases"))
+@_cached(_page_key("product_releases_v2"))
 def list_product_releases(
     request: HttpRequest,
     uuid: str,
@@ -796,7 +798,7 @@ def list_product_releases(
     description="Returns TEA product releases, optionally filtered by identifier. "
     "A version sorts as a string, in the database's collation.",
 )
-@_cached(_page_key("product_releases_query"))
+@_cached(_page_key("product_releases_query_v2"))
 def query_product_releases(
     request: HttpRequest,
     workspace_key: str | None = Query(None, max_length=255, description="Workspace key"),  # type: ignore[type-arg]
@@ -838,7 +840,7 @@ def _get_public_release(team: Any, uuid: str) -> Release | tuple[int, TEAErrorRe
     response={200: TEAProductReleaseWithCollection, 400: TEAErrorResponse, 404: TEAErrorResponse},
     summary="Get a TEA Product Release with its latest collection",
 )
-@_cached(lambda uuid, **_: ("product_release", uuid))
+@_cached(lambda uuid, **_: ("product_release_v2", uuid))
 def get_product_release(
     request: HttpRequest,
     uuid: str,
