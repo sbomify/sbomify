@@ -212,7 +212,7 @@ def build_inventory_snapshot(
             )
             .order_by("name", "id")
         )
-        postures = build_release_vuln_postures(releases)
+        postures = build_release_vuln_postures(releases, counts_only=True)
         # A retired release is still scanned while a live release ships its SBOMs or links to it.
         retired = [release.id for release in releases if release.lifecycle_state != "active"]
         still_shipped = still_scanned_release_ids(retired, workspace.id)

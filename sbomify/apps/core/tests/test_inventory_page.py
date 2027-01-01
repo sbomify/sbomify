@@ -6,7 +6,9 @@ import re
 from typing import Any
 
 import pytest
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from pytest_mock import MockerFixture
 
@@ -30,8 +32,8 @@ def inventory(member: Member, **params: str) -> dict:
     return result.value["inventory"]
 
 
-def scan(component: Component, advisory: str | None = None) -> SBOM:
-    sbom = SBOM.objects.create(
+def scan(component: Component, advisory: str | None = None, sbom: SBOM | None = None) -> SBOM:
+    sbom = sbom or SBOM.objects.create(
         name="bom",
         component=component,
         version=str(SBOM.objects.filter(component=component).count() + 1),
@@ -314,6 +316,37 @@ def test_inventory_assesses_only_the_visible_page(
             )
         )
         assert set(component_picture.call_args.args[0]) == expected
+
+
+@pytest.mark.parametrize("params", [{}, {"sort": "vulnerabilities", "direction": "desc"}, {"risk": "attention"}])
+def test_release_list_reads_no_stored_scan_result(populated_inventory: Member, params: dict[str, str]) -> None:
+    """Ordering by vulnerabilities assesses every release, and one stored result can be many megabytes."""
+    with CaptureQueriesContext(connection) as queries:
+        rows = inventory(populated_inventory, view="releases", **params)["rows"]
+    assert any(row["vulnerabilities"] for row in rows)
+    assert not [query["sql"] for query in queries if '"result"' in query["sql"]]
+
+
+def test_release_list_reads_only_the_findings_that_changed(populated_inventory: Member) -> None:
+    """Ordering or filtering by risk needs the counts of every release, and keeps them for the next list."""
+    from sbomify.apps.vulnerability_scanning.models import FindingRecord
+
+    def finding_reads(**params: str) -> list[str]:
+        with CaptureQueriesContext(connection) as queries:
+            inventory(populated_inventory, view="releases", **params)
+        return [query["sql"] for query in queries if FindingRecord._meta.db_table in query["sql"]]
+
+    by_count = {"sort": "vulnerabilities", "direction": "desc"}
+    assert len(finding_reads(**by_count)) == 1
+    for params in (by_count, {"risk": "attention"}, {"risk": "clear"}, {"risk": "unassessed"}, {"page": "2"}):
+        assert finding_reads(**params) == [], params
+
+    pinned = ReleaseArtifact.objects.filter(release__name="Version 01").get()
+    known = set(AssessmentRun.objects.values_list("id", flat=True))
+    scan(pinned.sbom.component, "CVE-NEW", pinned.sbom)
+
+    [read] = finding_reads(**by_count)
+    assert not [run_id for run_id in known if str(run_id) in read]
 
 
 @pytest.mark.parametrize("kind", ["products", "components", "releases"])
