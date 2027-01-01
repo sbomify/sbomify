@@ -629,7 +629,9 @@ def test_accept_invitation_removes_access_requests_when_guest_upgraded(django_us
     assert AccessRequest.objects.filter(team=team, user=user, status=AccessRequest.Status.APPROVED).count() == 1
     assert AccessRequest.objects.filter(team=team, user=user).count() == 1
 
-    # Create an admin invitation for the same user
+    # Create an admin invitation for the same user. The seat it takes is free.
+    community_plan.max_users = 2
+    community_plan.save()
     invitation = Invitation.objects.create(team=team, email=user.email, role="admin")
 
     client = Client()
@@ -766,7 +768,7 @@ def test_accept_invitation_workspace_full_status_page(django_user_model):
 
     team = Workspace.objects.create(name="Capacity Limited Workspace")
     Member.objects.create(user=owner, team=team, role="owner", is_default_team=True)
-    invitation = Invitation.objects.create(team=team, email=invited_user.email, role="guest")
+    invitation = Invitation.objects.create(team=team, email=invited_user.email, role="member")
 
     client = Client()
     assert client.login(username="capacity-guest", password="secret")

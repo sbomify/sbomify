@@ -26,6 +26,10 @@ LIVE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing", "past_due", "incom
 # Statuses Stripe never moves a subscription out of.
 TERMINAL_SUBSCRIPTION_STATUSES = frozenset({"canceled", "incomplete_expired"})
 
+# Statuses of a subscription that is owed for: past_due while Stripe still tries to
+# collect, unpaid once it stopped trying and the account keeps the subscription.
+PAYMENT_FAILED_STATUSES = frozenset({"past_due", "unpaid"})
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -364,11 +368,6 @@ class StripeClient:
     def list_subscriptions(self, customer_id: str, limit: int = 1) -> Any:
         """List subscriptions for a customer."""
         return stripe.Subscription.list(customer=customer_id, limit=limit, api_key=self._api_key)
-
-    @handle_stripe_errors
-    def list_invoices(self, **kwargs: Any) -> Any:
-        """List invoices with optional filters."""
-        return stripe.Invoice.list(api_key=self._api_key, **kwargs)
 
     @handle_stripe_errors
     def get_product(self, product_id: str) -> Any:

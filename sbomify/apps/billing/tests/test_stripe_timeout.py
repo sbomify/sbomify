@@ -9,6 +9,8 @@ costs nothing worse than slightly stale limits.
 
 from __future__ import annotations
 
+import pytest
+import requests
 import stripe
 from django.conf import settings
 
@@ -39,6 +41,16 @@ def test_the_library_is_given_a_bounded_client():
     later cannot reintroduce the unbounded wait by forgetting to pass it."""
     assert stripe.default_http_client is not None
     assert stripe.default_http_client._timeout == settings.STRIPE_TIMEOUT_SECONDS
+
+
+def test_a_request_that_times_out_is_not_sent_again(mocker):
+    """The timeout bounds one attempt, so repeated attempts would multiply the wait."""
+    send = mocker.patch("requests.Session.request", side_effect=requests.exceptions.Timeout)
+
+    with pytest.raises(stripe.APIConnectionError):
+        stripe.Subscription.retrieve("sub_test123", api_key="sk_test_timeout")
+
+    assert send.call_count == 1
 
 
 def test_the_client_does_not_pin_one_session_across_threads():

@@ -65,7 +65,7 @@ def _accept_pending_invitations(user: User, request: HttpRequest | None = None) 
         # Counted and taken under one lock. Several invitations can be accepted
         # for one workspace at the same moment, here and from the accept views,
         # and separate statements let them all pass the same count.
-        with user_seat(invitation.team, is_joining_via_invite=True) as (can_add, error_msg):
+        with user_seat(invitation.team, is_joining_via_invite=True, role=invitation.role) as (can_add, error_msg):
             if not can_add:
                 logger.warning(
                     "Skipping invitation %s for user %s due to limit: %s", invitation.id, user.username, error_msg

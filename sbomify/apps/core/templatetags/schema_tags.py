@@ -7,10 +7,6 @@ from django import template
 from django.utils.safestring import mark_safe
 
 from sbomify.apps.billing.models import BillingPlan
-from sbomify.apps.billing.stripe_pricing_service import StripePricingService
-from sbomify.logging import getLogger
-
-logger = getLogger(__name__)
 
 register = template.Library()
 
@@ -18,7 +14,7 @@ register = template.Library()
 @register.simple_tag
 def schema_org_metadata() -> Any:
     """
-    Generate schema.org metadata for the application, including dynamic pricing from Stripe.
+    Generate schema.org metadata for the application, including the stored plan prices.
     """
     # Get all non-community billing plans
     # Handle database errors gracefully (e.g., during test failures or transaction issues)
@@ -44,7 +40,7 @@ def schema_org_metadata() -> Any:
     }
 
     for plan in plans:
-        # Use model prices first, fall back to Stripe API if model prices are None
+        # Every page renders this tag, so it reads the stored prices and leaves a plan without any out.
         plan_prices = {}
 
         if plan.monthly_price_discounted is not None:
@@ -56,24 +52,6 @@ def schema_org_metadata() -> Any:
             plan_prices["annual"] = float(plan.annual_price_discounted)
         elif plan.annual_price is not None:
             plan_prices["annual"] = float(plan.annual_price)
-
-        # Fall back to Stripe API if model prices are not available
-        from sbomify.apps.billing.config import is_billing_enabled
-
-        if not plan_prices and is_billing_enabled():
-            try:
-                stripe_pricing = StripePricingService().get_all_plans_pricing(force_refresh=False)
-                plan_data = stripe_pricing.get(plan.key, {})  # type: ignore[arg-type]
-                if plan_data.get("monthly_price_discounted") is not None:
-                    plan_prices["monthly"] = float(plan_data["monthly_price_discounted"])
-                elif plan_data.get("monthly_price") is not None:
-                    plan_prices["monthly"] = float(plan_data["monthly_price"])
-                if plan_data.get("annual_price_discounted") is not None:
-                    plan_prices["annual"] = float(plan_data["annual_price_discounted"])
-                elif plan_data.get("annual_price") is not None:
-                    plan_prices["annual"] = float(plan_data["annual_price"])
-            except Exception:
-                logger.debug("Failed to fetch Stripe pricing for schema markup")
 
         # Add monthly offer if available
         if "monthly" in plan_prices:

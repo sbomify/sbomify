@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
+from dramatiq.errors import Retry
 
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.stripe_client import StripeError
@@ -425,26 +426,74 @@ class TestSyncIntegration:
     def test_periodic_task_syncs_teams_with_subscriptions(self, team_with_subscription, mocker):
         """The daily safety-net task syncs every team that has a Stripe subscription
         (the fallback for missed webhooks that replaces the per-request sync)."""
-        from sbomify.apps.billing.tasks import sync_active_subscriptions_task
+        from sbomify.apps.billing.tasks import sync_active_subscriptions_task, sync_workspace_subscription_task
 
         mocker.patch("sbomify.apps.billing.tasks.is_billing_enabled", return_value=True)
+        send = mocker.patch.object(sync_workspace_subscription_task, "send")
         mock_sync = mocker.patch("sbomify.apps.billing.stripe_sync.sync_subscription_from_stripe", return_value=True)
 
         sync_active_subscriptions_task()
 
-        synced_teams = [call.args[0] for call in mock_sync.call_args_list]
-        assert team_with_subscription in synced_teams
+        # One task each, so a long list cannot run into the time limit.
+        send.assert_called_once_with(team_with_subscription.pk)
+        mock_sync.assert_not_called()
 
-    def test_periodic_task_noop_when_billing_disabled(self, mocker):
-        """When billing is disabled the safety-net task does nothing."""
-        from sbomify.apps.billing.tasks import sync_active_subscriptions_task
+        sync_workspace_subscription_task(team_with_subscription.pk)
 
-        mocker.patch("sbomify.apps.billing.tasks.is_billing_enabled", return_value=False)
-        mock_sync = mocker.patch("sbomify.apps.billing.stripe_sync.sync_subscription_from_stripe")
+        mock_sync.assert_called_once_with(team_with_subscription, force_refresh=True)
+
+    @patch("sbomify.apps.billing.stripe_sync.stripe_client")
+    def test_a_workspace_sync_that_fails_is_tried_again(self, mock_client, team_with_subscription):
+        """Otherwise one dropped connection would leave the workspace without a sync for a day."""
+        from sbomify.apps.billing.tasks import sync_workspace_subscription_task
+
+        mock_client.get_subscription.side_effect = StripeError("Could not connect to payment provider.")
+        with pytest.raises(Retry):
+            sync_workspace_subscription_task(team_with_subscription.pk)
+
+        # Settled since it was queued: there is nothing to ask Stripe about, so nothing to repeat.
+        Workspace.objects.filter(pk=team_with_subscription.pk).update(billing_plan_limits={})
+        sync_workspace_subscription_task(team_with_subscription.pk)
+        assert mock_client.get_subscription.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("plan", "status", "queued"),
+        [
+            ("community", "canceled", False),
+            ("community", "incomplete_expired", False),
+            ("community", "past_due", True),
+            ("community", None, True),
+            ("business", "canceled", True),
+            ("business", "active", True),
+        ],
+    )
+    def test_periodic_task_leaves_out_only_what_is_settled(self, team_with_subscription, mocker, plan, status, queued):
+        """An ended subscription cannot come back, but a workspace it left on a paid plan still has to move."""
+        from sbomify.apps.billing.tasks import sync_active_subscriptions_task, sync_workspace_subscription_task
+
+        limits = team_with_subscription.billing_plan_limits
+        limits.pop("subscription_status", None)
+        if status:
+            limits["subscription_status"] = status
+        team_with_subscription.billing_plan = plan
+        team_with_subscription.save()
+        mocker.patch("sbomify.apps.billing.tasks.is_billing_enabled", return_value=True)
+        send = mocker.patch.object(sync_workspace_subscription_task, "send")
 
         sync_active_subscriptions_task()
 
-        mock_sync.assert_not_called()
+        assert send.called is queued
+
+    def test_periodic_task_noop_when_billing_disabled(self, mocker):
+        """When billing is disabled the safety-net task does nothing."""
+        from sbomify.apps.billing.tasks import sync_active_subscriptions_task, sync_workspace_subscription_task
+
+        mocker.patch("sbomify.apps.billing.tasks.is_billing_enabled", return_value=False)
+        send = mocker.patch.object(sync_workspace_subscription_task, "send")
+
+        sync_active_subscriptions_task()
+
+        send.assert_not_called()
 
     @patch("sbomify.apps.teams.views.team_settings.sync_subscription_from_stripe")
     def test_team_settings_calls_sync(self, mock_sync, client, sample_user, team_with_subscription):
@@ -496,6 +545,7 @@ class TestSyncIntegration:
             mock_subscription = MagicMock()
             mock_subscription.id = "sub_test_new"  # Different ID to avoid idempotency check
             mock_subscription.status = "active"
+            mock_subscription.created = 1700000000
             mock_subscription.current_period_end = int((timezone.now() + datetime.timedelta(days=30)).timestamp())
             mock_subscription.cancel_at_period_end = False
             mock_subscription.cancel_at = None

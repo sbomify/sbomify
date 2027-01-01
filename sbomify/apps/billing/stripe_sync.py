@@ -16,9 +16,14 @@ from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.teams.models import Workspace
 from sbomify.logging import getLogger
 
-from .billing_helpers import downgrade_ended_subscription, parse_cancel_at
+from .billing_helpers import downgrade_ended_subscription, parse_cancel_at, track_payment_failure
 from .stripe_cache import get_cached_subscription, invalidate_subscription_cache, set_cached_subscription
-from .stripe_client import TERMINAL_SUBSCRIPTION_STATUSES, StripeError, StripeResourceMissingError, get_stripe_client
+from .stripe_client import (
+    TERMINAL_SUBSCRIPTION_STATUSES,
+    StripeError,
+    StripeResourceMissingError,
+    get_stripe_client,
+)
 
 logger = getLogger(__name__)
 
@@ -223,17 +228,12 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
             needs_update = True
             updated_fields.append("subscription_status")
 
-            # If status changed to past_due, set payment_failed_at if not already set
-            if real_sub_status == "past_due" and not billing_limits.get("payment_failed_at"):
-                billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                updated_fields.append("payment_failed_at")
-                logger.info("Payment failure detected, setting payment_failed_at")
-
-            # If status changed from past_due to active/trialing, clear payment_failed_at
-            elif current_sub_status == "past_due" and real_sub_status in ["active", "trialing"]:
-                billing_limits.pop("payment_failed_at", None)
-                updated_fields.append("payment_failed_at (cleared)")
-                logger.info("Payment restored, clearing payment_failed_at")
+        # On every sync, not only when the status changes, which also repairs a row stored without the date.
+        stored_failed_at = billing_limits.get("payment_failed_at")
+        track_payment_failure(billing_limits)
+        if billing_limits.get("payment_failed_at") != stored_failed_at:
+            needs_update = True
+            updated_fields.append("payment_failed_at")
 
         # Check cancel_at_period_end
         if real_cancel_at_period_end != current_cancel_at_period_end:
@@ -263,7 +263,7 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
 
         # Sync next_billing_date - always update to ensure it's correct
         # Use cancel_at if subscription is scheduled to cancel, otherwise use period_end
-        next_billing_date = get_period_end_from_subscription(subscription, stripe_sub_id)
+        next_billing_date = get_period_end_from_subscription(subscription)
         if next_billing_date:
             # Update if it's different or missing (current_next_billing_date is None or empty)
             if not current_next_billing_date or next_billing_date != current_next_billing_date:
@@ -332,20 +332,6 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
                 for field in updated_fields:
                     if field == "subscription_status":
                         billing_limits["subscription_status"] = real_sub_status
-                        # Also handle payment_failed_at when status changes
-                        if real_sub_status == "past_due" and not billing_limits.get("payment_failed_at"):
-                            billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                            logger.debug("Set payment_failed_at due to past_due status")
-                        elif real_sub_status in ["active", "trialing"] and billing_limits.get("payment_failed_at"):
-                            billing_limits.pop("payment_failed_at", None)
-                            logger.debug("Cleared payment_failed_at due to restored status")
-                    elif field == "payment_failed_at":
-                        # Set payment_failed_at (already set above, but ensure it's in transaction)
-                        if real_sub_status == "past_due":
-                            billing_limits["payment_failed_at"] = timezone.now().isoformat()
-                    elif field == "payment_failed_at (cleared)":
-                        # Clear payment_failed_at
-                        billing_limits.pop("payment_failed_at", None)
                     elif field == "cancel_at_period_end":
                         billing_limits["cancel_at_period_end"] = real_cancel_at_period_end
                         # Also handle scheduled_downgrade_plan when cancellation is detected
@@ -362,9 +348,10 @@ def sync_subscription_from_stripe(team: Workspace, force_refresh: bool = False) 
                     elif field == "billing_period":
                         billing_limits["billing_period"] = real_billing_period
                     elif field == "next_billing_date":
-                        next_billing_date = get_period_end_from_subscription(subscription, stripe_sub_id)
+                        next_billing_date = get_period_end_from_subscription(subscription)
                         if next_billing_date:
                             billing_limits["next_billing_date"] = next_billing_date
+                track_payment_failure(billing_limits)
 
                 billing_limits["last_updated"] = timezone.now().isoformat()
                 # Ensure both customer_id and subscription_id are present or both absent (constraint requirement)
@@ -445,157 +432,17 @@ def current_period_end(subscription: Any) -> int | None:
     return min((int(end) for item in items if (end := field(item, "current_period_end"))), default=None)
 
 
-def get_period_end_from_subscription(subscription: Any, subscription_id: str) -> str | None:
+def get_period_end_from_subscription(subscription: Any) -> str | None:
+    """When a scheduled cancel takes effect, or else when the current period ends, in ISO format.
+
+    None when Stripe gives neither. Callers then keep the date they have, which an
+    estimate from the billing interval would replace with a wrong one.
     """
-    Extract period_end from subscription object, trying multiple methods.
-
-    Priority:
-    1. If cancel_at is set (subscription scheduled to cancel), use cancel_at
-    2. Otherwise, use current_period_end from the subscription or its items
-    3. If not available, try to get from upcoming invoice (for next billing date)
-    4. As last resort, use period_end from latest invoice (but this is past period)
-
-    Uses StripeClient to avoid direct stripe.api_key assignment.
-
-    Returns:
-        ISO format datetime string or None
-    """
-    import datetime as dt_mod
-    from datetime import timezone as tz_utc
-
-    period_end: int | None = None
-
-    # Priority 1: If subscription is scheduled to cancel, use cancel_at
     raw_cancel_at = getattr(subscription, "cancel_at", None)
     if not raw_cancel_at and isinstance(subscription, dict):
         raw_cancel_at = subscription.get("cancel_at")
-    cancel_at_value = parse_cancel_at(raw_cancel_at)
-    if cancel_at_value is not None:
-        period_end = cancel_at_value
-        logger.debug("Using cancel_at as period_end")
-
-    # Priority 2: current_period_end, from the subscription or its items
-    if not period_end:
-        period_end = current_period_end(subscription)
-        if period_end:
-            logger.debug("Using current_period_end")
-
-    # Priority 3: Calculate from billing_cycle_anchor and interval if current_period_end is not available
-    if not period_end:
-        try:
-            billing_cycle_anchor = getattr(subscription, "billing_cycle_anchor", None)
-            if not billing_cycle_anchor:
-                # Try dictionary access
-                if hasattr(subscription, "__getitem__"):
-                    try:
-                        billing_cycle_anchor = subscription["billing_cycle_anchor"]
-                    except (KeyError, TypeError):
-                        pass  # Expected if data missing
-
-            logger.debug("Priority 3: billing_cycle_anchor found")
-
-            if billing_cycle_anchor:
-                # Get subscription items to find the billing interval
-                # Note: subscription.items is a built-in method, so we must use dictionary access
-                items = None
-                if hasattr(subscription, "__getitem__"):
-                    try:
-                        items = subscription["items"]
-                    except (KeyError, TypeError):
-                        pass  # Expected if data missing
-
-                logger.debug("Priority 3: items found")
-
-                if items:
-                    # Handle both StripeList and regular list
-                    if hasattr(items, "data"):
-                        items_list = items.data
-                    elif isinstance(items, list):
-                        items_list = items
-                    else:
-                        items_list = [items]
-
-                    logger.debug(f"Priority 3: items_list length={len(items_list)}")
-
-                    # Get interval from first item's price
-                    for item in items_list:
-                        price = getattr(item, "price", None) if not isinstance(item, dict) else item.get("price")
-                        if price:
-                            recurring = (
-                                getattr(price, "recurring", None)
-                                if not isinstance(price, dict)
-                                else price.get("recurring")
-                            )
-                            if recurring:
-                                interval = (
-                                    getattr(recurring, "interval", None)
-                                    if not isinstance(recurring, dict)
-                                    else recurring.get("interval")
-                                )
-                                interval_count = (
-                                    getattr(recurring, "interval_count", 1)
-                                    if not isinstance(recurring, dict)
-                                    else recurring.get("interval_count", 1)
-                                )
-
-                                if interval:
-                                    # Calculate next billing date from anchor
-                                    anchor_date = dt_mod.datetime.fromtimestamp(billing_cycle_anchor, tz=tz_utc.utc)
-                                    now = dt_mod.datetime.now(tz_utc.utc)
-
-                                    # Calculate how many intervals have passed
-                                    if interval == "month":
-                                        # Approximate: 30 days per month
-                                        days_since_anchor = (now - anchor_date).days
-                                        months_passed = days_since_anchor // 30
-                                        next_anchor = anchor_date + dt_mod.timedelta(
-                                            days=30 * (months_passed + 1) * interval_count
-                                        )
-                                    elif interval == "year":
-                                        days_since_anchor = (now - anchor_date).days
-                                        years_passed = days_since_anchor // 365
-                                        next_anchor = anchor_date + dt_mod.timedelta(
-                                            days=365 * (years_passed + 1) * interval_count
-                                        )
-                                    else:
-                                        # Default to monthly
-                                        days_since_anchor = (now - anchor_date).days
-                                        months_passed = days_since_anchor // 30
-                                        next_anchor = anchor_date + dt_mod.timedelta(
-                                            days=30 * (months_passed + 1) * interval_count
-                                        )
-
-                                    period_end = int(next_anchor.timestamp())
-                                    logger.info("Calculated period_end from billing_cycle_anchor")
-                                    break
-        except Exception as e:
-            logger.warning(
-                f"Could not calculate period_end from billing_cycle_anchor for subscription: {e}",
-                exc_info=True,
-            )
-
-    # Priority 4: As last resort, try to get from latest invoice (but this is the past period end)
-    if not period_end:
-        try:
-            invoices = stripe_client.list_invoices(subscription=subscription_id, limit=1)
-            if invoices.data and hasattr(invoices.data[0], "period_end") and invoices.data[0].period_end:
-                # This is the period_end of the last invoice, which is in the past
-                # We should add the billing interval to get the next billing date
-                # But for now, let's just use it as a fallback and log a warning
-                period_end = invoices.data[0].period_end
-                logger.warning(
-                    "Using latest invoice period_end. This may be a past date. Consider using upcoming invoice instead."
-                )
-        except Exception as e:
-            logger.debug(f"Could not get period_end from invoice: {e}")
-
-    if period_end:
-        import datetime as dt_mod2
-
-        period_end_date = dt_mod2.datetime.fromtimestamp(period_end, tz=dt_timezone.utc)
-        return period_end_date.isoformat()
-
-    return None
+    period_end = parse_cancel_at(raw_cancel_at) or current_period_end(subscription)
+    return datetime.fromtimestamp(period_end, tz=dt_timezone.utc).isoformat() if period_end else None
 
 
 def _find_stripe_product_and_prices(plan: BillingPlan) -> tuple[str | None, str | None, str | None]:

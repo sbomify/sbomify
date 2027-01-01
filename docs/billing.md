@@ -101,9 +101,9 @@ sbomify uses Stripe for payment processing and subscription management. The bill
 Products, components and seats are limited through one map and one count:
 
 - `RESOURCE_TYPE_TO_LIMIT_FIELD` in `billing_processing.py` names the plan field for each resource (`product`, `component`, `user`), and `get_resource_limit(plan, resource_type)` reads it.
-- `get_team_asset_count(team_id, resource_type)` in `core/queries.py` counts current usage. A seat is a member or an unexpired invitation, bots excluded.
+- `get_team_asset_count(team_id, resource_type)` in `core/queries.py` counts current usage. A seat is a member or an unexpired invitation. Bots, guests and invitations for guests hold none: a guest only reads restricted documents in the Trust Center.
 
-Creating a product or component goes through `_check_billing_limits` in `core/apis.py`, which also applies suspension and scheduled-downgrade rules, and `_enforce_limit_under_lock` re-checks under a row lock. Adding a member goes through `teams.utils.user_seat`, which holds the row lock while `can_add_user_to_team` decides. An invitee who is accepting already holds a counted seat, so they may join when every seat is taken.
+Creating a product or component goes through `_check_billing_limits` in `core/apis.py`, which also applies suspension and scheduled-downgrade rules, and `_enforce_limit_under_lock` re-checks under a row lock. Adding a member goes through `teams.utils.user_seat`, which holds the row lock while `can_add_user_to_team` decides. An invitee who is accepting already holds a counted seat, so they may join when every seat is taken. A guest who accepts an invitation for another role takes a seat then.
 
 Active releases are limited differently, because refusing a release would fail a CI pipeline. `BillingPlan.max_active_releases` is read straight from the plan, and empty means unlimited. Every write that can make a release active (create, reactivate, a lifecycle event or its withdrawal, a release edit) runs inside `enforce_release_limit` from `core/services/release_limit.py`. A write that takes the workspace over the limit archives the oldest active release that a newer release replaces, with `archived_reason = plan_limit`, and emails owners and admins. The newest release of each line, and `latest`, are never archived. When nothing can be archived, the write goes through over the limit and owners and admins see a banner. A write only archives what it added over the larger of the limit and the count before it, so a workspace already over a limit set later keeps its count.
 
@@ -117,7 +117,16 @@ Limits are stored in `Workspace.billing_plan_limits` JSONField:
 | Task/Cron                       | Schedule          | Purpose                                         |
 | ------------------------------- | ----------------- | ----------------------------------------------- |
 | `check_stale_trials_task`       | Daily 2:00 AM UTC | Safety net for missed trial expiration webhooks |
+| `hourly_pricing_refresh`        | Hourly at :15     | Updates the stored plan prices from Stripe      |
 | `send_enterprise_inquiry_email` | On-demand         | Async email sending for enterprise inquiries    |
+
+Pages show the stored plan prices and never fetch them from Stripe. `hourly_pricing_refresh` updates the amount of each price a plan has, and logs a warning when that price is not the default price of its product. It moves a plan to another price only when the stored one was archived in Stripe and the default price of the product has the same interval and currency. Otherwise it keeps the archived price, which can no longer be bought, and logs an error. A product has one default price, so when you change the price of both intervals, set at least one ID yourself. To change a price without an interruption:
+
+1. Add the new price in Stripe.
+2. Set its ID and amount on the billing plan in the admin.
+3. Archive the old price in Stripe.
+
+The coupon IDs and the promotional message in the metadata of the Stripe product are cached by the same job. A coupon Stripe refuses, for example an expired one, does not stop a checkout: it is offered at the full price, with a field for a promotion code.
 
 ## In-App Notifications
 
@@ -222,7 +231,7 @@ Configure Stripe to send the following events:
 
 - Most important event for subscription lifecycle management
 - Handles trial-to-active transitions
-- Handles trial expiration (when payment fails after trial)
+- Handles trial expiration (when payment fails after trial). An event that still shows a trial after its end date is checked against Stripe first
 - Updates plan limits if subscription plan changes
 
 **`customer.subscription.deleted`**
@@ -235,6 +244,7 @@ Configure Stripe to send the following events:
 
 - Confirms successful recurring payments
 - Reactivates subscriptions that were `past_due`
+- Leaves the status alone for an invoice of zero, such as the one that opens a trial, and sends no confirmation
 
 **`invoice.payment_failed`**
 

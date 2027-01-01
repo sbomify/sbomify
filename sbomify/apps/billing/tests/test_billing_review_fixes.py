@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from django.conf import settings
 from django.core.cache import cache
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.urls import reverse
 
 from sbomify.apps.billing.billing_helpers import (
@@ -61,6 +61,47 @@ class TestCheckoutSessionLock:
 
     def test_release_nonexistent_lock_is_safe(self):
         release_checkout_lock("nonexistent_team")
+
+    @pytest.mark.parametrize("start", ["page", "api"])
+    def test_a_cancelled_checkout_can_be_started_again_at_once(
+        self, start, client, sample_user, guest_user, team_with_business_plan, business_plan
+    ):
+        team = team_with_business_plan
+        team.billing_plan = "community"
+        team.billing_plan_limits = {}
+        team.save()
+        plan_page = reverse("billing:select_plan", kwargs={"workspace_key": team.key})
+        order = {"team_key": team.key, "plan": "business", "billing_period": "monthly"}
+        client.force_login(sample_user)
+
+        with (
+            patch("sbomify.apps.billing.views.pricing_service.create_checkout_session") as from_page,
+            patch("sbomify.apps.billing.apis.get_stripe_client") as get_client,
+        ):
+            from_page.return_value.url = "https://checkout.stripe.com/test"
+            from_api = get_client.return_value.create_checkout_session
+            from_api.return_value.url = "https://checkout.stripe.com/test"
+            create = from_page if start == "page" else from_api
+
+            def check_out():
+                if start == "page":
+                    client.post(plan_page, order)
+                else:
+                    client.post(reverse("api-1:change_plan"), order, content_type="application/json")
+                return create.call_count
+
+            assert check_out() == 1
+            assert check_out() == 1, "refused while the first checkout is open"
+
+            # Somebody who may not buy a plan does not end a checkout either.
+            outsider = Client()
+            outsider.force_login(guest_user)
+            cancel_url = create.call_args.kwargs["cancel_url"]
+            outsider.get(cancel_url)
+            assert check_out() == 1
+
+            assert client.get(cancel_url).status_code == 200
+            assert check_out() == 2
 
 
 # ============================================================================
@@ -668,36 +709,18 @@ class TestATrialRunsItsFullLength:
         downgrade.assert_not_called()
         assert team.billing_plan != "community"
 
-    def test_a_trial_past_its_end_expires(self, mocker, sample_team_with_owner_member):
+    def test_the_end_date_alone_does_not_end_a_trial(self, mocker, sample_team_with_owner_member):
+        """Stripe takes a while to charge the card, and says trialing until then."""
         from sbomify.apps.billing import billing_processing
 
         downgrade = mocker.patch("sbomify.apps.billing.billing_processing.apply_community_downgrade")
-        mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
+        notify = mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
         team = sample_team_with_owner_member.team
 
         billing_processing.handle_trial_period(self._subscription(-1), team)
 
         team.refresh_from_db()
-        downgrade.assert_called_once()
-        assert team.billing_plan == "community"
-
-    def test_a_plan_restored_after_the_claim_keeps_its_settings(self, mocker, sample_team_with_owner_member):
-        from sbomify.apps.billing import billing_processing
-        from sbomify.apps.teams.models import Workspace
-
-        downgrade = mocker.patch("sbomify.apps.billing.billing_processing.apply_community_downgrade")
-        mocker.patch("sbomify.apps.billing.billing_processing.notify_billing_managers")
-        team = sample_team_with_owner_member.team
-        real_save = Workspace.save
-
-        def save_then_restore(self, *args, **kwargs):
-            real_save(self, *args, **kwargs)
-            if self.billing_plan == "community":
-                # A payment recovers and restores the paid plan right after the claim commits.
-                Workspace.objects.filter(pk=self.pk).update(billing_plan="business")
-
-        mocker.patch.object(Workspace, "save", save_then_restore)
-
-        billing_processing.handle_trial_period(self._subscription(-1), team)
-
         downgrade.assert_not_called()
+        notify.assert_not_called()
+        assert team.billing_plan != "community"
+        assert team.billing_plan_limits["trial_days_remaining"] == 0

@@ -227,6 +227,19 @@ class TestGetPlanPricing:
         assert pricing["period"] == "per month"
         assert pricing["billing_period"] == "monthly"
 
+    @pytest.mark.parametrize(("status", "amount"), [("trialing", "$199"), ("active", "$0")])
+    def test_an_invoice_for_zero_is_not_the_price_of_a_trial(
+        self, pricing_service, team_with_last_payment, business_plan, status, amount
+    ):  # noqa: F811
+        """A paying workspace can have a full discount, so there zero stays what it pays."""
+        business_plan.monthly_price = 199
+        business_plan.save(update_fields=["monthly_price"])
+        team_with_last_payment.billing_plan_limits |= {"last_payment_amount": 0.0, "subscription_status": status}
+
+        pricing = pricing_service.get_plan_pricing(team_with_last_payment, business_plan, sync_from_stripe=False)
+
+        assert (pricing["amount"], pricing["period"]) == (amount, "per month")
+
     def test_monthly_period(self, pricing_service, team_with_last_payment, business_plan):  # noqa: F811
         """Monthly period shows 'per month'."""
         pricing = pricing_service.get_plan_pricing(team_with_last_payment, business_plan)

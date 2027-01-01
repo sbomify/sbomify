@@ -24,6 +24,7 @@ def _subscription(**fields: Any) -> stripe.Subscription:
             "cancel_at": None,
             "cancel_at_period_end": False,
             "trial_end": None,
+            "current_period_end": 1893456000,
             "metadata": {"plan_key": "business"},
             "items": {"object": "list", "data": [{"id": "si_1", "price": {"id": "price_unknown"}}]},
             **fields,
@@ -32,13 +33,13 @@ def _subscription(**fields: Any) -> stripe.Subscription:
     )
 
 
-def _invoice(created: int) -> stripe.Invoice:
+def _invoice(created: int, amount_paid: int = 19900) -> stripe.Invoice:
     return stripe.Invoice.construct_from(
         {
             "id": "in_first",
             "object": "invoice",
             "created": created,
-            "amount_paid": 19900,
+            "amount_paid": amount_paid,
             "currency": "usd",
             "subscription": "sub_test123",
             "parent": None,
@@ -53,9 +54,9 @@ def _update(status: str, created: int, **fields: Any) -> None:
     )
 
 
-def _payment(created: int) -> None:
+def _payment(created: int, amount_paid: int = 19900) -> None:
     billing_processing.handle_payment_succeeded(
-        _invoice(created), SimpleNamespace(id=f"evt_paid_{created}", created=created)
+        _invoice(created, amount_paid), SimpleNamespace(id=f"evt_paid_{created}", created=created)
     )
 
 
@@ -91,10 +92,10 @@ def team(team_with_business_plan):
 
 
 @pytest.mark.parametrize("payment_first", [True, False], ids=["payment_first", "update_first"])
-def test_trial_that_expired_here_then_converted(notify, team, payment_first):
+def test_trial_that_ended_then_converted(notify, team, payment_first):
     _update("trialing", T0, trial_end=T0 - 3600)
     team.refresh_from_db()
-    assert team.billing_plan_limits["subscription_status"] == "canceled"
+    assert team.billing_plan_limits["subscription_status"] == "active"
 
     if payment_first:
         _payment(T0 + 3700)
@@ -119,3 +120,28 @@ def test_past_due_recovery(notify, team, payment_first):
         _payment(T0 + 2)
 
     assert _receipts(notify) == 1
+
+
+@pytest.mark.parametrize("status", ["trialing", "past_due", "active"])
+def test_an_invoice_for_zero_is_no_receipt_and_leaves_the_status(notify, team, status):
+    """A trial opens with an invoice for zero, and Stripe reports it as paid."""
+    team.billing_plan_limits["subscription_status"] = status
+    team.save()
+
+    _payment(T0 + 1, amount_paid=0)
+
+    team.refresh_from_db()
+    assert team.billing_plan_limits["subscription_status"] == status
+    assert team.billing_plan_limits["last_payment_amount"] == 0
+    assert _receipts(notify) == 0
+
+
+def test_an_invoice_for_zero_does_not_hide_an_earlier_status_change(notify, team):
+    team.billing_plan_limits["subscription_status"] = "active"
+    team.save()
+
+    _payment(T0 + 2, amount_paid=0)
+    _update("trialing", T0 + 1, trial_end=4102444800)
+
+    team.refresh_from_db()
+    assert team.billing_plan_limits["subscription_status"] == "trialing"

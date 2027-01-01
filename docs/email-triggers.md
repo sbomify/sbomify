@@ -217,7 +217,7 @@ flowchart TD
 
 ## 5. Enterprise Inquiry Emails
 
-Triggered by the enterprise contact form. Sends two emails: one to the sales team and one confirmation to the inquirer. Processed async via Dramatiq task with max 3 retries.
+Triggered by the enterprise contact form. Sends two emails: one to the sales team and one confirmation to the inquirer. Processed async via Dramatiq task with max 3 retries. The confirmation contains nothing from the form, and an address gets at most one a day.
 
 ```mermaid
 flowchart TD

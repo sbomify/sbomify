@@ -75,12 +75,11 @@ def track_first_component_creation(sender: type[Any], instance: Component, creat
         try:
             from sbomify.apps.teams.models import Member
 
-            # Check if this is the first BOM component in the workspace
-            bom_component_count = Component.objects.filter(
+            other_bom_components = Component.objects.filter(
                 team=instance.team, component_type=Component.ComponentType.BOM
-            ).count()
+            ).exclude(pk=instance.pk)
 
-            if bom_component_count == 1:  # This is the first BOM component in the workspace
+            if not other_bom_components.exists():  # This is the first BOM component in the workspace
                 # Get PRIMARY owners only (avoid multiple notifications)
                 primary_owners = Member.objects.filter(
                     team=instance.team,
@@ -129,10 +128,9 @@ def track_first_bom_artifact_upload(sender: type[Any], instance: SBOM, created: 
         try:
             from sbomify.apps.teams.models import Member
 
-            # Check if this is the first BOM artifact in the workspace
-            bom_count = SBOM.objects.filter(component__team=instance.component.team).count()
+            other_boms = SBOM.objects.filter(component__team=instance.component.team).exclude(pk=instance.pk)
 
-            if bom_count == 1:  # This is the first BOM artifact in the workspace
+            if not other_boms.exists():  # This is the first BOM artifact in the workspace
                 # Get PRIMARY owners only (avoid multiple notifications)
                 primary_owners = Member.objects.filter(
                     team=instance.component.team,
@@ -178,10 +176,14 @@ def track_wizard_completion(sender: type[Any], instance: Workspace, created: boo
     """
     if not created and instance.has_completed_wizard:
         try:
-            # Get all team owners
+            # Get the team owners not marked yet. This runs on every save of a workspace.
             from sbomify.apps.teams.models import Member
 
-            team_owners = Member.objects.filter(team=instance, role="owner").select_related("user")
+            team_owners = (
+                Member.objects.filter(team=instance, role="owner")
+                .exclude(user__onboarding_status__has_completed_wizard=True)
+                .select_related("user")
+            )
 
             any_transitioned = False
             for member in team_owners:

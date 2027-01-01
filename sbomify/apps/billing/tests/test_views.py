@@ -9,6 +9,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.messages import get_messages
+from django.core.cache import cache
 from django.test import Client, RequestFactory
 from django.urls import reverse
 
@@ -538,6 +539,33 @@ def test_select_business_plan_new_checkout(
 
         # Verify the service was called correctly
         mock_create_session.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_the_plan_page_and_its_checkout_do_not_fetch_prices(
+    request: pytest.FixtureRequest,
+    client: Client,
+    sample_user: AbstractBaseUser,
+    team_with_community_plan: Workspace,
+    business_plan: BillingPlan,
+):
+    """Only the checkout session itself needs Stripe, and it takes the coupon the refresh stored."""
+    client.force_login(sample_user)
+    url = reverse("billing:select_plan", kwargs={"workspace_key": team_with_community_plan.key})
+    cache.set("billing:plan_offer:business", {"monthly_coupon_id": "SPRING"})
+    request.addfinalizer(cache.clear)
+
+    with (
+        patch("sbomify.apps.billing.stripe_client.StripeClient.get_all_products_with_prices") as fetch_prices,
+        patch("sbomify.apps.billing.views.pricing_service.create_checkout_session") as create_session,
+    ):
+        create_session.return_value.url = "https://checkout.example.com/session"
+        page = client.get(url)
+        client.post(url, {"plan": "business", "billing_period": "monthly"})
+
+    assert page.status_code == 200
+    fetch_prices.assert_not_called()
+    assert create_session.call_args.kwargs["coupon_id"] == "SPRING"
 
 
 @pytest.mark.django_db

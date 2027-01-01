@@ -20,6 +20,8 @@ TO_REQUESTER = "sbomify.apps.documents.views.access_requests.broadcast_to_user"
 
 
 def _request(team: Any, user: Any, status: str, decided_by: Any = None) -> AccessRequest:
+    if status == AccessRequest.Status.PENDING:
+        decided_by = None
     return AccessRequest.objects.create(
         team=team,
         user=user,

@@ -1,7 +1,7 @@
 """Inviting someone to a workspace, and taking an invitation back.
 
-The members page and the API both come through here, so the seat count, the
-duplicate rule and the email cannot drift between them.
+The members page, the Trust Center tab and the API all come through here, so the
+seat count, the duplicate rule and the email cannot drift between them.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import cast
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMultiAlternatives
 from django.core.validators import validate_email
@@ -16,16 +17,19 @@ from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 from django.template.loader import render_to_string
 
+from sbomify.apps.billing.billing_helpers import check_rate_limit
 from sbomify.apps.core.authz import ROLE_GUEST
 from sbomify.apps.core.models import User
 from sbomify.apps.core.posthog_service import capture_for_request
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.url_utils import get_base_url
-from sbomify.apps.teams.models import Invitation, Workspace
+from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.utils import user_seat
 
-# Guests join through trust center access requests, never by invitation.
+# Guests are invited from the Trust Center tab, by invite_guest.
 MEMBER_INVITE_ROLES = tuple(role for role, _label in settings.WORKSPACE_INVITABLE_ROLES if role != ROLE_GUEST)
+
+GUEST_INVITES_PER_DAY = 100
 
 
 def list_invitations(team: Workspace) -> ServiceResult[list[Invitation]]:
@@ -33,6 +37,82 @@ def list_invitations(team: Workspace) -> ServiceResult[list[Invitation]]:
     return ServiceResult.success(
         list(Invitation.objects.filter(team=team).select_related("team", "invited_by").order_by("created_at", "id"))
     )
+
+
+def _reserve_seat(
+    team: Workspace, email: str, role: str, inviter: User, existing: Invitation | None
+) -> ServiceResult[Invitation]:
+    """Write the invitation, which holds a seat until it expires. ``existing`` is one the address already has.
+
+    One for a guest holds none.
+    """
+    duplicate = f"Invitation already sent to {email}"
+    if existing is not None:
+        if not existing.has_expired:
+            return ServiceResult.failure(duplicate, status_code=409)
+        existing.delete()
+
+    # Counted and written under one lock, so another invitation cannot take the
+    # last seat in between. The email is sent afterwards, on purpose: an SMTP
+    # round trip has no business inside a row lock.
+    try:
+        with user_seat(team, role=role) as (seat_available, seat_error):
+            if not seat_available:
+                return ServiceResult.failure(seat_error, status_code=403)
+            return ServiceResult.success(
+                Invitation.objects.create(team=team, email=email, role=role, invited_by=inviter)
+            )
+    except IntegrityError:
+        # The same address invited twice at once: the duplicate check above
+        # passed for both, and the unique (team, email) row lets one through.
+        return ServiceResult.failure(duplicate, status_code=409)
+
+
+def invite_guest(team: Workspace, email: str, inviter: User) -> ServiceResult[Invitation]:
+    """Invite ``email`` to ``team``'s Trust Center and send the invitation.
+
+    The same for an address with an account and for one without, so inviting
+    one does not tell the workspace which it is.
+    """
+    email = email.strip()
+    try:
+        validate_email(email)
+    except ValidationError:
+        return ServiceResult.failure("Enter a valid email address", status_code=400)
+    if Member.objects.filter(team=team, user__email__iexact=email).exists():
+        return ServiceResult.failure(f"{email} is already a member of this workspace", status_code=409)
+    # A guest holds no seat, so the plan does not limit the mail.
+    if check_rate_limit(f"guest_invites:{team.pk}", limit=GUEST_INVITES_PER_DAY, period=24 * 60 * 60):
+        return ServiceResult.failure("Too many invitations sent today. Try again tomorrow.", status_code=429)
+
+    existing = Invitation.objects.filter(team=team, email__iexact=email).first()
+    result = _reserve_seat(team, email, ROLE_GUEST, inviter, existing)
+    if not result.ok or result.value is None:
+        return result
+    invitation = result.value
+
+    # Tells the accept and NDA pages that this is a Trust Center invitation, and
+    # who approved the access. As long as the invitation itself.
+    cache.set(f"invitation_inviter:{invitation.token}", inviter.id, timeout=60 * 60 * 24 * 7)
+
+    email_context = {
+        "team": team,
+        "invitation": invitation,
+        "user": inviter,
+        "base_url": get_base_url(),
+    }
+    message = EmailMultiAlternatives(
+        subject=f"You're invited to the {team.name} Trust Center",
+        body=render_to_string("teams/emails/trust_center_invite_email.txt", email_context),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[email],
+        reply_to=["hello@sbomify.com"],
+    )
+    message.attach_alternative(
+        render_to_string("teams/emails/trust_center_invite_email.html.j2", email_context), "text/html"
+    )
+    message.send()
+    return ServiceResult.success(invitation)
 
 
 def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) -> ServiceResult[Invitation]:
@@ -49,26 +129,12 @@ def invite_member(request: HttpRequest, team: Workspace, email: str, role: str) 
     if role not in MEMBER_INVITE_ROLES:
         return ServiceResult.failure(f"Role must be one of: {', '.join(MEMBER_INVITE_ROLES)}", status_code=400)
 
-    duplicate = f"Invitation already sent to {email}"
-    existing = Invitation.objects.filter(team=team, email=email).first()
-    if existing is not None:
-        if not existing.has_expired:
-            return ServiceResult.failure(duplicate, status_code=409)
-        existing.delete()
-
     inviter = cast(User, request.user)
-    # Counted and written under one lock, so another invitation cannot take the
-    # last seat in between. The email is sent afterwards, on purpose: an SMTP
-    # round trip has no business inside a row lock.
-    try:
-        with user_seat(team) as (seat_available, seat_error):
-            if not seat_available:
-                return ServiceResult.failure(seat_error, status_code=403)
-            invitation = Invitation.objects.create(team=team, email=email, role=role, invited_by=inviter)
-    except IntegrityError:
-        # The same address invited twice at once: the duplicate check above
-        # passed for both, and the unique (team, email) row lets one through.
-        return ServiceResult.failure(duplicate, status_code=409)
+    existing = Invitation.objects.filter(team=team, email=email).first()
+    result = _reserve_seat(team, email, role, inviter, existing)
+    if not result.ok or result.value is None:
+        return result
+    invitation = result.value
 
     email_context = {
         "team": team,

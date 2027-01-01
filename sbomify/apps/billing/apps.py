@@ -52,6 +52,10 @@ def install_bounded_http_client(configured: object) -> float:
         )
         timeout = DEFAULT_STRIPE_TIMEOUT_SECONDS
     stripe.default_http_client = stripe.new_default_http_client(timeout=timeout)
+    # The timeout bounds one attempt, and the library makes up to three. Stripe sends a
+    # failed webhook again, the daily sync and the clean-up after a deletion are retried
+    # as tasks, and a page has no time for a second attempt.
+    stripe.max_network_retries = 0
     return timeout
 
 

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from smtplib import SMTPException
+import hashlib
 from typing import Any
 
 import dramatiq
 from django.conf import settings
 from django.core.mail import EmailMessage
 from django.utils import timezone
+from dramatiq.errors import Retry
+from dramatiq.middleware import Interrupt
 
 from sbomify.logging import getLogger
 from sbomify.task_utils import record_task_breadcrumb
@@ -16,7 +18,8 @@ from ..config import is_billing_enabled
 logger = getLogger(__name__)
 
 
-@dramatiq.actor(queue_name="default", max_retries=3)
+# Twelve retries, each about twice as long after the last, span an outage of half a day.
+@dramatiq.actor(queue_name="default", max_retries=12, on_retry_exhausted="report_abandoned_cleanup")
 def cleanup_stripe_for_deleted_workspace(
     subscription_id: str | None,
     customer_id: str | None,
@@ -31,12 +34,12 @@ def cleanup_stripe_for_deleted_workspace(
 
     A permanent failure logs CRITICAL and stops, because retrying cannot help
     and the subscription needs a person. Anything else is left to raise so
-    dramatiq retries it.
+    dramatiq retries it, and ``report_abandoned_cleanup`` speaks up when the
+    retries run out.
     """
     from sbomify.apps.core.services.account_deletion import cleanup_stripe_for_workspace
 
-    # raise_retryable: an outage must come back here, not stop at one CRITICAL.
-    if cleanup_stripe_for_workspace(subscription_id, customer_id, raise_retryable=True):
+    if cleanup_stripe_for_workspace(subscription_id, customer_id):
         return
     logger.critical(
         "Stripe cleanup failed for deleted workspace %s; its subscription may still bill",
@@ -74,7 +77,7 @@ def deliver_billing_email(
     render_and_send_billing_email(team, member, subject, template_name, extra_context)
 
 
-@dramatiq.actor(queue_name="default", max_retries=3)
+@dramatiq.actor(queue_name="default", max_retries=3, on_retry_exhausted="report_unsent_enterprise_inquiry")
 def send_enterprise_inquiry_email(
     form_data: dict[str, Any],
     user_email: str | None = None,
@@ -85,14 +88,16 @@ def send_enterprise_inquiry_email(
 ) -> None:
     """
     Send enterprise inquiry emails asynchronously.
+
+    The message holds what somebody typed into the form, so no log line and no
+    error raised here may carry it: see ``sentry_config.PERSONAL_DATA_ACTORS``.
     """
+    from ..billing_helpers import check_rate_limit, mask_email
+
     try:
-        record_task_breadcrumb(
-            "send_enterprise_inquiry_email",
-            "start",
-            data={"company_name": form_data.get("company_name"), "is_public": is_public},
-        )
-        company_name = form_data.get("company_name")
+        record_task_breadcrumb("send_enterprise_inquiry_email", "start", data={"is_public": is_public})
+        # On one line, because it goes into the subject and a mail with a line break there is refused.
+        company_name = " ".join(str(form_data.get("company_name")).split())
 
         # Construct subject
         if is_public:
@@ -166,11 +171,9 @@ Submitted at: {submitted_at}
         )
         sales_email.send(fail_silently=False)
 
-        # Send confirmation email to the user
+        # Send confirmation email to the user. Anybody can enter any address, so it holds
+        # nothing that was typed into the form and goes to an address once a day.
         confirmation_subject = "Thank you for your Enterprise inquiry"
-
-        # Build confirmation message with proper line length
-        greeting = f"Dear {first_name},"
 
         if is_public:
             intro = (
@@ -178,8 +181,8 @@ Submitted at: {submitted_at}
                 "We've received your inquiry and our sales team will reach out to you within 1-2 business days."
             )
             body = (
-                f"Our team will review your requirements and discuss how sbomify "
-                f"Enterprise can meet {company_name}'s specific needs."
+                "Our team will review your requirements and discuss how sbomify "
+                "Enterprise can meet your specific needs."
             )
         else:
             intro = (
@@ -187,11 +190,11 @@ Submitted at: {submitted_at}
                 "We have received your inquiry and will get back to you within 1-2 business days."
             )
             body = (
-                f"Our sales team will review your requirements and reach out to discuss how sbomify "
-                f"Enterprise can meet {company_name}'s specific needs."
+                "Our sales team will review your requirements and reach out to discuss how sbomify "
+                "Enterprise can meet your specific needs."
             )
 
-        confirmation_message = f"""{greeting}
+        confirmation_message = f"""Hello,
 
 {intro}
 
@@ -211,40 +214,47 @@ You can reply to this email and we'll receive your message at {settings.ENTERPRI
             to=[str(email)],
             reply_to=[settings.ENTERPRISE_SALES_EMAIL],
         )
-        confirmation_email.send(fail_silently=True)
+        address = hashlib.sha256(str(email).lower().encode()).hexdigest()
+        if not check_rate_limit(f"enterprise_confirmation:{address}", limit=1, period=24 * 60 * 60):
+            confirmation_email.send(fail_silently=True)
 
-        from ..billing_helpers import mask_email
+        logger.info("Successfully processed enterprise inquiry from %s", mask_email(str(email)))
+        record_task_breadcrumb("send_enterprise_inquiry_email", "sent", data={"email": mask_email(str(email))})
 
-        logger.info("Successfully processed enterprise inquiry from %s for %s", mask_email(str(email)), company_name)
-        record_task_breadcrumb(
-            "send_enterprise_inquiry_email",
-            "sent",
-            data={"company_name": company_name, "email": mask_email(str(email))},
-        )
-
-    except (SMTPException, ConnectionError, TimeoutError, OSError) as e:
-        # Transient network/SMTP errors - let Dramatiq retry
-        logger.warning("Transient error sending enterprise inquiry email: %s", e)
+    except (Exception, Interrupt) as e:
+        # Every error, also one that a retry cannot fix: only a message that runs out of retries
+        # is kept in the dead letter queue and reported. For anything but a Retry the worker logs
+        # the whole message, and Sentry gets the variables above.
+        logger.warning("Error sending enterprise inquiry email: %s", type(e).__name__)
         record_task_breadcrumb("send_enterprise_inquiry_email", "retryable_error", level="warning")
-        raise
-    except Exception as e:
-        # Permanent errors (e.g., invalid email format, configuration issues)
-        # Log and don't retry to avoid infinite loops
-        logger.error("Permanent error processing enterprise inquiry email: %s", e, exc_info=True)
-        record_task_breadcrumb("send_enterprise_inquiry_email", "error", level="error", data={"error": str(e)})
+        raise Retry("The enterprise inquiry could not be sent") from e
+
+
+@dramatiq.actor(queue_name="default", max_retries=3)
+def report_unsent_enterprise_inquiry(message: dict[str, Any], retry_info: dict[str, Any]) -> None:
+    """Say that an inquiry never reached the sales team, for ``on_retry_exhausted``."""
+    logger.critical(
+        "Enterprise inquiry %s was not sent after %s retries. Its message is in the dead letter queue.",
+        message["message_id"],
+        retry_info["max_retries"],
+    )
 
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
 def sync_active_subscriptions_task() -> None:
-    """Safety-net sync of every team that has a Stripe subscription.
+    """Queue a safety-net sync for every workspace that has a Stripe subscription.
 
     Subscription data is normally kept current by Stripe webhooks
     (customer.subscription.updated / invoice.*). This task — scheduled daily by
     ``billing.cron.daily_subscription_sync`` — is the fallback for missed/failed
     webhooks, and replaces the per-request Stripe sync that used to run inside
     the ``team_context`` context processor on every authenticated page load.
+
+    Each workspace gets a task of its own, so no number of them reaches the time
+    limit and leaves the rest without a sync.
     """
-    from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
+    from sbomify.apps.billing.models import BillingPlan
+    from sbomify.apps.billing.stripe_client import TERMINAL_SUBSCRIPTION_STATUSES
     from sbomify.apps.teams.models import Workspace
 
     record_task_breadcrumb("sync_active_subscriptions_task", "start")
@@ -254,19 +264,33 @@ def sync_active_subscriptions_task() -> None:
 
     # JSON path lookup (portable across SQLite/Postgres, unlike has_key) — also
     # naturally excludes a null subscription id.
-    teams_with_subscriptions = Workspace.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
+    workspaces = Workspace.objects.filter(billing_plan_limits__stripe_subscription_id__isnull=False)
 
-    synced = 0
-    errors = 0
-    for team in teams_with_subscriptions.iterator():
-        try:
-            if sync_subscription_from_stripe(team, force_refresh=True):
-                synced += 1
-        except Exception:
-            logger.warning("Failed to sync subscription for team %s", team.key, exc_info=True)
-            errors += 1
+    queued = 0
+    for pk, plan, limits in workspaces.values_list("pk", "billing_plan", "billing_plan_limits").iterator():
+        status = (limits or {}).get("subscription_status")
+        # Ended and already on Community: Stripe has nothing left to say about it.
+        if plan == BillingPlan.KEY_COMMUNITY and status in TERMINAL_SUBSCRIPTION_STATUSES:
+            continue
+        sync_workspace_subscription_task.send(pk)
+        queued += 1
 
-    logger.info("Subscription sync complete: synced=%d, errors=%d", synced, errors)
+    logger.info("Subscription sync queued for %d workspaces", queued)
+
+
+@dramatiq.actor(queue_name="billing", max_retries=1, time_limit=60000)  # 1 minute
+def sync_workspace_subscription_task(workspace_pk: int) -> None:
+    """Bring one workspace's stored subscription in line with Stripe."""
+    from sbomify.apps.billing.stripe_sync import sync_subscription_from_stripe
+    from sbomify.apps.teams.models import Workspace
+
+    # The workspace or its subscription can be gone since the task was queued.
+    team = Workspace.objects.filter(pk=workspace_pk).first()
+    if team is None or not (team.billing_plan_limits or {}).get("stripe_subscription_id"):
+        return
+    # The sync returns False for a failed request, and the Stripe library sends each only once.
+    if not sync_subscription_from_stripe(team, force_refresh=True):
+        raise Retry("The subscription could not be synced")
 
 
 @dramatiq.actor(queue_name="billing", max_retries=1, time_limit=600000)  # 10 minutes
@@ -282,7 +306,7 @@ def check_stale_trials_task() -> None:
     This is a defensive measure - normally trial expiration is handled by
     Stripe webhooks, but this catches cases where webhooks were missed.
     """
-    from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription
+    from sbomify.apps.billing.billing_helpers import downgrade_ended_subscription, store_subscription_status
     from sbomify.apps.billing.stripe_client import (
         TERMINAL_SUBSCRIPTION_STATUSES,
         StripeClient,
@@ -343,18 +367,9 @@ def check_stale_trials_task() -> None:
             local_is_trial = limits.get("is_trial", False)
 
             # Check if update needed
-            if local_status != stripe_status or local_is_trial != stripe_is_trial:
-                limits["subscription_status"] = stripe_status
-                limits["is_trial"] = stripe_is_trial
-                limits["last_updated"] = timezone.now().isoformat()
-                limits["last_synced_from_stripe"] = timezone.now().isoformat()
-
-                if not stripe_is_trial:
-                    limits["trial_days_remaining"] = 0
-
-                team.billing_plan_limits = limits
-                team.save()
-
+            if (local_status != stripe_status or local_is_trial != stripe_is_trial) and store_subscription_status(
+                team, stripe_status
+            ):
                 logger.info(
                     "Synced stale trial for team %s: status changed, is_trial=%s",
                     team.key,

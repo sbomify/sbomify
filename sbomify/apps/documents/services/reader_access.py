@@ -22,7 +22,8 @@ def list_reader_access_requests(user: Any, secure: bool = True) -> ServiceResult
     from django.urls import reverse
 
     rows = []
-    for access_request in AccessRequest.objects.filter(user=user).select_related("team").order_by("-requested_at"):
+    asked = AccessRequest.objects.asked_for().filter(user=user)
+    for access_request in asked.select_related("team").order_by("-requested_at"):
         team = access_request.team
         label, variant = STATUS_DISPLAY.get(access_request.status, (access_request.get_status_display(), "secondary"))
         rows.append(

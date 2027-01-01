@@ -266,12 +266,13 @@ def _handle_business_upgrade(
         success_url = (
             request.build_absolute_uri(reverse("billing:billing_return")) + "?session_id={CHECKOUT_SESSION_ID}"
         )
+        plan_url = reverse("billing:select_plan", kwargs={"workspace_key": workspace_key})
 
         session = stripe_client.create_checkout_session(
             customer_id=customer_id,
             price_id=price_id,
             success_url=success_url,
-            cancel_url=request.build_absolute_uri("/"),
+            cancel_url=request.build_absolute_uri(plan_url + "?checkout_cancelled=1"),
             metadata={"team_key": workspace_key, "plan_key": plan.key},
         )
 

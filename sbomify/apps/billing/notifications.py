@@ -14,6 +14,7 @@ from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
 from sbomify.apps.billing.services.plan_selection import usage_over
 from sbomify.apps.billing.stripe_cache import get_subscription_cancel_at_period_end, invalidate_subscription_cache
+from sbomify.apps.billing.stripe_client import PAYMENT_FAILED_STATUSES
 from sbomify.apps.core.services.release_limit import over_release_limit
 from sbomify.apps.notifications.schemas import NotificationSchema
 from sbomify.apps.teams.models import Workspace
@@ -60,7 +61,7 @@ def check_payment_status(team: Workspace) -> NotificationSchema | None:
     subscription_status = billing_limits.get("subscription_status")
     downgrade_exceeded = billing_limits.get("downgrade_exceeded", False)
 
-    if subscription_status == "past_due":
+    if subscription_status in PAYMENT_FAILED_STATUSES:
         if downgrade_exceeded:
             return NotificationSchema(
                 id=f"billing_downgrade_blocked_{team.key}",

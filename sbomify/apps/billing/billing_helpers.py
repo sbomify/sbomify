@@ -16,6 +16,8 @@ from sbomify.apps.core.authz import ADMINISTER
 from sbomify.apps.teams.models import Member
 from sbomify.logging import getLogger
 
+from .stripe_client import PAYMENT_FAILED_STATUSES
+
 if TYPE_CHECKING:
     from sbomify.apps.teams.models import Workspace
 
@@ -163,6 +165,48 @@ def apply_community_downgrade(team: Workspace) -> None:
     dropped = drop_plugins_outside_plan(team)
     if dropped:
         logger.info("Community downgrade: disabled %s for team %s", ", ".join(dropped), team.key)
+
+
+def track_payment_failure(limits: dict[str, Any]) -> None:
+    """Keep the date that starts the grace period in line with the stored status.
+
+    A failed payment keeps its first date, and without one the grace period would never
+    end. A paid subscription has none, or the next failure would get no grace period.
+    """
+    status = limits.get("subscription_status")
+    if status in PAYMENT_FAILED_STATUSES:
+        limits["payment_failed_at"] = limits.get("payment_failed_at") or timezone.now().isoformat()
+    elif status in ("active", "trialing"):
+        limits.pop("payment_failed_at", None)
+
+
+def store_subscription_status(team: Workspace, status: str) -> bool:
+    """Store the status Stripe gave for the subscription ``team`` was loaded with.
+
+    ``team`` was loaded before Stripe was asked. A checkout or an event that changed
+    the workspace meanwhile knows better, so then nothing is written. Returns
+    whether the status was stored.
+    """
+    from django.db import transaction
+
+    from sbomify.apps.teams.models import Workspace
+
+    loaded = team.billing_plan_limits or {}
+    with transaction.atomic():
+        locked = Workspace.objects.select_for_update().get(pk=team.pk)
+        limits = locked.billing_plan_limits or {}
+        if any(limits.get(key) != loaded.get(key) for key in ("stripe_subscription_id", "subscription_status")):
+            logger.info("Workspace %s changed while Stripe was queried; leaving it alone", locked.key)
+            return False
+        limits["subscription_status"] = status
+        limits["is_trial"] = status == "trialing"
+        if status != "trialing":
+            limits["trial_days_remaining"] = 0
+        track_payment_failure(limits)
+        limits["last_updated"] = limits["last_synced_from_stripe"] = timezone.now().isoformat()
+        locked.billing_plan_limits = limits
+        locked.save()
+    return True
 
 
 def downgrade_ended_subscription(team_pk: int, subscription_id: str | None = None) -> bool:

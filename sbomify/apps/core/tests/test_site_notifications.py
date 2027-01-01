@@ -9,10 +9,10 @@ from django.utils import timezone
 pytestmark = pytest.mark.django_db
 
 
-def _past_due(team, failed_days_ago: int) -> None:
+def _payment_failed(team, status: str, failed_days_ago: int) -> None:
     team.billing_plan_limits = {
         **(team.billing_plan_limits or {}),
-        "subscription_status": "past_due",
+        "subscription_status": status,
         "payment_failed_at": (timezone.now() - timedelta(days=failed_days_ago)).isoformat(),
     }
     team.save()
@@ -35,12 +35,13 @@ def dashboard(authenticated_web_client, mocker, settings):
     return get
 
 
+@pytest.mark.parametrize("status", ["past_due", "unpaid"])
 @pytest.mark.parametrize(
     ("failed_days_ago", "shown", "hidden"),
     [(0, "Payment failed", "Account suspended"), (30, "Account suspended", "Payment failed")],
 )
-def test_past_due_workspace_shows_the_banner(dashboard, team_with_business_plan, failed_days_ago, shown, hidden):
-    _past_due(team_with_business_plan, failed_days_ago)
+def test_a_failed_payment_shows_the_banner(dashboard, team_with_business_plan, status, failed_days_ago, shown, hidden):
+    _payment_failed(team_with_business_plan, status, failed_days_ago)
 
     content = dashboard()
 

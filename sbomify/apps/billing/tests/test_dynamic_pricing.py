@@ -575,17 +575,18 @@ class TestSchemaTagsDynamicPricing(TestCase):
         assert "199" in metadata or "1908" in metadata
         assert "offers" in metadata
 
-    def test_schema_org_falls_back_to_stripe_api(self):
-        """Test that schema.org falls back to Stripe API when model prices are None."""
-        self.business_plan.monthly_price = None
-        self.business_plan.annual_price = None
-        self.business_plan.save()
+    def test_a_plan_without_prices_is_left_out_of_every_page(self):
+        """The base template renders this tag, the sign-in page's included, so it must not wait for Stripe."""
+        create_test_plan(key="enterprise", name="Enterprise", monthly_price=None, annual_price=None)
 
-        from sbomify.apps.core.templatetags.schema_tags import schema_org_metadata
+        with self.settings(BILLING=True), patch("sbomify.apps.billing.stripe_client.stripe") as stripe_api:
+            response = self.client.get("/billing/checkout/cancel/")
 
-        # Should still work (falls back to StripePricingService)
-        metadata = schema_org_metadata()
-        assert "offers" in metadata or "SoftwareApplication" in metadata
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Business - Monthly" in content
+        assert "Enterprise - Monthly" not in content
+        assert not stripe_api.mock_calls
 
 
 class TestBillingPlanEdgeCases(TestCase):

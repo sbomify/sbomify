@@ -211,6 +211,8 @@ REPORT_ON_RETRY_EXHAUSTION_ONLY = frozenset(
         # (DT_SCOPE_RETRIES), so each attempt in between is not news.
         "sync_dt_release_tree",
         "retire_deleted_dt_collection",
+        # Clean-up at another service after a deletion here, retried for hours.
+        "cleanup_stripe_for_deleted_workspace",
     }
 )
 
@@ -533,6 +535,31 @@ def _hide_cut_short(text: str, secrets: set[str]) -> str:
     return f"{kept[:-cut]}[redacted]..." if cut else text
 
 
+#: Actors whose message holds what a visitor typed into a form.
+PERSONAL_DATA_ACTORS = frozenset({"send_enterprise_inquiry_email", "report_unsent_enterprise_inquiry"})
+
+#: In the address of the pages with that form, for visitors and for signed in users.
+_PERSONAL_DATA_PATH = "enterprise-contact"
+
+
+def _without_personal_data(event: Any) -> Any:
+    """Leave out what a visitor typed into a form.
+
+    The SDK adds the body of the request, or the whole message of the task, to every report.
+    """
+    request = event.get("request") or {}
+    if "data" in request and _PERSONAL_DATA_PATH in f"{request.get('url')} {event.get('transaction')}":
+        event = {**event, "request": {key: value for key, value in request.items() if key != "data"}}
+
+    # Of the message only what names it is kept.
+    contexts = event.get("contexts") or {}
+    message = (contexts.get("dramatiq") or {}).get("data")
+    if not isinstance(message, dict) or message.get("actor_name") not in PERSONAL_DATA_ACTORS:
+        return event
+    kept = {key: message.get(key) for key in ("queue_name", "actor_name", "message_id")}
+    return {**event, "contexts": {**contexts, "dramatiq": {**contexts["dramatiq"], "data": kept}}}
+
+
 def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:
     """Sentry hook: remove credentials, and the secret part of links that work like one.
 
@@ -548,6 +575,8 @@ def hide_secrets(event: Any, hint: dict[str, Any]) -> Any:
     values, and its recursive mode writes into the live objects of the request
     being reported. By the time this hook runs the event is a plain copy.
     """
+    event = _without_personal_data(event)
+
     linked: set[str] = set()
     request = event.get("request") or {}
     url, query = request.get("url"), request.get("query_string")

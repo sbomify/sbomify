@@ -168,8 +168,10 @@ def test_invoice_without_a_subscription_changes_nothing(client, team_with_busine
         pytest.param(_subscription(current_period_end=PERIOD_END), PERIOD_END_ISO, id="top-level"),
         pytest.param(_subscription(PERIOD_END), PERIOD_END_ISO, id="item"),
         pytest.param(_subscription(PERIOD_END + 86400, PERIOD_END), PERIOD_END_ISO, id="earliest-item"),
+        pytest.param(_subscription(cancel_at=PERIOD_END), PERIOD_END_ISO, id="scheduled-cancel"),
+        pytest.param(_subscription(0), None, id="unknown"),
     ],
 )
 def test_period_end_is_read_from_either_shape(subscription, expected):
     """Every settings render stores this as next_billing_date, so an estimate here overwrites the real date."""
-    assert get_period_end_from_subscription(subscription, "sub_test123") == expected
+    assert get_period_end_from_subscription(subscription) == expected
