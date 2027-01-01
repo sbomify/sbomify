@@ -1,4 +1,4 @@
-import { describe, test, expect, mock } from 'bun:test'
+import { describe, test, expect, mock, afterEach } from 'bun:test'
 
 describe('Theme Manager', () => {
 
@@ -119,6 +119,13 @@ describe('Theme Manager', () => {
             dispatchEvent: ReturnType<typeof mock>
             themeManager?: unknown
         }
+
+        // axios reads the page's address while it loads, and a later spec's import
+        // of it would fail for the rest of the run on a window that has none.
+        afterEach(() => {
+            delete (globalThis as { window?: unknown }).window
+            delete (globalThis as { document?: unknown }).document
+        })
 
         const makeFakeHtml = (attrs: Record<string, string> = {}): FakeHtml => ({
             hasAttribute: mock((name: string) => name in attrs),

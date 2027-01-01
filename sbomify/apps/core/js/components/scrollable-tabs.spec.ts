@@ -88,7 +88,7 @@ describe('scrollable tabs', () => {
         late.scroller.clientWidth = 200;
         Object.assign(late.scroller, { scrollBy: (options: unknown) => { scrolls.push(options); } });
         const matchMedia = () => ({ matches: false });
-        const hadWindow = 'window' in scope;
+        const hadWindow = scope.window !== undefined;
         const window = hadWindow ? scope.window as Record<string, unknown> : {};
         const original = window.matchMedia;
         Object.assign(window, { matchMedia });
