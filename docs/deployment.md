@@ -288,12 +288,30 @@ the client secrets and tokens of integrations such as Slack and Vanta. Set
 a copy of the database alone does not give access to those services.
 
 Without the key they are stored unencrypted, and the log of the worker says so
-when it starts. Every other credential in this guide is read from the
-environment and is never written to the database.
+when it starts. The other service credentials in this guide are read from the
+environment and are not kept in the database.
 
 Keep a copy of the key, and not next to the database backups. If it is lost, the
 credentials cannot be recovered: enter the Dependency Track keys again and
 connect the integrations again.
+
+### Apply a changed key
+
+The containers read the key when they are created. Wherever the steps below say
+to apply the change, run:
+
+```bash
+docker compose --env-file ./override.env up -d
+```
+
+`docker compose restart` is not enough. It keeps the old values.
+
+With the Helm chart, run `helm upgrade`. If you set `secrets.existingSecret`,
+the chart cannot see that your Secret changed, so restart the pods yourself:
+
+```bash
+kubectl -n sbomify rollout restart deploy/sbomify-web deploy/sbomify-worker deploy/sbomify-scheduler
+```
 
 ### Turn it on
 
@@ -304,7 +322,8 @@ existing one:
    values, so none should be running when the key is set.
 2. Generate a key with `openssl rand -base64 32`, set it as
    `CREDENTIAL_ENCRYPTION_KEY` for the backend, the worker and the scheduler, and
-   restart them. From here on new values are encrypted. Older ones stay readable.
+   apply the change. From here on new values are encrypted. Older ones stay
+   readable.
 3. Encrypt the older ones:
 
    ```bash
@@ -314,9 +333,13 @@ existing one:
 ### Replace the key
 
 1. Move the current key to `CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, set a new one as
-   `CREDENTIAL_ENCRYPTION_KEY`, and restart. The fallback key only decrypts.
+   `CREDENTIAL_ENCRYPTION_KEY`, and apply the change. The fallback key only
+   decrypts.
 2. Run `encrypt_credentials` as above. It writes every value again with the new key.
-3. Remove `CREDENTIAL_ENCRYPTION_KEY_FALLBACK` and restart.
+3. Remove `CREDENTIAL_ENCRYPTION_KEY_FALLBACK` and apply the change.
+4. Run `encrypt_credentials` once more. Discard the old key only when it
+   succeeds. If it fails, some values still need the old key: put it back as the
+   fallback and repeat from step 2.
 
 `encrypt_credentials` can be repeated at any time. It fails and names the number
 of rows when there are credentials that no configured key can read.
@@ -326,7 +349,7 @@ of rows when there are credentials that no configured key can read.
 An earlier release would send the encrypted text to the other service as if it
 were the credential. Before going back to one, move the key to
 `CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, leave `CREDENTIAL_ENCRYPTION_KEY` empty,
-restart, and run `python manage.py encrypt_credentials --decrypt`.
+apply the change, and run `python manage.py encrypt_credentials --decrypt`.
 
 ## TLS and Authentication
 
