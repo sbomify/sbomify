@@ -370,9 +370,17 @@ def disconnect(team: Workspace, provider_key: str) -> ServiceResult[bool]:
     # workspace hold the same bot token, so revoking it here would cut the other
     # one off. A reconnect that landed since the delete holds it too.
     # Compared here and not in the query, which only sees encrypted text.
-    if deleted_token in Integration.objects.filter(provider=provider_key).values_list("access_token", flat=True):
+    other_tokens = list(Integration.objects.filter(provider=provider_key).values_list("access_token", flat=True))
+    if deleted_token in other_tokens:
         logger.info("Kept the %s credential for workspace %s: another connection uses it", provider_key, team.key)
         return ServiceResult.success(False)
+    if any(isinstance(token, UnreadableCredential) for token in other_tokens):
+        logger.warning(
+            "Kept the %s credential for workspace %s: another connection that cannot be decrypted may use it",
+            provider_key,
+            team.key,
+        )
+        return ServiceResult.success(True)
     return ServiceResult.success(not _revoke(provider, deleted_token, team))
 
 

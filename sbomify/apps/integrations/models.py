@@ -31,7 +31,8 @@ TOKEN_REFRESH_LEEWAY = timedelta(minutes=5)
 class Integration(models.Model):
     """A workspace's live connection to one provider.
 
-    Credentials are encrypted in the database, which is the same treatment
+    Credentials are encrypted in the database when ``CREDENTIAL_ENCRYPTION_KEY``
+    is set (``core/credentials.py``), which is the same treatment
     ``vulnerability_scanning.DependencyTrackServer.api_key`` gets: they are
     secrets held for a server-to-server call, and no form of them reaches a
     template, an API schema or a log line. Not even a redacted tail: the access

@@ -255,6 +255,24 @@ def test_a_shared_slack_token_is_not_revoked(integration, sample_team_with_owner
     assert connections.disconnect(other, "slack").value is False
 
 
+def test_a_slack_token_is_not_revoked_while_another_one_is_unreadable(
+    integration, keys, sample_team_with_owner_member, monkeypatch  # noqa: F811
+) -> None:
+    """The unreadable one may be the same token, and the other workspace needs it when the key is back."""
+    from sbomify.apps.teams.models import Workspace
+
+    def fail(*args):
+        raise AssertionError("another workspace may still use this token")
+
+    monkeypatch.setattr(connections, "_revoke", fail)
+    Integration.objects.create(team=sample_team_with_owner_member.team, provider="slack", access_token="xoxb-shared")
+    keys.CREDENTIAL_ENCRYPTION_KEY = KEY_B
+    other = Workspace.objects.create(name="Other")
+    Integration.objects.create(team=other, provider="slack", access_token="xoxb-shared")
+
+    assert connections.disconnect(other, "slack").value is True, "the provider may still accept it"
+
+
 @pytest.mark.parametrize("bad", ["too-short", "change-me-in-production", "é" * 44])
 @pytest.mark.parametrize("name", ["CREDENTIAL_ENCRYPTION_KEY", "CREDENTIAL_ENCRYPTION_KEY_FALLBACK"])
 def test_a_malformed_key_is_refused_without_showing_it(keys, name, bad) -> None:
