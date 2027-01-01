@@ -17,7 +17,7 @@ from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
-from sbomify.apps.teams.models import Invitation, Member, Workspace
+from sbomify.apps.teams.models import Member, Workspace
 
 from .access_models import AccessRequest, NDASignature
 from .access_schemas import (
@@ -33,6 +33,7 @@ from .services.access_emails import (
     notify_access_revoked,
     notify_admins_of_access_request,
 )
+from .services.reader_access import end_guest_access
 
 # Anyone already in the workspace, internal or external — they do not need to
 # ask for access they already have.
@@ -653,6 +654,8 @@ def reject_access_request(request: HttpRequest, request_id: str) -> Any:
         access_request.decided_at = timezone.now()
         access_request.save()
 
+        end_guest_access(access_request)
+
     # Invalidate cache after transaction commits
     transaction.on_commit(lambda: _invalidate_access_requests_cache(access_request.team))
 
@@ -712,17 +715,7 @@ def revoke_access_request(request: HttpRequest, request_id: str) -> Any:
         access_request.revoked_at = timezone.now()
         access_request.save()
 
-        # Remove guest membership
-        try:
-            guest_member = Member.objects.get(team=access_request.team, user=access_request.user, role="guest")
-            guest_member.delete()
-        except Member.DoesNotExist:
-            # Guest member doesn't exist, nothing to remove
-            pass
-        # An invitation from before the revocation must not let them back in
-        Invitation.objects.filter(
-            team=access_request.team, email__iexact=access_request.user.email, role=ROLE_GUEST
-        ).delete()
+        end_guest_access(access_request)
 
     # Cache invalidation outside transaction
     # Invalidate cache after transaction commits

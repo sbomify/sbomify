@@ -54,11 +54,18 @@ def list_reader_access_requests(user: Any, secure: bool = True) -> ServiceResult
     return ServiceResult.success(rows)
 
 
+def end_guest_access(access_request: AccessRequest) -> None:
+    """Take away what lets a rejected or revoked reader in: a guest membership and an open guest invitation."""
+    team, user = access_request.team, access_request.user
+    Member.objects.filter(team=team, user=user, role=ROLE_GUEST).delete()
+    Invitation.objects.filter(team=team, email__iexact=user.email, role=ROLE_GUEST).delete()
+
+
 @transaction.atomic
 def reopen_for_invitation(invitation: Invitation, user: Any) -> None:
     """Let the invitation ``user`` accepts replace a rejection or revocation from before it was sent.
 
-    A revoked request that stays closed takes the new guest membership away again.
+    A guest invitation from before the decision is spent, along with the membership it just gave.
     With an NDA to sign, the request waits for the signature, which approves it.
     """
     team = invitation.team
@@ -68,6 +75,7 @@ def reopen_for_invitation(invitation: Invitation, user: Any) -> None:
     if invitation.role == ROLE_GUEST:
         closed_at = access_request.revoked_at or access_request.decided_at or access_request.requested_at
         if closed_at >= invitation.created_at:
+            end_guest_access(access_request)
             return
     elif Member.objects.filter(team=team, user=user).exists():
         # A member's access comes from the role, so the old decision can stay as it is.

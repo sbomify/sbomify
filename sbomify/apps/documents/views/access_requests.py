@@ -35,6 +35,7 @@ from sbomify.apps.documents.services.access_emails import (
     notify_access_revoked,
     notify_admins_of_access_request,
 )
+from sbomify.apps.documents.services.reader_access import end_guest_access
 from sbomify.apps.teams.branding import build_branding_context
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
@@ -1196,6 +1197,8 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 access_request.decided_at = timezone.now()
                 access_request.save()
 
+                end_guest_access(access_request)
+
             elif action == "revoke":
                 # Check status inside transaction after locking
                 if access_request.status != AccessRequest.Status.APPROVED:
@@ -1218,14 +1221,7 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 access_request.revoked_at = timezone.now()
                 access_request.save()
 
-                # Remove guest membership
-                try:
-                    Member.objects.get(team=team, user=access_request.user, role="guest").delete()
-                except Member.DoesNotExist:
-                    # Guest member doesn't exist, nothing to remove
-                    pass
-                # An invitation from before the revocation must not let them back in
-                Invitation.objects.filter(team=team, email__iexact=access_request.user.email, role=ROLE_GUEST).delete()
+                end_guest_access(access_request)
 
             elif action == "clear_rejection":
                 # Check status inside transaction after locking

@@ -13,6 +13,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from sbomify.apps.core.models import Component
 from sbomify.apps.core.services.access_control import _check_gated_access
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
@@ -101,14 +102,56 @@ def test_a_new_invitation_lets_the_reader_back_in(
     assert (past.status, past.revoked_by) == (status, sample_user)
 
 
-@pytest.mark.parametrize("how", ["link", "settings", "login"])
-def test_an_invitation_from_before_the_revocation_does_not(closed_request: AccessRequest, reader: Any, how: str) -> None:
-    _accept(_invite(closed_request.team, reader.email, sent_ago=timedelta(days=1)), reader, how)
+def _reject_instead(closed_request: AccessRequest) -> None:
+    """Rejected an hour ago, never approved."""
+    AccessRequest.objects.update(
+        status=Status.REJECTED, decided_at=closed_request.revoked_at, revoked_at=None, revoked_by=None
+    )
 
-    assert _check_gated_access(reader, closed_request.team) == (False, False)
+
+@pytest.mark.parametrize("status", [Status.REVOKED, Status.REJECTED])
+@pytest.mark.parametrize("how", ["link", "settings", "login"])
+def test_an_invitation_from_before_the_decision_does_not(
+    closed_request: AccessRequest, reader: Any, how: str, status: str
+) -> None:
+    team = closed_request.team
+    if status == Status.REJECTED:
+        _reject_instead(closed_request)
+
+    _accept(_invite(team, reader.email, sent_ago=timedelta(days=1)), reader, how)
+
+    assert not Member.objects.filter(team=team, user=reader).exists()
+    assert not Invitation.objects.exists()
+    assert _check_gated_access(reader, team) == (False, False)
     closed_request.refresh_from_db()
-    assert closed_request.status == Status.REVOKED
+    assert closed_request.status == status
     assert not closed_request.past_decisions.exists()
+
+
+@pytest.mark.parametrize("status", [Status.REVOKED, Status.REJECTED])
+@pytest.mark.parametrize("how", ["link", "settings", "login"])
+def test_with_an_nda_an_older_invitation_leaves_the_decision_to_the_admins(
+    closed_request: AccessRequest, nda: Document, reader: Any, how: str, status: str
+) -> None:
+    team = closed_request.team
+    if status == Status.REJECTED:
+        _reject_instead(closed_request)
+    component = Component.objects.create(name="Gated", team=team, visibility=Component.Visibility.GATED)
+
+    client = _accept(_invite(team, reader.email, sent_ago=timedelta(days=1)), reader, how)
+    client.get(reverse("core:component_details_public", kwargs={"component_id": component.id}))
+
+    closed_request.refresh_from_db()
+    assert closed_request.status == status
+
+    client.post(reverse("documents:request_access", kwargs={"workspace_key": team.key}))
+    page = reverse("documents:sign_nda", kwargs={"workspace_key": team.key, "request_id": closed_request.id})
+    client.post(page, {"signed_name": "Reader", "consent": "on"})
+
+    assert NDASignature.objects.live().filter(access_request=closed_request).exists()
+    closed_request.refresh_from_db()
+    assert closed_request.status == Status.PENDING
+    assert _check_gated_access(reader, team) == (False, False)
 
 
 @pytest.mark.parametrize("role", ["guest", "member"])
@@ -147,27 +190,59 @@ def test_a_member_who_joined_by_role_keeps_the_old_decision(closed_request: Acce
 
 
 @pytest.mark.parametrize("through", ["api", "queue"])
-def test_a_revocation_takes_back_the_open_guest_invitation(
-    closed_request: AccessRequest, sample_user: Any, reader: Any, through: str
+@pytest.mark.parametrize(
+    ("action", "before", "after"),
+    [("revoke", Status.APPROVED, Status.REVOKED), ("reject", Status.PENDING, Status.REJECTED)],
+)
+def test_a_decision_against_a_reader_ends_their_guest_access(
+    closed_request: AccessRequest, sample_user: Any, reader: Any, action: str, before: str, after: str, through: str
 ) -> None:
+    """A reader who was invited while their request was open can be a guest before it is decided."""
     team = closed_request.team
-    AccessRequest.objects.update(status=Status.APPROVED, revoked_at=None, revoked_by=None)
+    AccessRequest.objects.update(status=before, revoked_at=None, revoked_by=None)
+    Member.objects.create(team=team, user=reader, role="guest")
     _invite(team, "Reader@example.com")
     other = _invite(team, "somebody-else@example.com")
     client = Client()
     setup_authenticated_client_session(client, team, sample_user)
 
     if through == "api":
-        client.post(reverse("api-1:revoke_access_request", kwargs={"request_id": closed_request.id}))
+        client.post(reverse(f"api-1:{action}_access_request", kwargs={"request_id": closed_request.id}))
     else:
         client.post(
             reverse("documents:access_request_queue", kwargs={"workspace_key": team.key}),
-            {"action": "revoke", "request_id": closed_request.id},
+            {"action": action, "request_id": closed_request.id},
         )
 
     closed_request.refresh_from_db()
-    assert closed_request.status == Status.REVOKED
+    assert closed_request.status == after
     assert list(Invitation.objects.filter(team=team)) == [other]
+    assert _check_gated_access(reader, team) == (False, False)
+
+
+@pytest.mark.parametrize("through", ["api", "queue"])
+def test_a_rejection_leaves_a_colleague_and_their_invitation_alone(
+    closed_request: AccessRequest, sample_user: Any, reader: Any, through: str
+) -> None:
+    team = closed_request.team
+    AccessRequest.objects.update(status=Status.PENDING, revoked_at=None, revoked_by=None)
+    Member.objects.create(team=team, user=reader, role="member")
+    invitation = _invite(team, reader.email, "admin")
+    client = Client()
+    setup_authenticated_client_session(client, team, sample_user)
+
+    if through == "api":
+        client.post(reverse("api-1:reject_access_request", kwargs={"request_id": closed_request.id}))
+    else:
+        client.post(
+            reverse("documents:access_request_queue", kwargs={"workspace_key": team.key}),
+            {"action": "reject", "request_id": closed_request.id},
+        )
+
+    closed_request.refresh_from_db()
+    assert closed_request.status == Status.REJECTED
+    assert Member.objects.get(team=team, user=reader).role == "member"
+    assert list(Invitation.objects.filter(team=team)) == [invitation]
 
 
 def test_an_invitation_that_ran_out_before_the_signature_leaves_the_decision_to_the_admins(
