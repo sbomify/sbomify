@@ -1,0 +1,71 @@
+---
+name: Repeatable Build
+
+# Builds the files that are generated from source, the frontend bundle and the
+# CSS of the login theme, twice and compares them bit for bit. It uses the
+# build stages of the Dockerfile, so these are the files that the image gets.
+# The container image itself is not compared.
+
+on:
+  schedule:
+    - cron: '0 4 * * 0'  # Sundays 04:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/repeatable-build.yml
+      - Dockerfile
+      - bin/minify-static-css.ts
+      - bun.lock
+      - keycloak/**
+      - package.json
+      - postcss.config.js
+      - vite.config.ts
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Build Twice and Compare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build twice
+        run: |
+          for build in 1 2; do
+            docker build --no-cache --target js-build-prod --tag "frontend:$build" .
+            docker build --no-cache --target keycloak-build --tag "theme:$build" .
+            {
+              docker run --rm "frontend:$build" find sbomify/static/dist sbomify/static/css sbomify/static/webfonts \
+                -type f -exec sha256sum {} +
+              docker run --rm "theme:$build" find themes/sbomify/login/resources/css -type f -exec sha256sum {} +
+            } | sort -k 2 > "build-$build.txt"
+          done
+
+      # A directory lists its files in another order on another file system.
+      # tmpfs shows output that depends on that order, which two builds on the
+      # same disk cannot show.
+      - name: Build the bundle on another file system
+        run: |
+          docker run --rm --tmpfs /js-build/sbomify/static/dist frontend:1 sh -ec '
+            bun x vite build >&2
+            find sbomify/static/dist -type f -exec sha256sum {} +
+          ' | sort -k 2 > build-tmpfs.txt
+
+      - name: Compare
+        run: |
+          diff build-1.txt build-2.txt
+          grep ' sbomify/static/dist/' build-1.txt | diff - build-tmpfs.txt
+          {
+            echo "## Repeatable build"
+            echo
+            echo "All $(wc -l < build-1.txt) files are the same in both builds."
+            echo
+            echo '```'
+            cat build-1.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
