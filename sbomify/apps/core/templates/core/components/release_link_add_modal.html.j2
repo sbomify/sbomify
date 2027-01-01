@@ -1,8 +1,11 @@
 {% comment %}
     The dialog that adds a release to the "Ships with" card. The card loads it
-    when it is asked for, open, and a saved link renders the card again.
+    when it is asked for, open, into a place beside the card on the release page.
+    A saved link renders the card again and closes the dialog.
 {% endcomment %}
-<div class="contents" x-data="{ showAddModal: true }">
+<div class="contents"
+     x-data="{ showAddModal: true }"
+     @release-link-saved="showAddModal = false">
     <c-modal teleport="false" id="addReleaseLinkModal" show="showAddModal" title="Add release">
     {% if link_candidates %}
         <form id="add-release-link-form"

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from django.db import connection
 from django.test import Client
@@ -123,6 +125,19 @@ def test_the_card_does_not_read_the_releases_it_could_add(client, app, toolchain
         Release.objects.create(product=toolchain.product, name=f"r{n}", version=f"r{n}")
     offered = client.get(f"{_url(app)}?add", HTTP_HX_REQUEST="true").content.decode()
     assert offered.count("<option") == 32
+
+
+def test_the_add_dialog_is_not_part_of_what_a_refresh_replaces(client, app, toolchain):
+    """The card's live region repaints on each change to the release. The dialog stays open until the link is saved."""
+    page = client.get(reverse("core:release_details", args=[app.product_id, app.id])).content.decode()
+    between = page[page.index('<div id="release-links"') : page.index('<div id="add-release-link"')]
+    assert len(re.findall(r"<div\b", between)) == between.count("</div>"), "the region ends before the dialog's place"
+
+    dialog = client.get(f"{_url(app)}?add", HTTP_HX_REQUEST="true").content.decode()
+    saved = _post(client, app, "add", toolchain)
+    assert saved["HX-Trigger"] == "release-link-saved"
+    assert f'@{saved["HX-Trigger"]}="showAddModal = false"' in dialog
+    assert "release-link-saved" not in _post(client, app, "add", toolchain)["HX-Trigger"], "a refused link keeps it open"
 
 
 def test_the_latest_release_takes_no_links(client, app, toolchain):

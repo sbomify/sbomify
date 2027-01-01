@@ -201,6 +201,8 @@
          {% if not linked_releases and not can_manage_links %}hidden{% endif %}>
         {% include 'core/components/release_links_card.html.j2' %}
     </div>
+    {# Outside the region, so a refresh of the card leaves an open dialog and the choice in it alone. #}
+    {% if can_manage_links %}<div id="add-release-link" class="contents"></div>{% endif %}
     {# Release Artifacts #}
     <div>
         {% include 'core/components/release_artifacts.html.j2' with release_id=release.id product_id=release.product.id can_edit=release.has_crud_permissions is_latest=release.is_latest artifact_vulnerabilities=vulnerabilities.artifacts %}

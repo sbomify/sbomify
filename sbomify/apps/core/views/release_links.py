@@ -35,4 +35,6 @@ class ReleaseLinksView(HtmxFragmentMixin, GuestAccessBlockedMixin, LoginRequired
         result = build_release_links_context(request, release_id)
         if not result.ok:
             return htmx_error_response(result.error or "Release not found")
-        return render(request, self.template_name, result.value)
+        response = render(request, self.template_name, result.value)
+        response["HX-Trigger"] = "release-link-saved"
+        return response
