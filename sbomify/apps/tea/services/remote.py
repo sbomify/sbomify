@@ -109,6 +109,9 @@ def _check_connections(session: requests.Session) -> None:
     adapter = CheckedAdapter(check_address, max_retries=replaced.max_retries)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
+    # requests reads the whole body of a redirect, with no limit, even when told not to
+    # follow it. Nothing here lets it follow one, so it does not have to know of them.
+    session.get_redirect_target = lambda resp: None  # type: ignore[method-assign]
 
 
 def fetch_well_known(domain: str) -> TeaWellKnown:

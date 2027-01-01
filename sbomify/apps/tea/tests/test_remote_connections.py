@@ -88,7 +88,7 @@ def certificate(tmp_path, monkeypatch) -> ssl.SSLContext:
 
 
 class Server(ThreadingHTTPServer):
-    """Answers every path in ``answers`` and remembers who connected and what was asked."""
+    """Answers every path in ``answers`` and remembers who connected, what was asked and what was read in full."""
 
     daemon_threads = True
 
@@ -97,6 +97,7 @@ class Server(ThreadingHTTPServer):
         self.tls = tls
         self.connections = 0
         self.asked: list[tuple[str, str]] = []
+        self.sent: list[str] = []
         self.answers: dict[str, tuple[int, dict[str, str], bytes]] = {RELEASES: (200, {}, NO_RELEASES)}
         super().__init__((address, port), Handler)
 
@@ -123,7 +124,11 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in {"Content-Length": str(len(body)), **headers}.items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except OSError:
+            return  # the client closed the connection before it read everything
+        self.server.sent.append(url)
 
     def log_message(self, *args) -> None:
         pass
@@ -306,6 +311,32 @@ def test_discovery_stops_reading_a_document_at_the_limit(dns, serve, certificate
 
     with pytest.raises(TeaDiscoveryError, match="is over"):
         remote.fetch_well_known(f"{NAME}:{public.port}")
+
+
+# More than the sockets in between hold, so the server can only send it all to a client that reads it.
+LONG_BODY = bytes(32 * 1024 * 1024)
+
+
+def test_discovery_does_not_read_the_body_of_a_redirect(dns, serve, certificate):
+    public = serve(PUBLIC, tls=certificate)
+    dns[NAME] = [[PUBLIC]]
+    public.answers["/.well-known/tea"] = (302, {"Location": "/tea.json"}, LONG_BODY)
+    public.answers["/tea.json"] = _discovery(f"https://{NAME}:{public.port}/tea")
+
+    assert remote.connect(f"{NAME}:{public.port}").spec_version == "1.0.0"
+    assert public.sent == ["/tea.json"]
+
+
+def test_an_api_read_does_not_read_the_body_of_a_redirect(dns, serve, certificate):
+    public = serve(PUBLIC, tls=certificate)
+    dns[NAME] = [[PUBLIC]]
+    public.answers[RELEASES] = (302, {"Location": "/other"}, LONG_BODY)
+
+    with pytest.raises(ExternalServiceError):
+        _releases(f"https://{NAME}:{public.port}")
+
+    assert [url for _host, url in public.asked] == [RELEASES]
+    assert public.sent == []
 
 
 def test_discovery_reads_a_document_with_a_byte_order_mark(dns, serve, certificate):
