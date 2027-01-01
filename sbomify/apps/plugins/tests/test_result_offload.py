@@ -26,6 +26,7 @@ from django.utils import timezone
 from pytest_mock import MockerFixture
 
 from sbomify.apps.core.models import Component, Product, Release
+from sbomify.apps.core.tests.shared_fixtures import owner_request
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.offload import (
     DEFAULT_OFFLOAD_AFTER_DAYS,
@@ -760,7 +761,7 @@ class TestAMissingPayloadIsNotAnEmptyOne:
 
 @pytest.mark.django_db
 class TestTheApiDegradesRatherThanFailing:
-    def test_an_unreadable_payload_serialises_without_it(self, sbom, bucket, rf, monkeypatch):
+    def test_an_unreadable_payload_serialises_without_it(self, sbom, bucket):
         """One bad object must not blank the assessments response for the SBOM,
         the same treatment a result failing schema validation already gets."""
         from sbomify.apps.plugins.apis import get_sbom_assessments
@@ -770,16 +771,13 @@ class TestTheApiDegradesRatherThanFailing:
         offload_assessment_results()
         bucket.objects.clear()
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        request = rf.get("/")
-        request.user = None
-        response = get_sbom_assessments(request, sbom.id)
+        response = get_sbom_assessments(owner_request(sbom.component.team), sbom.id)
 
         by_id = {run.id: run for run in response.all_runs}
         assert by_id[str(superseded.id)].result is None
         assert by_id[str(current.id)].result is not None
 
-    def test_an_offloaded_history_row_is_served_from_storage_without_findings(self, sbom, bucket, rf, monkeypatch):
+    def test_an_offloaded_history_row_is_served_from_storage_without_findings(self, sbom, bucket):
         """A history row is the result minus its findings, inline or moved: the
         stored payload supplies the envelope, never the findings array."""
         from sbomify.apps.plugins.apis import get_sbom_assessments
@@ -788,10 +786,7 @@ class TestTheApiDegradesRatherThanFailing:
         superseded = _run(sbom, days_ago=800, result=_result(total=2))
         offload_assessment_results()
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        request = rf.get("/")
-        request.user = None
-        response = get_sbom_assessments(request, sbom.id)
+        response = get_sbom_assessments(owner_request(sbom.component.team), sbom.id)
 
         served = {run.id: run for run in response.all_runs}[str(superseded.id)]
         assert served.result is not None
@@ -1049,32 +1044,31 @@ class TestTheRunFindingsCardReadsStorage:
     would list no findings at all, the one answer an unreachable payload must
     never give."""
 
-    def _page(self, run, sbom, rf, monkeypatch):
+    def _page(self, run, sbom):
         from sbomify.apps.plugins.services.run_findings import build_run_findings_page
 
-        monkeypatch.setattr("sbomify.apps.plugins.apis._readable_sbom", lambda request, sbom_id: sbom)
-        return build_run_findings_page(rf.get("/"), str(run.id))
+        return build_run_findings_page(owner_request(sbom.component.team), str(run.id))
 
-    def test_an_offloaded_run_pages_the_same_findings(self, sbom, bucket, rf, monkeypatch):
+    def test_an_offloaded_run_pages_the_same_findings(self, sbom, bucket):
         _run(sbom, days_ago=400)
         superseded = _run(sbom, days_ago=800)
-        before = self._page(superseded, sbom, rf, monkeypatch)
+        before = self._page(superseded, sbom)
         assert offload_assessment_results() == 1
         superseded.refresh_from_db()
 
-        after = self._page(superseded, sbom, rf, monkeypatch)
+        after = self._page(superseded, sbom)
 
         assert before.ok and len(before.value.findings) == 2
         assert after.ok and after.value.panel == before.value.panel
 
-    def test_an_unreadable_payload_is_an_error_not_an_empty_page(self, sbom, bucket, rf, monkeypatch):
+    def test_an_unreadable_payload_is_an_error_not_an_empty_page(self, sbom, bucket):
         _run(sbom, days_ago=400)
         superseded = _run(sbom, days_ago=800)
         assert offload_assessment_results() == 1
         superseded.refresh_from_db()
         bucket.objects.clear()
 
-        page = self._page(superseded, sbom, rf, monkeypatch)
+        page = self._page(superseded, sbom)
 
         assert not page.ok and page.status_code == 503
 

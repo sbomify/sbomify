@@ -4,6 +4,7 @@ import pytest
 from django.test import Client
 
 from sbomify.apps.core.models import Component
+from sbomify.apps.core.tests.shared_fixtures import register_plugin
 from sbomify.apps.plugins.apis import _is_run_failing
 from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.sboms.models import SBOM
@@ -64,15 +65,18 @@ def test_assessments_not_leaked_for_private_sbom(sample_team_with_owner_member):
 
 
 @pytest.mark.django_db
-def test_assessments_visible_for_public_sbom(sample_team_with_owner_member):
-    """A public SBOM's assessments remain readable anonymously (badges/public pages)."""
+def test_a_public_sbom_keeps_its_scan_for_the_workspace(sample_team_with_owner_member):
+    """A signed-in member reads the scan of a public SBOM; a reader from outside does not."""
     sbom = _sbom(sample_team_with_owner_member.team, Component.Visibility.PUBLIC)
+    register_plugin("osv")
     _run(sbom, {"total_findings": 3, "by_severity": {"high": 3}})
+    member = Client()
+    member.force_login(sample_team_with_owner_member.user)
 
-    resp = Client().get(f"/api/v1/plugins/assessments/{sbom.id}")
-
-    assert resp.status_code == 200
-    assert len(resp.json()["all_runs"]) == 1
+    for client, runs in ((member, 1), (Client(), 0)):
+        resp = client.get(f"/api/v1/plugins/assessments/{sbom.id}")
+        assert resp.status_code == 200
+        assert len(resp.json()["all_runs"]) == runs
 
 
 @pytest.mark.django_db

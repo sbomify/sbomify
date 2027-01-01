@@ -485,7 +485,7 @@ def register_tools(mcp: FastMCP) -> None:
         """
 
         def query() -> dict[str, Any]:
-            from sbomify.apps.plugins.models import AssessmentRun
+            from sbomify.apps.plugins.latest import shown_runs
             from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 
             _get_artifact(principal, artifact_id)
@@ -494,7 +494,8 @@ def register_tools(mcp: FastMCP) -> None:
             # de-TOAST each superseded run's result blob only to discard it.
             # `result` itself is never read, so it stays deferred.
             runs = (
-                AssessmentRun.objects.filter(sbom_id=artifact_id)
+                shown_runs()
+                .filter(sbom_id=artifact_id)
                 .exclude(category=AssessmentCategory.SECURITY.value)
                 .order_by("plugin_name", "-created_at", "-id")
                 .distinct("plugin_name")

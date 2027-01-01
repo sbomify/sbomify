@@ -418,7 +418,6 @@ class TestASkippedScanCanBeRerun:
     def test_the_rerun_endpoint_queues_a_skipped_scan(self, sample_sbom, sample_user, dt, mocker):
         self._scan(sample_sbom, self._skipped())
         send = mocker.patch("sbomify.apps.plugins.apis.run_assessment_task.send")
-        mocker.patch("sbomify.apps.plugins.apis.announce_assessment_started")
 
         response = _client_as(sample_sbom, sample_user, "owner").post(
             f"/api/v1/plugins/assessments/{sample_sbom.id}/{DT}/rerun"

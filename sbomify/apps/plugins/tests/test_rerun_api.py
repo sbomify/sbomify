@@ -8,12 +8,18 @@ gates it has to hold.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
 import pytest
+from django.db import close_old_connections
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from sbomify.apps.core.tests.fixtures import sample_user  # noqa: F401
-from sbomify.apps.plugins.models import RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from sbomify.apps.plugins.tasks import run_assessment_task
 from sbomify.apps.sboms.models import SBOM, Component
 from sbomify.apps.sboms.tests.fixtures import (  # noqa: F401
     sample_component,
@@ -180,6 +186,101 @@ class TestRerunIsGated:
 
         assert response.status_code == 400
         send.assert_not_called()
+
+
+class TestOneRunAtATime:
+    """A re-run is refused while the last one is queued or running, so a loop cannot fill the queue."""
+
+    @pytest.fixture
+    def send(self, enabled_plugin, mocker):
+        return mocker.patch("sbomify.apps.plugins.apis.run_assessment_task.send")
+
+    def test_a_second_request_is_refused(self, owner_client, sample_sbom, send):  # noqa: F811
+        assert owner_client.post(_url(sample_sbom.id)).status_code == 202
+
+        response = owner_client.post(_url(sample_sbom.id))
+
+        assert response.status_code == 409
+        assert response.json()["detail"].startswith("This assessment is already queued or running.")
+        send.assert_called_once()
+
+    def test_the_queued_run_is_on_record(self, owner_client, sample_sbom, sample_user, send):  # noqa: F811
+        owner_client.post(_url(sample_sbom.id))
+
+        run = AssessmentRun.objects.get(sbom=sample_sbom, plugin_name="osv")
+        assert (run.status, run.run_reason, run.triggered_by_user_id) == ("pending", "manual", sample_user.id)
+        assert send.call_args.kwargs["_existing_run_id"] == str(run.id)
+
+    @pytest.mark.parametrize(
+        ("state", "expected"),
+        [
+            ({"status": "completed"}, 202),
+            ({"status": "failed"}, 202),
+            ({"status": "running", "started": 0.5}, 409),
+            # Nothing came back for it within the hour the sweep allows, so it must not refuse for ever.
+            ({"status": "pending"}, 202),
+            # Three hours old and waiting for its next attempt.
+            ({"status": "pending", "retry_in": 0.5}, 409),
+        ],
+    )
+    def test_what_counts_as_in_progress(self, owner_client, sample_sbom, send, state, expected):  # noqa: F811
+        now = timezone.now()
+        run = AssessmentRun.objects.create(
+            sbom=sample_sbom,
+            plugin_name="osv",
+            plugin_version="1.0.0",
+            category="security",
+            run_reason="manual",
+            status=state["status"],
+            started_at=now - timedelta(hours=state["started"]) if "started" in state else None,
+            retry_at=now + timedelta(hours=state["retry_in"]) if "retry_in" in state else None,
+        )
+        AssessmentRun.objects.filter(pk=run.pk).update(created_at=now - timedelta(hours=3))
+
+        assert owner_client.post(_url(sample_sbom.id)).status_code == expected
+
+    def test_another_plugin_is_not_held_up(self, owner_client, sample_sbom, send):  # noqa: F811
+        RegisteredPlugin.objects.get_or_create(
+            name="sbom-verification", defaults={"display_name": "Verification", "category": "attestation"}
+        )
+        TeamPluginSettings.objects.update(enabled_plugins=["osv", "sbom-verification"])
+        owner_client.post(_url(sample_sbom.id))
+
+        assert owner_client.post(_url(sample_sbom.id, "sbom-verification")).status_code == 202
+
+    def test_a_request_that_could_not_be_queued_blocks_nothing(self, owner_client, sample_sbom, send):  # noqa: F811
+        send.side_effect = ConnectionError("broker down")
+        with pytest.raises(ConnectionError):
+            owner_client.post(_url(sample_sbom.id))
+        send.side_effect = None
+
+        assert owner_client.post(_url(sample_sbom.id)).status_code == 202
+
+    def test_a_run_that_cannot_start_leaves_no_row(self, owner_client, sample_sbom, enabled_plugin, send):  # noqa: F811
+        """The plugin was disabled between the request and the worker."""
+        owner_client.post(_url(sample_sbom.id))
+        RegisteredPlugin.objects.filter(name="osv").update(is_enabled=False)
+
+        run_assessment_task(**send.call_args.kwargs)
+
+        assert not AssessmentRun.objects.filter(sbom=sample_sbom).exists()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_only_one_of_several_requests_at_once_is_queued(self, owner_client, sample_sbom, send):  # noqa: F811
+        def post(_):
+            close_old_connections()
+            try:
+                client = Client()
+                client.cookies = owner_client.cookies
+                return client.post(_url(sample_sbom.id)).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            statuses = sorted(pool.map(post, range(4)))
+
+        assert statuses == [202, 409, 409, 409]
+        assert AssessmentRun.objects.filter(sbom=sample_sbom).count() == 1
 
 
 def test_component_and_sbom_models_are_importable():

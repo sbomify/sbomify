@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
@@ -149,32 +150,22 @@ def trigger_plugin_assessments(sender: type[SBOM], instance: SBOM, created: bool
 
         logger.info(f"Triggering plugin assessments for SBOM {instance.id} (team: {team.key})")
 
-        sbom_id = instance.id
-        team_id = str(team.id)
-
-        def _enqueue_assessments() -> None:
-            try:
-                # One enqueue call per SBOM. No category filter — all enabled
-                # plugins run once against this SBOM. The orchestrator populates
-                # the releases M2M at completion time from the current
-                # ReleaseArtifact state (which update_latest_release_on_sbom_created
-                # has already committed by the time this on_commit callback runs).
-                enqueued = enqueue_assessments_for_sbom(
-                    sbom_id=sbom_id,
-                    team_id=team_id,
-                    run_reason=RunReason.ON_UPLOAD,
-                )
-                if enqueued:
-                    logger.info(f"Enqueued {len(enqueued)} plugin assessments for SBOM {sbom_id}: {enqueued}")
-                else:
-                    logger.debug(f"No plugin assessments enqueued for SBOM {sbom_id}")
-            except Exception:
-                logger.warning(
-                    f"Failed to enqueue plugin assessments for SBOM {sbom_id} (message broker may be unavailable)",
-                    exc_info=True,
-                )
-
-        run_on_commit(_enqueue_assessments)
+        # In the transaction that stores the SBOM, so an SBOM is never there without
+        # the runs it is waiting for. Their messages go out once it commits. The
+        # savepoint keeps a failure here from taking the upload with it.
+        with transaction.atomic():
+            # One enqueue call per SBOM. No category filter: all enabled plugins
+            # run once against this SBOM. The orchestrator populates the releases
+            # M2M at completion time from the current ReleaseArtifact state.
+            enqueued = enqueue_assessments_for_sbom(
+                sbom_id=instance.id,
+                team_id=str(team.id),
+                run_reason=RunReason.ON_UPLOAD,
+            )
+        if enqueued:
+            logger.info(f"Enqueued {len(enqueued)} plugin assessments for SBOM {instance.id}: {enqueued}")
+        else:
+            logger.debug(f"No plugin assessments enqueued for SBOM {instance.id}")
 
     except ImportError as e:
         logger.error(f"Failed to import plugin modules for SBOM {instance.id}: {e}", exc_info=True)

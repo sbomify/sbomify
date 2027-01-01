@@ -142,6 +142,30 @@ class TestResolution:
         assert counts["resolved"] == 0
         assert VulnerabilityLifecycle.objects.get().is_open is True
 
+    @pytest.mark.parametrize(("skipped", "error_count", "stays"), [(False, 0, True), (True, 0, False), (False, 1, False)])
+    def test_a_scan_overtaken_by_a_later_one_closes_nothing(self, sample_sbom, skipped, error_count, stays):
+        """Two scans overlap and the one that began first ends last. Readers show the other,
+        unless that one saw nothing."""
+        _scan(sample_sbom, "CVE-2099-1")
+        overtaken = _run(sample_sbom, status="running")
+        later = AssessmentRun.objects.create(
+            sbom=sample_sbom,
+            plugin_name="osv",
+            plugin_version="1.0.0",
+            category="security",
+            status="completed",
+            result=_result("CVE-2099-1", skipped=skipped),
+        )
+        later.result["summary"]["error_count"] = error_count
+        later.save()
+        record_run(later)
+
+        overtaken.status = "completed"
+        overtaken.save()
+        record_run(overtaken)
+
+        assert VulnerabilityLifecycle.objects.get().is_open is stays
+
     def test_one_scanner_does_not_close_another_scanners_findings(self, sample_sbom):
         """OSV and Dependency Track see different things."""
         _scan(sample_sbom, "CVE-2021-44228", plugin="dependency-track")
@@ -224,3 +248,73 @@ class TestNonVulnerabilities:
         _scan(sample_sbom, "dependency-track:unsupported-format")
 
         assert VulnerabilityLifecycle.objects.count() == 0
+
+
+class TestWhatAFoldCosts:
+    """Dependency Track polls every hour, so a fold runs once per SBOM per hour whatever it finds."""
+
+    def test_the_writes_do_not_grow_with_the_findings(self, sample_sbom, django_assert_max_num_queries):
+        many = [f"CVE-2021-{number}" for number in range(200)]
+        with django_assert_max_num_queries(12):
+            assert _scan(sample_sbom, *many)["opened"] == 200
+        with django_assert_max_num_queries(12):
+            assert _scan(sample_sbom, *many)["seen"] == 200
+        with django_assert_max_num_queries(16):
+            assert _scan(sample_sbom)["resolved"] == 200
+
+    def test_a_new_rating_is_kept_and_a_missing_one_changes_nothing(self, sample_sbom):
+        _scan(sample_sbom, "CVE-1", "CVE-2", "CVE-3")
+        run = _run(sample_sbom)
+        run.result = {
+            "findings": [
+                {"id": "CVE-1", "severity": "critical"},
+                {"id": "CVE-2", "severity": "low"},
+                {"id": "CVE-3"},
+            ]
+        }
+
+        record_run(run)
+
+        assert dict(VulnerabilityLifecycle.objects.values_list("advisory_id", "severity")) == {
+            "CVE-1": "critical",
+            "CVE-2": "low",
+            "CVE-3": "high",
+        }
+
+    def test_a_compliance_check_does_not_hold_a_vulnerability_open(self, sample_sbom):
+        _scan(sample_sbom, "CVE-2021-44228")
+        AssessmentRun.objects.create(
+            sbom=sample_sbom,
+            plugin_name="checksum",
+            plugin_version="1.0.0",
+            category="compliance",
+            status="completed",
+            result=_result("CVE-2021-44228"),
+        )
+
+        assert _scan(sample_sbom)["resolved"] == 1
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_fold_does_not_hold_up_a_new_sbom_of_the_component(self, sample_sbom, sample_component):
+        """The foreign key of the new row only needs the component to keep its id."""
+        from django.db import connection, transaction
+        from django.db.utils import OperationalError
+
+        from sbomify.apps.sboms.models import SBOM
+
+        other = connection.copy()
+        try:
+            with transaction.atomic():
+                _scan(sample_sbom, "CVE-2021-44228")
+                with other.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '2s'")
+                    try:
+                        cursor.execute(
+                            f"SELECT id FROM {SBOM._meta.get_field('component').related_model._meta.db_table} "
+                            "WHERE id = %s FOR KEY SHARE",
+                            [sample_component.pk],
+                        )
+                    except OperationalError:
+                        pytest.fail("the fold locks out every new SBOM of the component")
+        finally:
+            other.close()

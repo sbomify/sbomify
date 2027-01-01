@@ -9,19 +9,22 @@ longer tracks is not monitored.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
 from sbomify.apps.plugins.builtins.dependency_track import DependencyTrackPlugin
-from sbomify.apps.plugins.models import TeamPluginSettings
+from sbomify.apps.plugins.models import AssessmentRun, TeamPluginSettings
+from sbomify.apps.plugins.orchestrator import PluginOrchestrator
 from sbomify.apps.plugins.sdk.base import RetryLaterError
+from sbomify.apps.plugins.sdk.enums import RunReason
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.vulnerability_scanning.clients import DependencyTrackAPIError
 from sbomify.apps.vulnerability_scanning.models import (
@@ -142,13 +145,13 @@ class TestScanFromTheTree:
         scan.holder.delete()
 
         with (
-            patch(f"{TASKS}.sync_dt_release_tree.send") as send,
+            patch(f"{TASKS}.queue_dt_release_tree") as send,
             django_capture_on_commit_callbacks(execute=True),
         ):
             outcome = _assess(scan, _client())
 
         assert isinstance(outcome, RetryLaterError)
-        send.assert_called_with(str(scan.team.id), generation=ANY)
+        send.assert_called_with(str(scan.team.id))
 
     def test_an_untracked_sbom_outside_the_tree_is_not_monitored(self, scan):
         result = _assess(scan, _client(), sbom=scan.old)
@@ -172,7 +175,7 @@ class TestScanFromTheTree:
         twin = _sbom(scan.component, "4.1.0", fmt="spdx")
 
         with (
-            patch(f"{TASKS}.sync_dt_release_tree.send") as send,
+            patch(f"{TASKS}.queue_dt_release_tree") as send,
             django_capture_on_commit_callbacks(execute=True),
         ):
             result = _assess(scan, _client(), sbom=twin)
@@ -313,3 +316,41 @@ class TestScanFromTheTree:
             result = _assess(scan, _client(), sbom=spdx)
 
         assert result.findings[0].id == "dependency-track:unsupported-format"
+
+
+@pytest.mark.django_db
+class TestTheDocumentIsNotDownloaded:
+    """The tree uploads the SBOM. A scan reads findings, every hour, and has no use for the document."""
+
+    def _run(self, scan, sbom: SBOM, document: bytes) -> tuple[AssessmentRun, MagicMock]:
+        with (
+            patch.object(DependencyTrackPlugin, "_team_has_dt_enabled", return_value=True),
+            patch(f"{TREE}.workspace_server", return_value=scan.server),
+            patch("sbomify.apps.vulnerability_scanning.clients.DependencyTrackClient", return_value=_client()),
+            patch("sbomify.apps.core.object_store.StorageClient.get_sbom_data", return_value=document) as download,
+        ):
+            run = PluginOrchestrator().run_assessment(sbom.id, DependencyTrackPlugin(), RunReason.SCHEDULED_REFRESH)
+        return run, download
+
+    def test_a_scan_of_a_cyclonedx_sbom_downloads_nothing(self, scan):
+        document = scan.path.read_bytes()
+        digest = hashlib.sha256(document).hexdigest()
+        read, downloaded = self._run(scan, scan.sbom, document)
+        downloaded.assert_called_once()
+
+        SBOM.objects.filter(pk=scan.sbom.pk).update(sha256_hash=digest)
+        polled, downloaded = self._run(scan, scan.sbom, document)
+
+        downloaded.assert_not_called()
+        assert polled.status == "completed"
+        assert polled.input_content_digest == read.input_content_digest == digest
+        assert polled.result["findings"] == read.result["findings"]
+        assert {**polled.result, "assessed_at": None} == {**read.result, "assessed_at": None}
+
+    def test_an_sbom_that_is_converted_is_still_read(self, scan):
+        SBOM.objects.filter(pk=scan.sbom.pk).update(format="spdx", format_version="2.3", sha256_hash="0" * 64)
+
+        run, downloaded = self._run(scan, scan.sbom, json.dumps({"spdxVersion": "SPDX-2.3"}).encode())
+
+        downloaded.assert_called_once()
+        assert "SPDX-2.3" in json.dumps(run.result)
