@@ -293,6 +293,13 @@ class Workspace(models.Model):
         validators=[MinValueValidator(RETENTION_MIN_DAYS), MaxValueValidator(RETENTION_MAX_DAYS)],
         help_text="Days an audit log event is kept before it is deleted. The database refuses earlier deletion.",
     )
+    trust_center_json_enabled = models.BooleanField(
+        default=False,
+        help_text=(
+            "Serve a trust-center.json file (draft specification version 0.1) at "
+            "/.well-known/trust-center.json on this workspace's public Trust Center domain. Off by default."
+        ),
+    )
     security_txt_config = models.JSONField(
         default=dict,
         blank=True,
