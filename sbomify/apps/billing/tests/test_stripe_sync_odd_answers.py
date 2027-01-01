@@ -214,9 +214,10 @@ def test_data_older_than_a_minute_is_fetched_again(team, client, age, fetched):
 
     assert sync_subscription_from_stripe(team) is True
 
-    assert client.get_subscription.called is fetched
     assert _limits(team)["subscription_status"] == ("past_due" if fetched else "active")
     assert get_cached_subscription("sub_1", team.key)["status"] == ("past_due" if fetched else "active")
+    # Counted last: reading an empty cache would have asked Stripe once more.
+    assert client.get_subscription.call_count == (1 if fetched else 0)
 
 
 def test_an_unreadable_last_sync_time_does_not_stop_the_sync(team, client):
