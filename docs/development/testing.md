@@ -27,11 +27,14 @@ docker compose -f docker-compose.tests.yml exec tests uv run pytest sbomify/apps
 docker compose -f docker-compose.tests.yml exec tests uv run pytest --pdb -x -s
 
 # Generate coverage report
+docker compose -f docker-compose.tests.yml exec tests uv run coverage combine
 docker compose -f docker-compose.tests.yml exec tests uv run coverage report
 ```
 
 CI runs the tests on every pull request. The coverage target is 80%:
-`coverage report` fails below it.
+`coverage report` fails below it. The
+[Coverage workflow](../../.github/workflows/coverage.yml) measures it every week and
+does not block a pull request.
 
 Run the frontend tests on your machine:
 
