@@ -54,6 +54,10 @@ x-common-env: &common-env
   REDIS_URL: ${REDIS_URL:-redis://sbomify-redis:6379}
   SECRET_KEY: ${SECRET_KEY:-"django-insecure-your-development-secret-key-here-CHANGE-ME!"}
   SIGNED_URL_SALT: ${SIGNED_URL_SALT:-django-insecure-signed-url-salt-CHANGE-ME!}
+  # Encrypts the credentials of connected services (docs/deployment.md). Empty
+  # stores them unencrypted. The fallback holds the previous key during a change.
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
+  CREDENTIAL_ENCRYPTION_KEY_FALLBACK: ${CREDENTIAL_ENCRYPTION_KEY_FALLBACK:-}
   TRUST_CENTER_DOMAIN: ${TRUST_CENTER_DOMAIN:-}
   POSTHOG_API_KEY: ${POSTHOG_API_KEY:-}
   POSTHOG_HOST: ${POSTHOG_HOST:-https://t.sbomify.com}

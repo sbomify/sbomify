@@ -318,6 +318,18 @@ never set one) starts the pod with the variable unset rather than failing it.
       name: {{ $secretName }}
       key: {{ include "sbomify.secretKey" (dict "ctx" $ctx "key" "GITHUB_API_TOKEN") }}
       optional: true
+- name: CREDENTIAL_ENCRYPTION_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: {{ include "sbomify.secretKey" (dict "ctx" $ctx "key" "CREDENTIAL_ENCRYPTION_KEY") }}
+      optional: true
+- name: CREDENTIAL_ENCRYPTION_KEY_FALLBACK
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: {{ include "sbomify.secretKey" (dict "ctx" $ctx "key" "CREDENTIAL_ENCRYPTION_KEY_FALLBACK") }}
+      optional: true
 {{- with $ctx.Values.app.extraEnv }}
 {{ toYaml . }}
 {{- end }}

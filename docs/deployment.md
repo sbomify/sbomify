@@ -63,6 +63,8 @@ APP_BASE_URL=https://your-domain.com
 # openssl rand -base64 32
 SECRET_KEY=PASTE_GENERATED_SECRET_HERE
 SIGNED_URL_SALT=PASTE_GENERATED_SALT_HERE
+# One more, for the credentials of connected services (see "Encrypting stored credentials"):
+CREDENTIAL_ENCRYPTION_KEY=PASTE_GENERATED_KEY_HERE
 
 # Keycloak (setup externally first)
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -209,6 +211,11 @@ REDIS_URL=redis://redis.example.com:6379
 # Features
 BILLING=False
 
+# Encrypts the credentials of connected services in the database, see
+# "Encrypting stored credentials". Generate with: openssl rand -base64 32
+# CREDENTIAL_ENCRYPTION_KEY=your-generated-key
+# CREDENTIAL_ENCRYPTION_KEY_FALLBACK=the-previous-key   # only while replacing the key
+
 # GitHub token for SBOM attestation lookups (see below)
 # GITHUB_API_TOKEN=github_pat_your_token
 
@@ -269,6 +276,55 @@ docker compose exec sbomify-backend python manage.py createsuperuser
 ```bash
 docker compose exec sbomify-db pg_dump -U sbomify sbomify > backup.sql
 ```
+
+## Encrypting stored credentials
+
+sbomify keeps some credentials of other services in its database, because it
+needs them to call those services: the API keys of Dependency Track servers, and
+the client secrets and tokens of integrations such as Slack and Vanta. Set
+`CREDENTIAL_ENCRYPTION_KEY` to encrypt them. The key is not in the database, so
+a copy of the database alone does not give access to those services.
+
+Without the key they are stored unencrypted, and the log of the worker says so
+when it starts. Every other credential in this guide is read from the
+environment and is never written to the database.
+
+Keep a copy of the key, and not next to the database backups. If it is lost, the
+credentials cannot be recovered: enter the Dependency Track keys again and
+connect the integrations again.
+
+### Turn it on
+
+A new installation sets the key before the first start and is done. For an
+existing one:
+
+1. Upgrade first, without the key. Earlier releases cannot read encrypted
+   values, so none should be running when the key is set.
+2. Generate a key with `openssl rand -base64 32`, set it as
+   `CREDENTIAL_ENCRYPTION_KEY` for the backend, the worker and the scheduler, and
+   restart them. From here on new values are encrypted. Older ones stay readable.
+3. Encrypt the older ones:
+
+   ```bash
+   docker compose exec sbomify-backend python manage.py encrypt_credentials
+   ```
+
+### Replace the key
+
+1. Move the current key to `CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, set a new one as
+   `CREDENTIAL_ENCRYPTION_KEY`, and restart. The fallback key only decrypts.
+2. Run `encrypt_credentials` as above. It writes every value again with the new key.
+3. Remove `CREDENTIAL_ENCRYPTION_KEY_FALLBACK` and restart.
+
+`encrypt_credentials` can be repeated at any time. It fails and names the number
+of rows when there are credentials that no configured key can read.
+
+### Go back to a release without it
+
+An earlier release would send the encrypted text to the other service as if it
+were the credential. Before going back to one, move the key to
+`CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, leave `CREDENTIAL_ENCRYPTION_KEY` empty,
+restart, and run `python manage.py encrypt_credentials --decrypt`.
 
 ## TLS and Authentication
 

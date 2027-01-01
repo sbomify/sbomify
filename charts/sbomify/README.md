@@ -164,6 +164,15 @@ nor injects them.
 `GITHUB_API_TOKEN` is optional. Supply it to give the SBOM Verification plugin
 an authenticated GitHub rate limit; leave it out and the pods start without it.
 
+`CREDENTIAL_ENCRYPTION_KEY` is optional and recommended. It encrypts the
+credentials of connected services in the database. Replacing it also uses
+`CREDENTIAL_ENCRYPTION_KEY_FALLBACK`. The steps are in *Encrypting stored
+credentials* in `docs/deployment.md`. Run the command in the web pod:
+
+```bash
+kubectl -n sbomify exec deploy/sbomify-web -- python manage.py encrypt_credentials
+```
+
 External stores rarely let you pick key names freely, so you do not have to
 match these. Remap only what differs:
 
@@ -589,6 +598,8 @@ See [`values.yaml`](values.yaml). Every key is commented. The most important:
 | `auth.oidc.logoutUrl` | `""` | Logout endpoint, when the discovery document has none |
 | `auth.oidc.clientId` / `auth.oidc.clientSecret` | `""` | Override `auth.keycloak.clientId` / `auth.keycloak.clientSecret` |
 | `auth.oidc.trustEmail` | `""` | `true` or a list of domains: treat the provider's addresses as confirmed |
+| `secrets.credentialEncryptionKey` | `""` | Encrypts the credentials of connected services in the database |
+| `secrets.credentialEncryptionKeyFallback` | `""` | The previous key, while replacing it |
 | `secrets.githubApiToken` | `""` | GitHub token for attestation lookups; raises the rate limit from 60 to 5,000 requests an hour |
 
 ## Verifying a release

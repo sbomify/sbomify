@@ -62,7 +62,8 @@ app:
 # plus, unless objectStorage.useWorkloadIdentity is true or backend is gcs:
 #   AWS_MEDIA_ACCESS_KEY_ID, AWS_MEDIA_SECRET_ACCESS_KEY,
 #   AWS_SBOMS_ACCESS_KEY_ID, AWS_SBOMS_SECRET_ACCESS_KEY
-# and may supply GITHUB_API_TOKEN (optional).
+# and may supply GITHUB_API_TOKEN, CREDENTIAL_ENCRYPTION_KEY and
+# CREDENTIAL_ENCRYPTION_KEY_FALLBACK (all optional).
 secrets:
   # Name of a Secret you manage. This is the integration point for an external
   # secret manager: have External Secrets Operator, the Vault Agent injector,
@@ -93,6 +94,14 @@ secrets:
   # Salt for signed download URLs: `openssl rand -base64 32`.
   # Rotating it invalidates outstanding links.
   signedUrlSalt: ""
+
+  # Recommended. Encrypts the credentials of connected services (Dependency
+  # Track, Slack, Vanta) in the database: `openssl rand -base64 32`. Empty stores
+  # them unencrypted. On an existing release, upgrade first and set it in a
+  # second step. See "Encrypting stored credentials" in docs/deployment.md.
+  credentialEncryptionKey: ""
+  # The previous key, only while replacing it.
+  credentialEncryptionKeyFallback: ""
 
   # Optional. GitHub token the SBOM Verification plugin uses to fetch
   # attestations. Without it every lookup shares GitHub's unauthenticated limit
