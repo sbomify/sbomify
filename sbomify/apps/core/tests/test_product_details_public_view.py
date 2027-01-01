@@ -1,11 +1,15 @@
 """Tests for the product details public view."""
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from sbomify.apps.core.models import LATEST_RELEASE_NAME, Product, Release
-from sbomify.apps.sboms.models import ProductIdentifier, ProductLink
+from sbomify.apps.core.models import LATEST_RELEASE_NAME, Component, Product, Release
+from sbomify.apps.core.tests.shared_fixtures import register_plugin
+from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.sboms.models import SBOM, ProductIdentifier, ProductLink
 from sbomify.apps.teams.models import Workspace
 
 
@@ -30,6 +34,75 @@ def test_product_details_public_renders(public_team, public_product):
 
     assert response.status_code == 200
     assert "Test Product" in response.content.decode()
+
+
+def _add_assessed_component(product: Product, name: str, visibility: str = Component.Visibility.PUBLIC) -> SBOM:
+    """A component whose one SBOM passed a check and has an open vulnerability."""
+    component = Component.objects.create(name=name, team=product.team, visibility=visibility)
+    product.components.add(component)
+    sbom = SBOM.objects.create(name=name, component=component, format="cyclonedx", format_version="1.6")
+    for plugin, category, summary in (
+        ("ntia", "compliance", {"pass_count": 7, "fail_count": 0, "error_count": 0}),
+        ("osv", "security", {"total_findings": 1, "by_severity": {"high": 1}}),
+    ):
+        register_plugin(plugin, category)
+        AssessmentRun.objects.create(
+            sbom=sbom,
+            plugin_name=plugin,
+            plugin_version="1.0.0",
+            category=category,
+            run_reason="on_upload",
+            status="completed",
+            result={"summary": summary, "metadata": {"standard_name": plugin.upper()}, "findings": []},
+        )
+    return sbom
+
+
+@pytest.mark.django_db
+def test_product_details_reads_assessments_in_a_fixed_number_of_queries(public_product):
+    """The page asked for each component's assessments one component at a time, with every full result."""
+    client = Client()
+    url = reverse("core:product_details_public", kwargs={"product_id": public_product.id})
+    _add_assessed_component(public_product, "one")
+    client.get(url)
+    with CaptureQueriesContext(connection) as with_one:
+        client.get(url)
+
+    for name in ("two", "three", "four"):
+        _add_assessed_component(public_product, name)
+    with CaptureQueriesContext(connection) as with_four:
+        response = client.get(url)
+
+    assert [row["plugin_name"] for row in response.context["passing_assessments"]] == ["ntia"]
+    assert len(with_four) == len(with_one)
+    assert not [q["sql"] for q in with_four if '"plugins_assessment_runs"."result",' in q["sql"]]
+
+
+@pytest.mark.django_db
+def test_product_details_shows_a_check_only_when_every_component_passes_it(public_product):
+    client = Client()
+    url = reverse("core:product_details_public", kwargs={"product_id": public_product.id})
+    _add_assessed_component(public_product, "public")
+    gated = _add_assessed_component(public_product, "gated", Component.Visibility.GATED)
+    private = _add_assessed_component(public_product, "private", Component.Visibility.PRIVATE)
+    # A component without an SBOM has nothing to pass and takes no badge away.
+    public_product.components.add(
+        Component.objects.create(name="bare", team=public_product.team, visibility=Component.Visibility.PUBLIC)
+    )
+    failed = {"summary": {"pass_count": 6, "fail_count": 1, "error_count": 0}}
+
+    # No visitor sees a private component, so its failure must not show either.
+    AssessmentRun.objects.filter(sbom=private, plugin_name="ntia").update(
+        result=failed, result_summary=failed["summary"]
+    )
+    context = client.get(url).context
+    assert [row["display_name"] for row in context["passing_assessments"]] == ["ntia"]
+    assert context["has_passing_assessments"] is True
+
+    AssessmentRun.objects.filter(sbom=gated, plugin_name="ntia").update(result=failed, result_summary=failed["summary"])
+    context = client.get(url).context
+    assert context["passing_assessments"] == []
+    assert context["has_passing_assessments"] is False
 
 
 @pytest.mark.django_db

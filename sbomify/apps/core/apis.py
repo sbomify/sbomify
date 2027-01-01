@@ -5437,7 +5437,7 @@ def list_component_sboms(
 
         # Import assessment helpers
         from sbomify.apps.plugins.apis import _compute_status_summary, _is_run_failing, _is_run_skipped
-        from sbomify.apps.plugins.latest import latest_run_ids
+        from sbomify.apps.plugins.latest import latest_run_ids, shown_runs
         from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
         from sbomify.apps.plugins.schemas import AssessmentStatusSummary
         from sbomify.apps.plugins.sdk.enums import RunStatus
@@ -5522,7 +5522,7 @@ def list_component_sboms(
             # discard the losers, >100s for a component with hundreds of SBOM
             # versions. Phase 1 picks the winning run ids, one probe per pair,
             # touching no JSON; phase 2 annotates just those winners.
-            winner_ids = latest_run_ids(AssessmentRun.objects.all(), sbom_ids)
+            winner_ids = latest_run_ids(shown_runs(), sbom_ids)
             latest_runs = list(
                 AssessmentRun.objects.filter(id__in=winner_ids)
                 .defer("result")

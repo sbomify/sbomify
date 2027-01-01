@@ -1,10 +1,12 @@
 """API endpoints for the plugins framework."""
 
+import json
 from collections.abc import Callable
 from itertools import chain
 from typing import Any
 from uuid import UUID
 
+from django.db import connection, transaction
 from django.db.models import Func, JSONField
 from django.http import HttpRequest
 from ninja import Router
@@ -14,15 +16,20 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth
-from sbomify.apps.access_tokens.throttling import AccessTokenHeavyRateThrottle, AccessTokenRateThrottle
+from sbomify.apps.access_tokens.throttling import (
+    AccessTokenHeavyRateThrottle,
+    AccessTokenRateThrottle,
+    AnonymousIPRateThrottle,
+)
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.schemas import ErrorCode, ErrorResponse
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Member, Workspace
 from sbomify.logging import getLogger
 
-from .latest import latest_run_ids, status_runs
+from .latest import latest_run_ids, shown_runs, status_runs
 from .models import AssessmentRun, RegisteredPlugin, TeamPluginSettings
+from .public_assessment_utils import passing_public_runs, reads_every_result
 from .schemas import (
     AssessmentBadgeData,
     AssessmentRunSchema,
@@ -31,7 +38,13 @@ from .schemas import (
 )
 from .sdk.enums import RunReason, RunStatus
 from .services.access import plugin_plan_requirement, plugins_outside_plan, team_has_plugin_access
-from .tasks import announce_assessment_started, run_assessment_task
+from .stranded import is_run_in_progress
+from .tasks import (
+    _create_pending_assessment_run,
+    _drop_pending_run,
+    announce_assessment_started,
+    run_assessment_task,
+)
 
 logger = getLogger(__name__)
 
@@ -41,8 +54,7 @@ router = Router(tags=["plugins"])
 # not say. A scheduled scanner writes one run per SBOM per cycle, so an SBOM's
 # history is a function of how long it has existed rather than of anything the
 # caller asked for: at an hourly cadence the unbounded response grew by 24 runs
-# a day, each carrying its own findings array, on an endpoint reachable without
-# authentication for a public component.
+# a day, each carrying its own findings array.
 #
 # Generous rather than tight, because this is a default on a published contract:
 # enough that a history panel has something to page through, small enough that
@@ -50,6 +62,9 @@ router = Router(tags=["plugins"])
 # ``history_limit`` can lower it but not raise it, and ``all_runs_total`` tells a
 # caller whether there is more.
 DEFAULT_HISTORY_LIMIT = 50
+
+# A workspace's settings for a plugin travel in every message that queues a run of it.
+MAX_PLUGIN_CONFIG_LENGTH = 10_000
 
 
 def _readable_sbom(request: HttpRequest, sbom_id: str) -> SBOM | None:
@@ -255,8 +270,7 @@ def _run_to_schema(
     # Populate release_ids from the M2M. Callers that want to avoid an N+1
     # per-run lookup should prefetch ``releases`` on the queryset before
     # calling this function — both batch serialization sites in this module
-    # do that via _get_latest_assessment_runs_for_sbom and the API endpoint
-    # querysets.
+    # do that on their querysets.
     # Sort in Python (not .order_by) to preserve the prefetch cache
     releases = sorted(run.releases.all(), key=lambda r: r.name)
     release_ids = [str(rel.id) for rel in releases]
@@ -384,7 +398,7 @@ def _history_runs(run_ids: list[UUID]) -> list[AssessmentRun]:
         .prefetch_related("releases")
     }
     runs: list[AssessmentRun] = [by_id[run_id] for run_id in run_ids if run_id in by_id]
-    from sbomify.apps.plugins.result_store import ResultObjectMissing, get_result
+    from sbomify.apps.plugins.result_store import ResultObjectMissing, get_result_without_findings
 
     for run in runs:
         envelope = getattr(run, "envelope", None)
@@ -393,11 +407,37 @@ def _history_runs(run_ids: list[UUID]) -> list[AssessmentRun]:
             # payload's. Cut here like the inline ones: left as None, the
             # serializer would load the payload again, findings and all.
             try:
-                envelope = get_result(run.result_object_key)
+                envelope = get_result_without_findings(run.result_object_key)
             except ResultObjectMissing:
                 envelope = None
         run.result = {**envelope, "findings": []} if isinstance(envelope, dict) else None
     return runs
+
+
+def _public_assessments(sbom_id: str, history_limit: int) -> SBOMAssessmentsResponse:
+    """What the public page shows of an SBOM's assessments, in the shape of the full answer."""
+    runs = _history_runs([run.id for run in passing_public_runs([sbom_id])])
+    runs.sort(key=lambda run: run.created_at, reverse=True)
+    display_names = _get_plugin_display_names_map({run.plugin_name for run in runs})
+    shown = []
+    for run in runs:
+        metadata = (run.result or {}).get("metadata")
+        if isinstance(metadata, dict):
+            # The rest of it is the plugin's own notes on the run, which the page leaves out.
+            shown_metadata = {key: value for key, value in metadata.items() if key.startswith("standard_")}
+            run.result = {**(run.result or {}), "metadata": shown_metadata}
+        # A run that passed on a later attempt can still hold the error of an earlier one.
+        run.error_message = ""
+        # The page names no releases here, and one can belong to a private product.
+        shown.append(_run_to_schema(run, display_names).model_copy(update={"release_ids": [], "release_names": []}))
+    return SBOMAssessmentsResponse(
+        sbom_id=sbom_id,
+        status_summary=_compute_status_summary(runs),
+        latest_runs=shown,
+        # No older runs: a pass beside a missing latest one would say that the latest failed.
+        all_runs=shown[:history_limit],
+        all_runs_total=len(shown),
+    )
 
 
 @router.get("/assessments/{sbom_id}", response=SBOMAssessmentsResponse, auth=None)
@@ -412,11 +452,16 @@ def get_sbom_assessments(
 ) -> SBOMAssessmentsResponse:
     """Get assessment runs for an SBOM: the latest per plugin, plus recent history.
 
-    Three knobs, because the unbounded version of this response is a denial of
-    service on a public endpoint. ``auth=None``: for a public component, any
-    unauthenticated caller could make the server de-TOAST an SBOM's entire scan
-    history, and a scheduled scanner writes a run per SBOM per cycle, so that
-    history grows without limit for as long as the artifact exists.
+    Every run and its findings go to those who may read the component's results: its
+    workspace, the CI token of a publisher the component trusts, and for a gated
+    component the guests it approved. On a public component
+    everyone else gets what its public page shows: the latest run of each check that
+    passed, without its findings, and nothing about vulnerability scans. The status
+    summary then covers those runs only.
+
+    Three knobs, because the unbounded version of this response made the server
+    de-TOAST an SBOM's entire scan history, and a scheduled scanner writes a run
+    per SBOM per cycle, so that history grows for as long as the artifact exists.
 
     ``findings_limit`` bounds the findings carried per run. The artifact page's
     card shows counts from ``result.summary`` and exactly one title, and the
@@ -444,7 +489,8 @@ def get_sbom_assessments(
     # Only expose results for an SBOM whose component the caller may read (public, or an
     # authorized member/token). Otherwise return the empty "no assessments" shape so neither
     # the findings nor the SBOM's existence leak.
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         return SBOMAssessmentsResponse(
             sbom_id=sbom_id,
             status_summary=AssessmentStatusSummary(overall_status="no_assessments"),
@@ -453,13 +499,16 @@ def get_sbom_assessments(
             all_runs_total=0,
         )
 
+    history_limit = min(max(history_limit, 0), DEFAULT_HISTORY_LIMIT)
+    if not reads_every_result(request, sbom.component):
+        return _public_assessments(sbom_id, history_limit if include_history else 0)
+
     # The newest run per plugin comes from latest_run_ids, an index probe per
     # plugin, so a plugin whose last run predates the history window is still
     # found. The window is one bounded query over ids, with the same ``-id``
     # tie-break for runs written in one transaction, which share a timestamp.
-    history_limit = min(max(history_limit, 0), DEFAULT_HISTORY_LIMIT)
-    runs = AssessmentRun.objects.filter(sbom_id=sbom_id)
-    latest_ids: list[UUID] = latest_run_ids(AssessmentRun.objects.all(), [sbom_id])
+    runs = shown_runs().filter(sbom_id=sbom_id)
+    latest_ids: list[UUID] = latest_run_ids(shown_runs(), [sbom_id])
     history_ids: list[UUID] = (
         list(runs.order_by("-created_at", "-id").values_list("id", flat=True)[:history_limit])
         if include_history
@@ -501,9 +550,11 @@ def get_sbom_assessments(
 def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentBadgeData:
     """Get minimal assessment data for badge display.
 
-    Returns only what's needed for the assessment badge component.
+    Returns only what's needed for the assessment badge component. It covers the
+    same runs for the same readers as ``get_sbom_assessments``.
     """
-    if _readable_sbom(request, sbom_id) is None:
+    sbom = _readable_sbom(request, sbom_id)
+    if sbom is None:
         empty = _compute_status_summary([])
         return AssessmentBadgeData(
             sbom_id=sbom_id,
@@ -517,7 +568,10 @@ def get_sbom_assessment_badge(request: HttpRequest, sbom_id: str) -> AssessmentB
         )
     # The latest run per plugin_name, without its findings: the status helpers
     # read only its summary and metadata.
-    latest_runs = status_runs(latest_run_ids(AssessmentRun.objects.all(), [sbom_id]), "-created_at")
+    if reads_every_result(request, sbom.component):
+        latest_runs = status_runs(latest_run_ids(shown_runs(), [sbom_id]), "-created_at")
+    else:
+        latest_runs = passing_public_runs([sbom_id])
     status_summary = _compute_status_summary(latest_runs)
 
     # Prefetch display names once — avoids N+1 in the per-plugin loop below.
@@ -677,7 +731,8 @@ CHOICE_RESOLVERS: dict[str, Callable[..., list[dict[str, Any]]]] = {
 def _resolve_config_schema(schema: list[dict[str, Any]], team: Workspace | None = None) -> list[dict[str, Any]]:
     """Resolve dynamic choices in a config schema.
 
-    Replaces `choices_source` keys with resolved `choices` lists.
+    Replaces `choices_source` keys with resolved `choices` lists, and leaves out the
+    fields marked `hidden`, which a workspace may set but no page offers.
 
     Args:
         schema: List of field definitions from RegisteredPlugin.config_schema.
@@ -688,6 +743,8 @@ def _resolve_config_schema(schema: list[dict[str, Any]], team: Workspace | None 
     """
     resolved = []
     for field in schema:
+        if field.get("hidden"):
+            continue
         field = {**field}  # shallow copy
         if field.get("choices_source"):
             resolver = CHOICE_RESOLVERS.get(field["choices_source"])
@@ -717,7 +774,7 @@ def _token_may_manage_plugins(request: HttpRequest, team: Workspace) -> bool:
     "/workspaces/{team_key}/settings",
     response={200: TeamPluginSettingsResponse, 403: ErrorResponse, 404: ErrorResponse},
     auth=(PersonalAccessTokenAuth(), django_auth),
-    throttle=[AccessTokenRateThrottle()],
+    throttle=[AccessTokenRateThrottle(), AnonymousIPRateThrottle()],
 )
 def get_team_plugin_settings(request: HttpRequest, team_key: str) -> tuple[int, dict[str, Any]]:
     """Get plugin settings for a team.
@@ -785,7 +842,7 @@ def get_team_plugin_settings(request: HttpRequest, team_key: str) -> tuple[int, 
         404: ErrorResponse,
     },
     auth=(PersonalAccessTokenAuth(), django_auth),
-    throttle=[AccessTokenRateThrottle()],
+    throttle=[AccessTokenRateThrottle(), AnonymousIPRateThrottle()],
 )
 def update_team_plugin_settings(
     request: HttpRequest, team_key: str, payload: UpdateTeamPluginSettingsRequest
@@ -823,17 +880,23 @@ def update_team_plugin_settings(
             "Please upgrade to enable these plugins."
         }
 
-    # Get or create team plugin settings
-    settings, _ = TeamPluginSettings.objects.get_or_create(team=team)
-
-    # Enforce tier restrictions on plugin configs
+    # Keep only what each plugin lets a workspace set. The response shows what was kept.
+    plugin_configs: dict[str, dict[str, Any]] | None = None
     if payload.plugin_configs is not None:
+        plugin_configs = {
+            plugin.name: plugin.workspace_config(payload.plugin_configs[plugin.name])
+            for plugin in RegisteredPlugin.objects.filter(name__in=payload.plugin_configs)
+        }
         plan_key = (team.billing_plan or "").strip().lower()
         if plan_key != "enterprise":
             # Non-enterprise teams cannot select a specific DT server
-            dt_config = payload.plugin_configs.get("dependency-track")
-            if isinstance(dt_config, dict):
-                dt_config.pop("dt_server_id", None)
+            plugin_configs.get("dependency-track", {}).pop("dt_server_id", None)
+        for name, config in plugin_configs.items():
+            if len(json.dumps(config)) > MAX_PLUGIN_CONFIG_LENGTH:
+                return 400, {"detail": f"The settings for {name} are too long."}
+
+    # Get or create team plugin settings
+    settings, _ = TeamPluginSettings.objects.get_or_create(team=team)
 
     # Update settings. The payload replaces only the plugins the caller could have
     # spoken for: a plugin the plan excludes cannot be in it (the check above refuses
@@ -845,9 +908,10 @@ def update_team_plugin_settings(
     # run checks the plan (``enqueue_assessment``, the re-run endpoint), and anything
     # asking "what runs" filters through ``plugins_within_plan``.
     retained = plugins_outside_plan(team, settings.enabled_plugins or [])
-    settings.enabled_plugins = list(payload.enabled_plugins) + retained
-    if payload.plugin_configs is not None:
-        settings.plugin_configs = payload.plugin_configs
+    # Named once each: an upload queues a run per entry.
+    settings.enabled_plugins = list(dict.fromkeys(payload.enabled_plugins)) + retained
+    if plugin_configs is not None:
+        settings.plugin_configs = plugin_configs
     settings.save()
 
     return 200, {
@@ -872,12 +936,13 @@ class AssessmentRerunResponse(BaseModel):
         400: ErrorResponse,
         403: ErrorResponse,
         404: ErrorResponse,
+        409: ErrorResponse,
     },
     auth=(PersonalAccessTokenAuth(), django_auth),
     # A re-run enqueues a scan, so it carries the heavy limit as well as the
-    # global per-token one. Passing a per-op throttle replaces the global,
-    # hence both.
-    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle()],
+    # global ones. Passing a per-op throttle replaces the global list, hence
+    # all three: the per-IP one is what counts a signed-in browser.
+    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle(), AnonymousIPRateThrottle()],
 )
 def rerun_assessment(request: HttpRequest, sbom_id: str, plugin_name: str) -> tuple[int, Any]:
     """Queue a fresh run of one plugin against one SBOM.
@@ -927,19 +992,40 @@ def rerun_assessment(request: HttpRequest, sbom_id: str, plugin_name: str) -> tu
         }
 
     user = getattr(request, "user", None)
-    run_assessment_task.send(
-        sbom_id=sbom.id,
-        plugin_name=plugin_name,
-        run_reason=RunReason.MANUAL.value,
-        # The workspace's settings for the plugin, as the upload and the
-        # scheduled scans pass them. Without them a Dependency Track re-run
-        # ignores the server the workspace pinned and picks one from the pool.
-        config=settings.get_plugin_config(plugin_name) or None,
-        triggered_by_user_id=user.id if user is not None and user.is_authenticated else None,
-    )
-    announce_assessment_started(
-        sbom.id, plugin_name, component_id=str(sbom.component_id), workspace_key=sbom.component.team.key or ""
-    )
+    if user is not None and not user.is_authenticated:
+        user = None
+    with transaction.atomic():
+        # Two requests at once must not both find nothing in progress.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"assessment-rerun:{sbom.id}:{plugin_name}"]
+            )
+        if is_run_in_progress(sbom.id, plugin_name):
+            return 409, {
+                "detail": "This assessment is already queued or running. Wait for it to finish, then run it again.",
+                "error_code": ErrorCode.CONFLICT,
+            }
+        # The row is what the next request finds, and it shows the run as pending on the page.
+        run_id = _create_pending_assessment_run(sbom.id, plugin_name, RunReason.MANUAL, user, None)
+        announce_assessment_started(
+            sbom.id, plugin_name, component_id=str(sbom.component_id), workspace_key=sbom.component.team.key
+        )
+    try:
+        run_assessment_task.send(
+            sbom_id=sbom.id,
+            plugin_name=plugin_name,
+            run_reason=RunReason.MANUAL.value,
+            # The workspace's settings for the plugin, as the upload and the
+            # scheduled scans pass them. Without them a Dependency Track re-run
+            # ignores the server the workspace pinned and picks one from the pool.
+            config=settings.get_plugin_config(plugin_name) or None,
+            triggered_by_user_id=user.id if user is not None else None,
+            _existing_run_id=run_id,
+        )
+    except Exception:
+        # Nothing will work on the row, and it would refuse every re-run until it is swept.
+        _drop_pending_run(run_id, sbom.id, plugin_name)
+        raise
 
     logger.info(f"[RERUN] Queued {plugin_name} for SBOM {sbom.id}")
     return 202, {"sbom_id": sbom.id, "plugin_name": plugin_name, "status": "queued"}

@@ -17,12 +17,10 @@ from sbomify.apps.plugins.public_assessment_utils import (
     PassingAssessment,
     _aggregate_passing,
     _collect_details,
-    _get_latest_assessment_runs_for_sbom,
     _get_plugin_display_names,
     _is_run_passing,
     _passing_assessment_from_run,
     get_component_assessment_status,
-    get_component_latest_sbom_assessment_status,
     get_components_latest_sbom_assessments_batch,
     get_sbom_passing_assessments,
 )
@@ -55,6 +53,14 @@ DIRTY_SCAN = {
     "summary": {"total_findings": 1, "fail_count": 0, "error_count": 0, "by_severity": {"critical": 1}},
     "findings": [{"id": "CVE-2024-0001"}],
 }
+
+
+def _get_latest_assessment_runs_for_sbom(sbom_id: str) -> list[AssessmentRun]:
+    """The newest run of each plugin with its full result, by plugin name."""
+    newest: dict[str, AssessmentRun] = {}
+    for run in AssessmentRun.objects.filter(sbom_id=sbom_id).order_by("created_at", "id"):
+        newest[run.plugin_name] = run
+    return [newest[name] for name in sorted(newest)]
 
 
 def _reference_component_status(component: Component) -> ComponentAssessmentStatus:
@@ -181,9 +187,6 @@ class TestComponentStatusMatchesPerSbomReads:
         _run(scanned_only, "osv", scan, minutes_ago=1)
 
         assert get_sbom_passing_assessments(str(scanned_only.id)) == []
-        latest = get_component_latest_sbom_assessment_status(component)
-        assert latest.passing_assessments == []
-        assert not latest.has_assessments
         assert get_components_latest_sbom_assessments_batch([component]) == {str(component.id): []}
         assert {p.plugin_name for p in get_sbom_passing_assessments(str(sbom.id))} == PUBLIC_PLUGINS
 

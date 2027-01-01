@@ -11,6 +11,7 @@ from django.utils.text import Truncator
 from django.views import View
 
 from sbomify.apps.core.apis import _build_item_response, get_component
+from sbomify.apps.core.authz import can
 from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.url_utils import (
     add_custom_domain_to_context,
@@ -73,7 +74,6 @@ class ComponentItemPublicView(View):
         token's scopes: when the two disagree on why, the denial was not the gate
         and a Request Access page would be an answer to a question nobody asked.
         """
-        from sbomify.apps.core.authz import can
         from sbomify.apps.core.services.access_control import check_component_access
         from sbomify.apps.sboms.models import Component as SbomComponent
 
@@ -257,6 +257,15 @@ class ComponentItemView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
             return error_response(
                 request, HttpResponse(status=status_code, content=component.get("detail", "Unknown error"))
             )
+
+        # get_component lets anyone in on a public or gated component. This page is the
+        # internal one, so everyone else gets the public page, as on the component's own.
+        if not can(request, "component:read_internal", component):
+            return ComponentItemPublicView().get(request, component_id, item_type, item_id)
+
+        # That answer is about the component in the URL, so the artifact has to be one of its own.
+        if not ComponentItemPublicView._owns_artifact(item_type, item_id, component_id):
+            return error_response(request, HttpResponseNotFound("Artifact not found"))
 
         vulnerability_summary = None
         assessment_runs = None
@@ -494,7 +503,6 @@ class ComponentItemView(GuestAccessBlockedMixin, LoginRequiredMixin, View):
         else:
             return error_response(request, HttpResponseNotFound("Unknown component type"))
 
-        from sbomify.apps.core.authz import can
         from sbomify.apps.vulnerability_scanning.product_triage import triage_products
 
         can_triage = can(request, "artifact:publish_vex", component)

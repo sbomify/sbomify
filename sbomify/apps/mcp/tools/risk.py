@@ -385,7 +385,7 @@ def register_tools(mcp: FastMCP) -> None:
         """
 
         def query() -> dict[str, Any]:
-            from sbomify.apps.plugins.models import AssessmentRun
+            from sbomify.apps.plugins.latest import shown_runs
             from sbomify.apps.plugins.sdk.enums import AssessmentCategory
             from sbomify.apps.sboms.models import SBOM
 
@@ -419,7 +419,8 @@ def register_tools(mcp: FastMCP) -> None:
             # Latest per (sbom, plugin) resolved in the database; only
             # plugin_name and status are read, so the result blob stays deferred.
             compliance_runs = (
-                AssessmentRun.objects.filter(sbom_id__in=sbom_ids)
+                shown_runs()
+                .filter(sbom_id__in=sbom_ids)
                 .exclude(category=AssessmentCategory.SECURITY.value)
                 .order_by("sbom_id", "plugin_name", "-created_at", "-id")
                 .distinct("sbom_id", "plugin_name")

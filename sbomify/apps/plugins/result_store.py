@@ -241,12 +241,8 @@ def get_findings(findings_key: str) -> list[Any]:
     return loaded
 
 
-def get_result(key: str) -> dict[str, Any]:
-    """Read an offloaded payload back, with its shared findings put back in place.
-
-    Raises :class:`ResultObjectMissing` when either object is absent or unusable,
-    never returning an empty result for it.
-    """
+def _own_object(key: str) -> dict[str, Any]:
+    """The run's own object as stored: its findings are inside, or named by :data:`FINDINGS_REF`."""
     raw = _client().get_file_data(_bucket(), key)
     if raw is None:
         raise ResultObjectMissing(f"no object at {key}")
@@ -256,6 +252,26 @@ def get_result(key: str) -> dict[str, Any]:
         raise ResultObjectMissing(f"object at {key} is not JSON") from exc
     if not isinstance(loaded, dict):
         raise ResultObjectMissing(f"object at {key} is not a result object")
+    return loaded
+
+
+def get_result_without_findings(key: str) -> dict[str, Any]:
+    """Read an offloaded payload without its findings, leaving the shared array where it is.
+
+    One request, for a reader that shows a run's counts and metadata. Raises
+    :class:`ResultObjectMissing` when the run's own object is absent or unusable.
+    """
+    loaded = _own_object(key)
+    return {name: value for name, value in loaded.items() if name not in ("findings", FINDINGS_REF, FINDINGS_VOLATILE)}
+
+
+def get_result(key: str) -> dict[str, Any]:
+    """Read an offloaded payload back, with its shared findings put back in place.
+
+    Raises :class:`ResultObjectMissing` when either object is absent or unusable,
+    never returning an empty result for it.
+    """
+    loaded = _own_object(key)
     findings_key = loaded.pop(FINDINGS_REF, None)
     volatile = loaded.pop(FINDINGS_VOLATILE, None)
     if isinstance(findings_key, str) and "findings" not in loaded:

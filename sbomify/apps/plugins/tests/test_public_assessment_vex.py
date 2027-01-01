@@ -15,9 +15,7 @@ from sbomify.apps.core.models import Component, Product
 from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.public_assessment_utils import (
     get_component_assessment_status,
-    get_component_latest_sbom_assessment_status,
     get_components_latest_sbom_assessments_batch,
-    get_product_latest_sbom_assessment_status,
     get_products_latest_sbom_assessments_batch,
 )
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, RunReason, RunStatus
@@ -81,21 +79,15 @@ def _names(assessments) -> set[str]:
 
 @pytest.mark.django_db
 class TestVexDoesNotHideBadges:
-    def test_product_listing(self, product):
+    def test_product_listing_and_page(self, product):
         result = get_products_latest_sbom_assessments_batch([product])
 
         assert _names(result[str(product.id)]) == {PLUGIN}
-
-    def test_product_page(self, product):
-        assert _names(get_product_latest_sbom_assessment_status(product).passing_assessments) == {PLUGIN}
 
     def test_component_listing(self, component):
         result = get_components_latest_sbom_assessments_batch([component])
 
         assert _names(result[str(component.id)]) == {PLUGIN}
-
-    def test_component_latest_sbom(self, component):
-        assert _names(get_component_latest_sbom_assessment_status(component).passing_assessments) == {PLUGIN}
 
     def test_component_page(self, component):
         assert _names(get_component_assessment_status(component).passing_assessments) == {PLUGIN}
@@ -103,7 +95,4 @@ class TestVexDoesNotHideBadges:
     def test_a_component_with_only_a_vex_has_no_assessments(self, component):
         SBOM.objects.filter(component=component, bom_type=SBOM.BomType.SBOM).delete()
 
-        status = get_component_latest_sbom_assessment_status(component)
-
-        assert not status.has_assessments
-        assert status.passing_assessments == []
+        assert get_components_latest_sbom_assessments_batch([component]) == {str(component.id): []}

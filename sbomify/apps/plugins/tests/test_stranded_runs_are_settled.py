@@ -9,14 +9,16 @@ Dependency Track scan and a retention prune, and neither looks at run state.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from hashlib import sha256
 
 import pytest
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component
-from sbomify.apps.plugins.models import AssessmentRun
+from sbomify.apps.plugins.models import AssessmentRun, RegisteredPlugin
 from sbomify.apps.plugins.sdk.enums import RunReason, RunStatus
 from sbomify.apps.plugins.stranded import sweep_stranded_runs
 from sbomify.apps.sboms.models import SBOM
@@ -120,6 +122,87 @@ class TestWhatTheSweepSettles:
 
         assert sweep_stranded_runs() == 1
         assert sweep_stranded_runs() == 0
+
+
+class TestARerunThatNeverStarted:
+    """It has no outcome, so it must not take the place of the result it was meant to renew.
+
+    Its message was lost, or every worker that took it was killed. Settled like the
+    others, it would be the latest completed run, and the scan before it would no longer count.
+    """
+
+    @pytest.fixture
+    def rerun(self, sample_team_with_owner_member) -> AssessmentRun:
+        run = _run(sample_team_with_owner_member.team, status=RunStatus.PENDING.value, age=timedelta(hours=3))
+        AssessmentRun.objects.filter(pk=run.pk).update(run_reason=RunReason.MANUAL.value)
+        return run
+
+    def test_the_result_before_it_stands(self, rerun, mocker) -> None:
+        before = AssessmentRun.objects.create(
+            sbom=rerun.sbom,
+            plugin_name=rerun.plugin_name,
+            plugin_version="1.0.0",
+            category=rerun.category,
+            run_reason=RunReason.ON_UPLOAD.value,
+            status=RunStatus.COMPLETED.value,
+        )
+        broadcast = mocker.patch("sbomify.apps.plugins.announce.broadcast_to_workspace")
+
+        assert sweep_stranded_runs() == 1
+
+        assert list(AssessmentRun.objects.values_list("id", flat=True)) == [before.id]
+        broadcast.assert_called_once()
+
+    def test_one_that_did_start_is_a_failure_and_no_result(self, rerun) -> None:
+        AssessmentRun.objects.filter(pk=rerun.pk).update(started_at=timezone.now() - timedelta(hours=2))
+
+        assert sweep_stranded_runs() == 1
+
+        rerun.refresh_from_db()
+        assert (rerun.status, rerun.result) == (RunStatus.FAILED.value, None)
+        assert "never finished" in rerun.error_message
+
+    def test_its_message_still_runs_when_it_arrives_late(self, rerun, mocker) -> None:
+        from sbomify.apps.plugins.builtins.osv import OSVPlugin
+        from sbomify.apps.plugins.tasks import run_assessment_task
+
+        RegisteredPlugin.objects.update_or_create(
+            name="osv", defaults={"plugin_class_path": "sbomify.apps.plugins.builtins.osv.OSVPlugin"}
+        )
+        AssessmentRun.objects.update(plugin_name="osv")
+        mocker.patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(rerun.sbom, b"{}"))
+        mocker.patch.object(OSVPlugin, "assess", side_effect=ValueError("reached the plugin"))
+        sweep_stranded_runs()
+
+        run_assessment_task(
+            sbom_id=rerun.sbom_id,
+            plugin_name="osv",
+            run_reason=RunReason.MANUAL.value,
+            _existing_run_id=str(rerun.id),
+        )
+
+        run = AssessmentRun.objects.get()
+        assert (run.run_reason, run.error_message) == (RunReason.MANUAL.value, "reached the plugin")
+
+    @pytest.mark.django_db(transaction=True)
+    def test_one_a_worker_has_just_taken_is_left_to_it(self, rerun) -> None:
+        """The worker's transaction holds the row, and until it ends the row still reads as never started."""
+
+        def sweep() -> int:
+            try:
+                return sweep_stranded_runs()
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                AssessmentRun.objects.filter(pk=rerun.pk).update(
+                    status=RunStatus.COMPLETED.value, started_at=timezone.now()
+                )
+                swept = pool.submit(sweep)
+                assert swept.result(timeout=20) == 0
+
+        assert AssessmentRun.objects.filter(pk=rerun.pk, status=RunStatus.COMPLETED.value).exists()
 
 
 class TestWhatTheArtifactPageSeesAfterwards:
