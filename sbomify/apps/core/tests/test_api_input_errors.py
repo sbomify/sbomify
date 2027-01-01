@@ -161,3 +161,12 @@ class TestNumberBounds:
         ]
 
         assert unbounded == []
+
+
+class TestReleaseUpdate:
+    def test_a_null_name_is_refused(self, call):
+        response = call("PATCH", "releases/{release}", {"name": None})
+
+        assert response.status_code == 400, response.content
+        assert response.json()["error_code"] == "VALIDATION_ERROR"
+        assert Release.objects.filter(name="1.0").exists()
