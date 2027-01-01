@@ -88,8 +88,14 @@ dependency is added in a pull request, like any other change.
   `bun install --frozen-lockfile`. The Keycloak theme has its own `package.json`
   and `bun.lock` in `keycloak/`.
 - **Docker base images**: set in the `Dockerfile`. The Python and Bun images are
-  pinned by digest. The Chainguard images follow `latest`, because they are
-  rebuilt daily with security fixes.
+  pinned by digest. The Alpine image, used only during the build, is set by
+  version tag. The Chainguard images follow `latest`, because they are rebuilt
+  daily with security fixes.
+- **System packages**: from the Debian, Alpine and Wolfi package repositories
+  when the image is built, in the version that is current then. The libraries and
+  fonts for PDF files in the production image come from Wolfi.
+- **Service images**: PostgreSQL, Valkey and Caddy are set by version tag in
+  `docker-compose.yml`.
 - **Binaries in the image**: cosign and osv-scanner are downloaded at a fixed
   version. The build checks the checksum of cosign and the build provenance of
   osv-scanner.
