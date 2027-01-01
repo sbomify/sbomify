@@ -8,6 +8,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
+from django.utils.safestring import SafeString
 
 from sbomify.apps.billing.admin import BillingPlanAdmin
 from sbomify.apps.billing.models import BillingPlan
@@ -78,14 +79,14 @@ class CustomUserAdmin(UserAdmin):  # type: ignore[type-arg]
     def last_login_display(self, obj: Any) -> str:
         """Display last login time in a user-friendly format."""
         if not obj.last_login:
-            return format_html('<span style="color: #666;">Never</span>')
+            return format_html('<span style="color: #666;">{}</span>', "Never")
 
         now = timezone.now()
         diff = now - obj.last_login
 
         if diff.days == 0:
             if diff.seconds < 60:
-                return format_html('<span style="color: #417690;">Just now</span>')
+                return format_html('<span style="color: #417690;">{}</span>', "Just now")
             elif diff.seconds < 3600:
                 minutes = diff.seconds // 60
                 return format_html('<span style="color: #417690;">{} minutes ago</span>', minutes)
@@ -93,7 +94,7 @@ class CustomUserAdmin(UserAdmin):  # type: ignore[type-arg]
                 hours = diff.seconds // 3600
                 return format_html('<span style="color: #417690;">{} hours ago</span>', hours)
         elif diff.days == 1:
-            return format_html('<span style="color: #417690;">Yesterday</span>')
+            return format_html('<span style="color: #417690;">{}</span>', "Yesterday")
         elif diff.days < 7:
             return format_html('<span style="color: #417690;">{} days ago</span>', diff.days)
         else:
@@ -113,13 +114,13 @@ class CustomUserAdmin(UserAdmin):  # type: ignore[type-arg]
         # skip the legacy social-account-based fallback below, because
         # email_verified is the authoritative source for current users.
         if obj.email_verified:
-            return format_html('<span style="color: #28a745;">Verified</span>')
+            return format_html('<span style="color: #28a745;">{}</span>', "Verified")
 
         # Fallback: Check social account extra_data
         # (for accounts created before email_verified sync was implemented)
         auth = obj.socialaccount_set.first()
         if not auth:
-            return format_html('<span style="color: #666;">No social account</span>')
+            return format_html('<span style="color: #666;">{}</span>', "No social account")
 
         # Check provider-specific verification field in extra_data
         if auth.extra_data:
@@ -133,18 +134,18 @@ class CustomUserAdmin(UserAdmin):  # type: ignore[type-arg]
                 verified = False
 
             if verified:
-                return format_html('<span style="color: #28a745;">Verified</span>')
+                return format_html('<span style="color: #28a745;">{}</span>', "Verified")
 
-        return format_html('<span style="color: #dc3545;">Not Verified</span>')
+        return format_html('<span style="color: #dc3545;">{}</span>', "Not Verified")
 
     def social_accounts(self, obj: Any) -> str:
         """Display social accounts for the user."""
         social_auths = SocialAccount.objects.filter(user=obj)
         if not social_auths:
-            return format_html('<span style="color: #666;">None</span>')
+            return format_html('<span style="color: #666;">{}</span>', "None")
 
         return format_html_join(
-            format_html("<br>"),
+            SafeString("<br>"),
             "{}: {} {}",
             (
                 (

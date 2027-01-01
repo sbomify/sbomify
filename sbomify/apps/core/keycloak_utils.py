@@ -104,12 +104,6 @@ class KeycloakManager:
             logger.error(f"Failed to find user with email {email} in Keycloak: {str(e)}")
             return []
 
-    def _get_current_time(self) -> str:
-        """Get the current time in ISO format."""
-        from datetime import datetime
-
-        return datetime.utcnow().isoformat()
-
     def set_temporary_password(self, user_id: str, password: str, temporary: bool = True) -> None:
         """Set a temporary password for a user."""
         try:

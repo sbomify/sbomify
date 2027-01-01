@@ -100,7 +100,7 @@ def _profile_summary(
     The totals come from ``_bounded`` when the lists were cut at load time;
     otherwise the payload holds every row and its length is the total.
     """
-    data = payload if isinstance(payload, dict) else payload.dict()
+    data = payload if isinstance(payload, dict) else payload.model_dump()
     # No tool pages a profile's entities or their contacts, so both are cut and
     # say so, like a detail tool's collections.
     all_entities = data.get("entities", []) or []

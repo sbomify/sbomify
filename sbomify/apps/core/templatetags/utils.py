@@ -17,8 +17,8 @@ def split(value: Any, delimiter: Any) -> Any:
 @register.filter
 def pydantic_json(value: Any) -> Any:
     if not isinstance(value, list):
-        return json.dumps(value.dict())
-    return json.dumps([v.dict() for v in value])
+        return json.dumps(value.model_dump())
+    return json.dumps([v.model_dump() for v in value])
 
 
 @register.filter

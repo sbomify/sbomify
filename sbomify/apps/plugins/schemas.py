@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FindingSchema(BaseModel):
@@ -117,10 +117,7 @@ class AssessmentRunSchema(BaseModel):
     result: AssessmentResultSchema | None = None
     created_at: datetime
 
-    class Config:
-        """Pydantic config."""
-
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssessmentStatusSummary(BaseModel):

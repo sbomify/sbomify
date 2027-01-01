@@ -50,7 +50,7 @@ describe('CRA DoC signature pad restore ratio (unit)', () => {
   });
 
   test('restore options shape passes ratio to signature_pad', () => {
-    const fromDataURL = mock((_data: string, _options: { ratio: number }) => {});
+    const fromDataURL = mock<(data: string, options: { ratio: number }) => void>(() => {});
     const ratio = computeRatio(2);
     fromDataURL('data:image/png;base64,...', { ratio });
 

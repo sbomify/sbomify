@@ -60,7 +60,7 @@ class OSCALControl(models.Model):
             # vulnerability-handling control whose import flipped the
             # value. The enumerated form fails closed.
             models.CheckConstraint(
-                check=(
+                condition=(
                     (models.Q(annex_part="part-ii") & models.Q(is_mandatory=True))
                     | (models.Q(annex_part="part-i") & models.Q(is_mandatory=False))
                 ),

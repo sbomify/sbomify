@@ -6,7 +6,8 @@ from django import forms
 from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
+from django.utils.safestring import SafeString
 
 from sbomify.apps.billing.models import BillingPlan
 
@@ -212,7 +213,7 @@ class TeamAdmin(_TeamAdminBase):
     def billing_plan_display(self, obj: Workspace) -> str:
         """Display billing plan with enhanced formatting."""
         if not obj.billing_plan:
-            return format_html('<span style="color: #666;">No plan</span>')
+            return format_html('<span style="color: #666;">{}</span>', "No plan")
 
         try:
             plan = BillingPlan.objects.get(key=obj.billing_plan)
@@ -228,7 +229,7 @@ class TeamAdmin(_TeamAdminBase):
     def billing_status_display(self, obj: Workspace) -> str:
         """Display billing status information."""
         if not obj.billing_plan_limits:
-            return format_html('<span style="color: #666;">No billing data</span>')
+            return format_html('<span style="color: #666;">{}</span>', "No billing data")
 
         limits = obj.billing_plan_limits
         stripe_customer = limits.get("stripe_customer_id")
@@ -243,13 +244,13 @@ class TeamAdmin(_TeamAdminBase):
                 stripe_subscription[:12] + "..." if len(stripe_subscription) > 12 else stripe_subscription,
             )
         else:
-            return format_html('<span style="color: #ffc107;">⚠ Setup incomplete</span>')
+            return format_html('<span style="color: #ffc107;">{}</span>', "⚠ Setup incomplete")
 
     @admin.display(description="Custom Domain")
     def custom_domain_display(self, obj: Workspace) -> str:
         """Display custom domain with validation status."""
         if not obj.custom_domain:
-            return format_html('<span style="color: #666;">—</span>')
+            return format_html('<span style="color: #666;">{}</span>', "—")
 
         if obj.custom_domain_validated:
             return format_html(
@@ -266,30 +267,38 @@ class TeamAdmin(_TeamAdminBase):
     def custom_domain_status_display(self, obj: Workspace) -> str:
         """Display detailed custom domain status."""
         if not obj.custom_domain:
-            return format_html('<span style="color: #666;">No custom domain configured</span>')
+            return format_html('<span style="color: #666;">{}</span>', "No custom domain configured")
 
         status_parts = []
 
         if obj.custom_domain_validated:
-            status_parts.append('<span style="color: #28a745; font-weight: bold;">✓ Validated</span>')
+            status_parts.append(
+                format_html('<span style="color: #28a745; font-weight: bold;">{}</span>', "✓ Validated")
+            )
         else:
-            status_parts.append('<span style="color: #ffc107; font-weight: bold;">⚠ Pending Validation</span>')
+            status_parts.append(
+                format_html('<span style="color: #ffc107; font-weight: bold;">{}</span>', "⚠ Pending Validation")
+            )
 
         if obj.custom_domain_verification_failures > 0:
             status_parts.append(
-                f'<small style="color: #dc3545;">'
-                f"Verification failures: {obj.custom_domain_verification_failures}"
-                f"</small>"
+                format_html(
+                    '<small style="color: #dc3545;">Verification failures: {}</small>',
+                    obj.custom_domain_verification_failures,
+                )
             )
 
         if obj.custom_domain_last_checked_at:
             from django.utils.timesince import timesince
 
             status_parts.append(
-                f'<small style="color: #666;">Last checked: {timesince(obj.custom_domain_last_checked_at)} ago</small>'
+                format_html(
+                    '<small style="color: #666;">Last checked: {} ago</small>',
+                    timesince(obj.custom_domain_last_checked_at),
+                )
             )
 
-        return format_html("<br>".join(status_parts))
+        return format_html_join(SafeString("<br>"), "{}", ((part,) for part in status_parts))
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Workspace]:
         """Optimize queryset with prefetch_related for members."""
@@ -359,9 +368,9 @@ class InvitationAdmin(_InvitationAdminBase):
     def expiry_status(self, obj: Invitation) -> str:
         """Display expiration status."""
         if obj.has_expired:
-            return format_html('<span style="color: #dc3545;">✗ Expired</span>')
+            return format_html('<span style="color: #dc3545;">{}</span>', "✗ Expired")
         else:
-            return format_html('<span style="color: #28a745;">✓ Valid</span>')
+            return format_html('<span style="color: #28a745;">{}</span>', "✓ Valid")
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Invitation]:
         """Optimize queryset with select_related."""

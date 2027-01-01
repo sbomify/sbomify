@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from django.contrib import admin
+from django.db import models
 
 from .models import SBOM
 
@@ -47,6 +48,8 @@ class SBOMAdmin(_SBOMAdminBase):
         "id",
         "created_at",
     )
+
+    formfield_overrides = {models.URLField: {"assume_scheme": "https"}}
 
     @admin.display(description="Workspace", ordering="component__team__name")
     def workspace(self, obj: Any) -> str:

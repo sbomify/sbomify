@@ -21,7 +21,7 @@ class TestDocumentUploadRequest:
         """Test schema serialization."""
         data = {"id": "test-doc-123"}
         schema = DocumentUploadRequest(**data)
-        assert schema.dict() == data
+        assert schema.model_dump() == data
 
     def test_missing_id(self):
         """Test that id is required."""
@@ -112,7 +112,7 @@ class TestDocumentResponseSchema:
             "source_display": "Manual Upload",
         }
         schema = DocumentResponseSchema(**data)
-        serialized = schema.dict()
+        serialized = schema.model_dump()
 
         assert serialized["id"] == "test-doc-123"
         assert serialized["name"] == "Test Document"
@@ -258,7 +258,7 @@ class TestDocumentCreateSchema:
             "description": "Test document description",
         }
         schema = DocumentCreateSchema(**data)
-        serialized = schema.dict()
+        serialized = schema.model_dump()
 
         assert serialized["name"] == "Test Document"
         assert serialized["version"] == "1.0"

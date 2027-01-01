@@ -1,7 +1,7 @@
 """
 Tests for the notifications system
 """
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 from django.test import RequestFactory
@@ -34,7 +34,7 @@ def mock_notification_provider(request):
         type="test",
         message="Test notification",
         severity="info",
-        created_at=datetime.utcnow().isoformat(),
+        created_at=datetime.now(timezone.utc).isoformat(),
         action_url="/test/url/"
     )
 
@@ -49,14 +49,14 @@ def mock_list_provider(request):
             type="test",
             message="Test 1",
             severity="info",
-            created_at=datetime.utcnow().isoformat(),
+            created_at=datetime.now(timezone.utc).isoformat(),
         ),
         NotificationSchema(
             id="test_2",
             type="test",
             message="Test 2",
             severity="warning",
-            created_at=datetime.utcnow().isoformat(),
+            created_at=datetime.now(timezone.utc).isoformat(),
         )
     ]
 

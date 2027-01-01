@@ -98,7 +98,7 @@ class DocumentAdmin(_DocumentAdminBase):
     def file_size_formatted(self, obj: Any) -> str:
         """Display file size in human-readable format."""
         if not obj.file_size:
-            return format_html('<span style="color: #666;">Unknown</span>')
+            return format_html('<span style="color: #666;">{}</span>', "Unknown")
 
         # Convert bytes to human readable format
         size = float(obj.file_size)
@@ -112,9 +112,9 @@ class DocumentAdmin(_DocumentAdminBase):
     def public_access_indicator(self, obj: Any) -> str:
         """Display public access status."""
         if obj.public_access_allowed:
-            return format_html('<span style="color: #28a745;">✓ Public</span>')
+            return format_html('<span style="color: #28a745;">{}</span>', "✓ Public")
         else:
-            return format_html('<span style="color: #dc3545;">✗ Private</span>')
+            return format_html('<span style="color: #dc3545;">{}</span>', "✗ Private")
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Document]:
         """Optimize queryset with select_related."""

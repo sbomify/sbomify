@@ -163,7 +163,24 @@ norecursedirs = ["screencasts"]
 
 
 filterwarnings = [
-    "ignore::DeprecationWarning",
+    # A deprecation warning attributed to our own modules fails the test. Later
+    # entries win.
+    "error::DeprecationWarning:sbomify",
+    "error::PendingDeprecationWarning:sbomify",
+    # Known uses of our own. csrf=True on the API is kept on purpose: it checks
+    # every route, not only those whose auth class checks it. The health check
+    # still uses the database check that its package has replaced.
+    "ignore:csrf argument is deprecated:DeprecationWarning:sbomify",
+    "ignore:.*health_check:DeprecationWarning",
+    # Two old migrations, which are never edited.
+    "ignore:CheckConstraint.check is deprecated:DeprecationWarning:sbomify.apps.compliance.migrations",
+    # Third party. Drop an entry once the package has fixed it.
+    "ignore::DeprecationWarning:allauth",
+    # Also hides class Config in our own ninja schemas, which Pydantic reports there.
+    "ignore::DeprecationWarning:ninja",
+    "ignore:.*iscoroutinefunction:DeprecationWarning:sentry_sdk",
+    "ignore::DeprecationWarning:weasyprint",
+    "ignore::DeprecationWarning:widget_tweaks",
     "ignore:::ninja.signature.utils"
 ]
 
@@ -224,7 +241,7 @@ src = ["."]
 exclude = ["migrations", "sbom_format_schemas", "test_settings.py", "tests", "tests.py", "conftest.py", "manage.py", "asgi.py", "wsgi.py"]
 
 [tool.ruff.lint]
-select = ["F", "E", "I", "Q", "T"]
+select = ["F", "E", "W", "I", "Q", "T"]
 # TID251 (banned-api) keeps new authorization checks going through can() — the
 # single decision point — instead of re-introducing scattered inline role
 # checks via verify_item_access.
@@ -264,7 +281,7 @@ extension = "j2"
 mypy_path = "."
 plugins = ["mypy_django_plugin.main"]
 strict = true
-enable_error_code = ["possibly-undefined"]
+enable_error_code = ["possibly-undefined", "deprecated"]
 exclude = [
     "migrations/",
     "manage\\.py",
