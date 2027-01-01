@@ -6,6 +6,8 @@ for fixing issues or adding features. Thanks for your contribution!
 Please read our [code of conduct](code_of_conduct.md), which is based on
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](code_of_conduct.md)
 
+[GOVERNANCE.md](GOVERNANCE.md) says how we decide and how someone gets write access.
+
 For small changes, especially documentation, you can simply use the "Edit"
 button to update the Markdown file, and start the
 [pull request](https://help.github.com/articles/about-pull-requests/) process.
