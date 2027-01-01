@@ -313,7 +313,7 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
     ) -> Any:
         """Redirect already-authenticated users home instead of showing an error page."""
         if request.user.is_authenticated:
-            from allauth.exceptions import ImmediateHttpResponse
+            from allauth.core.exceptions import ImmediateHttpResponse
             from django.shortcuts import redirect
 
             raise ImmediateHttpResponse(redirect("/"))
@@ -336,7 +336,7 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):  # type: ignore[m
         if existing_user.id is None and existing_user.email:
             # Block soft-deleted users from re-authenticating via SSO
             if User.objects.filter(email__iexact=existing_user.email, deleted_at__isnull=False).exists():
-                from allauth.exceptions import ImmediateHttpResponse
+                from allauth.core.exceptions import ImmediateHttpResponse
                 from django.shortcuts import render
 
                 raise ImmediateHttpResponse(render(request, "account/account_deactivated.html.j2", status=403))

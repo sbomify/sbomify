@@ -4,7 +4,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.teams.schemas import ContactProfileSchema
@@ -87,8 +87,7 @@ class ErrorResponse(BaseModel):
     # name, invalid choice, etc. See issue #952 for the full rationale.
     errors: Optional[dict[str, list[str]]] = None
 
-    class Config:
-        use_enum_values = True
+    model_config = ConfigDict(use_enum_values=True)
 
 
 # Component type choices matching the model

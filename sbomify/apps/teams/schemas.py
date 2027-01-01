@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from django.conf import settings
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TeamUpdateSchema(BaseModel):
@@ -13,8 +13,7 @@ class TeamUpdateSchema(BaseModel):
     Note: This schema is used for workspaces (previously called teams).
     """
 
-    class Config:
-        str_strip_whitespace = True
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(..., max_length=255, min_length=1)
     is_public: bool | None = None
@@ -26,8 +25,7 @@ class TeamPatchSchema(BaseModel):
     Note: This schema is used for workspaces (previously called teams).
     """
 
-    class Config:
-        str_strip_whitespace = True
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str | None = Field(None, max_length=255, min_length=1)
     is_public: bool | None = None

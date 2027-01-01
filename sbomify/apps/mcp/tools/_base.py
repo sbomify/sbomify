@@ -397,8 +397,8 @@ def unwrap_view(result: tuple[int, Any], *, action: str) -> dict[str, Any]:
     Schema payloads are flattened to dicts so callers never re-check the type.
     """
     status, payload = result
-    if hasattr(payload, "dict"):  # a ninja Schema
-        payload = payload.dict()
+    if hasattr(payload, "model_dump"):  # a schema
+        payload = payload.model_dump()
     if status >= 400:
         detail = payload.get("detail") if isinstance(payload, dict) else str(payload)
         raise ToolError(f"{action} failed ({status}): {detail}")

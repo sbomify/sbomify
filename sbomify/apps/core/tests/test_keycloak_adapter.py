@@ -2,7 +2,7 @@ from typing import Protocol
 
 import pytest
 from allauth.account.models import EmailAddress
-from allauth.exceptions import ImmediateHttpResponse
+from allauth.core.exceptions import ImmediateHttpResponse
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.sessions.middleware import SessionMiddleware

@@ -232,6 +232,7 @@ class OnboardingCompanyForm(PatchSLAForm):
     )
     website = forms.URLField(
         label="Website",
+        assume_scheme="https",
         required=False,
         widget=forms.URLInput(
             attrs={

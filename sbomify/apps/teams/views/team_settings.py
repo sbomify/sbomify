@@ -172,15 +172,8 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 team_obj = None
 
         # Convert Pydantic model to dict so we can inject properties
-        # .dict() is generic for Pydantic v1/v2, .model_dump() is v2
-        # leveraging getattr to support both or verify version. assuming .dict() or simply vars() won't work on Pydantic
-        # Using model_dump() if available (Pydantic V2) or dict() (V1)
         if team_obj:
-            try:
-                team_data = team.dict() if hasattr(team, "dict") else team.model_dump()
-            except AttributeError:
-                # Fallback if team doesn't have dict or model_dump
-                team_data = team.model_dump() if hasattr(team, "model_dump") else vars(team)
+            team_data = team.model_dump()
 
             # Inject properties used by global banners
             team_data["is_in_grace_period"] = team_obj.is_in_grace_period
