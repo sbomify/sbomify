@@ -338,6 +338,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         root_spdxid = spdx2_root_spdxid(data)
         doc_has_support_status = self._spdx_doc_has_valid_support_status(data, root_spdxid)
         doc_has_end_of_support = self._spdx_doc_has_cle_token(data, "cle:endOfSupport=", root_spdxid)
+        supported_ids = self._spdx_supported_ids(data)
 
         # Check each package for required elements
         for i, package in enumerate(packages):
@@ -381,7 +382,9 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             is_root = bool(root_spdxid) and spdx_id == root_spdxid
 
             # 8. Support status (from annotations, with root-only doc fallback)
-            has_support_status = self._spdx_has_support_status(package, data) or (is_root and doc_has_support_status)
+            has_support_status = self._spdx_has_support_status(package, supported_ids) or (
+                is_root and doc_has_support_status
+            )
             if not has_support_status:
                 support_status_failures.append(package_name)
 
@@ -505,7 +508,21 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         return findings
 
-    def _spdx_has_support_status(self, package: dict[str, Any], data: dict[str, Any]) -> bool:
+    def _spdx_supported_ids(self, data: dict[str, Any]) -> set[str]:
+        """SPDXIDs a document-level annotation gives a valid CLE support status.
+
+        One pass for the document, so a package is a lookup and not another
+        read of every annotation.
+        """
+        ids: set[str] = set()
+        for annotation in data.get("annotations") or []:
+            if isinstance(annotation, dict) and self._parse_spdx_support_status_annotation(annotation):
+                referenced_id = annotation.get("spdxElementId", "")
+                if isinstance(referenced_id, str):
+                    ids.add(referenced_id)
+        return ids
+
+    def _spdx_has_support_status(self, package: dict[str, Any], supported_ids: set[str]) -> bool:
         """Check if an SPDX package has CLE support status annotation.
 
         Support status can be provided via:
@@ -514,28 +531,15 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         Args:
             package: SPDX package dictionary.
-            data: Full SPDX document dictionary.
+            supported_ids: What ``_spdx_supported_ids`` read from the document.
 
         Returns:
             True if valid support status annotation found.
         """
         package_spdxid = package.get("SPDXID", "")
-
-        # Check package-level annotations
-        for annotation in package.get("annotations", []):
-            if self._parse_spdx_support_status_annotation(annotation):
-                return True
-
-        # Check document-level annotations that reference this package
-        for annotation in data.get("annotations", []):
-            if annotation.get("annotationType") == "OTHER":
-                # Check if annotation references this package
-                referenced_id = annotation.get("spdxElementId", "")
-                if referenced_id == package_spdxid:
-                    if self._parse_spdx_support_status_annotation(annotation):
-                        return True
-
-        return False
+        if isinstance(package_spdxid, str) and package_spdxid in supported_ids:
+            return True
+        return any(self._parse_spdx_support_status_annotation(a) for a in package.get("annotations", []))
 
     def _spdx_doc_has_cle_token(self, data: dict[str, Any], token: str, root_spdxid: str | None) -> bool:
         """Check if any top-level OTHER annotation describing the document
@@ -586,7 +590,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         comment = annotation.get("comment", "")
         # Look for cle:supportStatus=<value>
-        if "cle:supportStatus=" in comment:
+        if isinstance(comment, str) and "cle:supportStatus=" in comment:
             # Extract the status value
             for part in comment.split():
                 if part.startswith("cle:supportStatus="):
@@ -624,6 +628,7 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
         doc_ids, root_ids = spdx3_document_subjects(data)
         doc_has_support_status = self._spdx3_doc_has_valid_support_status(data, doc_ids, root_ids)
         doc_has_end_of_support = self._spdx3_doc_has_cle_token(data, "cle:endOfSupport=", doc_ids, root_ids)
+        supported_ids = self._spdx3_supported_ids(data)
 
         for i, package in enumerate(packages):
             pkg_fields = get_spdx3_package_fields(package)
@@ -657,7 +662,9 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             is_root = isinstance(pkg_id, str) and pkg_id in root_ids
 
             # 8. Support status (from Annotation elements + root-only doc fallback)
-            has_support_status = self._spdx3_has_support_status(pkg_id, data) or (is_root and doc_has_support_status)
+            has_support_status = (isinstance(pkg_id, str) and pkg_id in supported_ids) or (
+                is_root and doc_has_support_status
+            )
             if not has_support_status:
                 support_status_failures.append(pkg_name)
 
@@ -788,40 +795,32 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
 
         return findings
 
-    def _spdx3_has_support_status(self, pkg_id: str, data: dict[str, Any]) -> bool:
-        """Check if an SPDX 3.0 package has CLE support status via Annotation.
+    def _spdx3_supported_ids(self, data: dict[str, Any]) -> set[str]:
+        """Ids of the elements an Annotation gives a valid CLE support status.
 
-        Searches Annotation elements in @graph that reference the package.
-
-        Args:
-            pkg_id: The spdxId of the package.
-            data: Full SPDX 3.0 document dictionary.
-
-        Returns:
-            True if valid support status annotation found.
+        One pass for the document, so a package is a lookup and not another
+        read of every annotation.
         """
+        ids: set[str] = set()
         for element in iter_spdx3_elements(data):
             elem_type = element.get("type", element.get("@type", ""))
             if not isinstance(elem_type, str) or "Annotation" not in elem_type:
                 continue
-
-            # Check if annotation references this package
             subject = element.get("subject", element.get("annotationSubject", ""))
-            if subject != pkg_id:
-                continue
+            if isinstance(subject, str) and self._spdx3_states_support_status(element):
+                ids.add(subject)
+        return ids
 
-            # Check statement for cle:supportStatus
-            statement = element.get("statement", element.get("comment", ""))
-            if not isinstance(statement, str):
-                continue
-            if "cle:supportStatus=" in statement:
-                for part in statement.split():
-                    if part.startswith("cle:supportStatus="):
-                        status = part.split("=", 1)[1].lower().strip()
-                        if status in CLE_SUPPORT_STATUS_VALUES:
-                            return True
-
-        return False
+    @staticmethod
+    def _spdx3_states_support_status(annotation: dict[str, Any]) -> bool:
+        """Whether an SPDX 3.x Annotation's statement carries a valid cle:supportStatus token."""
+        statement = annotation.get("statement", annotation.get("comment", ""))
+        if not isinstance(statement, str) or "cle:supportStatus=" not in statement:
+            return False
+        return any(
+            part.startswith("cle:supportStatus=") and part.split("=", 1)[1].lower() in CLE_SUPPORT_STATUS_VALUES
+            for part in statement.split()
+        )
 
     def _spdx3_doc_has_valid_support_status(self, data: dict[str, Any], doc_ids: set[str], root_ids: set[str]) -> bool:
         """Check for an SPDX 3.x Annotation describing the document (or its
@@ -830,16 +829,10 @@ class FDAMedicalDevicePlugin(AssessmentPlugin):
             elem_type = element.get("type", element.get("@type", ""))
             if not isinstance(elem_type, str) or "Annotation" not in elem_type:
                 continue
-            if not spdx3_annotation_subject_matches(element, doc_ids, root_ids):
-                continue
-            statement = element.get("statement", element.get("comment", ""))
-            if not isinstance(statement, str) or "cle:supportStatus=" not in statement:
-                continue
-            for part in statement.split():
-                if part.startswith("cle:supportStatus="):
-                    status = part.split("=", 1)[1].lower().strip()
-                    if status in CLE_SUPPORT_STATUS_VALUES:
-                        return True
+            if spdx3_annotation_subject_matches(element, doc_ids, root_ids) and self._spdx3_states_support_status(
+                element
+            ):
+                return True
         return False
 
     def _spdx3_doc_has_cle_token(self, data: dict[str, Any], token: str, doc_ids: set[str], root_ids: set[str]) -> bool:

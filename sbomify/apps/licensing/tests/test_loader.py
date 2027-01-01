@@ -1,5 +1,7 @@
 """Unit tests for the license loader module."""
 
+from types import SimpleNamespace
+
 from sbomify.apps.core.licensing_utils import is_license_expression
 
 from ..loader import get_license_list, validate_expression
@@ -117,6 +119,26 @@ def test_validate_expression_unknown_token():
     assert result["normalized"] == "FooBar-1.0"
     assert len(result["tokens"]) == 1
     assert result["unknown_tokens"] == ["FooBar-1.0"]
+
+def test_unknown_tokens_are_not_compared_with_each_other(mocker):
+    """Counted, not timed: a long list of unknown ids must not be searched once per id."""
+
+    class Key(str):
+        compared = 0
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            Key.compared += 1
+            return str.__eq__(self, other)
+
+    symbols = [SimpleNamespace(key=Key(f"unknown-{i}")) for i in range(100)]
+    mocker.patch("sbomify.apps.licensing.loader.licensing.parse", return_value=SimpleNamespace(symbols=symbols))
+
+    result = validate_expression("ignored")
+
+    assert [token["known"] for token in result["tokens"]] == [False] * 100
+    assert Key.compared < 100
+
 
 def test_validate_expression_syntax_error():
     """Test validation of expressions with syntax errors."""

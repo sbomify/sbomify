@@ -57,9 +57,10 @@ from urllib.parse import urlparse
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     is_spdx3,
     iter_spdx3_external_identifiers,
+    spdx3_licensed_elements,
     spdx3_refs,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
@@ -1259,7 +1260,8 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        licence_subjects = self._spdx3_licensed_packages(packages, relationships, extract_spdx3_licenses(data))
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses(data))
+        licence_subjects = self._spdx3_licensed_packages(packages, licensed)
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
@@ -1465,11 +1467,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         return [entry for entry in verified if isinstance(entry, dict)]
 
     @staticmethod
-    def _spdx3_licensed_packages(
-        packages: list[dict[str, Any]],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> set[str]:
+    def _spdx3_licensed_packages(packages: list[dict[str, Any]], licensed: set[tuple[str, str]]) -> set[str]:
         """Packages whose licence relationship resolves to a licensing element.
 
         Both relationship types count. ``hasDeclaredLicense`` is what the
@@ -1486,7 +1484,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             if not package_id:
                 continue
             for kind in ("hasDeclaredLicense", "hasConcludedLicense"):
-                if get_spdx3_package_license(package, relationships, licenses, kind) is not None:
+                if has_spdx3_package_license(package, licensed, kind):
                     subjects.add(package_id)
                     break
         return subjects

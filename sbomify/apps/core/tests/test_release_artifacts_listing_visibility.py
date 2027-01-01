@@ -137,3 +137,36 @@ def test_non_manager_available_listing_is_refused(public_release, sample_user, c
     client = NON_MANAGERS[caller](public_release.product.team, sample_user)
 
     assert client.get(_url(public_release, "available")).status_code == 403
+
+
+# Both tokens hold ``release:read``.
+COUNTED = {
+    **dict.fromkeys(("anonymous", "guest_session", "outsider_session"), len(LISTABLE_ROWS)),
+    **dict.fromkeys(("read_only_token", "publish_token"), 6),
+}
+
+
+@pytest.mark.parametrize("caller", NON_MANAGERS)
+def test_release_lists_count_the_artifacts_their_reader_may_know_of(public_release, sample_user, caller):
+    """Both lists give a number per release, and it covers private components for the workspace's readers alone."""
+    team = public_release.product.team
+    client = NON_MANAGERS[caller](team, sample_user)
+    public_component = Component.objects.get(team=team, name=Component.Visibility.PUBLIC)
+
+    of_product = client.get(reverse("api-1:list_all_releases"), {"product_id": public_release.product_id})
+    of_component = client.get(reverse("api-1:list_component_releases", args=[public_component.id]))
+
+    for response in (of_product, of_component):
+        assert response.status_code == 200
+        counts = {item["name"]: item["artifacts_count"] for item in response.json()["items"]}
+        assert counts == dict.fromkeys(("v1", "latest"), COUNTED[caller])
+
+
+def test_manager_release_lists_count_every_artifact(public_release, authenticated_web_client):
+    private = Product.objects.create(name="Private", team=public_release.product.team)
+    private.components.set(public_release.product.components.all())
+
+    response = authenticated_web_client.get(reverse("api-1:list_all_releases"))
+
+    counts = {(item["product_name"], item["name"]): item["artifacts_count"] for item in response.json()["items"]}
+    assert counts == dict.fromkeys((("Public", "v1"), ("Public", "latest"), ("Private", "latest")), 6)

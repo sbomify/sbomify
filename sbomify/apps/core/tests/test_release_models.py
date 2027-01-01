@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
@@ -772,3 +773,127 @@ def test_component_products_clear_refreshes_previous_products_latest_releases(
     # The pre_clear snapshot must have been consumed (deleted) so a stale
     # value can't survive a subsequent reload of the same instance.
     assert not hasattr(component, "_sbomify_pending_clear_product_ids")
+
+
+@pytest.mark.django_db
+def test_a_component_coming_or_going_leaves_the_pins_of_the_others(sample_product: Product):  # noqa: F811
+    latest = Release.get_or_create_latest_release(sample_product)
+
+    def _component(number: int) -> Component:
+        component = Component.objects.create(name=f"component {number}", team=sample_product.team)
+        SBOM.objects.create(component=component, format="cyclonedx", name="SBOM", version="1.0")
+        Document.objects.create(component=component, name="Licence", document_type="license")
+        return component
+
+    def _pins(components: list[Component]) -> set[str]:
+        return {
+            pin.id
+            for pin in latest.artifacts.select_related("sbom", "document")
+            if (pin.sbom or pin.document).component_id in {component.id for component in components}
+        }
+
+    def _come_and_go(number: int) -> list[int]:
+        component, counts = _component(number), []
+        for change in (
+            lambda: sample_product.components.add(component),
+            lambda: sample_product.components.remove(component),
+            lambda: component.products.add(sample_product),
+            lambda: component.products.clear(),
+        ):
+            with CaptureQueriesContext(connection) as queries:
+                change()
+            counts.append(len(queries))
+            assert len(_pins([component])) == (2 if component.products.exists() else 0)
+            assert _pins(others) == kept
+        return counts
+
+    others = [_component(0)]
+    sample_product.components.add(*others)
+    kept = _pins(others)
+    with_one = _come_and_go(1)
+
+    more = [_component(number) for number in range(2, 8)]
+    sample_product.components.add(*more)
+    others += more
+    kept = _pins(others)
+    assert len(kept) == 14
+    assert _come_and_go(9) == with_one
+
+    sample_product.components.clear()
+    assert not latest.artifacts.exists()
+
+
+def _failing_statement(*args, **kwargs):
+    """What a lock timeout or a clash with another writer does: the database refuses, and the transaction with it."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1 / 0")
+
+
+@pytest.mark.django_db
+def test_pin_upkeep_that_fails_does_not_take_the_change_it_reacts_to_with_it(sample_component: Component):
+    product = sample_component.products.get()
+    latest = Release.get_or_create_latest_release(product)
+    release = Release.objects.create(product=product, name="v1")
+    sbom = SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="1.0")
+    SBOM.objects.create(component=sample_component, format="cyclonedx", name="VEX", version="1.0", bom_type="vex")
+    pinned = set(latest.artifacts.values_list("id", flat=True))
+    assert pinned
+
+    # Refused after the old pins are gone: a rebuild, an upload, and a hand-made release each end in this.
+    with patch.object(Release, "bump_collection_version", _failing_statement):
+        with transaction.atomic():
+            added = Component.objects.create(name="added", team=product.team)
+            product.components.add(added)
+        with transaction.atomic():
+            upload = SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="2.0")
+        with transaction.atomic():
+            artifact = ReleaseArtifact.objects.create(release=release, sbom=sbom)
+
+    assert added in product.components.all()
+    assert SBOM.objects.filter(pk=upload.pk).exists()
+    assert list(release.artifacts.all()) == [artifact]
+    assert set(latest.artifacts.values_list("id", flat=True)) == pinned
+
+
+@pytest.mark.django_db
+def test_an_upload_reaches_the_other_products_when_one_of_them_fails(sample_component: Component):
+    sample_component.products.add(
+        *(Product.objects.create(name=name, team=sample_component.team) for name in ("second", "third"))
+    )
+    broken, *others = sample_component.get_products()
+    SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="1.0")
+    Document.objects.create(component=sample_component, name="Licence", document_type="license", version="1.0")
+    bump = Release.bump_collection_version
+
+    def _fails_for_one(release: Release, reason):
+        return _failing_statement() if release.product_id == broken.id else bump(release, reason)
+
+    with patch.object(Release, "bump_collection_version", _fails_for_one), transaction.atomic():
+        SBOM.objects.create(component=sample_component, format="cyclonedx", name="SBOM", version="2.0")
+        Document.objects.create(component=sample_component, name="Licence", document_type="license", version="2.0")
+
+    def _pinned(product: Product) -> set[str]:
+        pins = Release.get_or_create_latest_release(product).artifacts.select_related("sbom", "document")
+        return {(pin.sbom or pin.document).version for pin in pins}
+
+    assert len(others) == 2
+    assert _pinned(broken) == {"1.0"}
+    assert [_pinned(product) for product in others] == [{"2.0"}, {"2.0"}]
+
+
+@pytest.mark.django_db
+def test_a_latest_release_is_not_kept_without_its_first_pins(sample_product: Product):  # noqa: F811
+    """Only its creation fills it from every component, so an empty one would stay empty."""
+    first, second = (Component.objects.create(name=name, team=sample_product.team) for name in ("first", "second"))
+    sample_product.components.add(first, second)
+    for component in (first, second):
+        SBOM.objects.create(component=component, format="cyclonedx", name="SBOM", version="1.0")
+    Release.objects.filter(product=sample_product).delete()
+
+    with patch.object(Release, "bump_collection_version", _failing_statement), transaction.atomic():
+        SBOM.objects.create(component=first, format="cyclonedx", name="SBOM", version="2.0")
+    assert not Release.objects.filter(product=sample_product).exists()
+
+    SBOM.objects.create(component=first, format="cyclonedx", name="SBOM", version="3.0")
+    pins = Release.get_or_create_latest_release(sample_product).artifacts.select_related("sbom")
+    assert {(pin.sbom.component_id, pin.sbom.version) for pin in pins} == {(first.id, "3.0"), (second.id, "1.0")}

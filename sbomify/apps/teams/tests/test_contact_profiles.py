@@ -208,6 +208,12 @@ def test_get_contact_profile_success(
     assert len(data["contacts"]) == 1
     assert data["contacts"][0]["name"] == "John Doe"
 
+    # Nothing internal can be asked for in the query string.
+    with_flag = client.get(
+        f"/api/v1/workspaces/{team.key}/contact-profiles/{profile.id}?return_instance=true", **headers
+    )
+    assert (with_flag.status_code, with_flag.json()) == (200, data)
+
 
 @pytest.mark.django_db
 def test_get_contact_profile_admin_access(

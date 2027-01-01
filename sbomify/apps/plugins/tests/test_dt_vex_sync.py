@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from sbomify.apps.core.models import Component, Release, ReleaseArtifact
 from sbomify.apps.core.services.vex_pins import refresh_vex_pins_for_component, sync_vex_pins
@@ -252,6 +254,23 @@ class TestReleaseVexAutopin:
         # slot semantics: the old pin is gone, not duplicated, and the VEX for
         # the newer version stays out of this release
         assert _vex_pins(release) == [new_vex.id]
+
+    def test_refresh_reads_the_vex_list_once_for_all_releases(self, sample_team_with_owner_member):
+        team = sample_team_with_owner_member.team
+        component, sbom = _component_with_sbom(team)
+        releases = [_release(team, f"dt-sync-once-{number}") for number in range(4)]
+        for release in releases:
+            ReleaseArtifact.objects.create(release=release, sbom=sbom)
+        chosen_vex = _vex(component, "chosen", "chosen.json")
+        ReleaseArtifact.objects.create(release=releases[3], sbom=chosen_vex)  # manual pin
+        vex = _vex(component, "1.0.0", "v1.json")
+
+        with CaptureQueriesContext(connection) as queries:
+            assert refresh_vex_pins_for_component(str(component.id)) == 3
+
+        vex_lists = [q for q in queries if '"sboms_sboms"."source" AS "source"' in q["sql"]]
+        assert len(vex_lists) == 1
+        assert [_vex_pins(release) for release in releases] == [[vex.id], [vex.id], [vex.id], [chosen_vex.id]]
 
     def test_an_sbom_leaving_the_release_takes_its_vex_with_it(self, sample_team_with_owner_member):
         team = sample_team_with_owner_member.team

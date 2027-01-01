@@ -280,7 +280,8 @@
                         class="text-sm font-medium text-primary hover:text-primary/80 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                         :disabled="filteredAvailableArtifacts.length === 0"
                         @click="allFilteredSelected ? clearSelection() : selectAllFiltered()"
-                        x-text="allFilteredSelected ? 'Deselect All' : 'Select All Visible'"></button>
+                        x-text="allFilteredSelected ? 'Deselect all' : 'Select all ' + $number(filteredAvailableArtifacts.length)">
+                </button>
                 </c-slot>
                 </c-tables.toolbar>
                 {# Expose the picker's own sort state through the shared table contract. #}
@@ -298,7 +299,7 @@
                 <c-tables.header-cell sort="created" date class="w-40">Created</c-tables.header-cell>
                 </c-tables.head>
                 <tbody>
-                    <template x-for="artifact in filteredAvailableArtifacts" :key="artifact.id">
+                    <template x-for="artifact in paginatedAvailableArtifacts" :key="artifact.id">
                         <c-tables.row class="cursor-pointer focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset" ::class="isSelected(artifact.id) ? 'bg-primary/5 hover:bg-primary/10 border-l-2 border-l-primary' : 'border-l-2 border-l-transparent'" tabindex="0" @click="toggleArtifactSelection(artifact.id)" @keydown.enter.prevent="toggleArtifactSelection(artifact.id)" @keydown.space.prevent="toggleArtifactSelection(artifact.id)">
                         <c-tables.cell variant_class="w-12 first:pl-4 first:pr-0 max-sm:px-2" data-cell-select>
                         <c-forms.checkbox-input class="align-middle" ::checked="isSelected(artifact.id)" @click.stop="toggleArtifactSelection(artifact.id)" ::aria-label="'Select ' + artifact.name" />
@@ -343,6 +344,13 @@
                     </template>
                 </tbody>
                 </c-tables.table>
+                {# The shared pager reads currentPage and totalPages, which the table behind the picker already owns. #}
+                <c-tables.footer x-show="availableTotalPages > 1" x-data="{ get currentPage() { return availablePage }, set currentPage(page) { availablePage = page }, get totalPages() { return availableTotalPages } }">
+                <c-tables.info>
+                Showing <strong x-text="$number(paginatedAvailableArtifacts.length)"></strong> of <strong x-text="$number(filteredAvailableArtifacts.length)"></strong> artifacts
+                </c-tables.info>
+                <c-tables.pager />
+                </c-tables.footer>
                 </c-tables.shell>
             </div>
         </div>

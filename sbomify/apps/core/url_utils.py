@@ -9,7 +9,7 @@ on custom domains.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from django.conf import settings
 from django.db.models import Model
@@ -34,6 +34,34 @@ def normalize_base_url(url: str) -> str:
     if not url.lower().startswith(("http://", "https://")):
         url = f"https://{url}"
     return url
+
+
+# What a website, download, repository or chat link starts with. Nothing that runs in the page.
+_LINKABLE_HOST_SCHEMES = frozenset(
+    ("http", "https", "ftp", "ftps", "sftp", "ssh", "git", "git+https", "git+ssh", "irc", "ircs")
+)
+
+
+def is_linkable_url(url: str) -> bool:
+    """Whether a page may link to ``url``: a full address of a known kind, or a mail or phone address.
+
+    Anything else is refused, a scheme that runs in the page (``javascript:``) and an
+    address the browser would read as a path of ours (``example.com``) among them. So is
+    a user or host that starts with a sign: the program that opens the link could take a
+    hyphen there for an option.
+    """
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme == "mailto":
+        return "@" in parsed.path
+    if parsed.scheme == "tel":
+        return any(char.isdigit() for char in parsed.path)
+    user_and_host = parsed.netloc.split("@")
+    return parsed.scheme in _LINKABLE_HOST_SCHEMES and all(
+        part[:1].isalnum() or part[:1] in ("_", "[") for part in user_and_host
+    )
 
 
 def get_base_url() -> str:

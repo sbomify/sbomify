@@ -325,6 +325,10 @@ def test_get_component_success(
     assert data["id"] == sample_component.id
     assert data["name"] == sample_component.name
 
+    # Nothing internal can be asked for in the query string.
+    with_flag = client.get(url, {"return_instance": "true"}, **get_api_headers(sample_access_token))
+    assert (with_flag.status_code, with_flag.json()) == (200, data)
+
 
 @pytest.mark.django_db
 def test_update_component_success(

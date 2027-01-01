@@ -3,7 +3,11 @@
 import hashlib
 
 import pytest
+from django.test import Client
 
+from sbomify.apps.access_tokens.models import AccessToken
+from sbomify.apps.access_tokens.utils import create_personal_access_token
+from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
 from sbomify.apps.sboms.models import Component
@@ -185,3 +189,51 @@ class TestComponentAccessMethods:
         
         assert gated_component_with_nda.user_has_gated_access(guest_user) is True
 
+
+LEGACY_METADATA = {"supplier": {"name": "Acme", "contacts": [{"name": "Ada", "email": "ada@example.com"}]}}
+
+
+@pytest.mark.django_db
+class TestLegacyMetadataOfAGatedComponent:
+    """``GET /components/{id}`` answers everyone for a gated component; its contacts are for those with access."""
+
+    @pytest.fixture(autouse=True)
+    def _metadata(self, gated_component, public_component):
+        for component in (gated_component, public_component):
+            component.metadata = LEGACY_METADATA
+            component.save()
+
+    def _read(self, component, user=None, **token_fields):
+        client = Client()
+        if token_fields:
+            token = create_personal_access_token(user)
+            AccessToken.objects.create(user=user, encoded_token=token, description="t", **token_fields)
+            client = Client(HTTP_AUTHORIZATION=f"Bearer {token}")
+        elif user is not None:
+            client.force_login(user)
+        answers = [client.get(f"/api/{version}/components/{component.id}") for version in ("v1", "v2")]
+        assert [answer.status_code for answer in answers] == [200, 200]
+        assert answers[0].json()["metadata"] == answers[1].json()["metadata"]
+        return answers[0].json()["metadata"]
+
+    def test_readers_without_access_get_none_of_it(self, gated_component, member_user):
+        assert self._read(gated_component) == {}
+        assert self._read(gated_component, member_user) == {}
+        AccessRequest.objects.create(team=gated_component.team, user=member_user, status=AccessRequest.Status.PENDING)
+        assert self._read(gated_component, member_user) == {}
+
+    @pytest.mark.parametrize("role", ["owner", "admin", "member", "guest"])
+    def test_members_and_approved_guests_keep_it(self, gated_component, member_user, role):
+        Member.objects.create(team=gated_component.team, user=member_user, role=role)
+        assert self._read(gated_component, member_user) == LEGACY_METADATA
+        assert self._read(gated_component, member_user, team=gated_component.team) == LEGACY_METADATA
+
+    def test_an_approved_request_and_a_narrow_token_keep_it(self, gated_component, member_user, sample_user):
+        AccessRequest.objects.create(team=gated_component.team, user=member_user, status=AccessRequest.Status.APPROVED)
+        assert self._read(gated_component, member_user) == LEGACY_METADATA
+        for preset in ("read_only", "publish"):
+            narrow = {"team": gated_component.team, "scopes": SCOPE_PRESETS[preset]}
+            assert self._read(gated_component, sample_user, **narrow) == LEGACY_METADATA
+
+    def test_a_public_component_shows_it_as_before(self, public_component):
+        assert self._read(public_component) == LEGACY_METADATA

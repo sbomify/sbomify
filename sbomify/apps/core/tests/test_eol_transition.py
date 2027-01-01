@@ -350,6 +350,18 @@ class TestFinalReleaseOrdering:
 
         assert _final_release(product).pk == older.pk
 
+    def test_a_release_without_a_date_does_not_win_over_a_dated_one(self, eol_product):
+        from sbomify.apps.core.services.eol import _final_release
+
+        product, _ = eol_product
+        shipped = Release.objects.create(product=product, name="v1.0.0", version="1.0.0")
+        planned = Release.objects.create(product=product, name="v2.0.0", version="2.0.0")
+        planned.released_at = None
+        planned.save()
+
+        assert planned.released_at is None
+        assert _final_release(product).pk == shipped.pk
+
 
 def test_drafting_an_eol_notice_tells_open_advisory_tables(eol_product, sample_user, mocker) -> None:
     product, _ = eol_product

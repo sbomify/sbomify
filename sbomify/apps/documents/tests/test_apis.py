@@ -138,6 +138,89 @@ def test_create_document_raw_data_success(
     assert document.component == sample_document_component
 
 
+def _raw_upload(client, access_token, component, body: bytes):
+    url = reverse("api-1:create_document") + f"?component_id={component.id}&name=Large&version=1.0"
+    return client.post(url, body, content_type="application/octet-stream", **get_api_headers(access_token))
+
+
+@pytest.mark.django_db
+def test_create_document_raw_data_is_not_held_to_the_json_body_ceiling(
+    mocker: MockerFixture,
+    authenticated_api_client,
+    sample_document_component,
+    settings,
+):
+    """A raw document is an artifact: its limit is the artifact ceiling, not the one for JSON calls."""
+    create_documents_api_mock(mocker, scenario="success")
+    client, access_token = authenticated_api_client
+
+    body = b"x" * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
+    response = _raw_upload(client, access_token, sample_document_component, body)
+
+    assert response.status_code == 201, response.content[:300]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_create_document_raw_data_labelled_as_a_form_is_still_the_document(
+    version: str,
+    mocker: MockerFixture,
+    authenticated_api_client,
+    sample_document_component,
+    settings,
+):
+    """curl labels a raw body as a form unless told otherwise. It is a document, not form fields."""
+    create_documents_api_mock(mocker, scenario="success")
+    client, access_token = authenticated_api_client
+    body = b"# Notes\n" + b"plain text " * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE // 10)
+    assert len(body) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+
+    response = client.post(
+        f"/api/{version}/documents/?component_id={sample_document_component.id}&name=Notes&version=1.0",
+        body,
+        content_type="application/x-www-form-urlencoded",
+        **get_api_headers(access_token),
+    )
+
+    assert response.status_code == 201, response.content[:300]
+    assert Document.objects.get(id=response.json()["id"]).file_size == len(body)
+
+
+@pytest.mark.django_db
+def test_create_document_raw_data_is_not_read_for_a_caller_who_may_not_publish(
+    guest_user: AbstractBaseUser,  # noqa: F811
+    sample_document_component,
+    mocker: MockerFixture,
+):
+    """A valid token is not enough to have an artifact-sized body read into memory."""
+    from sbomify.apps.access_tokens.models import AccessToken
+    from sbomify.apps.access_tokens.utils import create_personal_access_token
+    from sbomify.apps.documents import apis
+
+    stranger = AccessToken(user=guest_user, encoded_token=create_personal_access_token(guest_user))
+    stranger.save()
+    read = mocker.spy(apis, "read_body")
+
+    response = _raw_upload(Client(), stranger, sample_document_component, b"x" * 1024)
+
+    assert response.status_code == 403
+    read.assert_not_called()
+
+
+@pytest.mark.django_db
+@override_settings(ARTIFACT_MAX_UPLOAD_SIZE=1 * 1024 * 1024)
+def test_create_document_raw_data_over_the_artifact_ceiling_is_refused(
+    authenticated_api_client,
+    sample_document_component,
+):
+    client, access_token = authenticated_api_client
+
+    response = _raw_upload(client, access_token, sample_document_component, b"x" * (1024 * 1024 + 1))
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "File size must be 1MB or smaller"
+
+
 @pytest.mark.django_db
 def test_create_document_raw_data_accepts_a_compliance_document(
     mocker: MockerFixture,

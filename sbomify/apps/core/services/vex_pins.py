@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.db import transaction
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,28 +35,27 @@ def _shipped_version_keys(release: Any, component: Any) -> set[str]:
     return {key for version in versions if (key := vex_version_key(version)) is not None}
 
 
-def _wanted_vex_ids(component: Any, version_keys: set[str]) -> set[Any]:
-    """The newest imported VEX per (version, source) among the versions the release ships."""
+def _newest_vex_ids(component: Any) -> dict[tuple[str | None, str], Any]:
+    """The component's newest imported VEX per (version, source)."""
     from sbomify.apps.sboms.models import SBOM
     from sbomify.apps.vulnerability_scanning.vex import TRIAGE_SOURCE, imported_vex_version_key
 
-    if not version_keys:
-        return set()
     rows = (
         SBOM.objects.filter(component=component, bom_type=SBOM.BomType.VEX.value)
         .exclude(source=TRIAGE_SOURCE)
         .order_by("-created_at")
         .values_list("id", "version", "source", "format")
     )
-    newest: dict[tuple[str, str], Any] = {}
+    newest: dict[tuple[str | None, str], Any] = {}
     for vex_id, version, source, artifact_format in rows.iterator():
-        key = imported_vex_version_key(version, artifact_format)
-        if key in version_keys:
-            newest.setdefault((key, source or ""), vex_id)
-    return set(newest.values())
+        newest.setdefault((imported_vex_version_key(version, artifact_format), source or ""), vex_id)
+    return newest
 
 
-def sync_vex_pins(release: Any, component: Any, *, bump: bool = True) -> bool:
+@transaction.atomic
+def sync_vex_pins(
+    release: Any, component: Any, *, bump: bool = True, newest: dict[tuple[str | None, str], Any] | None = None
+) -> bool:
     """Make the release's auto VEX pins for ``component`` match the versions it ships.
 
     Pins the newest VEX per source written for each version of the component's
@@ -62,7 +63,8 @@ def sync_vex_pins(release: Any, component: Any, *, bump: bool = True) -> bool:
     version the release does not ship. No-op when a *manual* VEX pin for this
     component exists on the release (deliberate snapshot — it wins). Returns
     True when the pins changed. ``bump=False`` is for bulk latest-release
-    maintenance, which bumps the collection version once itself.
+    maintenance, which bumps the collection version once itself. ``newest`` is
+    ``_newest_vex_ids(component)`` from a caller going through many releases.
     """
     from sbomify.apps.core.models import Release, ReleaseArtifact, _suppress_collection_signals
     from sbomify.apps.sboms.models import SBOM
@@ -71,11 +73,15 @@ def sync_vex_pins(release: Any, component: Any, *, bump: bool = True) -> bool:
     vex_pins = release.artifacts.filter(sbom__component=component, sbom__bom_type=SBOM.BomType.VEX.value).exclude(
         sbom__source=TRIAGE_SOURCE
     )
-    if vex_pins.filter(auto_pinned=False).exists():
+    pins = vex_pins.values_list("sbom_id", "auto_pinned")
+    if not all(auto_pinned for _, auto_pinned in pins):
         return False
 
-    wanted = _wanted_vex_ids(component, _shipped_version_keys(release, component))
-    current = set(vex_pins.values_list("sbom_id", flat=True))
+    version_keys = _shipped_version_keys(release, component)
+    if newest is None:
+        newest = _newest_vex_ids(component) if version_keys else {}
+    wanted = {vex_id for (version_key, _), vex_id in newest.items() if version_key in version_keys}
+    current = {vex_id for vex_id, _ in pins}
     if wanted == current:
         return False
 
@@ -121,7 +127,8 @@ def refresh_vex_pins_for_component(component_id: str) -> int:
     ).distinct()
 
     changed = 0
+    newest = _newest_vex_ids(component)
     for release in releases:
-        if sync_vex_pins(release, component):
+        if sync_vex_pins(release, component, newest=newest):
             changed += 1
     return changed

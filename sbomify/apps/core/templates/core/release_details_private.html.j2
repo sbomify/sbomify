@@ -176,7 +176,7 @@
         </div>
         </c-cards.card>
     {% endif %}
-    {% comment %}Its own live region, there even while the panel is empty: withdrawn or reactivated through the API or in another tab, the notice that its counts are from the last scan comes and goes with the header. The morph keeps the table's expanded state.{% endcomment %}
+    {% comment %}Its own live region, there even while the panel is empty: withdrawn or reactivated through the API or in another tab, the notice that its counts are from the last scan comes and goes with the header. Its refresh URL carries the page of the table the reader is on.{% endcomment %}
     {# A finished scan or a re-applied VEX names an SBOM or a component, not the release, so the artifacts table matches those and raises the second trigger. #}
     <div id="release-vulnerabilities-region"
          x-data="liveRegion({ refresh: ['release_updated'], key: 'release_id', id: '{{ release.id|escapejs }}' })"
@@ -201,6 +201,8 @@
          {% if not linked_releases and not can_manage_links %}hidden{% endif %}>
         {% include 'core/components/release_links_card.html.j2' %}
     </div>
+    {# Outside the region, so a refresh of the card leaves an open dialog and the choice in it alone. #}
+    {% if can_manage_links %}<div id="add-release-link" class="contents"></div>{% endif %}
     {# Release Artifacts #}
     <div>
         {% include 'core/components/release_artifacts.html.j2' with release_id=release.id product_id=release.product.id can_edit=release.has_crud_permissions is_latest=release.is_latest artifact_vulnerabilities=vulnerabilities.artifacts %}

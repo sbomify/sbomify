@@ -21,7 +21,7 @@
     {% if releases %}
         <div class="flex items-center gap-x-5 gap-y-2 [flex-wrap:wrap]">
             <c-branded.meta-item icon="fas fa-tags">
-            {{ releases|length|intcomma }} release{{ releases|length|pluralize }}
+            {{ page_obj.paginator.count|intcomma }} release{{ page_obj.paginator.count|pluralize }}
             </c-branded.meta-item>
         </div>
     {% endif %}
@@ -88,6 +88,14 @@
             {% endfor %}
         </tbody>
         </c-tables.table>
+        {% if page_obj.has_other_pages %}
+            <c-tables.footer>
+            <c-tables.info>
+            Showing {{ page_obj.start_index|intcomma }} to {{ page_obj.end_index|intcomma }} of {{ page_obj.paginator.count|intcomma }}
+            </c-tables.info>
+            <c-navigation.pagination :current="page_obj.number" :total="page_obj.paginator.num_pages" :page_range="page_range" label="Releases pagination" />
+            </c-tables.footer>
+        {% endif %}
         </c-branded.surface>
     {% else %}
         <c-branded.surface flush>

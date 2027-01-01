@@ -350,12 +350,19 @@ class ContactProfileSchema(BaseModel):
     updated_at: str
 
 
+# How many entities one contact profile request may carry. Without a length
+# every item is validated, and one that is no entity leaves an error behind
+# for each schema it could have been. Past the length pydantic reports one
+# error and reads no further.
+MAX_PROFILE_ENTITIES = 500
+
+
 class ContactProfileCreateSchema(BaseModel):
     """Schema for creating a workspace contact profile (CycloneDX aligned)."""
 
     name: str = Field(..., max_length=255, min_length=1)
     # Entity-based creation (manufacturer and supplier)
-    entities: list[ContactEntityCreateSchema] | None = None
+    entities: list[ContactEntityCreateSchema] | None = Field(default=None, max_length=MAX_PROFILE_ENTITIES)
     # Authors (individuals) - CycloneDX aligned
     authors: list[AuthorContactSchema] = Field(default_factory=list)
     # Legacy fields for backward compatibility
@@ -375,7 +382,9 @@ class ContactProfileUpdateSchema(BaseModel):
 
     name: str | None = Field(default=None, max_length=255, min_length=1)
     # Entity-based updates - accepts both update (existing) and create (new) schemas
-    entities: list[ContactEntityUpdateSchema | ContactEntityCreateSchema] | None = None
+    entities: list[ContactEntityUpdateSchema | ContactEntityCreateSchema] | None = Field(
+        default=None, max_length=MAX_PROFILE_ENTITIES
+    )
     # Authors (individuals) - CycloneDX aligned
     authors: list[AuthorContactSchema] | None = None
     # Legacy fields for backward compatibility

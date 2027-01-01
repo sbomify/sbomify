@@ -1,0 +1,39 @@
+{% comment %}
+    The dialog that adds a release to the "Ships with" card. The card loads it
+    when it is asked for, open, into a place beside the card on the release page.
+    A saved link renders the card again and closes the dialog.
+{% endcomment %}
+<div class="contents"
+     x-data="{ showAddModal: true }"
+     @release-link-saved="showAddModal = false">
+    <c-modal teleport="false" id="addReleaseLinkModal" show="showAddModal" title="Add release">
+    {% if link_candidates %}
+        <form id="add-release-link-form"
+              hx-post="{% url 'core:release_links' links_product_id links_release_id %}"
+              hx-target="#release-links-card"
+              hx-swap="outerHTML">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="add">
+            <c-forms.label for="add-release-link-release" required>Release</c-forms.label>
+            <c-forms.select id="add-release-link-release" name="linked_release_id" required>
+            <option value="">Select a release...</option>
+            {% for group in link_candidates %}
+                <optgroup label="{{ group.product_name }}">
+                    {% for candidate in group.releases %}<option value="{{ candidate.id }}">{{ candidate.label }}</option>{% endfor %}
+                </optgroup>
+            {% endfor %}
+            </c-forms.select>
+        </form>
+    {% else %}
+        <p class="text-text-muted text-sm m-0">No other product in this workspace has a release to add.</p>
+    {% endif %}
+    <c-slot name="footer">
+    <c-buttons.ghost @click="showAddModal = false">Cancel</c-buttons.ghost>
+    {% if link_candidates %}
+        <c-buttons.primary type="submit" form="add-release-link-form">
+        <i class="fas fa-plus mr-2" aria-hidden="true"></i>Add
+        </c-buttons.primary>
+    {% endif %}
+    </c-slot>
+    </c-modal>
+</div>
