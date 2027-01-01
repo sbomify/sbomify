@@ -11,6 +11,9 @@ LOG_LEVEL: {{ .Values.app.logLevel | quote }}
 BILLING: {{ .Values.app.billing | ternary "True" "False" | quote }}
 TRUST_CENTER_DOMAIN: {{ .Values.app.trustCenterDomain | quote }}
 HEALTH_CHECK_PATH: {{ .Values.caddy.healthPath | quote }}
+{{- with .Values.database.sslRootCert }}
+DATABASE_SSLROOTCERT: {{ . | quote }}
+{{- end }}
 
 # Object storage
 STORAGE_BACKEND: {{ include "sbomify.storageBackend" . | quote }}

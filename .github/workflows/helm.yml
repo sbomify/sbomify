@@ -96,6 +96,25 @@ jobs:
             --set secrets.signedUrlSalt=lint-only-not-a-real-salt \
             --set caddy.acme.email=ops@sbomify.com
 
+      - name: DATABASE_URL renders as a valid connection string
+        run: |
+          # The whole value, so the default that checks the server certificate
+          # cannot change unnoticed.
+          helm template sbomify "$CHART" \
+            --set app.baseUrl=https://sbom.example.com \
+            --set database.host=pg.internal \
+            --set database.password=hunter2 \
+            --set redis.host=redis.internal \
+            --set objectStorage.backend=gcs \
+            --set auth.keycloak.serverUrl=https://sso.example.com/ \
+            --set auth.keycloak.clientSecret=secret \
+            --set secrets.secretKey=lint-only-not-a-real-key \
+            --set secrets.signedUrlSalt=lint-only-not-a-real-salt \
+            --set caddy.acme.email=ops@sbomify.com \
+            --set database.sslRootCert=/etc/postgres-ca/ca.crt > /tmp/rendered.yaml
+          grep -F 'DATABASE_URL: "postgresql://sbomify:hunter2@pg.internal:5432/sbomify?sslmode=verify-full"' /tmp/rendered.yaml
+          grep -F 'DATABASE_SSLROOTCERT: "/etc/postgres-ca/ca.crt"' /tmp/rendered.yaml
+
       - name: Rendered manifests are valid Kubernetes objects
         run: |
           curl -sSLo /tmp/kubeconform.tar.gz \

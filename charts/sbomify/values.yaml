@@ -204,7 +204,13 @@ database:
   username: "sbomify"
   password: ""
   # sslmode for the connection (disable/require/verify-ca/verify-full).
-  sslMode: "require"
+  # verify-full checks that the server has a certificate for database.host from
+  # a trusted CA. Every other mode checks less, so it has to be set here.
+  sslMode: "verify-full"
+  # Path inside the pods of the CA file that signed the server certificate.
+  # Empty trusts the public CAs in the image. See "PostgreSQL TLS" in README.md
+  # for how to mount a private CA.
+  sslRootCert: ""
 
 # -- REQUIRED. Valkey or Redis you provide: a managed service (ElastiCache,
 # Memorystore, Upstash...) or an in-cluster operator. Either works; sbomify only

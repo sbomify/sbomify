@@ -34,7 +34,7 @@ database:
   database: sbomify
   username: sbomify
   password: sbomify
-  sslMode: ""  # the dev instance speaks plaintext
+  sslMode: "disable"  # the dev instance speaks plaintext
 
 redis:
   host: "sbomify-dev-valkey"
