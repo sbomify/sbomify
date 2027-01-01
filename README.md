@@ -13,6 +13,8 @@ The sbomify backend integrates with our [github actions module](https://github.c
 
 For more information, see [sbomify.com](https://sbomify.com).
 
+[GOVERNANCE.md](GOVERNANCE.md) says who decides and who has which role. [ROADMAP.md](ROADMAP.md) says what we plan.
+
 ## Features
 
 ### SBOM Management
