@@ -10,11 +10,12 @@ Actions signs it with a [Sigstore](https://docs.sigstore.dev/) key that exists
 only for that build. There is no public key to download: the signature names the
 workflow and the tag that built the image, and the commands below check both.
 
-With the GitHub CLI:
+With the GitHub CLI, after `gh auth login`:
 
 ```bash
 gh attestation verify oci://ghcr.io/sbomify/sbomify:v26.12.1 \
   --repo sbomify/sbomify \
+  --signer-workflow sbomify/sbomify/.github/workflows/ci-cd.yml \
   --source-ref refs/tags/v26.12.1
 ```
 
