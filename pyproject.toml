@@ -173,7 +173,6 @@ filterwarnings = [
     "ignore:.*health_check:DeprecationWarning",
     # Third party. Drop an entry once the package has fixed it.
     "ignore::DeprecationWarning:allauth",
-    "ignore::DeprecationWarning:django.db.models.fields",
     "ignore::DeprecationWarning:ninja",
     "ignore:.*iscoroutinefunction:DeprecationWarning:sentry_sdk",
     "ignore::DeprecationWarning:weasyprint",
