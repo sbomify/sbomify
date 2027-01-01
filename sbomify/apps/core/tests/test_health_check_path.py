@@ -62,7 +62,7 @@ def written(monkeypatch) -> list[str]:
     return writes
 
 
-def test_a_burst_of_health_checks_writes_to_the_database_once(client, written) -> None:
+def test_a_passed_health_check_is_reused_by_the_next_requests(client, written) -> None:
     answers = [client.get(settings.HEALTH_CHECK_PATH, headers={"accept": "application/json"}) for _ in range(5)]
 
     assert [answer.status_code for answer in answers] == [200] * 5

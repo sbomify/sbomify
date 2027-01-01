@@ -25,11 +25,13 @@ liveness = LivenessView.as_view()
 
 
 class DatabaseBackend(DatabaseWriteCheck):  # type: ignore[misc]
-    """The database check for monitoring, which writes at most once in five seconds.
+    """The database check for monitoring, which reuses a passed check for five seconds.
 
     Each check writes to the database three times, and the path is public. A
     success is remembered per process. A failure never is, so the next request
-    asks again. The class name is the label in the JSON answer.
+    asks again. Requests that arrive while a check still runs make their own: a
+    lock would queue them behind a database that is down. The class name is the
+    label in the JSON answer.
     """
 
     _passed_at = float("-inf")
