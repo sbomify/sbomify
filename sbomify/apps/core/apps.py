@@ -18,9 +18,14 @@ class CoreConfig(AppConfig):
         import sbomify.apps.core.cron  # noqa: F401
         import sbomify.apps.core.signals  # noqa: F401
         import sbomify.apps.core.tasks  # noqa: F401
+        from sbomify.apps.core import credentials
         from sbomify.apps.core.posthog_service import shutdown
 
         atexit.register(shutdown)
+
+        # A malformed key stops the release here, and not at the first page or
+        # job that needs a stored credential.
+        credentials.cipher()
 
         # allauth builds the OpenID Connect provider's URLs from a fixed
         # adapter class, so client_class is the seam it leaves for choosing a

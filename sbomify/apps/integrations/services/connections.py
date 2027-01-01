@@ -12,6 +12,7 @@ from django.db.models import Count
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
+from sbomify.apps.core.credentials import UnreadableCredential
 from sbomify.apps.core.domain.exceptions import ExternalServiceError
 from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.integrations import oauth
@@ -161,6 +162,8 @@ def access_token(integration: Integration, provider: ProviderSpec) -> str:
     ``ProviderUnavailable`` and leaves the connection alone, so the next
     scheduled sync can pick it up.
     """
+    _require_readable(integration, provider)
+
     # A token that never expires has nothing to refresh. Slack's bot token is
     # one, and it comes with no refresh token, so the usual path would revoke a
     # working connection on its first use for lacking one.
@@ -184,6 +187,7 @@ def access_token(integration: Integration, provider: ProviderSpec) -> str:
         locked = Integration.objects.select_for_update().filter(pk=integration.pk).first()
         if locked is None:
             raise ProviderAuthError(f"{provider.name} is no longer connected.", service=provider.key)
+        _require_readable(locked, provider)
 
         # Re-read under the lock. Whoever held it before us may already have
         # rotated, in which case there is nothing to do.
@@ -220,6 +224,23 @@ def access_token(integration: Integration, provider: ProviderSpec) -> str:
 
     _copy_credential(locked, integration)
     return locked.access_token
+
+
+def _require_readable(integration: Integration, provider: ProviderSpec) -> None:
+    """Stop before a credential this process cannot decrypt is sent to the provider.
+
+    ``ProviderUnavailable`` and not ``ProviderAuthError``: the provider has not
+    refused anything, and the connection works again once the key is right.
+    """
+    if any(
+        isinstance(value, UnreadableCredential)
+        for value in (integration.client_secret, integration.access_token, integration.refresh_token)
+    ):
+        raise ProviderUnavailable(
+            f"sbomify cannot decrypt the stored {provider.name} credential. Connect {provider.name} again, or ask "
+            "whoever runs this sbomify to check its encryption key.",
+            service=provider.key,
+        )
 
 
 def _store_rotation(locked: Integration, token_set: oauth.TokenSet) -> None:
@@ -270,17 +291,21 @@ def _mark_revoked(integration: Integration, message: str) -> None:
     the refusal is still true about what is stored; if it does not, somebody
     has reconnected and being asked to reconnect again is wrong.
     """
-    replaced = Integration.objects.filter(
-        pk=integration.pk,
-        refresh_token=integration.refresh_token,
-        client_secret=integration.client_secret,
-    ).update(
-        status=Integration.Status.REVOKED,
-        last_sync_status=Integration.SyncStatus.FAILED,
-        last_sync_error=message,
-        updated_at=timezone.now(),
-    )
-    if replaced:
+    with transaction.atomic():
+        # Compared here and not in the query, which only sees encrypted text.
+        current = Integration.objects.select_for_update().filter(pk=integration.pk).first()
+        refused = current is not None and (current.refresh_token, current.client_secret) == (
+            integration.refresh_token,
+            integration.client_secret,
+        )
+        if refused:
+            Integration.objects.filter(pk=integration.pk).update(
+                status=Integration.Status.REVOKED,
+                last_sync_status=Integration.SyncStatus.FAILED,
+                last_sync_error=message,
+                updated_at=timezone.now(),
+            )
+    if refused:
         integration.status = Integration.Status.REVOKED
         integration.last_sync_status = Integration.SyncStatus.FAILED
         integration.last_sync_error = message
@@ -289,7 +314,6 @@ def _mark_revoked(integration: Integration, message: str) -> None:
     # Somebody reconnected while we were being refused. This call still failed,
     # so the caller still gets its error, but the row now describes the new
     # credential and the instance has to say so too.
-    current = Integration.objects.filter(pk=integration.pk).first()
     if current is not None:
         _copy_credential(current, integration)
 
@@ -339,10 +363,14 @@ def disconnect(team: Workspace, provider_key: str) -> ServiceResult[bool]:
     provider = get_provider(provider_key)
     if provider is None or not provider.revoke_path or not deleted_token:
         return ServiceResult.success(False)
+    if isinstance(deleted_token, UnreadableCredential):
+        logger.warning("Could not decrypt the %s credential of workspace %s to revoke it", provider_key, team.key)
+        return ServiceResult.success(True)
     # Two sbomify workspaces that install one Slack app into the same Slack
     # workspace hold the same bot token, so revoking it here would cut the other
     # one off. A reconnect that landed since the delete holds it too.
-    if Integration.objects.filter(provider=provider_key, access_token=deleted_token).exists():
+    # Compared here and not in the query, which only sees encrypted text.
+    if deleted_token in Integration.objects.filter(provider=provider_key).values_list("access_token", flat=True):
         logger.info("Kept the %s credential for workspace %s: another connection uses it", provider_key, team.key)
         return ServiceResult.success(False)
     return ServiceResult.success(not _revoke(provider, deleted_token, team))
