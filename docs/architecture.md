@@ -64,8 +64,10 @@ flowchart LR
   end
 
   acme["Certificate authority"]
+  fonts["Google Fonts"]
 
   internet --> caddy
+  internet -- web font --> fonts
   member -- sign in --> idp
   agent -- sign in --> idp
   stripe -- webhook --> caddy
@@ -87,7 +89,7 @@ flowchart LR
 
 | Name | Kind | What it can do | How it signs in |
 | --- | --- | --- | --- |
-| Visitor | Actor | Reads public Trust Center pages, public components, published advisories, and the public API, TEA and CSAF routes. Sends the contact form. | No sign-in. The API is rate limited by address. |
+| Visitor | Actor | Reads public Trust Center pages, public components, published advisories, and the public API, TEA and CSAF routes. Creates an account. Sends the public contact form. | No sign-in. The API is rate limited by address. |
 | Guest | Actor | Reads what a visitor reads, and the gated components of a workspace that approved the access request. Signs the NDA if the workspace has one. | Identity provider, then a session cookie. |
 | Member | Actor | Acts inside a workspace by role: operator, member, admin or owner. Each role adds to the one before it ([authz.py](../sbomify/apps/core/authz.py)). | Identity provider, then a session cookie. |
 | Installation staff | Actor | Uses `/admin/` and `/ops/`. This covers all workspaces. Sets the Dependency-Track servers. | A session of an account with the staff flag. The first one is made on the server with `createsuperuser` and has a password. |
@@ -101,7 +103,7 @@ flowchart LR
 | Worker | Process | Runs the queued jobs: scans, checks, mail, syncs and domain checks. Starts `osv-scanner` and `cosign` as child processes. | The same as the web process. |
 | Scheduler | Process | Puts the timed jobs on the queue. | The same as the web process. |
 | Migrations job | Process | Changes the database schema before a new version starts. Then it stops. | The same database user. |
-| PostgreSQL | Data store | Holds accounts, workspaces, roles, token hashes, component and release data, results, the audit log and the credentials of connected services, encrypted once `CREDENTIAL_ENCRYPTION_KEY` is set. | User and password. For a database on another host, TLS checks the server certificate by default. |
+| PostgreSQL | Data store | Holds accounts, sessions, workspaces, roles, token hashes, component and release data, results, the audit log and the credentials of connected services, encrypted once `CREDENTIAL_ENCRYPTION_KEY` is set. | User and password. For a database on another host, TLS checks the server certificate by default. |
 | Valkey or Redis | Data store | Holds the cache, the rate limit counters, the job queue and the live update channel. Whoever can write to it can start jobs, so it must stay private. | Address, with a password and TLS if you set them. The one in Compose has no password and no published port. |
 | Object storage | Data store | Holds SBOMs, documents, signatures and large results in private buckets, and logos in a public media bucket. S3 or Google Cloud Storage ([object_store.py](../sbomify/apps/core/object_store.py)). | Access key for each bucket, or a cloud workload identity. |
 | Identity provider | Service | Signs people in and confirms their email address. Keycloak, or another OIDC provider. With Keycloak, sbomify also disables and deletes the user of a deleted account. | OIDC client secret. A Keycloak admin account for the second part. |
@@ -117,9 +119,11 @@ flowchart LR
 | Remote TEA servers | Service | Give product and artifact data to a workspace that subscribes to them. | None. HTTPS and a public address are required. |
 | Certificate authority | Service | Issues TLS certificates to Caddy. Let's Encrypt by default. | ACME account. |
 | Cloudflare Turnstile | Service | Checks the contact forms for bots, if it is set up. | Secret key. |
+| Google Fonts | Service | Gives the web font to the browser or mail program of the reader. The reader's device asks for it, not sbomify. | None. |
 | Sentry | Service | Gets error reports with secrets removed, if it is set up ([sentry_config.py](../sbomify/sentry_config.py)). | DSN. |
 | PostHog | Service | Gets product analytics, if it is set up. | Project key. |
-| sbomify telemetry | Service | Gets the sbomify version and the number of users, workspaces, products and components. On by default. `TELEMETRY_ENABLED=False` turns it off. | Public project key. |
+| sbomify telemetry | Service | Gets the sbomify version, a random id of the installation and the number of users, workspaces, products and components. On by default. `TELEMETRY_ENABLED=False` turns it off. | Public project key. |
 
-Only the services you set up are used. The public vulnerability feeds, GitHub and
-Sigstore need no setup.
+These services work without setup: the container registries, the public
+vulnerability feeds, GitHub, Sigstore, Google Fonts, telemetry and the certificate
+authority of Caddy. The others are used only after you or a workspace set them up.

@@ -27,8 +27,8 @@ is listed under
 | A member of one workspace reads or changes another one | The role is looked up for the workspace that owns the object, not for the one in the session. A workspace token is refused outside its workspace. | [authz.py](../sbomify/apps/core/authz.py), [tests](../sbomify/apps/teams/tests/test_cross_workspace_authz.py) |
 | A visitor or guest reaches a private or gated component | One function decides about visibility, access request and NDA. Guests hold no role right at all. | [access_control.py](../sbomify/apps/core/services/access_control.py) |
 | A member gives themselves more rights | Each action has a fixed list of roles. An admin cannot invite an owner, or change or remove one. | [authz.py](../sbomify/apps/core/authz.py), [permissions.py](../sbomify/apps/teams/permissions.py) |
-| Someone takes over an account with a false email address | Only an address confirmed by the provider can join an existing account, and only if that account owns the address. Deleted accounts stay closed. | [adapters.py](../sbomify/apps/core/adapters.py) |
-| A token leaks | Tokens have scopes, a workspace and an expiry. The database has only hashes. Deleting a token ends it. | [models.py](../sbomify/apps/access_tokens/models.py), [utils.py](../sbomify/apps/access_tokens/utils.py) |
+| Someone takes over an account with a false email address | An address can join an existing account only if the provider confirmed it, or the operator chose to trust that provider, and only if that account owns the address. Deleted accounts stay closed. | [adapters.py](../sbomify/apps/core/adapters.py) |
+| A token leaks | A new token is tied to one workspace and expires after 90 days unless its owner chooses otherwise. It can be limited to single actions. The database has only hashes. Deleting a token ends it. [access-tokens.md](access-tokens.md) says how to replace older tokens. | [models.py](../sbomify/apps/access_tokens/models.py), [utils.py](../sbomify/apps/access_tokens/utils.py) |
 | A foreign CI job publishes to a component | The GitHub token must have the right signature, issuer and audience, and match a repository that an admin bound to the component. | [oidc/utils.py](../sbomify/apps/oidc/utils.py), [oidc/permissions.py](../sbomify/apps/oidc/permissions.py) |
 | Text in an artifact steers an AI agent | Tools for deleting, administering and approving cannot be registered. Long text from artifacts is cut, and the agent is told to treat it as data. With the AI agent scope, a person approves what the agent proposes. | [registry.py](../sbomify/apps/mcp/registry.py), [tests](../sbomify/apps/mcp/tests/test_security.py) |
 | A hostile file attacks the parser or the reader | Size limits, schema checks and a safe XML parser. Only a short list of file types opens in the browser. | [vex_formats.py](../sbomify/apps/vulnerability_scanning/vex_formats.py), [content_safety.py](../sbomify/apps/documents/content_safety.py) |
@@ -44,8 +44,14 @@ is listed under
 | Entry point | Who can reach it | First check |
 | --- | --- | --- |
 | Public pages, `/.well-known/`, TEA and CSAF | Everyone | The host name must be known. Only public data is listed. |
+| Sign-in at `/login/` and `/accounts/` | Everyone | The state in the session must match, and sbomify gets the identity from the provider itself. An address that is not confirmed joins no account and accepts no invitation. |
+| Trust Center sign-in on a custom domain | Everyone | A signed token that works once, within one minute and on that host only. |
+| Links in mails: invitation, unsubscribe | Whoever has the link | A random or signed token. An invitation also needs the confirmed address that it was sent to. |
+| Contact forms | Everyone. The support form only for signed-in people. | CSRF token, and a bot check if it is set up. |
+| Access request and NDA | Signed-in people | Session cookie and CSRF token. Only the person who asked can sign. |
+| OAuth callback of an integration | Signed-in people | The state in the session, then the owner or admin role in the workspace it belongs to. |
 | Workspace pages | Signed-in people | Session cookie, CSRF token and role. |
-| `/api/v1/` and `/api/v2/` | Everyone, more with a token or session | Rate limit, then token or session, then role. A wrong token gets 401, also on public routes. |
+| `/api/v1/` and `/api/v2/` | Everyone, more with a token or session | Token or session, then rate limit, then role. Public routes start with the rate limit. A wrong token gets 401, also on public routes. |
 | GitHub token exchange | Everyone | Signature, issuer, audience and expiry of the GitHub token. |
 | `/mcp` | Holders of a token | Token and rate limit, before the body is read. |
 | `/ws/` | Signed-in people | Session at connect, and the workspace role for workspace updates. Clients cannot send commands. |
@@ -83,12 +89,12 @@ The first eight are the principles of Saltzer and Schroeder.
 
 | Principle | How sbomify applies it |
 | --- | --- |
-| Economy of mechanism | One application, one list of actions and roles, one function for component visibility. The linter refuses new code that goes around them ([pyproject.toml](../pyproject.toml), rule TID251). |
+| Economy of mechanism | One application, one list of actions and roles, one function for component visibility. The linter refuses new direct imports of the old role check ([pyproject.toml](../pyproject.toml), rule TID251). |
 | Fail-safe defaults | No membership means no access. An unknown action raises an error. A component row is private unless code says otherwise. `DEBUG` is off by default. The API refuses calls when the rate limit store is down. A production start with a published sample secret is refused. |
-| Complete mediation | The role is read from the database for each check ([utils.py](../sbomify/apps/core/utils.py), `verify_item_access`). Signed links check the access of the user again. An open WebSocket closes when the access ends ([consumers.py](../sbomify/apps/core/consumers.py)). |
+| Complete mediation | The role is read from the database for each check ([utils.py](../sbomify/apps/core/utils.py), `verify_item_access`). Signed links check the access of the user again. An open WebSocket closes when the person is removed from the workspace or loses the role for it ([consumers.py](../sbomify/apps/core/consumers.py)). |
 | Open design | The code, the roles and this page are public. Security depends on keys and tokens that each installation sets itself. |
 | Separation of privilege | A gated component needs an approval and, if there is an NDA, a signature. With the AI agent scope, an agent proposes and a person approves. Inviting an owner needs an owner. |
-| Least privilege | Five roles and a separate CI identity. Tokens with scopes. An OAuth agent only reads. The containers run without root, and the chart drops all capabilities and mounts the root file system read only ([values.yaml](../charts/sbomify/values.yaml)). |
+| Least privilege | Five roles and a separate CI identity. Tokens with scopes. An OAuth agent only reads. The app containers run without root. The chart also drops all capabilities of the app pods and mounts their root file system read only ([values.yaml](../charts/sbomify/values.yaml)). |
 | Least common mechanism | Cache, job queue and live updates use separate Valkey databases. Each agent and CI job can have its own token and limit. A Trust Center session on a custom domain reaches only that workspace ([trust_center_session.py](../sbomify/apps/core/services/trust_center_session.py)). |
 | Psychological acceptability | Sign-in uses the provider people already have. Token forms offer presets and a 90 day expiry. GitHub Actions can publish with no secret to store. |
 | Limited attack surface | The production image has no shell and no package manager ([Dockerfile](../Dockerfile)). Compose publishes only Caddy. Dangerous tools do not exist at `/mcp`. |
@@ -103,12 +109,12 @@ The names are those of the [2025 edition](https://top10.owasp.org/2025).
 | A01 Broken access control | Central actions and roles, the visibility function, CSRF tokens and SameSite cookies. Requests to hosts chosen by users go to public addresses only. |
 | A02 Security misconfiguration | Production settings are the default: secure cookies, HTTPS redirect, HSTS, `nosniff` and frame protection ([settings.py](../sbomify/settings.py)). The chart refuses to install without its secrets ([_validation.tpl](../charts/sbomify/templates/_validation.tpl)). |
 | A03 Software supply chain failures | Lock files for Python and JavaScript. Daily update checks. Actions pinned to a commit, except our own. SBOMs and signed build records for the images. |
-| A04 Cryptographic failures | HTTPS at the edge. Tokens stored as SHA-256 hashes. Credentials of connected services are encrypted with a key that is kept outside the database. An external database must show a valid certificate by default. The installation sets the algorithm of a token, never the token itself. |
+| A04 Cryptographic failures | HTTPS at the edge. Tokens stored as SHA-256 hashes. Credentials of connected services are encrypted once the operator sets a key, which stays outside the database. An external database must show a valid certificate by default. The installation sets the algorithm of a token, never the token itself. |
 | A05 Injection | The Django ORM, and parameters in hand-written SQL. Templates escape output. Markdown is escaped before it is turned into HTML ([_public_helpers.py](../sbomify/apps/compliance/views/_public_helpers.py)). Programs start without a shell. CSV exports disarm formulas ([csv_exports.py](../sbomify/apps/core/services/csv_exports.py)). |
 | A06 Insecure design | This threat model, the [decision records](ADR), and limits on rate, size and time. |
-| A07 Authentication failures | Sign-in is left to an OIDC provider, where a second factor and lockout belong. Tokens expire. A refused token is logged. |
+| A07 Authentication failures | Sign-in is left to an OIDC provider, where a second factor and lockout belong. New tokens expire after 90 days unless the owner chooses otherwise. A refused token is logged. |
 | A08 Software or data integrity failures | Artifacts are never changed and have a SHA-256 hash. Signatures and attestations can be checked ([verification.py](../sbomify/apps/plugins/builtins/verification.py)). Webhooks and links are signed. |
-| A09 Security logging and alerting failures | Audit log, token log and MCP log. Secrets are removed from access logs and error reports ([logging_filters.py](../sbomify/logging_filters.py), [sentry_config.py](../sbomify/sentry_config.py)). Alerts are set up by the operator. |
+| A09 Security logging and alerting failures | Audit log, token log and MCP log. Secrets are removed from the access log of the app and from error reports ([logging_filters.py](../sbomify/logging_filters.py), [sentry_config.py](../sbomify/sentry_config.py)). Alerts are set up by the operator. |
 | A10 Mishandling of exceptional conditions | An outage of the database gives 503, not an open door ([backend_unavailable.py](../sbomify/apps/core/backend_unavailable.py)). Calls to outside services have time limits. Error pages in production show no stack trace. |
 
 ## How this is checked

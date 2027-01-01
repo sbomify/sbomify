@@ -12,9 +12,9 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 
 - New components are private, except on the Community plan, where components are
   always public. Only members of the workspace can open a private component.
-- A gated component opens only for a signed-in person whose access request was
-  approved. If the workspace has an NDA, the person must also have signed its
-  current version.
+- For people outside the workspace, a gated component opens only after they signed
+  in and their access request was approved. If the workspace has an NDA, they must
+  also have signed its current version. Members of the workspace need neither.
 - A role is valid in one workspace. It gives nothing in another workspace.
 - sbomify reads your role from the database when it checks an action. A changed or
   removed role counts from the next request, also for tokens and download links.
@@ -26,8 +26,8 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 
 - People sign in through the identity provider of the installation. sbomify does
   not see that password.
-- An address that the provider did not confirm is never used to join an existing
-  account.
+- An address that the provider did not confirm is not used to join an existing
+  account, unless the operator told sbomify to trust the addresses of that provider.
 - A personal access token is shown once. sbomify stores only a SHA-256 hash of it.
 - A new token expires after 90 days unless you choose something else. You can
   limit it to single actions. A token never allows more than its owner may do.
@@ -50,14 +50,17 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - An uploaded document opens in the browser only if it is a PDF, a common image or
   plain text. Everything else is a download.
 - Deleting your account closes it at once and ends its sessions and tokens. The
-  data of the account is removed after 14 days.
+  account is removed after 14 days. What you added to a shared workspace stays. Audit
+  log entries about what you did also stay, with your email address and network
+  address, until the retention period ends.
 
 ### Records
 
 - On the Enterprise plan, and on an installation without billing, each workspace
   has an audit log. The database refuses to change its entries, and refuses to
   delete them before the retention period ends ([audit-log.md](audit-log.md)).
-- Logs and error reports leave out tokens and links that give access.
+- The access log of the app and its error reports leave out tokens and links that
+  give access.
 
 ## What you cannot expect
 
@@ -103,12 +106,13 @@ the [chart README](../charts/sbomify/README.md).
 2. Set `APP_BASE_URL` to the public HTTPS address. Keep `DEBUG` and `LOCAL_DEV`
    off.
 3. Set `CREDENTIAL_ENCRYPTION_KEY`. Without it, sbomify stores the credentials of
-   connected services unencrypted.
+   connected services unencrypted. If you set it later, also run
+   `python manage.py encrypt_credentials` for the values that are already stored.
 4. Keep PostgreSQL and Valkey on a private network. Do not publish their ports.
    Give Valkey a password and TLS if it runs on another host.
 5. Keep the check of the database certificate on. If your database uses a private
-   certificate authority, name its certificate in `DATABASE_SSLROOTCERT`. Do not
-   set a weaker `DATABASE_SSLMODE`.
+   certificate authority, name its certificate in `DATABASE_SSLROOTCERT`
+   (`database.sslRootCert` in the chart). Do not set a weaker `DATABASE_SSLMODE`.
 6. Create one private bucket for SBOMs and documents. Only the media bucket may be
    public. Turn on encryption at rest for the database and the buckets.
 7. Let traffic reach the app only through Caddy or your own proxy. Set
@@ -145,4 +149,5 @@ the [chart README](../charts/sbomify/README.md).
   they only report. Set `CSP_REPORT_URI` first and read the reports.
 - `networkPolicy.enabled=true` in the chart lets only Caddy and pods of the release
   reach the web pods.
-- `TELEMETRY_ENABLED=False` stops the anonymous usage counts.
+- `TELEMETRY_ENABLED=False` stops the usage report. It holds the version, a random
+  id of the installation and counts.
