@@ -231,8 +231,7 @@ def fetch(subscription: TeaSubscription, client: TeaClient, now: datetime) -> Fe
             )
     except TeaNotFoundError as exc:
         raise CheckFailed(TeaSubscription.Status.NOT_FOUND, "The server no longer lists this component.") from exc
-    # What a server answered stays in the logs. Shown to users, it could carry another host's
-    # response back out of sbomify's network if a name resolves somewhere else at connect time.
+    # What a server answered stays in the logs.
     except (TeaConnectionError, TeaServerError) as exc:
         log.info("TEA subscription %s: server unreachable: %s", subscription.pk, exc)
         raise CheckFailed(TeaSubscription.Status.UNREACHABLE, "The server did not answer.") from exc
