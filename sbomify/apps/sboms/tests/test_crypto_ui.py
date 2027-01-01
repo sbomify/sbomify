@@ -194,7 +194,7 @@ def test_cipher_suite_csv_neutralizes_formula_cells(sample_sbom: SBOM, mocker: M
                     "protocolProperties": {
                         "type": "tls",
                         "version": "1.2",
-                        "cipherSuites": [{"name": '=HYPERLINK("https://evil","x")'}],
+                        "cipherSuites": [{"name": '=HYPERLINK("https://evil","x")'}, {"name": "\t=TAB"}],
                     },
                 },
             }
@@ -212,6 +212,7 @@ def test_cipher_suite_csv_neutralizes_formula_cells(sample_sbom: SBOM, mocker: M
     body = response.content.decode()
     assert "'=HYPERLINK" in body  # formula trigger neutralized with a leading quote
     assert "'=EVIL" in body
+    assert "'=TAB" in body
     assert "\n=" not in body and not body.startswith("=")
 
 

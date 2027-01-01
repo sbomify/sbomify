@@ -1,8 +1,10 @@
 """Auditor-facing CSV exports: inventory, licences, findings, vulnerabilities.
 
 Procurement and auditors ask for tabular data; before this the answer was
-scripting against the API. Four generators, one shape: a ``ServiceResult[str]``
-of CSV text the endpoint serves as an attachment.
+scripting against the API. The ``export_*_csv`` generators share one shape: a
+``ServiceResult[str]`` of CSV text the endpoint serves as an attachment.
+``cipher_suites_csv`` only formats an inventory its caller already loaded, so it
+returns the text itself.
 
 Two rules every generator follows:
 
@@ -177,7 +179,8 @@ def _csv(header: list[str], rows: list[list[Any]]) -> str:
     output = io.StringIO()
     writer = csv.writer(output)  # type: ignore[no-untyped-call]
     writer.writerow(header)
-    writer.writerows(rows)
+    # Cells are trimmed, so the formula check of the writer sees the real first character.
+    writer.writerows([cell.strip() if isinstance(cell, str) else cell for cell in row] for row in rows)
     return output.getvalue()
 
 
@@ -361,6 +364,30 @@ def export_vulnerabilities_csv(
             rows,
         )
     )
+
+
+def cipher_suites_csv(inventory: dict[str, Any]) -> str:
+    """One row per cipher suite of a crypto inventory, plus one per deprecated protocol version."""
+    rows: list[list[Any]] = []
+    for asset in inventory.get("assets", []):
+        view = asset.get("protocol_view")
+        if not view:
+            continue
+        base = [asset.get("name"), view.get("type"), view.get("version")]
+        if view.get("weak_version"):
+            rows.append([*base, "", "", "yes", view["weak_version"]])
+        for suite in view.get("cipher_suites", []):
+            weaknesses = suite.get("weaknesses") or []
+            rows.append(
+                [
+                    *base,
+                    suite.get("name"),
+                    " ".join(suite.get("identifiers") or []),
+                    "yes" if weaknesses else "no",
+                    "; ".join(weaknesses),
+                ]
+            )
+    return _csv(["protocol", "type", "version", "cipher_suite", "identifiers", "weak", "weaknesses"], rows)
 
 
 def _notice_entries(

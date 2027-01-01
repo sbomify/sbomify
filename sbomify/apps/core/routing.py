@@ -20,7 +20,7 @@ from .user_consumer import UserConsumer
 # consumer of this list (``sbomify/asgi.py``) carrying its own ignore.
 websocket_urlpatterns: list[Any] = [
     # Workspace-scoped WebSocket for real-time updates
-    # URL: ws://host/ws/workspace/<workspace_key>/
+    # Path: /ws/workspace/<workspace_key>/
     re_path(r"ws/workspace/(?P<workspace_key>[\w-]+)/$", consumers.WorkspaceConsumer.as_asgi()),  # type: ignore[arg-type]
     # The signed-in user's own messages, for people outside the workspace the
     # news is about, such as a trust-center visitor whose request was decided.

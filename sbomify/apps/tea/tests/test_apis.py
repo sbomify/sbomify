@@ -1845,8 +1845,7 @@ class TestTEABaseURLHandling:
         data = response.json()
 
         fmt = data["artifacts"][0]["formats"][0]
-        assert fmt["url"].startswith("https://trust.example.com")
-        assert f"/api/v1/sboms/{sbom.uuid}/download" in fmt["url"]
+        assert fmt["url"] == f"https://trust.example.com/api/v1/sboms/{sbom.uuid}/download"
 
 
 MALFORMED_UUID = "not-a-valid-uuid"
