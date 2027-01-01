@@ -160,12 +160,13 @@ def is_server_fault(exc: BaseException) -> bool:
     outage then becomes the 503 of the middleware, and any other fault a 500.
     """
     from botocore.exceptions import BotoCoreError, ClientError
-    from django.db import InterfaceError, OperationalError
+    from django.db import InterfaceError, InternalError, OperationalError, ProgrammingError
 
     if isinstance(exc, OperationalError):
         # program_limit_exceeded: a value of the document is too long for an index.
         return getattr(exc.__cause__, "pgcode", None) != "54000"
-    return isinstance(exc, (InterfaceError, BotoCoreError, ClientError))
+    # InternalError is how a read-only server refuses a write, ProgrammingError a column that is not there.
+    return isinstance(exc, (InterfaceError, InternalError, ProgrammingError, BotoCoreError, ClientError))
 
 
 def report_backend_outage(exc: BaseException, where: str) -> Backend | None:

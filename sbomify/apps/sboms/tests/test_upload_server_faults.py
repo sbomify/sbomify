@@ -10,7 +10,7 @@ import psycopg2
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import OperationalError
+from django.db import OperationalError, connection, transaction
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import reverse
@@ -116,6 +116,36 @@ def test_a_database_that_goes_away_is_worth_a_retry(
     assert (response.status_code, response["Retry-After"]) == (503, "5")
     assert "temporarily unavailable" in response.json()["detail"]
     assert orphaned.call_count == (kind != "document")
+
+
+@pytest.mark.parametrize("kind", UPLOADS)
+@pytest.mark.parametrize(
+    "fault",
+    ["SET TRANSACTION READ ONLY", "ALTER TABLE {table} RENAME COLUMN name TO renamed"],
+    ids=["read-only", "missing column"],
+)
+def test_a_database_that_cannot_take_any_row_is_not_a_bad_document(
+    sample_access_token: AccessToken,  # noqa: F811
+    sample_component: Component,  # noqa: F811
+    mocker: MockerFixture,
+    kind: str,
+    fault: str,
+) -> None:
+    """A failover leaves the old primary read-only, and a new version can run before its migration."""
+    table = (Document if kind == "document" else SBOM)._meta.db_table
+
+    def store(*args: object, **kwargs: object) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute(fault.format(table=table))
+
+    mocker.patch("boto3.resource")
+    mocker.patch(PUT, side_effect=store)
+
+    with transaction.atomic():
+        response = _upload(kind, sample_component, sample_access_token)
+        transaction.set_rollback(True)  # The fixtures need a database that works again.
+
+    assert response.status_code == 500
 
 
 @pytest.mark.parametrize("kind", ["cyclonedx", "file"])
