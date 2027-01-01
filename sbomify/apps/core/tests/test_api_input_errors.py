@@ -170,3 +170,38 @@ class TestReleaseUpdate:
         assert response.status_code == 400, response.content
         assert response.json()["error_code"] == "VALIDATION_ERROR"
         assert Release.objects.filter(name="1.0").exists()
+
+
+class TestCycloneDXMetadata:
+    @pytest.mark.parametrize("spec_version", ["1.4", "1.5", "1.6", "1.7"])
+    def test_a_stored_contact_that_cannot_be_written_is_named(self, call, spec_version):
+        component = Component.objects.get(name="component")
+        component.supplier_contacts.create(name="Jane", email="not an address")
+
+        response = call("POST", f"artifacts/cyclonedx/{spec_version}/{{component}}/metadata", {})
+
+        assert response.status_code == 400, response.content
+        assert "supplier.contact.0.email" in response.json()["detail"]
+
+    def test_a_stored_lifecycle_phase_that_cannot_be_written_is_a_400(self, call):
+        Component.objects.filter(name="component").update(lifecycle_phase="unknown")
+
+        response = call("POST", "artifacts/cyclonedx/1.6/{component}/metadata", {})
+
+        assert response.status_code == 400, response.content
+
+    def test_a_version_longer_than_cyclonedx_allows_is_refused(self, call):
+        body = {"component": {"name": "app", "type": "application"}}
+
+        response = call("POST", f"artifacts/cyclonedx/1.6/{{component}}/metadata?sbom_version={'1' * 1025}", body)
+
+        assert response.status_code == 422, response.content
+
+    def test_valid_metadata_is_still_enriched(self, call):
+        component = Component.objects.get(name="component")
+        component.supplier_contacts.create(name="Jane", email="jane@example.com")
+
+        response = call("POST", "artifacts/cyclonedx/1.6/{component}/metadata", {})
+
+        assert response.status_code == 200, response.content
+        assert response.json()["supplier"]["contact"] == [{"name": "Jane", "email": "jane@example.com"}]
