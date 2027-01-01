@@ -182,9 +182,9 @@ class CreateEvidenceSchema(BaseModel):
     """Schema for creating evidence on a control."""
 
     evidence_type: str = Field(..., description=_EVIDENCE_TYPE_DESCRIPTION)
-    title: str
-    url: str = ""
-    document_id: str = ""
+    title: str = Field(..., max_length=255)
+    url: str = Field("", max_length=200)
+    document_id: str = Field("", max_length=20)
     description: str = ""
 
 

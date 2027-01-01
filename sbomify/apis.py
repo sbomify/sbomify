@@ -13,6 +13,7 @@ from ninja import NinjaAPI
 from ninja.errors import Throttled
 from ninja.renderers import JSONRenderer
 
+from sbomify.api_null_characters import NullRefusingAPI
 from sbomify.api_schema_variants import SchemaVariants
 from sbomify.api_versioning import clone_router
 from sbomify.apps.access_tokens.throttling import AccessTokenRateThrottle, AnonymousIPRateThrottle
@@ -54,7 +55,7 @@ class UTCZRenderer(JSONRenderer):
         return super().render(request, data, response_status=response_status)
 
 
-class CachedSchemaNinjaAPI(NinjaAPI):
+class CachedSchemaNinjaAPI(NullRefusingAPI):
     """NinjaAPI that builds its OpenAPI document once per process.
 
     ninja regenerates the whole document on every hit to ``/openapi.json``:

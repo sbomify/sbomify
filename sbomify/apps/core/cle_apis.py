@@ -44,6 +44,9 @@ from sbomify.apps.sboms.models import (
 # void a prior event. No DELETE or PUT endpoints are provided.
 router = Router(tags=["CLE"], auth=(PersonalAccessTokenAuth(), django_auth))
 
+# No owner has more events than this: event ids are 32-bit.
+MAX_PAGE_OFFSET = 2**31 - 1
+
 _ERROR_CODE_BY_STATUS: dict[int, ErrorCode] = {
     404: ErrorCode.NOT_FOUND,
     409: ErrorCode.CONFLICT,
@@ -147,7 +150,7 @@ def _get_component_release_or_404(
 def list_cle_events(
     request: HttpRequest,
     product_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE events for a product (newest first)."""
@@ -219,7 +222,7 @@ def get_cle_event(request: HttpRequest, product_id: str, event_id: int) -> Any:
 def list_cle_support_definitions(
     request: HttpRequest,
     product_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE support definitions for a product."""
@@ -277,7 +280,7 @@ def create_cle_support_definition_endpoint(
 def list_component_cle_events(
     request: HttpRequest,
     component_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE events for a component (newest first)."""
@@ -349,7 +352,7 @@ def get_component_cle_event(request: HttpRequest, component_id: str, event_id: i
 def list_component_cle_support_definitions(
     request: HttpRequest,
     component_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE support definitions for a component."""
@@ -407,7 +410,7 @@ def create_component_cle_support_definition_endpoint(
 def list_release_cle_events(
     request: HttpRequest,
     release_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE events for a release (newest first)."""
@@ -496,7 +499,7 @@ def get_release_cle_event(request: HttpRequest, release_id: str, event_id: int) 
 def list_release_cle_support_definitions(
     request: HttpRequest,
     release_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE support definitions for a release."""
@@ -554,7 +557,7 @@ def create_release_cle_support_definition_endpoint(
 def list_component_release_cle_events(
     request: HttpRequest,
     component_release_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE events for a component release (newest first)."""
@@ -628,7 +631,7 @@ def get_component_release_cle_event(request: HttpRequest, component_release_id: 
 def list_component_release_cle_support_definitions(
     request: HttpRequest,
     component_release_id: str,
-    page_offset: int = Query(0, ge=0, alias="pageOffset"),  # type: ignore[type-arg]
+    page_offset: int = Query(0, ge=0, le=MAX_PAGE_OFFSET, alias="pageOffset"),  # type: ignore[type-arg]
     page_size: int = Query(100, ge=1, le=1000, alias="pageSize"),  # type: ignore[type-arg]
 ) -> Any:
     """List CLE support definitions for a component release."""

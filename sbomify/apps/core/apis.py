@@ -3807,6 +3807,9 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
         with transaction.atomic(), enforce_release_limit(release.product.team_id):
             update_data = payload.model_dump(exclude_unset=True, exclude={"supersedes"})
 
+            if "name" in update_data and update_data["name"] is None:
+                return 400, {"detail": "A release needs a name.", "error_code": ErrorCode.VALIDATION_ERROR}
+
             # Prevent renaming to "latest"
             if "name" in update_data and update_data["name"].lower() == LATEST_RELEASE_NAME.lower():
                 return 400, {

@@ -1034,47 +1034,39 @@ def get_cyclonedx_component_metadata(
     # Build ComponentMetaData from native fields and contact profile
     component_metadata = _build_component_metadata_from_native_fields(component)
 
-    component_cdx_metadata: cdx13.Metadata | cdx14.Metadata | cdx15.Metadata | cdx16.Metadata | cdx17.Metadata = (
-        component_metadata.to_cyclonedx(spec_version)
-    )
-    sbom_metadata_dict = metadata.model_dump(mode="json", exclude_none=True, exclude_unset=True, by_alias=True)
-    component_metadata_dict = component_cdx_metadata.model_dump(
-        mode="json", exclude_none=True, exclude_unset=True, by_alias=True
-    )
+    try:
+        component_cdx_metadata: cdx13.Metadata | cdx14.Metadata | cdx15.Metadata | cdx16.Metadata | cdx17.Metadata = (
+            component_metadata.to_cyclonedx(spec_version)
+        )
+        sbom_metadata_dict = metadata.model_dump(mode="json", exclude_none=True, exclude_unset=True, by_alias=True)
+        component_metadata_dict = component_cdx_metadata.model_dump(
+            mode="json", exclude_none=True, exclude_unset=True, by_alias=True
+        )
 
-    ### Overrides
+        ### Overrides
 
-    ## Check if there is any issue with passed metadata
-    if sbom_version or override_name:
-        if "component" not in sbom_metadata_dict:
-            return 400, {"detail": "Missing required 'component' field in SBOM metadata"}
+        ## Check if there is any issue with passed metadata
+        if sbom_version or override_name:
+            if "component" not in sbom_metadata_dict:
+                return 400, {"detail": "Missing required 'component' field in SBOM metadata"}
 
-    if override_metadata:
-        final_dict = dict_update(sbom_metadata_dict, component_metadata_dict)
+        if override_metadata:
+            final_dict = dict_update(sbom_metadata_dict, component_metadata_dict)
 
-    else:
-        final_dict = dict_update(component_metadata_dict, sbom_metadata_dict)
-
-    final_metadata = component_cdx_metadata.__class__(**final_dict)
-
-    if sbom_version and final_metadata.component is not None:
-        # For CycloneDX 1.3, 1.4, 1.5, version is a string
-        # For 1.6+, version is a Version object whose root value is a string
-        if spec_version in [
-            CycloneDXSupportedVersion.v1_3,
-            CycloneDXSupportedVersion.v1_4,
-            CycloneDXSupportedVersion.v1_5,
-        ]:
-            final_metadata.component.version = sbom_version
         else:
-            # 1.6, 1.7, and future versions use Version object
-            from .schemas import get_cyclonedx_module
+            final_dict = dict_update(component_metadata_dict, sbom_metadata_dict)
 
-            cdx_module = get_cyclonedx_module(spec_version)
-            final_metadata.component.version = cdx_module.Version(sbom_version)
+        if sbom_version:
+            final_dict["component"]["version"] = sbom_version
 
-    if override_name and final_metadata.component is not None:
-        final_metadata.component.name = component.name
+        if override_name:
+            final_dict["component"]["name"] = component.name
+
+        final_metadata = component_cdx_metadata.__class__(**final_dict)
+    except ValidationError as e:
+        first = e.errors(include_url=False, include_context=False, include_input=False)[0]
+        field = ".".join(map(str, first["loc"]))
+        return 400, {"detail": f"The metadata is not valid CycloneDX {spec_version.value}: {field}: {first['msg']}"}
 
     return 200, final_metadata
 

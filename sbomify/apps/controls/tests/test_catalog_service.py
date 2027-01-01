@@ -229,6 +229,26 @@ class TestImportOscalCatalog:
         assert not result.ok
         assert result.status_code == 409
 
+    def test_rejects_a_duplicate_that_another_import_just_created(self, sample_team_with_owner_member, mocker) -> None:
+        team = sample_team_with_owner_member.team
+        catalog = import_oscal_catalog(team, SAMPLE_OSCAL_CATALOG).value
+        # The first lookup runs before the other import commits.
+        mocker.patch("django.db.models.query.QuerySet.exists", return_value=False)
+        mocker.patch("django.db.models.query.QuerySet.get", side_effect=[ControlCatalog.DoesNotExist, catalog])
+
+        result = import_oscal_catalog(team, SAMPLE_OSCAL_CATALOG)
+
+        assert result.status_code == 409
+        assert catalog.controls.count() == 4
+
+    def test_a_catalog_without_controls_is_named_and_not_kept(self, sample_team_with_owner_member) -> None:
+        team = sample_team_with_owner_member.team
+        result = import_oscal_catalog(team, {"catalog": {"metadata": {"title": "Empty"}, "groups": [{"id": "ac"}]}})
+
+        assert result.status_code == 400
+        assert result.error == "No controls found in the OSCAL catalog"
+        assert not ControlCatalog.objects.filter(team=team).exists()
+
 
 @pytest.mark.django_db
 class TestBuiltinCatalogData:

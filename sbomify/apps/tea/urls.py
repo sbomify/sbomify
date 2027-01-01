@@ -12,6 +12,7 @@ from ninja.errors import ValidationError
 from ninja.openapi.docs import Swagger
 from ninja.types import DictStrAny
 
+from sbomify.api_null_characters import NullRefusingAPI
 from sbomify.apis import UTCZRenderer
 from sbomify.apps.tea.apis import router
 from sbomify.apps.tea.mappers import TEA_API_VERSION
@@ -50,7 +51,7 @@ class MountAwareSwagger(Swagger):
         return reverse_tea_url("openapi-json", path_params)
 
 
-class MountAwareNinjaAPI(NinjaAPI):
+class MountAwareNinjaAPI(NullRefusingAPI):
     """Prefix documented paths with the mount serving the schema."""
 
     def get_root_path(self, path_params: DictStrAny) -> str:
