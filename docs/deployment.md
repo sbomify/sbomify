@@ -7,7 +7,7 @@ Deploy sbomify using Docker Compose with cryptographic image verification.
 **Tools:**
 
 - Docker & Docker Compose
-- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
+- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/system_config/installation/))
 
 **External Services:**
 
