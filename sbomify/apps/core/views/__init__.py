@@ -715,15 +715,19 @@ User Agent: {request.META.get("HTTP_USER_AGENT", "Unknown")}
                 )
                 support_email.send(fail_silently=False)
 
-                # Send confirmation email to the user
+                # Send confirmation email to the user, to the account's own address: the typed one is unchecked and
+                # could be anybody's. So could an address that was never confirmed, and that mail quotes nothing.
+                confirmed = getattr(request.user, "email_verified", False)
+                greeting = f"Hi {form.cleaned_data['first_name']}," if confirmed else "Hi,"
+                subject_line = f"Subject: {form.cleaned_data['subject']}\n" if confirmed else ""
+                original = f"\n---\nOriginal message:\n{form.cleaned_data['message']}\n" if confirmed else ""
                 confirmation_subject = "Thank you for contacting sbomify support"
                 confirmation_message = f"""
-Hi {form.cleaned_data["first_name"]},
+{greeting}
 
 Thank you for reaching out to sbomify support. We have received your message about:
 
-Subject: {form.cleaned_data["subject"]}
-Support Type: {support_type_display}
+{subject_line}Support Type: {support_type_display}
 
 We will review your request and get back to you as soon as possible.
 Our typical response time is within 1-2 business days.
@@ -732,13 +736,8 @@ If you have any urgent issues, you can reply to this email directly.
 
 Best regards,
 The sbomify Support Team
+{original}"""
 
----
-Original message:
-{form.cleaned_data["message"]}
-"""
-
-                # To the account's own address: the typed one is unchecked and could be anybody's.
                 confirmation_email = EmailMessage(
                     subject=confirmation_subject,
                     body=confirmation_message,
