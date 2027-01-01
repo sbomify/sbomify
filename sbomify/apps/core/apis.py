@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet, Value
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -21,6 +21,11 @@ from ninja.security import django_auth
 from pydantic import BaseModel, ValidationError
 
 from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth, optional_auth, optional_token_auth
+from sbomify.apps.access_tokens.throttling import (
+    AccessTokenHeavyRateThrottle,
+    AccessTokenRateThrottle,
+    AnonymousIPRateThrottle,
+)
 from sbomify.apps.billing.billing_processing import RESOURCE_TYPE_TO_LIMIT_FIELD, get_resource_limit
 from sbomify.apps.billing.config import is_billing_enabled
 from sbomify.apps.billing.models import BillingPlan
@@ -50,7 +55,7 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.url_utils import get_component_public_slug
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
-from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema
+from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema, validation_summary
 from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.sboms.utils import get_product_sbom_package, get_release_sbom_package
 from sbomify.apps.teams.apis import serialize_contact_profile
@@ -94,6 +99,8 @@ from .schemas import (
     ProductUpdateSchema,
     ReleaseArtifactAddResponseSchema,
     ReleaseArtifactCreateSchema,
+    ReleaseArtifactsAddResponseSchema,
+    ReleaseArtifactsAddSchema,
     ReleaseCreateSchema,
     ReleaseLifecycleSchema,
     ReleaseLinkCreateSchema,
@@ -366,6 +373,32 @@ def _ensure_latest_release_exists(product: "Product") -> None:
         log.warning(f"Failed to ensure latest release for product {product.id}: {e}")
 
 
+def _ensure_latest_releases_exist(products: QuerySet[Product]) -> None:
+    """``_ensure_latest_release_exists`` for a list, which first asks in one query who lacks one."""
+    from sbomify.apps.core.models import LATEST_RELEASE_NAME
+
+    for product in products.exclude(releases__name=LATEST_RELEASE_NAME):
+        _ensure_latest_release_exists(product)
+
+
+def _workspace_can(request: HttpRequest) -> Callable[[str, Any], bool]:
+    """``can`` for the rows of a list, asked once per action and workspace instead of once per row.
+
+    A role action is decided by the credential and the caller's role in the
+    item's workspace, so it has one answer for every item in there.
+    ``component:access`` is decided per component and must not go through this.
+    """
+    answers: dict[tuple[str, Any], bool] = {}
+
+    def allowed(action: str, item: Any) -> bool:
+        key = (action, item.team_id)
+        if key not in answers:
+            answers[key] = can(request, action, item).allowed
+        return answers[key]
+
+    return allowed
+
+
 def _build_item_base(
     request: HttpRequest,
     item: Any,
@@ -387,7 +420,9 @@ def _build_item_base(
     }
 
 
-def _visible_custom_metadata(request: HttpRequest, item: Any, read_action: str) -> dict[str, str]:
+def _visible_custom_metadata(
+    request: HttpRequest, item: Any, read_action: str, allowed: Callable[[str, Any], bool] | None = None
+) -> dict[str, str]:
     """Custom metadata is internal to the workspace that owns the item.
 
     The endpoints serving a public product or component answer anonymous
@@ -395,8 +430,9 @@ def _visible_custom_metadata(request: HttpRequest, item: Any, read_action: str) 
     object. Only a caller holding ``read_action`` on the item, by session or by
     a valid access token, gets the pairs.
     """
+    allowed = allowed or _workspace_can(request)
     user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated or not can(request, read_action, item).allowed:
+    if user is None or not user.is_authenticated or not allowed(read_action, item):
         return {}
     # jsonb hands keys back in its own storage order; sort for a stable response.
     return dict(sorted((item.custom_metadata or {}).items()))
@@ -406,6 +442,7 @@ def _build_product_response(
     request: HttpRequest,
     product: Any,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Build the API response for a single Product.
 
@@ -414,8 +451,9 @@ def _build_product_response(
     ``components``, ``identifiers``, and ``links`` are already
     prefetched/annotated. The ``hasattr`` fallbacks below are belt-and-
     suspenders for ad-hoc callers; relying on them in a request path
-    would trigger N+1.
+    would trigger N+1. A list passes one ``_workspace_can`` for all its rows.
     """
+    allowed = allowed or _workspace_can(request)
     response = _build_item_base(request, product, has_crud_permissions)
     response["is_public"] = product.is_public
     response["description"] = product.description
@@ -429,7 +467,7 @@ def _build_product_response(
     # by optimize_product_queryset(), so filtering in Python adds no query, and
     # ``component_count`` is derived from the same list so the two never disagree.
     components = list(product.components.all())
-    if not can(request, "component:read_internal", product):
+    if not allowed("component:read_internal", product):
         listable = (Component.Visibility.PUBLIC, Component.Visibility.GATED)
         components = [component for component in components if component.visibility in listable]
         response["component_count"] = len(components)
@@ -473,7 +511,7 @@ def _build_product_response(
     response["release_date"] = product.release_date.isoformat() if product.release_date else None
     response["end_of_support"] = product.end_of_support.isoformat() if product.end_of_support else None
     response["end_of_life"] = product.end_of_life.isoformat() if product.end_of_life else None
-    response["custom_metadata"] = _visible_custom_metadata(request, product, "product:read")
+    response["custom_metadata"] = _visible_custom_metadata(request, product, "product:read", allowed)
     return response
 
 
@@ -481,14 +519,15 @@ def _build_component_response(
     request: HttpRequest,
     component: Any,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
-    """Build the API response for a single Component."""
+    """Build the API response for a single Component. A list passes one ``_workspace_can`` for all its rows."""
     from sbomify.apps.sboms.models import SBOM
 
     response = _build_item_base(request, component, has_crud_permissions)
     response["visibility"] = component.visibility
     response["gating_mode"] = component.gating_mode
-    response["nda_document_id"] = str(component.nda_document.id) if component.nda_document_id else None
+    response["nda_document_id"] = component.nda_document_id
     response["sbom_count"] = (
         component.sbom_count
         if hasattr(component, "sbom_count")
@@ -498,7 +537,7 @@ def _build_component_response(
         component.document_count if hasattr(component, "document_count") else component.document_set.count()
     )
     response["metadata"] = component.metadata
-    response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal")
+    response["custom_metadata"] = _visible_custom_metadata(request, component, "component:read_internal", allowed)
     response["component_type"] = component.component_type
     response["component_type_display"] = component.get_component_type_display()
     response["is_global"] = getattr(component, "is_global", False)
@@ -512,6 +551,7 @@ def _build_item_response(
     item: Any,
     item_type: str,
     has_crud_permissions: bool | None = None,
+    allowed: Callable[[str, Any], bool] | None = None,
 ) -> Any:
     """Dispatch to the per-type response builder.
 
@@ -520,13 +560,42 @@ def _build_item_response(
     ``_build_component_response`` directly.
     """
     if item_type == "product":
-        return _build_product_response(request, item, has_crud_permissions)
+        return _build_product_response(request, item, has_crud_permissions, allowed)
     if item_type == "component":
-        return _build_component_response(request, item, has_crud_permissions)
+        return _build_component_response(request, item, has_crud_permissions, allowed)
     raise ValueError(f"Unknown item_type: {item_type!r}")
 
 
-def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any:
+# A component's metadata comes back whole in every answer that names the
+# component, lists and public pages included. As JSON text, in characters.
+MAX_COMPONENT_METADATA_LENGTH = 100_000
+
+
+def _component_metadata_refused(new: dict[str, Any] | None, stored: dict[str, Any] | None = None) -> Any:
+    """The 400 for metadata over the limit, or ``None``. A longer value stored earlier may be sent back unchanged."""
+    if not new or new == stored or len(json.dumps(new, ensure_ascii=False)) <= MAX_COMPONENT_METADATA_LENGTH:
+        return None
+    return 400, {
+        "detail": f"Component metadata must be {MAX_COMPONENT_METADATA_LENGTH:,} characters of JSON or fewer",
+        "error_code": ErrorCode.VALIDATION_ERROR,
+    }
+
+
+# What an anonymous caller gets for page_size=-1: this many rows a page instead
+# of every row. Ten full pages, so the lists people publish still come whole.
+MAX_ANONYMOUS_PAGE_SIZE = 1000
+
+
+class _EveryRow(int):
+    """A page size that no request can send, see ``EVERY_ROW``."""
+
+
+# For our own pages that call a list view directly and render every row whoever
+# is reading. A page_size of -1 from a query string is a plain int.
+EVERY_ROW = _EveryRow(-1)
+
+
+def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15, *, request: HttpRequest | None = None) -> Any:
     """
     Paginate a Django queryset and return items with pagination metadata.
 
@@ -542,6 +611,10 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
             is empty (or when ``has_next`` is False).
         page_size: Number of items per page. Use -1 to get all items without
             pagination. Other values are clamped to the range [1, 100].
+        request: The request being answered. -1 means every row only to a
+            signed-in caller. An anonymous one, or no request, gets pages of
+            ``MAX_ANONYMOUS_PAGE_SIZE``, which is the same answer up to that
+            many rows and says ``has_next`` past it.
 
     Returns:
         tuple: (paginated_items, pagination_meta)
@@ -562,19 +635,23 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
     # Special case: page_size = -1 means return all items
     if page_size == -1:
         total_count = queryset.count()
-        pagination_meta = PaginationMeta(
-            total=total_count,
-            page=1,
-            page_size=total_count,
-            total_pages=1,
-            has_previous=False,
-            has_next=False,
-        )
-        return list(queryset), pagination_meta
+        user = getattr(request, "user", None)
+        signed_in = user is not None and user.is_authenticated
+        if signed_in or page_size is EVERY_ROW or total_count <= MAX_ANONYMOUS_PAGE_SIZE:
+            pagination_meta = PaginationMeta(
+                total=total_count,
+                page=1,
+                page_size=total_count,
+                total_pages=1,
+                has_previous=False,
+                has_next=False,
+            )
+            return list(queryset), pagination_meta
+        page_size = MAX_ANONYMOUS_PAGE_SIZE
+    else:
+        page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
-    # Validate and set defaults
     page = max(1, page)  # Ensure page is at least 1
-    page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
     paginator = Paginator(queryset, page_size)
 
@@ -864,15 +941,16 @@ def list_products(request: HttpRequest, page: int = Query(1), page_size: int = Q
         has_crud_permissions = _get_team_crud_permission(request, team_id)
 
         # Apply pagination
-        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size)
+        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size, request=request)
 
         # Ensure latest releases exist for all products when users view their dashboard
-        for product in paginated_products:
-            _ensure_latest_release_exists(product)
+        _ensure_latest_releases_exist(Product.objects.filter(id__in=[product.id for product in paginated_products]))
 
         # Build response items
+        allowed = _workspace_can(request)
         items = [
-            _build_item_response(request, product, "product", has_crud_permissions) for product in paginated_products
+            _build_item_response(request, product, "product", has_crud_permissions, allowed)
+            for product in paginated_products
         ]
 
         return 200, PaginatedProductsResponse(items=items, pagination=pagination_meta)
@@ -1299,7 +1377,9 @@ def list_product_identifiers(
         identifiers_queryset = product.identifiers.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_identifiers, pagination_meta = _paginate_queryset(identifiers_queryset, page, page_size)
+        paginated_identifiers, pagination_meta = _paginate_queryset(
+            identifiers_queryset, page, page_size, request=request
+        )
 
         items = [
             {
@@ -1604,7 +1684,7 @@ def list_product_links(request: HttpRequest, product_id: str, page: int = Query(
         links_queryset = product.links.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size)
+        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size, request=request)
 
         items = [
             {
@@ -1841,6 +1921,9 @@ def create_component(request: HttpRequest, payload: ComponentCreateSchema) -> An
                     "error_code": ErrorCode.INVALID_DATA,
                 }
 
+            if refused := _component_metadata_refused(payload.metadata):
+                return refused
+
             allow_private = _private_items_allowed(team)
 
             # Set visibility based on is_public (for backward compatibility)
@@ -1955,11 +2038,14 @@ def list_components(
             components_queryset = components_queryset.filter(is_global=normalized == "true")
 
         # Apply pagination
-        paginated_components, pagination_meta = _paginate_queryset(components_queryset, page, page_size)
+        paginated_components, pagination_meta = _paginate_queryset(
+            components_queryset, page, page_size, request=request
+        )
 
         # Build response items
+        allowed = _workspace_can(request)
         items = [
-            _build_item_response(request, component, "component", has_crud_permissions)
+            _build_item_response(request, component, "component", has_crud_permissions, allowed)
             for component in paginated_components
         ]
 
@@ -2085,6 +2171,9 @@ def update_component(request: HttpRequest, component_id: str, payload: Component
                 # Clear NDA if switching away from approval_plus_nda
                 component.nda_document = None
 
+            if refused := _component_metadata_refused(payload.metadata, component.metadata):
+                return refused
+
             component.name = payload.name
             component.component_type = payload.component_type
             component.visibility = new_visibility  # type: ignore[assignment]
@@ -2165,6 +2254,9 @@ def patch_component(request: HttpRequest, component_id: str, payload: ComponentP
                     "detail": "Only document components can be marked as workspace-wide",
                     "error_code": ErrorCode.INVALID_DATA,
                 }
+            if refused := _component_metadata_refused(update_data.get("metadata"), component.metadata):
+                return refused
+
             # Handle visibility field (new) or is_public (legacy)
             new_visibility = update_data.get("visibility")
             new_is_public = update_data.get("is_public")
@@ -2624,9 +2716,9 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
         _broadcast_component_updated(component)
         return 204, None
     except ValidationError as ve:
-        log.error(f"Pydantic validation error for component {component_id}: {ve.errors()}")
+        log.error(f"Pydantic validation error for component {component_id}: {validation_summary(ve)}")
         log.error(f"Failed validation data: {metadata.model_dump()}")
-        return 422, {"detail": str(ve.errors())}
+        return 422, {"detail": validation_summary(ve)}
     except Exception:
         log.exception(f"Error updating component metadata for {component_id}")
         return 500, {"detail": "Failed to update component metadata", "error_code": ErrorCode.INTERNAL_ERROR}
@@ -2710,17 +2802,12 @@ def list_component_releases(
             releases_queryset = releases_queryset.filter(product__is_public=True)
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
-            # Count artifacts for this release
-            artifact_count = _listed_artifacts(release).count()
-
-            # Check if release has SBOMs for download capability
-            has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
             response_data.append(
                 {
                     "id": str(release.id),
@@ -2733,8 +2820,7 @@ def list_component_releases(
                     "is_public": release.product.is_public,  # Inherit from product
                     "created_at": release.created_at,
                     "released_at": release.released_at,
-                    "artifacts_count": artifact_count,
-                    "has_sboms": has_sboms,
+                    "artifacts_count": artifact_counts.get(release.id, 0),
                     "product": {
                         "id": str(release.product.id),
                         "name": release.product.name,
@@ -3017,8 +3103,23 @@ def list_all_releases(
     page_size: int = Query(15),  # type: ignore[type-arg]
 ) -> Any:
     """List all releases across all products for the current user's team, optionally filtered by product and version."""
-    from sbomify.apps.sboms.models import SBOM
+    return releases_page(request, product_id, version, page, page_size)
 
+
+def releases_page(
+    request: HttpRequest,
+    product_id: str | None,
+    version: str | None,
+    page: int,
+    page_size: int,
+    *,
+    only: Q | None = None,
+) -> Any:
+    """What ``list_all_releases`` answers, for our own pages too.
+
+    ``only`` narrows it to the rows a page shows. It is not a parameter of the
+    endpoint, where it would become part of the API.
+    """
     try:
         # Special handling for public product access
         if product_id:
@@ -3085,30 +3186,26 @@ def list_all_releases(
             query = Release.objects.filter(product__team_id=int(team_id)).select_related("product")
 
             # Ensure latest releases exist for all team products when listing all releases
-            team_products = Product.objects.filter(team__id=team_id)
-            for product in team_products:
-                _ensure_latest_release_exists(product)
+            _ensure_latest_releases_exist(Product.objects.filter(team__id=team_id))
 
         # Apply version filter if provided (check isinstance to handle direct function calls)
         if version and isinstance(version, str):
             query = query.filter(version=version)
 
         releases_queryset = query.order_by("-released_at", "-created_at")
+        if only is not None:
+            # Ends on the id, so releases of the same moment cannot fall between two pages.
+            releases_queryset = query.filter(only).order_by("-released_at", "-created_at", "id")
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         # Build response items
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
             try:
-                # Count artifacts for this release
-                artifact_count = _listed_artifacts(release).count()
-
-                # Check if release has SBOMs for download capability
-                has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
                 # Ensure the product exists
                 if not release.product:
                     log.error(f"Release {release.id} has no product - skipping")
@@ -3127,8 +3224,7 @@ def list_all_releases(
                         "is_public": release.product.is_public,  # Inherit from product
                         "created_at": release.created_at,
                         "released_at": release.released_at,
-                        "artifacts_count": artifact_count,
-                        "has_sboms": has_sboms,
+                        "artifacts_count": artifact_counts.get(release.id, 0),
                         "product": {
                             "id": str(release.product.id),
                             "name": release.product.name,
@@ -3156,17 +3252,8 @@ def _release_internal_readers(request: HttpRequest) -> Callable[[Product], bool]
     """
     from sbomify.apps.oidc.permissions import is_authorised_for_product
 
-    by_workspace: dict[Any, bool] = {}
-    by_product: dict[Any, bool] = {}
-
-    def reads(product: Product) -> bool:
-        if product.pk not in by_product:
-            if product.team_id not in by_workspace:
-                by_workspace[product.team_id] = can(request, "release:read", product).allowed
-            by_product[product.pk] = by_workspace[product.team_id] and is_authorised_for_product(request, product)
-        return by_product[product.pk]
-
-    return reads
+    allowed = _workspace_can(request)
+    return lambda product: allowed("release:read", product) and is_authorised_for_product(request, product)
 
 
 def _release_lifecycle_fields(release: Release, *, internal: bool) -> dict[str, Any]:
@@ -3220,6 +3307,12 @@ def _release_edges(release: Release) -> dict[str, list[dict[str, Any]]]:
 def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
     """A release's SBOMs and documents. A remote pin has no shape here; the TEA subscriptions API serves it."""
     return release.artifacts.filter(remote_artifact__isnull=True)
+
+
+def _listed_artifact_counts(releases: list[Release]) -> dict[str, int]:
+    """How many ``_listed_artifacts`` each release has, in one query. A release with none is absent."""
+    rows = ReleaseArtifact.objects.filter(release__in=releases, remote_artifact__isnull=True)
+    return dict(rows.values_list("release_id").annotate(Count("id")))
 
 
 def _build_release_response(request: HttpRequest, release: Release, include_artifacts: bool = False) -> dict[str, Any]:
@@ -3817,6 +3910,17 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
                     "error_code": ErrorCode.DUPLICATE_NAME,
                 }
 
+            # The limit create and PUT have. The release editor sends every
+            # field, trimmed, so a longer description stored earlier passes at
+            # the length it has or less.
+            description, stored = update_data.get("description") or "", release.description
+            unchanged = description.strip() == stored.strip() and len(description) <= len(stored)
+            if len(description) > 1000 and not unchanged:
+                return 400, {
+                    "detail": "Release description must be 1,000 characters or fewer",
+                    "error_code": ErrorCode.VALIDATION_ERROR,
+                }
+
             # Normalize nullable fields that can't be NULL in the DB
             if "description" in update_data and update_data["description"] is None:
                 update_data["description"] = ""
@@ -4399,7 +4503,9 @@ def list_release_artifacts(
         page_size_num = page_size if isinstance(page_size, int) else int(request.GET.get("page_size", 15))
 
         # Apply pagination
-        paginated_artifacts, pagination_meta = _paginate_queryset(existing_artifacts_queryset, page_num, page_size_num)
+        paginated_artifacts, pagination_meta = _paginate_queryset(
+            existing_artifacts_queryset, page_num, page_size_num, request=request
+        )
 
         artifacts: Any = []
         for artifact in paginated_artifacts:
@@ -4468,60 +4574,25 @@ def list_release_artifacts(
             )
         )
 
-        available_artifacts = []
-
-        # Add available SBOMs
-        available_sboms = (
-            SBOM.objects.filter(component__in=product_components)
-            .exclude(id__in=existing_sbom_ids)
-            .order_by("-created_at")
+        available_sboms = SBOM.objects.filter(component__in=product_components).exclude(id__in=existing_sbom_ids)
+        available_documents = Document.objects.filter(component__in=product_components).exclude(
+            id__in=existing_document_ids
         )
 
-        for sbom in available_sboms:
-            available_artifacts.append(
-                {
-                    "id": str(sbom.id),
-                    "artifact_type": "sbom",
-                    "name": sbom.name,
-                    "component": {
-                        "id": str(sbom.component.id),
-                        "name": sbom.component.name,
-                    },
-                    "format": sbom.format,
-                    "format_version": sbom.format_version,
-                    "version": sbom.version or "",
-                    "bom_type": sbom.bom_type,
-                    "created_at": sbom.created_at.isoformat(),
-                }
+        # Both kinds as one list of ids, most recent first and an SBOM before a
+        # document of the same moment. The database pages it, so only the rows
+        # of the page asked for are read.
+        available: Any = (
+            available_sboms.order_by()
+            .annotate(kind=Value("sbom"))
+            .values_list("kind", "id", "created_at")
+            .union(
+                available_documents.order_by().annotate(kind=Value("document")).values_list("kind", "id", "created_at"),
+                all=True,
             )
-
-        # Add available Documents
-        available_documents = (
-            Document.objects.filter(component__in=product_components)
-            .exclude(id__in=existing_document_ids)
-            .order_by("-created_at")
+            .order_by("-created_at", "-kind", "id")
         )
-
-        for document in available_documents:
-            available_artifacts.append(
-                {
-                    "id": str(document.id),
-                    "artifact_type": "document",
-                    "name": document.name,
-                    "component": {
-                        "id": str(document.component.id),
-                        "name": document.component.name,
-                    },
-                    "document_type": document.document_type,
-                    "version": document.version or "",
-                    "created_at": document.created_at.isoformat(),
-                }
-            )
-
-        # Sort by created_at descending (most recent first)
-        available_artifacts.sort(key=lambda x: x["created_at"], reverse=True)  # type: ignore[arg-type, return-value]
-        # Apply pagination manually
-        total_items = len(available_artifacts)
+        total_items = available.count()
 
         # Extract pagination parameters properly
         page_num = page if isinstance(page, int) else int(request.GET.get("page", 1))
@@ -4535,12 +4606,59 @@ def list_release_artifacts(
             # list, and leaving page_num alone would report page 2 of 1.
             page_num = 1
             page_size_num = total_items
-            paginated_artifacts = available_artifacts
         else:
             page_size_num = min(max(1, page_size_num), 100)  # Ensure page_size is between 1 and 100
-            start_index = (page_num - 1) * page_size_num
-            end_index = start_index + page_size_num
-            paginated_artifacts = available_artifacts[start_index:end_index]
+        start_index = (page_num - 1) * page_size_num
+        # A page past the end is empty, and its offset may be more than the database can count to.
+        rows = available[start_index : start_index + page_size_num] if start_index < total_items else []
+        on_page = [(kind, pk) for kind, pk, _ in rows]
+
+        listed = ("name", "version", "created_at", "component", "component__name")
+        sboms = (
+            SBOM.objects.select_related("component")
+            .only("format", "format_version", "bom_type", *listed)
+            .in_bulk([pk for kind, pk in on_page if kind == "sbom"])
+        )
+        documents = (
+            Document.objects.select_related("component")
+            .only("document_type", *listed)
+            .in_bulk([pk for kind, pk in on_page if kind == "document"])
+        )
+
+        available_artifacts: list[dict[str, Any]] = []
+        for kind, pk in on_page:
+            if kind == "sbom" and (sbom := sboms.get(pk)):
+                available_artifacts.append(
+                    {
+                        "id": str(sbom.id),
+                        "artifact_type": "sbom",
+                        "name": sbom.name,
+                        "component": {
+                            "id": str(sbom.component.id),
+                            "name": sbom.component.name,
+                        },
+                        "format": sbom.format,
+                        "format_version": sbom.format_version,
+                        "version": sbom.version or "",
+                        "bom_type": sbom.bom_type,
+                        "created_at": sbom.created_at.isoformat(),
+                    }
+                )
+            elif kind == "document" and (document := documents.get(pk)):
+                available_artifacts.append(
+                    {
+                        "id": str(document.id),
+                        "artifact_type": "document",
+                        "name": document.name,
+                        "component": {
+                            "id": str(document.component.id),
+                            "name": document.component.name,
+                        },
+                        "document_type": document.document_type,
+                        "version": document.version or "",
+                        "created_at": document.created_at.isoformat(),
+                    }
+                )
 
         # Create pagination metadata
         from sbomify.apps.core.schemas import PaginationMeta
@@ -4558,7 +4676,7 @@ def list_release_artifacts(
             has_next=page_num < total_pages,
         )
 
-        return {"items": paginated_artifacts, "pagination": pagination_meta}
+        return {"items": available_artifacts, "pagination": pagination_meta}
 
 
 @router.post(
@@ -4577,46 +4695,9 @@ def list_release_artifacts(
 @decorate_view(optional_token_auth)
 def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: ReleaseArtifactCreateSchema) -> Any:
     """Add artifacts to a release."""
-    try:
-        release = Release.objects.select_related("product").get(pk=release_id)
-    except Release.DoesNotExist:
-        return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
-
-    if not can(request, "release:tag", release.product):
-        return 403, {
-            "detail": "You do not have permission to add artifacts to this release",
-            "error_code": ErrorCode.FORBIDDEN,
-        }
-
-    # Confine an OIDC bot to releases of products that contain its bound component: the rule and
-    # the per-cause wording create_release uses. Fail closed for an orphan bot with no binding.
-    from sbomify.apps.oidc.permissions import bound_component_id_for_request, is_authorised_for_product
-
-    if not is_authorised_for_product(request, release.product):
-        bound_component_id = bound_component_id_for_request(request)
-        if bound_component_id is None:
-            return 403, {
-                "detail": (
-                    "This OIDC token has no component binding, so it cannot add artifacts to releases. "
-                    "Re-create the trusted-publishing binding for the component."
-                ),
-                "error_code": ErrorCode.FORBIDDEN,
-            }
-        return 403, {
-            "detail": (
-                f"Component {bound_component_id} is not part of product {release.product_id}, so this "
-                "OIDC token cannot add artifacts to its releases. Add the component to the product, "
-                "then retry."
-            ),
-            "error_code": ErrorCode.FORBIDDEN,
-        }
-
-    # Prevent adding artifacts to latest releases
-    if release.is_latest:
-        return 400, {
-            "detail": "Cannot add artifacts to 'latest' release",
-            "error_code": ErrorCode.RELEASE_MODIFICATION_NOT_ALLOWED,
-        }
+    release = _release_to_tag(request, release_id)
+    if isinstance(release, tuple):
+        return release
 
     from sbomify.apps.core.utils import add_artifact_to_release
 
@@ -4724,6 +4805,101 @@ def add_artifacts_to_release(request: HttpRequest, release_id: str, payload: Rel
         return 201, created
 
     return 400, {"detail": "Either sbom_id or document_id must be provided", "error_code": ErrorCode.BAD_REQUEST}
+
+
+def _release_to_tag(request: HttpRequest, release_id: str) -> Release | tuple[int, dict[str, Any]]:
+    """The release, if this caller may add artifacts to it, else the refusal."""
+    try:
+        release = Release.objects.select_related("product").get(pk=release_id)
+    except Release.DoesNotExist:
+        return 404, {"detail": "Release not found", "error_code": ErrorCode.RELEASE_NOT_FOUND}
+
+    if not can(request, "release:tag", release.product):
+        return 403, {
+            "detail": "You do not have permission to add artifacts to this release",
+            "error_code": ErrorCode.FORBIDDEN,
+        }
+
+    # Confine an OIDC bot to releases of products that contain its bound component: the rule and
+    # the per-cause wording create_release uses. Fail closed for an orphan bot with no binding.
+    from sbomify.apps.oidc.permissions import bound_component_id_for_request, is_authorised_for_product
+
+    if not is_authorised_for_product(request, release.product):
+        bound_component_id = bound_component_id_for_request(request)
+        if bound_component_id is None:
+            return 403, {
+                "detail": (
+                    "This OIDC token has no component binding, so it cannot add artifacts to releases. "
+                    "Re-create the trusted-publishing binding for the component."
+                ),
+                "error_code": ErrorCode.FORBIDDEN,
+            }
+        return 403, {
+            "detail": (
+                f"Component {bound_component_id} is not part of product {release.product_id}, so this "
+                "OIDC token cannot add artifacts to its releases. Add the component to the product, "
+                "then retry."
+            ),
+            "error_code": ErrorCode.FORBIDDEN,
+        }
+
+    # Prevent adding artifacts to latest releases
+    if release.is_latest:
+        return 400, {
+            "detail": "Cannot add artifacts to 'latest' release",
+            "error_code": ErrorCode.RELEASE_MODIFICATION_NOT_ALLOWED,
+        }
+
+    return release
+
+
+@router.post(
+    "/releases/{release_id}/artifacts/bulk",
+    response={
+        200: ReleaseArtifactsAddResponseSchema,
+        400: ErrorResponse,
+        403: ErrorResponse,
+        404: ErrorResponse,
+    },
+    auth=None,
+    # Replaces the global list, so both of its throttles are named again.
+    throttle=[AccessTokenRateThrottle(), AccessTokenHeavyRateThrottle(), AnonymousIPRateThrottle()],
+    tags=["Releases"],
+)
+@decorate_view(optional_token_auth)
+def add_many_artifacts_to_release(request: HttpRequest, release_id: str, payload: ReleaseArtifactsAddSchema) -> Any:
+    """Add several artifacts to a release: SBOMs, documents and remote artifacts, by id.
+
+    Each one is added as it would be on its own, in the order sent, so what
+    cannot be added does not hold back the rest. The answer lists the ids added,
+    and the others with the reason.
+    """
+    release = _release_to_tag(request, release_id)
+    if isinstance(release, tuple):
+        return release
+
+    from sbomify.apps.tea.subscriptions_api import PinIn, add_pin
+
+    each: list[tuple[str, Callable[..., Any], Any]] = [
+        *((pk, add_artifacts_to_release, ReleaseArtifactCreateSchema(sbom_id=pk)) for pk in payload.sbom_ids),
+        *((pk, add_artifacts_to_release, ReleaseArtifactCreateSchema(document_id=pk)) for pk in payload.document_ids),
+        *((pk, add_pin, PinIn(remote_artifact_id=pk)) for pk in payload.remote_artifact_ids),
+    ]
+    added: list[str] = []
+    errors: list[dict[str, Any]] = []
+    for pk, add, artifact in each:
+        try:
+            status_code, answer = add(request, release_id, artifact)
+        except Exception:
+            # The ones before it are in the release by now, so the caller still gets the answer that says so.
+            log.exception(f"Error adding an artifact to release {release_id}")
+            status_code = 500
+            answer = {"detail": "Error processing artifact", "error_code": ErrorCode.INTERNAL_ERROR}
+        if status_code == 201:
+            added.append(pk)
+        else:
+            errors.append({"id": pk, "detail": answer["detail"], "error_code": answer.get("error_code")})
+    return 200, {"added": added, "errors": errors}
 
 
 @router.delete(
@@ -4960,7 +5136,9 @@ def list_document_releases(
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5154,7 +5332,9 @@ def list_sbom_releases(request: HttpRequest, sbom_id: str, page: int = Query(1),
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5340,6 +5520,25 @@ def list_component_sboms(
     miss returns an empty first page and a hit returns the newest match first.
     Omitting both parameters returns the full, unfiltered listing.
     """
+    return component_sboms_page(request, component_id, page, page_size, include_all_types, version, format)
+
+
+def component_sboms_page(
+    request: HttpRequest,
+    component_id: str,
+    page: int,
+    page_size: int,
+    include_all_types: bool,
+    version: str | None = None,
+    format: str | None = None,
+    *,
+    only: Q | None = None,
+) -> Any:
+    """What ``list_component_sboms`` answers, for our own pages too.
+
+    ``only`` narrows it to the rows a page shows. It is not a parameter of the
+    endpoint, where it would become part of the API.
+    """
     try:
         component = Component.objects.get(pk=component_id)
     except Component.DoesNotExist:
@@ -5407,9 +5606,11 @@ def list_component_sboms(
                 sboms_queryset = sboms_queryset.filter(version=version)
             if format is not None:
                 sboms_queryset = sboms_queryset.filter(format=format)
+            if only is not None:
+                sboms_queryset = sboms_queryset.filter(only)
             sboms_queryset = sboms_queryset.order_by("-created_at")
             # Apply pagination
-            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size)
+            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size, request=request)
         except (DatabaseError, OperationalError) as db_err:
             # Handle database connection errors gracefully
             error_msg = str(db_err).lower()
@@ -5707,20 +5908,23 @@ def list_component_documents(
         documents_queryset = Document.objects.filter(component_id=component_id).order_by("-created_at")
 
         # Apply pagination
-        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size)
+        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size, request=request)
 
         # Build response items with releases
         items = []
-        for document in paginated_documents:
-            # Get releases that contain this document
-            releases = []
-            release_artifacts = ReleaseArtifact.objects.filter(document=document).select_related(
-                "release", "release__product"
-            )
-            if not has_workspace_access:
-                release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        # Releases that contain these documents, in one query for the page
+        release_artifacts = ReleaseArtifact.objects.filter(document__in=paginated_documents).select_related(
+            "release", "release__product"
+        )
+        if not has_workspace_access:
+            release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        artifacts_by_document: dict[Any, list[ReleaseArtifact]] = {}
+        for artifact in release_artifacts:
+            artifacts_by_document.setdefault(artifact.document_id, []).append(artifact)
 
-            for artifact in release_artifacts:
+        for document in paginated_documents:
+            releases = []
+            for artifact in artifacts_by_document.get(document.id, []):
                 releases.append(
                     {
                         "id": str(artifact.release.id),

@@ -177,10 +177,18 @@ def is_authorised_for_product(request: Any, product: Any) -> bool:
     the bot's release capabilities hold across its whole workspace, and a
     release spans every component of its product. Same contract: ``True``
     for non-OIDC requests, ``False`` for an orphan bot.
+
+    The products are read once per request, as the binding is, so a list that
+    asks this for every row still costs one query.
     """
     if not request_is_oidc_authed(request):
         return True
     bound_id = bound_component_id_for_request(request)
     if bound_id is None:
         return False
-    return bool(product.components.filter(id=bound_id).exists())
+    if not hasattr(request, "_oidc_product_ids"):
+        from sbomify.apps.sboms.models import ProductComponent
+
+        links = ProductComponent.objects.filter(component_id=bound_id)
+        request._oidc_product_ids = set(links.values_list("product_id", flat=True))
+    return product.pk in request._oidc_product_ids

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from sbomify.apps.core.custom_metadata import CustomMetadata
 from sbomify.apps.teams.schemas import ContactProfileSchema
@@ -810,6 +810,42 @@ class ReleaseArtifactCreateSchema(BaseModel):
             raise ValueError("Either sbom_id or document_id must be provided")
         if self.sbom_id and self.document_id:
             raise ValueError("Cannot provide both sbom_id and document_id")
+
+
+#: Each artifact takes its own row lock and checks, so this many is a few seconds of work.
+MAX_ARTIFACTS_PER_REQUEST = 100
+
+ArtifactId = Annotated[str, StringConstraints(min_length=1)]
+
+
+class ReleaseArtifactsAddSchema(BaseModel):
+    """The artifacts to add to a release in one request, by id."""
+
+    sbom_ids: list[ArtifactId] = []
+    document_ids: list[ArtifactId] = []
+    remote_artifact_ids: list[ArtifactId] = []
+
+    @model_validator(mode="after")
+    def some_but_not_too_many(self) -> ReleaseArtifactsAddSchema:
+        total = len(self.sbom_ids) + len(self.document_ids) + len(self.remote_artifact_ids)
+        if not 1 <= total <= MAX_ARTIFACTS_PER_REQUEST:
+            raise ValueError(f"Send between 1 and {MAX_ARTIFACTS_PER_REQUEST} artifacts")
+        return self
+
+
+class ReleaseArtifactNotAddedSchema(BaseModel):
+    """An artifact a release did not take, and why."""
+
+    id: str
+    detail: str
+    error_code: ErrorCode | None = None
+
+
+class ReleaseArtifactsAddResponseSchema(BaseModel):
+    """What became of each artifact in the request."""
+
+    added: list[str]
+    errors: list[ReleaseArtifactNotAddedSchema]
 
 
 class ReleaseLinkCreateSchema(BaseModel):
