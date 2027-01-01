@@ -6,6 +6,7 @@ import logging
 
 import pytest
 import requests
+from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
 
@@ -164,6 +165,27 @@ class TestRoutesPanel:
 
         assert panel["channels_error"] == "Slack is not answering."
         assert panel["has_channels"] is False
+
+    def test_an_outage_is_waited_for_once_a_minute(self, connected_slack, fake_slack) -> None:
+        fake_slack.fail_with = ProviderUnavailable("Slack is not answering.", service="slack")
+
+        errors = [notifications.routes_panel(connected_slack)["channels_error"] for _ in range(2)]
+
+        assert errors == ["Slack is not answering."] * 2
+        assert fake_slack.list_calls == 1
+
+    def test_the_panel_does_not_wait_for_a_second_try(self, connected_slack, monkeypatch) -> None:
+        cache.clear()
+        sent: list[str] = []
+
+        def times_out(method, url, **kwargs):
+            sent.append(url)
+            raise requests.ReadTimeout("no answer")
+
+        monkeypatch.setattr(requests, "request", times_out)
+
+        assert "Could not reach Slack" in notifications.routes_panel(connected_slack)["channels_error"]
+        assert len(sent) == 1
 
     def test_a_refused_token_marks_the_connection(self, connected_slack, fake_slack) -> None:
         fake_slack.fail_with = ProviderAuthError("Slack refused the stored credential.", service="slack")

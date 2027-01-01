@@ -27,6 +27,7 @@ from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
+from sbomify.apps.documents.access_apis import SIGNED_NAME_MAX_LENGTH
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.services.access_emails import (
@@ -35,6 +36,7 @@ from sbomify.apps.documents.services.access_emails import (
     notify_access_revoked,
     notify_admins_of_access_request,
 )
+from sbomify.apps.documents.services.reader_access import end_guest_access
 from sbomify.apps.teams.branding import build_branding_context
 from sbomify.apps.teams.models import Invitation, Member, Workspace
 from sbomify.apps.teams.permissions import TeamRoleRequiredMixin
@@ -434,6 +436,10 @@ class NDASigningView(View):
         if access_request.user != request.user:
             return error_response(request, HttpResponse(status=403, content="Forbidden"))
 
+        if access_request.is_closed:
+            messages.error(request, "This access request is closed. Request access again before you sign.")
+            return redirect("documents:request_access", workspace_key=workspace_key)
+
         # Get company-wide NDA
         company_nda = team.get_company_nda_document()
         if not company_nda:
@@ -481,6 +487,10 @@ class NDASigningView(View):
         if access_request.user != request.user:
             return error_response(request, HttpResponse(status=403, content="Forbidden"))
 
+        if access_request.is_closed:
+            messages.error(request, "This access request is closed. Request access again before you sign.")
+            return redirect("documents:request_access", workspace_key=workspace_key)
+
         # Get company-wide NDA
         company_nda = team.get_company_nda_document()
         if not company_nda:
@@ -502,8 +512,8 @@ class NDASigningView(View):
         signed_name = request.POST.get("signed_name", "").strip()
         consent = request.POST.get("consent") == "on"
 
-        if not signed_name:
-            messages.error(request, "Name is required")
+        if not 0 < len(signed_name) <= SIGNED_NAME_MAX_LENGTH:
+            messages.error(request, f"Enter your name, in at most {SIGNED_NAME_MAX_LENGTH} characters")
             return redirect("documents:sign_nda", workspace_key=workspace_key, request_id=request_id)
 
         if not consent:
@@ -557,7 +567,11 @@ class NDASigningView(View):
             if pending_invitation_token:
                 current_user = cast(User, request.user)
                 invitation = find_invitation_by_token(pending_invitation_token, team=team)
-                if invitation and invitation_email(current_user).lower() == invitation.email.lower():
+                if (
+                    invitation
+                    and not invitation.has_expired
+                    and invitation_email(current_user).lower() == invitation.email.lower()
+                ):
                     # Get inviter from cache if available
                     cache_key = f"invitation_inviter:{invitation.token}"
                     inviter_id = cache.get(cache_key)
@@ -1184,6 +1198,8 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 access_request.decided_at = timezone.now()
                 access_request.save()
 
+                end_guest_access(access_request)
+
             elif action == "revoke":
                 # Check status inside transaction after locking
                 if access_request.status != AccessRequest.Status.APPROVED:
@@ -1206,12 +1222,7 @@ class AccessRequestQueueView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
                 access_request.revoked_at = timezone.now()
                 access_request.save()
 
-                # Remove guest membership
-                try:
-                    Member.objects.get(team=team, user=access_request.user, role="guest").delete()
-                except Member.DoesNotExist:
-                    # Guest member doesn't exist, nothing to remove
-                    pass
+                end_guest_access(access_request)
 
             elif action == "clear_rejection":
                 # Check status inside transaction after locking

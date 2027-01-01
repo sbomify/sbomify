@@ -33,10 +33,13 @@ from .services.access_emails import (
     notify_access_revoked,
     notify_admins_of_access_request,
 )
+from .services.reader_access import end_guest_access
 
 # Anyone already in the workspace, internal or external — they do not need to
 # ask for access they already have.
 ANY_MEMBER_ROLES = READ_INTERNAL + (ROLE_GUEST,)
+
+SIGNED_NAME_MAX_LENGTH = cast(int, NDASignature._meta.get_field("signed_name").max_length)
 
 log = logging.getLogger(__name__)
 
@@ -341,6 +344,16 @@ def get_nda_for_signing(request: HttpRequest, team_key: str, request_id: str) ->
         return 400, {"detail": "Invalid request"}
 
 
+def _signature_response(signature: NDASignature) -> NDASignatureResponse:
+    return NDASignatureResponse(
+        id=signature.id,
+        access_request_id=str(signature.access_request_id),
+        nda_document_id=str(signature.nda_document_id),
+        signed_name=signature.signed_name,
+        signed_at=signature.signed_at.isoformat(),
+    )
+
+
 @router.post(
     "/teams/{team_key}/access-request/{request_id}/sign-nda",
     response={
@@ -369,6 +382,9 @@ def sign_nda(request: HttpRequest, team_key: str, request_id: str, payload: NDAS
         # Only the requester signs, for themselves
         if access_request.user != request.user or not can(request, "access_request:submit", team):
             return 403, {"detail": "Forbidden"}
+
+        if access_request.is_closed:
+            return 400, {"detail": "This access request is closed. Request access again before you sign."}
 
         # Get company-wide NDA
         company_nda = team.get_company_nda_document()
@@ -401,13 +417,25 @@ def sign_nda(request: HttpRequest, team_key: str, request_id: str, payload: NDAS
                 "error_code": ErrorCode.INVALID_DATA,
             }
 
+        signed_name = payload.signed_name.strip()
+        if not 0 < len(signed_name) <= SIGNED_NAME_MAX_LENGTH:
+            return 400, {
+                "detail": f"Enter your name, in at most {SIGNED_NAME_MAX_LENGTH} characters",
+                "error_code": ErrorCode.INVALID_DATA,
+            }
+
+        # Signing again changes nothing: the first signature is the record.
+        signed = NDASignature.objects.live().filter(access_request=access_request, nda_document=company_nda).first()
+        if signed:
+            return 200, _signature_response(signed)
+
         # Create NDA signature
         with transaction.atomic():
             nda_signature = NDASignature.objects.create(
                 access_request=access_request,
                 nda_document=company_nda,
                 nda_content_hash=nda_content_hash,
-                signed_name=payload.signed_name,
+                signed_name=signed_name,
                 ip_address=get_client_ip(request),
                 user_agent=request.META.get("HTTP_USER_AGENT", "")[:500],
             )
@@ -440,13 +468,7 @@ def sign_nda(request: HttpRequest, team_key: str, request_id: str, payload: NDAS
                 )
             )
 
-            return 200, NDASignatureResponse(
-                id=nda_signature.id,
-                access_request_id=str(access_request.id),
-                nda_document_id=str(company_nda.id),
-                signed_name=nda_signature.signed_name,
-                signed_at=nda_signature.signed_at.isoformat(),
-            )
+            return 200, _signature_response(nda_signature)
 
     except Exception as e:
         log.error(f"Error signing NDA: {e}")
@@ -632,6 +654,8 @@ def reject_access_request(request: HttpRequest, request_id: str) -> Any:
         access_request.decided_at = timezone.now()
         access_request.save()
 
+        end_guest_access(access_request)
+
     # Invalidate cache after transaction commits
     transaction.on_commit(lambda: _invalidate_access_requests_cache(access_request.team))
 
@@ -691,13 +715,7 @@ def revoke_access_request(request: HttpRequest, request_id: str) -> Any:
         access_request.revoked_at = timezone.now()
         access_request.save()
 
-        # Remove guest membership
-        try:
-            guest_member = Member.objects.get(team=access_request.team, user=access_request.user, role="guest")
-            guest_member.delete()
-        except Member.DoesNotExist:
-            # Guest member doesn't exist, nothing to remove
-            pass
+        end_guest_access(access_request)
 
     # Cache invalidation outside transaction
     # Invalidate cache after transaction commits

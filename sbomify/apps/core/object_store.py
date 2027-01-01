@@ -781,11 +781,16 @@ class StorageClient:
         """Upload a provenance attestation for an SBOM."""
         return self._upload_sbom_artifact(sbom_id, sbom_hash, data, ".provenance.json")
 
+    @staticmethod
+    def document_object_name(data: bytes) -> str:
+        """The key ``upload_document`` stores ``data`` under: identical bytes share one object."""
+        return hashlib.sha256(data).hexdigest() + ".bin"
+
     def upload_document(self, data: bytes) -> str:
         if self.bucket_type != "DOCUMENTS":
             raise ValueError("This method is only for DOCUMENTS bucket")
 
-        object_name = hashlib.sha256(data).hexdigest() + ".bin"
+        object_name = self.document_object_name(data)
         self.upload_data_as_file(settings.AWS_DOCUMENTS_STORAGE_BUCKET_NAME, object_name, data)
 
         return object_name

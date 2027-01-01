@@ -38,6 +38,8 @@ def _accept_pending_invitations(user: User, request: HttpRequest | None = None) 
     Returns a list of dicts with accepted invitation metadata (team_key, invitation_id)
     to drive session selection and downstream flows.
     """
+    from sbomify.apps.documents.services.reader_access import reopen_for_invitation
+
     email = invitation_email(user)
     if not email:
         return []
@@ -78,6 +80,7 @@ def _accept_pending_invitations(user: User, request: HttpRequest | None = None) 
                 role=invitation.granted_role,
                 is_default_team=not has_default,
             )
+            reopen_for_invitation(invitation, user)
             # Inside the lock with the membership. The count is members plus
             # pending invitations, so between creating one and deleting the
             # other this user occupies two seats, and a concurrent acceptance

@@ -8,6 +8,7 @@ import dramatiq
 from django.core.cache import cache
 from django.db import transaction
 
+from sbomify.apps.core.services.stored_files import BucketType, delete_unused_files
 from sbomify.logging import getLogger
 
 logger = getLogger(__name__)
@@ -74,3 +75,13 @@ def report_installation_usage() -> Any:
         groups={"installation": installation_id},
     )
     logger.info("Installation usage reported: %s", properties)
+
+
+# A queue of its own: during a deploy a worker from before this task does not read it, so nothing is
+# dropped. Retried about hourly for around three days, which outlasts a storage outage.
+@dramatiq.actor(
+    queue_name="stored_files", max_retries=100, min_backoff=60_000, max_backoff=3_600_000, time_limit=300_000
+)
+def delete_stored_files(bucket_type: BucketType, keys: list[str]) -> None:
+    """Remove the stored files of deleted records, unless another record still uses them."""
+    delete_unused_files(bucket_type, keys)

@@ -72,6 +72,11 @@ class AccessRequest(models.Model):
         return f"AccessRequest {self.id} - {self.user.username} - {self.team.name} - {self.status}"
 
     @property
+    def is_closed(self) -> bool:
+        """Rejected or revoked: nothing more happens to it until ``reopen``."""
+        return self.status in (self.Status.REJECTED, self.Status.REVOKED)
+
+    @property
     def nda_signature(self) -> "NDASignature | None":
         """The newest live signature — the shape every display consumer reads.
 
@@ -96,7 +101,7 @@ class AccessRequest(models.Model):
         are cleared, so who decided, when and why outlives the new request.
         Any live signature is superseded so the new request must sign again.
         """
-        if self.status not in (self.Status.REJECTED, self.Status.REVOKED):
+        if not self.is_closed:
             raise ValueError(f"Only a rejected or revoked access request can be reopened, not {self.status}")
         now = timezone.now()
         with transaction.atomic():

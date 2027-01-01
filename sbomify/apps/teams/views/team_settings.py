@@ -548,6 +548,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
 
             from sbomify.apps.core.object_store import StorageClient, log_orphaned_object
             from sbomify.apps.documents.models import Document
+            from sbomify.apps.documents.services.documents import upload_document_file
             from sbomify.apps.documents.utils import (
                 bump_decimal_version,
                 is_duplicate_document_error,
@@ -561,9 +562,7 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             # Calculate SHA-256 hash
             content_hash = hashlib.sha256(file_content).hexdigest()
 
-            # Upload to S3
             s3 = StorageClient("DOCUMENTS")
-            filename = s3.upload_document(file_content)
 
             # Get or create company-wide component
             company_component = team.get_or_create_company_wide_component()
@@ -606,11 +605,14 @@ class TeamSettingsView(TeamRoleRequiredMixin, LoginRequiredMixin, View):
             # insert does not poison the surrounding transaction.
             document_name = uploaded_file.name or "NDA"
             document = None
+            filename = ""
             try:
                 for attempt in range(NDA_VERSION_ALLOCATION_ATTEMPTS):
                     next_version = next_free_document_version(company_component.id, document_name, next_version)
                     try:
                         with transaction.atomic():
+                            # Stored in the row's transaction: a retry stores the same bytes again.
+                            filename = upload_document_file(s3, file_content)
                             # Always create a new Document record (versioning)
                             document = Document.objects.create(
                                 name=document_name,

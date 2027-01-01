@@ -608,6 +608,11 @@ class CRAExportPackage(models.Model):
         """
         return cls.objects.filter(retain_until__isnull=False, retain_until__lt=timezone.now().date())
 
+    @classmethod
+    def still_retained(cls, products: Any) -> "models.QuerySet[CRAExportPackage]":
+        """The packages that keep these products from being deleted: the cascade would take them along."""
+        return cls.objects.filter(assessment__product__in=products).exclude(pk__in=cls.past_retention())
+
 
 class CRAScopeScreening(models.Model):
     """Pre-wizard scope determination for CRA applicability.

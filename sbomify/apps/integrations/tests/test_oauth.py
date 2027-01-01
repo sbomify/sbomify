@@ -10,6 +10,7 @@ import requests
 from django.test import RequestFactory
 from django.utils import timezone
 
+from sbomify.apps.core.integrations import http
 from sbomify.apps.integrations import oauth
 from sbomify.apps.integrations.exceptions import ProviderAuthError, ProviderUnavailable
 from sbomify.apps.integrations.tests._providers import ROTATING
@@ -151,6 +152,24 @@ class TestTokenRequests:
         assert token_set.scopes == ("vanta-api.all:read",)
         assert token_set.expires_at is not None
         assert token_set.expires_at > timezone.now()
+
+    def test_a_code_is_sent_once_and_a_repeatable_grant_is_tried_again(self, monkeypatch, request_with_session) -> None:
+        sent: list[str] = []
+
+        def times_out(method, url, **kwargs):
+            sent.append(kwargs["json"]["grant_type"])
+            raise requests.ReadTimeout("no answer")
+
+        monkeypatch.setattr(http.requests, "request", times_out)
+        monkeypatch.setattr(http.request_with_retry.retry, "sleep", lambda seconds: None)
+
+        with pytest.raises(ProviderUnavailable, match="Could not reach"):
+            oauth.exchange_code(request_with_session, ROTATING, "vac_code")
+        assert sent == ["authorization_code"]
+
+        with pytest.raises(ProviderUnavailable):
+            oauth.client_credentials_grant(ROTATING, "id", "secret")
+        assert sent[1:] == ["client_credentials"] * 3
 
     def test_refresh_sends_the_refresh_grant(self, monkeypatch) -> None:
         captured: dict[str, object] = {}

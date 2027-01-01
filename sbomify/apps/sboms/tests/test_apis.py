@@ -11,6 +11,7 @@ from pytest_mock.plugin import MockerFixture
 
 from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.billing.models import BillingPlan
+from sbomify.apps.core.tests.s3_fixtures import MemoryObjectStore, run_file_deletes
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.teams.fixtures import sample_team_with_owner_member  # noqa: F401
 from sbomify.apps.teams.models import ContactProfile, Member
@@ -3298,12 +3299,11 @@ def test_sbom_upload_file_too_large(
 def test_delete_sbom_api(
     sample_access_token: AccessToken,  # noqa: F811
     sample_sbom: SBOM,  # noqa: F811
-    mocker: MockerFixture,  # noqa: F811
+    object_store: MemoryObjectStore,
     django_capture_on_commit_callbacks,
 ):
     """Test SBOM deletion via API endpoint."""
-    mocker.patch("boto3.resource")
-    mock_delete_object = mocker.patch("sbomify.apps.core.object_store.StorageClient.delete_object")
+    object_store.objects[sample_sbom.sbom_filename] = b"{}"
 
     client = Client()
 
@@ -3322,8 +3322,9 @@ def test_delete_sbom_api(
     assert response.status_code == 204
     assert SBOM.objects.filter(id=sample_sbom.id).count() == 0
 
-    # Verify S3 file deletion was attempted
-    mock_delete_object.assert_called_once()
+    # The stored file goes too
+    run_file_deletes()
+    assert object_store.objects == {}
 
     # Test deleting non-existent SBOM
     response = client.delete(

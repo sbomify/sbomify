@@ -13,6 +13,7 @@ from typing import Any
 
 from django.utils import timezone
 from django.utils.module_loading import import_string
+from dramatiq.middleware import Interrupt
 
 from sbomify.apps.core.domain.exceptions import ExternalServiceError
 from sbomify.apps.core.services.results import ServiceResult
@@ -107,6 +108,11 @@ def run_sync(integration: Integration) -> ServiceResult[dict[str, Any]]:
     except Exception:  # noqa: BLE001 - a broken sync must not poison the task queue
         logger.exception("Sync failed for %s on workspace %s", integration.provider, integration.team_id)
         message = f"{provider.name} sync failed unexpectedly."
+        _record_failure(integration, message)
+        return ServiceResult.failure(message, status_code=500)
+    except Interrupt:  # the worker's time limit, which is not an Exception
+        logger.exception("Sync stopped for %s on workspace %s", integration.provider, integration.team_id)
+        message = f"{provider.name} sync was stopped before it finished. The next sync tries again."
         _record_failure(integration, message)
         return ServiceResult.failure(message, status_code=500)
 

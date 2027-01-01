@@ -20,8 +20,13 @@ from sbomify.apps.sboms.utils import verify_download_token
 
 from .models import Document
 from .schemas import DocumentResponseSchema, DocumentUpdateRequest, DocumentUploadRequest
-from .services.documents import delete_document_record, get_document_detail, update_document_metadata
-from .utils import document_version_exists, duplicate_document_detail, is_duplicate_document_error
+from .services.documents import (
+    delete_document_record,
+    get_document_detail,
+    update_document_metadata,
+    upload_document_file,
+)
+from .utils import document_version_exists, duplicate_document_detail, is_duplicate_document_error, metadata_error
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +93,7 @@ def create_document(
                 subcategory_value = compliance_subcategory
 
             # Remove file extension if name not provided
-            document_name = form_name or name or (file_name or "document").rsplit(".", 1)[0]
+            document_name = form_name or name or (file_name or "document").rsplit(".", 1)[0] or str(file_name)
             version = form_version
             document_type = form_document_type
             description = form_description
@@ -132,6 +137,17 @@ def create_document(
         if not is_authorised_for_component(request, component):
             return 403, {"detail": "Forbidden"}
 
+        # Before the upload, so nothing is stored for a row that cannot be written
+        invalid = metadata_error(
+            name=document_name,
+            version=version,
+            document_type=document_type,
+            description=description,
+            content_type=content_type,
+        )
+        if invalid:
+            return 400, {"detail": invalid}
+
         # A document is identified by name + version within its component, so a
         # re-upload of the same pair is a duplicate rather than a new artifact.
         # Checked up front to avoid storing an S3 object for a row that cannot be
@@ -145,14 +161,12 @@ def create_document(
         # Compute SHA256 hash of the document content
         sha256_hash = hashlib.sha256(content).hexdigest()
 
-        # Upload to S3 using dedicated DOCUMENTS bucket (fallback to SBOMS if not configured)
+        # Dedicated DOCUMENTS bucket (fallback to SBOMS if not configured)
         s3 = StorageClient("DOCUMENTS")
-        filename = s3.upload_document(content)
 
         document_dict = {
             "name": document_name,
             "version": version,
-            "document_filename": filename,
             "component": component,
             "source": source,
             "content_type": content_type,
@@ -167,9 +181,11 @@ def create_document(
         if document_type == Document.DocumentType.COMPLIANCE and subcategory_value:
             document_dict["compliance_subcategory"] = subcategory_value
 
+        filename = ""
         try:
             with transaction.atomic():
-                document = Document(**document_dict)
+                filename = upload_document_file(s3, content)
+                document = Document(document_filename=filename, **document_dict)
                 document.save()
         except IntegrityError as exc:
             # The object is already stored and no row references it, whatever the

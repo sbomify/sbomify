@@ -194,7 +194,8 @@ class SlackClient:
             }
             if cursor:
                 params["cursor"] = cursor
-            data = self._call("GET", "conversations.list", params=params)
+            # Once: somebody is waiting for the page this list is on.
+            data = self._call("GET", "conversations.list", params=params, attempts=1)
             for item in data.get("channels") or []:
                 if not isinstance(item, dict):
                     continue

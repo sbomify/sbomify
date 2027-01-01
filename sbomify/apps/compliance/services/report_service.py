@@ -8,14 +8,14 @@ would call with the reference ENISA returns.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from sbomify.apps.compliance.audit import log_cra_report_event
-from sbomify.apps.compliance.models import CRAAssessment, CRAReport, CRAReportFiling
+from sbomify.apps.compliance.models import CRAAssessment, CRAExportPackage, CRAReport, CRAReportFiling
 from sbomify.apps.compliance.reporting import (
     DEADLINE_STAGES,
     STAGE_LABELS,
@@ -402,6 +402,18 @@ def delete_report(report: CRAReport, user: Any) -> ServiceResult[None]:
     return ServiceResult.success(None)
 
 
+def _kept_package(kept: list[date | None]) -> str:
+    """Why a product whose export packages are kept until ``kept`` stays. None is a package kept for good."""
+    dates = [day for day in kept if day is not None]
+    if len(dates) < len(kept):
+        return "This product has a CRA export package that must be kept, so the product cannot be deleted."
+    last = max(dates)
+    return (
+        f"This product has a CRA export package that must be kept until {last.day} {last:%B %Y}, "
+        "so the product cannot be deleted before then."
+    )
+
+
 def delete_with_reports(parents: list[Any], key: str, refused: str) -> ServiceResult[None]:
     """Delete advisories or products (``key`` says which) with the CRA reports that name them.
 
@@ -414,12 +426,19 @@ def delete_with_reports(parents: list[Any], key: str, refused: str) -> ServiceRe
     product and then the release, and a cascade that reached the releases
     first could deadlock against it. Advisories are not: ``record_filing``
     locks the report and then checks its timeline event's advisory key.
+
+    A product is also refused while one of its export packages has to be kept.
+    The assessment is locked for that check, so a package stored at the same
+    moment is either seen by it or fails for want of its assessment.
     """
     with transaction.atomic():
         if key == "product":
             model = type(parents[0])
             pks = [parent.pk for parent in parents]
             list(model.objects.select_for_update().filter(pk__in=pks).order_by("pk").values_list("pk"))
+            list(CRAAssessment.objects.select_for_update().filter(product__in=pks).order_by("pk").values_list("pk"))
+            if kept := list(CRAExportPackage.still_retained(pks).values_list("retain_until", flat=True)):
+                return ServiceResult.failure(_kept_package(kept), status_code=409)
         report_ids = list(
             CRAReport.objects.select_for_update().filter(**{f"{key}__in": parents}).values_list("pk", flat=True)
         )

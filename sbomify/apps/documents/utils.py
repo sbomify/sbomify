@@ -20,6 +20,22 @@ DUPLICATE_DOCUMENT_DETAIL = "Document '{name}' with version '{version}' already 
 VERSION_MAX_LENGTH: int = cast(int, Document._meta.get_field("version").max_length)
 
 
+def metadata_error(**values: str | None) -> str | None:
+    """Why these ``Document`` fields cannot be stored as given, or ``None``. A ``None`` value was not sent."""
+    for name, value in values.items():
+        if value is None:
+            continue
+        label = name.replace("_", " ").capitalize()
+        max_length = getattr(Document._meta.get_field(name), "max_length", None)
+        if name == "name" and not value.strip():
+            return "Name is required"
+        if "\0" in value:
+            return f"{label} contains a character that cannot be stored"
+        if max_length and len(value) > max_length:
+            return f"{label} must be {max_length} characters or fewer"
+    return None
+
+
 def duplicate_document_detail(name: str, version: str) -> str:
     """The single wording every path uses to report a duplicate document."""
     return DUPLICATE_DOCUMENT_DETAIL.format(name=name, version=version)

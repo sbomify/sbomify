@@ -28,6 +28,7 @@ from sbomify.apps.core.errors import error_response
 from sbomify.apps.core.models import User
 from sbomify.apps.core.posthog_service import capture_for_workspace
 from sbomify.apps.core.utils import token_to_number
+from sbomify.apps.documents.services.reader_access import reopen_for_invitation
 from sbomify.apps.teams.decorators import validate_role_in_url_team
 from sbomify.apps.teams.forms import InviteUserForm
 from sbomify.apps.teams.models import (
@@ -408,6 +409,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
     # Check for company-wide NDA requirement
     company_nda = invitation.team.get_company_nda_document()
     if company_nda:
+        reopen_for_invitation(invitation, request.user)
         # Check if user has already signed the NDA
         from django.contrib.auth import get_user_model
 
@@ -467,6 +469,7 @@ def accept_invite(request: HttpRequest, invite_token: str) -> HttpResponseNotFou
             is_default_team=not has_default_team,
         )
         membership.save()
+        reopen_for_invitation(invitation, request.user)
 
         # Inside the lock with the membership. The count is members plus pending
         # invitations, so between creating one and deleting the other this user

@@ -239,6 +239,7 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
     from django.db import transaction
     from django.utils import timezone
 
+    from sbomify.apps.documents.services.reader_access import reopen_for_invitation
     from sbomify.apps.teams.models import Invitation, Member
     from sbomify.apps.teams.queries import invitation_email
     from sbomify.apps.teams.utils import get_user_teams, switch_active_workspace, user_seat
@@ -299,6 +300,7 @@ def accept_user_invitation(request: HttpRequest, invitation_id: int) -> HttpResp
             role=role,
             is_default_team=not has_default_team,
         )
+        reopen_for_invitation(invitation, user)
         invitation.delete()
 
     # Refresh user_teams in session and switch to new workspace
