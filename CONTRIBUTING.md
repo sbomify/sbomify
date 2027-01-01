@@ -65,9 +65,9 @@ endpoint, or a new or changed permission rule.
 - Changed behaviour needs its existing tests updated.
 - A bug fix needs a regression test, one that fails without the fix.
 
-This applies to Python and to TypeScript. Python tests run with pytest and are in
-the `tests` directory of each app. TypeScript tests run with `bun test` and are
-next to the code, in `*.spec.ts` files.
+This applies to Python and to TypeScript. Put new Python tests in the `tests`
+directory of the app, they run with pytest. Put new TypeScript tests next to the
+code in a `*.spec.ts` file, they run with `bun test`.
 
 ### Signed commits
 
@@ -80,12 +80,10 @@ Every change to `master` goes through a pull request.
 
 - CI runs the style checks, the tests, a build of the Docker image and the code
   scans. Correct what they report.
-- GitHub Copilot reviews each pull request on every push. Changes to workflows
-  and actions also request a review from the maintainers, see
-  [CODEOWNERS](.github/CODEOWNERS).
+- GitHub Copilot may also review a pull request.
 - The change must meet the requirements above. In UI code, a raw hex colour or
-  text that breaks the [copy rules](AGENTS.md#copy-anything-a-user-reads) blocks
-  the pull request.
+  text that breaks the [copy rules](AGENTS.md#copy-anything-a-user-reads) is a
+  review blocker.
 - GitHub allows the merge when every review thread is resolved, every commit is
   signed and CodeQL reports no new error and no new security alert of high
   severity or above.
