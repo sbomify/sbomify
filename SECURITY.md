@@ -66,16 +66,20 @@ For bugs and questions, open an [issue](https://github.com/sbomify/sbomify/issue
 This section is about the secrets that the project itself uses. For tokens that you create in sbomify, see [API Access Tokens](#api-access-tokens).
 
 - **Storing:** Secrets never go into the repository. CI scans every pull request for them. Secrets for CI are stored as GitHub Actions secrets. **TO CONFIRM:** All other secrets are stored in a password manager or in the secret store of the hosting platform.
-- **Short-lived tokens first:** CI signs build attestations and pushes to the GitHub container registry with tokens that are valid for one job only. We prefer such a token to a stored secret.
-- **Access:** **TO CONFIRM:** Only the people listed in [GOVERNANCE.md](GOVERNANCE.md#who-has-access) have access. A secret gets only the permissions that it needs.
+- **Short-lived tokens:** CI signs build attestations and pushes to the GitHub container registry with tokens that are valid for one job only.
+- **Access:** **TO CONFIRM:** Only the people listed in [GOVERNANCE.md](GOVERNANCE.md#who-has-access) have access.
 - **Rotating:** **TO CONFIRM:** We replace every stored secret at least once a year. We also replace it when someone with access to it leaves.
 - **After a suspected leak:** **TO CONFIRM:** We revoke the secret at once, replace it, and check what it was used for. We handle this as a security incident.
 
 ## Dependency Findings
 
-Dependabot checks the Python, JavaScript, Docker and GitHub Actions dependencies of the application every day. We look first at findings that are exploited or reachable from the Internet, and then at the severity.
+Dependabot proposes updates for the Python, JavaScript, Docker and GitHub Actions dependencies of the application every day. For each release, CI uploads SBOMs of the Python packages, the JavaScript packages and the container image to sbomify.
 
-**TO CONFIRM:** These are the longest times, counted from the day the alert opens. Our internal policy can only make them shorter.
+**TO CONFIRM:** sbomify scans these SBOMs for known vulnerabilities. Our findings come from these scans and from Dependabot alerts.
+
+We look first at findings that are exploited or reachable from the Internet, and then at the severity.
+
+**TO CONFIRM:** These are the longest times, counted from the day when an alert or a scan first reports the finding. Our internal policy can only make them shorter.
 
 | Severity | Time |
 | --- | --- |
@@ -88,28 +92,30 @@ Within this time we do one of two things:
 - We update, replace or remove the dependency.
 - We write down an assessment: whether sbomify is affected, and why. Assessments are part of the VEX document that each release offers on the [trust center](https://trust.sbomify.com). If sbomify is affected and there is no fixed version yet, we update as soon as there is one.
 
-**Licences:** **TO CONFIRM:** A Python or JavaScript package that ships with sbomify must not be available only under the GPL, the AGPL or a licence that forbids commercial use. The reviewer checks this before a new package is merged. If we find such a package later, we replace it before the next release. Tools that we use only for development and tests are not part of this rule.
+**Licences:** **TO CONFIRM:** A Python or JavaScript package that ships with sbomify must not be available only under the GPL, the AGPL or a licence that forbids commercial use. The reviewer checks this when a package is added. If we find such a package later, we replace it before the next release. Tools that we use only for development and tests are not part of this rule.
 
-**Before a release:** **TO CONFIRM:** The release manager checks the open findings before tagging. Each critical or high finding must be fixed or have a written assessment. If a fixed version exists, we take it first. An open licence finding stops the release.
+**Before a release:** **TO CONFIRM:** The release manager checks the open findings before tagging. Each critical or high finding must be fixed or have a written assessment. An open licence finding stops the release.
 
 ## Static Analysis Findings
 
 Three tools check every pull request to `master`:
 
-- **CodeQL** checks Python, TypeScript and the GitHub Actions workflows. A rule on `master` blocks the merge when CodeQL reports a security finding of high or critical severity.
-- **Bandit** checks the Python code. The code quality job fails when it reports a finding.
-- **OpenGrep** reports to the security tab on GitHub. It does not block a merge, because many of its findings are only hints.
+- **CodeQL** checks Python, TypeScript and the GitHub Actions workflows. A rule on `master` blocks the merge when CodeQL reports a new security finding of high or critical severity.
+- **Bandit** checks the Python code. The code quality job fails when it reports a finding. GitHub does not block the merge for this. **TO CONFIRM:** A maintainer does not merge while this job fails.
+- **OpenGrep** reports to the security tab on GitHub for `master` and for branches of this repository. It does not block a merge, because many of its findings are only hints.
 
-**TO CONFIRM:** These are the longest times:
+**TO CONFIRM:** These are the longest times. The days count from the day when the alert opens on GitHub.
 
 | Finding | Time |
 | --- | --- |
-| CodeQL high or critical, and Bandit | Before the merge |
-| CodeQL high or critical that a new rule finds in existing code | 30 days |
+| CodeQL high or critical in a change, and Bandit | Before the merge |
+| CodeQL high or critical in code that is already on `master` | 30 days |
 | CodeQL medium, and OpenGrep findings of level error | 60 days |
 | All others | No fixed time. We look at them when we change the code. |
 
-A finding is closed when the code is fixed, or when a maintainer records that it is a false positive or cannot be exploited. The reason goes into the dismissed alert on GitHub. For Bandit it goes into a comment in the code that names the rule.
+A finding is closed when the code is fixed, or when a maintainer records that it is a false positive or cannot be exploited.
+
+**TO CONFIRM:** From now on, every dismissal gets a written reason. It goes into the dismissed alert on GitHub. For Bandit it goes into a comment in the code that names the rule.
 
 ## API Access Tokens
 
