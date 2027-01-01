@@ -1,0 +1,10 @@
+# Accepted findings of the Dependency Scan workflow.
+#
+# Add an entry only when a finding does not affect sbomify, or when the update
+# that fixes it cannot be made yet. Every entry needs a reason and an end date.
+# After that date the finding counts again.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# effectiveUntil = 2027-03-31
+# reason = "Build tool only. The affected option is not used."

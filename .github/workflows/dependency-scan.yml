@@ -1,0 +1,71 @@
+---
+name: Dependency Scan
+
+# Checks every locked Python and npm package against the OSV database. A change
+# is blocked when a package is
+#   - known to be malicious, or
+#   - affected by a high or critical vulnerability (CVSS 7.0 or more, or not
+#     rated yet) that has a fixed version.
+# The other findings are in the job summary and do not block. Findings that do
+# not affect sbomify go into .github/osv-scanner.toml with a reason and an end
+# date.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+  schedule:
+    - cron: '0 5 * * *'  # Daily 05:00 UTC, for advisories that are new
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv-scanner:
+    name: OSV-Scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OSV_SCANNER_IMAGE: ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scanner exits with 1 for any finding and with a higher code when the
+      # scan did not work. awk reads the columns of its table to find those that
+      # block. It compares the header first, so a scanner update that changes the
+      # table fails here and lets nothing pass.
+      - name: Scan the lock files
+        run: |
+          code=0
+          docker run --rm --volume "$PWD:/src:ro" --workdir /src "$OSV_SCANNER_IMAGE" \
+            scan source --config .github/osv-scanner.toml --format markdown \
+            --lockfile uv.lock --lockfile bun.lock --lockfile keycloak/bun.lock \
+            > findings.md || code=$?
+          { echo "## Dependency scan"; echo; cat findings.md; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$code" -le 1 ] || exit "$code"
+
+          awk -F ' *[|] *' -v code="$code" '
+            /^[|] OSV URL / {
+              header = ($3 == "CVSS" && $5 == "Package" && $6 == "Version" && $7 == "Fixed Version")
+            }
+            /^[|] https:/ {
+              rows++
+              if ($2 ~ /\/MAL-/ || ($7 != "--" && ($3 == "" || $3 >= 7))) {
+                blocked++
+                print "::error file=" $8 "::" $5 " " $6 " has " $2 " (CVSS " $3 ", fixed version " $7 ")"
+              }
+            }
+            END {
+              if (code && !(header && rows)) {
+                print "::error::The table of findings has a new format"
+                exit 1
+              }
+              print blocked + 0 " of " rows + 0 " findings block this change"
+              exit (blocked > 0)
+            }' findings.md
