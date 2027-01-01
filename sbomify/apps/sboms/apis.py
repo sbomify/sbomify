@@ -1135,45 +1135,13 @@ def download_cipher_suite_inventory_csv(request: HttpRequest, sbom_id: str) -> A
     weakness flags — the inventory-of-suites-and-protocols evidence PCI DSS
     4.x requirement 12.3.3 asks to keep and review.
     """
-    import csv
-    import io
-
-    def csv_safe(value: str) -> str:
-        # Cell values come from the uploaded document. Neutralize spreadsheet
-        # formula triggers so opening the export in Excel/Sheets can never
-        # execute attacker-authored formulas (CSV injection).
-        return f"'{value}" if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+    from sbomify.apps.core.services.csv_exports import cipher_suites_csv
 
     result = get_crypto_inventory(request, sbom_id)
     if not result.ok:
         return result.status_code or 400, {"detail": result.error or "Invalid request"}
-    inventory = result.value or {}
 
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(["protocol", "type", "version", "cipher_suite", "identifiers", "weak", "weaknesses"])
-    for asset in inventory.get("assets", []):
-        view = asset.get("protocol_view")
-        if not view:
-            continue
-        base = [
-            csv_safe(asset.get("name") or ""),
-            csv_safe(view.get("type") or ""),
-            csv_safe(view.get("version") or ""),
-        ]
-        if view.get("weak_version"):
-            writer.writerow(base + ["", "", "yes", view["weak_version"]])
-        for suite in view.get("cipher_suites", []):
-            writer.writerow(
-                base
-                + [
-                    csv_safe(suite.get("name") or ""),
-                    csv_safe(" ".join(suite.get("identifiers") or [])),
-                    "yes" if suite.get("weaknesses") else "no",
-                    "; ".join(suite.get("weaknesses") or []),
-                ]
-            )
-    response = HttpResponse(buffer.getvalue(), content_type="text/csv")
+    response = HttpResponse(cipher_suites_csv(result.value or {}), content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="cipher-suite-inventory-{sbom_id}.csv"'
     # This route answers for public SBOMs and refuses the rest, so the same URL
     # serves an authorised body to one caller and a 403 to the next. Without an

@@ -363,6 +363,36 @@ def export_vulnerabilities_csv(
     )
 
 
+def cipher_suites_csv(inventory: dict[str, Any]) -> str:
+    """One row per cipher suite of a crypto inventory, plus one per deprecated protocol version."""
+
+    def text(value: str | None) -> str:
+        # Trimmed, because the writer checks only the first character of a cell.
+        return (value or "").strip()
+
+    rows: list[list[Any]] = []
+    for asset in inventory.get("assets", []):
+        view = asset.get("protocol_view")
+        if not view:
+            continue
+        base = [text(asset.get("name")), text(view.get("type")), text(view.get("version"))]
+        if view.get("weak_version"):
+            rows.append([*base, "", "", "yes", view["weak_version"]])
+        for suite in view.get("cipher_suites", []):
+            weaknesses = suite.get("weaknesses") or []
+            identifiers = " ".join(suite.get("identifiers") or [])
+            rows.append(
+                [
+                    *base,
+                    text(suite.get("name")),
+                    text(identifiers),
+                    "yes" if weaknesses else "no",
+                    "; ".join(weaknesses),
+                ]
+            )
+    return _csv(["protocol", "type", "version", "cipher_suite", "identifiers", "weak", "weaknesses"], rows)
+
+
 def _notice_entries(
     team: Workspace,
     product: Product | None = None,
