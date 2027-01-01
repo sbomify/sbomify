@@ -223,8 +223,12 @@ def test_a_component_is_not_created_against_these_rules(owner: ApiCaller, worksp
     assert not Component.objects.exists()
 
 
-def test_a_new_component_gets_the_default_contact_profile(owner: ApiCaller, workspace: Workspace) -> None:
-    ContactProfile.objects.create(team=workspace, name="Other")
+def test_a_new_component_gets_the_default_contact_profile(
+    owner: ApiCaller, workspace: Workspace, sample_team: Workspace
+) -> None:
+    """Of its own workspace. The others come first by name."""
+    ContactProfile.objects.create(team=sample_team, name="Aardvark", is_default=True)
+    ContactProfile.objects.create(team=workspace, name="Another")
     default = ContactProfile.objects.create(team=workspace, name="Main", is_default=True)
 
     response = owner("POST", "/components", {"name": "New"})

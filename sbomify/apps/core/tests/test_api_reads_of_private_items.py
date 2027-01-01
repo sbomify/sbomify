@@ -18,8 +18,10 @@ from sbomify.apps.core.authz import SCOPE_PRESETS
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.api_caller import ApiCaller, api_caller, member_caller
 from sbomify.apps.documents.models import Document
+from sbomify.apps.sboms import cbom
 from sbomify.apps.sboms.models import SBOM
 from sbomify.apps.teams.models import Workspace
+from sbomify.apps.vulnerability_scanning import vex
 
 pytestmark = pytest.mark.django_db
 
@@ -121,6 +123,21 @@ def test_the_lists_of_a_workspace_need_a_role_in_it(team_with_business_plan: Wor
     assert (response.status_code, response.json()["error_code"]) == (403, "NO_CURRENT_TEAM")
 
 
+@pytest.mark.parametrize("path", LISTS)
+def test_a_list_holds_only_what_belongs_to_the_workspace(
+    owner: ApiCaller, sample_team: Workspace, ids: dict[str, str], path: str
+) -> None:
+    product = Product.objects.create(name="Theirs", team=sample_team)
+    Component.objects.create(name="Theirs", team=sample_team)
+    Release.objects.create(product=product, name="Theirs")
+
+    response = owner("GET", path)
+
+    assert response.status_code == 200
+    assert ids[path[1:-1]] in [item["id"] for item in response.json()["items"]]
+    assert "Theirs" not in response.content.decode()
+
+
 @pytest.mark.parametrize("path", [*LISTS, "/releases?product_id={product}", "/dashboard/summary"])
 def test_a_token_that_may_only_publish_reads_no_list(
     team_with_business_plan: Workspace, sample_user, ids: dict[str, str], path: str
@@ -208,12 +225,19 @@ def test_an_sbom_that_cannot_be_built_says_nothing_about_why(owner: ApiCaller, i
     assert "/srv/secret" not in response.content.decode()
 
 
-@pytest.mark.parametrize("kind", ["vex", "cbom"])
-def test_a_release_without_one_has_none_to_download(owner: ApiCaller, ids: dict[str, str], kind: str) -> None:
-    for _ in range(2):  # The second answer comes from the cache.
+@pytest.mark.parametrize(("kind", "module"), [("vex", vex), ("cbom", cbom)], ids=["vex", "cbom"])
+def test_a_release_without_one_has_none_to_download(
+    owner: ApiCaller, ids: dict[str, str], mocker, kind: str, module
+) -> None:
+    """That there is none is remembered too, so asking again does not search again."""
+    build = mocker.spy(module, f"build_release_{kind}")
+
+    for _ in range(2):
         response = owner("GET", f"/releases/{ids['release']}/{kind}/download")
 
         assert (response.status_code, response.json()["error_code"]) == (404, "NOT_FOUND")
+
+    assert build.call_count == 1
 
 
 def test_a_product_without_crypto_has_no_cbom(owner: ApiCaller, ids: dict[str, str]) -> None:
