@@ -63,8 +63,6 @@ APP_BASE_URL=https://your-domain.com
 # openssl rand -base64 32
 SECRET_KEY=PASTE_GENERATED_SECRET_HERE
 SIGNED_URL_SALT=PASTE_GENERATED_SALT_HERE
-# One more, for the credentials of connected services (see "Encrypting stored credentials"):
-CREDENTIAL_ENCRYPTION_KEY=PASTE_GENERATED_KEY_HERE
 
 # Keycloak (setup externally first)
 KEYCLOAK_SERVER_URL=https://keycloak.example.com/
@@ -94,6 +92,10 @@ AWS_MEDIA_STORAGE_BUCKET_NAME=sbomify-media
 AWS_MEDIA_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-media
 AWS_SBOMS_STORAGE_BUCKET_NAME=sbomify-sboms
 AWS_SBOMS_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-sboms
+
+# Encrypts the credentials of connected services (see "Encrypting stored credentials").
+# Generate one more secret: openssl rand -base64 32
+CREDENTIAL_ENCRYPTION_KEY=PASTE_GENERATED_KEY_HERE
 EOF
 
 # 3. Deploy
@@ -208,13 +210,13 @@ REDIS_URL=redis://redis.example.com:6379
 # REDIS_URL=rediss://:password@redis.example.com:6379  # With password + TLS
 # REDIS_CA_CERTS=/path/to/ca.crt    # Custom CA for Redis TLS
 
-# Features
-BILLING=False
-
 # Encrypts the credentials of connected services in the database, see
 # "Encrypting stored credentials". Generate with: openssl rand -base64 32
 # CREDENTIAL_ENCRYPTION_KEY=your-generated-key
 # CREDENTIAL_ENCRYPTION_KEY_FALLBACK=the-previous-key   # only while replacing the key
+
+# Features
+BILLING=False
 
 # GitHub token for SBOM attestation lookups (see below)
 # GITHUB_API_TOKEN=github_pat_your_token
