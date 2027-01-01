@@ -193,10 +193,10 @@ class TestWhiteDocument:
 
     def test_filename_follows_csaf_5_1(self, team, rich_advisory) -> None:  # noqa: F811
         """Lowercase the tracking id, and the filename matches /document/tracking/id."""
-        tracking_id = display_id(rich_advisory)
-        assert tracking_id == "TESTTEAM-SA-2026-0001"
+        year = rich_advisory.published_at.year
+        assert display_id(rich_advisory) == f"TESTTEAM-SA-{year}-0001"
 
-        assert csaf_provider.csaf_filename(rich_advisory) == "testteam-sa-2026-0001.json"
+        assert csaf_provider.csaf_filename(rich_advisory) == f"testteam-sa-{year}-0001.json"
 
     def test_a_gated_advisory_is_not_served(self, team, rich_advisory) -> None:  # noqa: F811
         """Even to a reader who could read it on the trust center: this URL is WHITE."""
