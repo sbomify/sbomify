@@ -541,6 +541,28 @@ Example bucket policy for media:
 }
 ```
 
+### A separate bucket for documents
+
+Documents go to the SBOM bucket. To keep them in a bucket of their own, set these
+variables as well:
+
+```bash
+AWS_DOCUMENTS_ACCESS_KEY_ID=documents-key
+AWS_DOCUMENTS_SECRET_ACCESS_KEY=documents-secret
+AWS_DOCUMENTS_STORAGE_BUCKET_NAME=sbomify-documents
+AWS_DOCUMENTS_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-documents
+```
+
+`docker-compose.yml` does not pass these on. Add them under `environment` of the
+backend, worker, scheduler and migrations services in a Compose override file. In
+the Helm chart, add them to `app.extraEnv`.
+
+Benefits of separate buckets:
+
+- **Security**: Different access policies for SBOMs vs documents
+- **Organization**: Clear separation of content types
+- **Backup**: Independent backup strategies for different data types
+
 ## Manual Deployment
 
 If you prefer not to use the deploy script, run the commands below. To check a

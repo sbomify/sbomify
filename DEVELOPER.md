@@ -4,36 +4,10 @@
 
 This document provides an introduction to the basic principles and technologies used in this project. It will guide you through the stack, tools, and setup required to get started with development.
 
-## Running Containers
+## Setup
 
-We use **Docker Compose** and **Docker** for running our containers. This simplifies managing the local environment and dependencies.
-
-**Important: Add to `/etc/hosts`**
-
-Before starting the development environment, you must add the following entry to your `/etc/hosts` file for Keycloak authentication to work:
-
-```bash
-127.0.0.1   keycloak
-```
-
-To set up your local environment, simply run:
-
-```bash
-./bin/developer_mode.sh build
-./bin/developer_mode.sh start
-```
-
-This command will handle starting all required services for development.
-
-### Environment Variables
-
-When using `docker-compose.dev.yml`, the following development-specific environment variables are automatically configured:
-
-- `LOCAL_DEV=True`: Enables local development mode, which allows Django to accept requests from any hostname (wildcards in `ALLOWED_HOSTS`). This is separate from `DEBUG` for security reasons - `LOCAL_DEV` should only be enabled on your local development machine, never in staging or production, even if `DEBUG` is temporarily enabled for troubleshooting.
-- `DEBUG=True`: Enables Django debug mode
-- `USE_VITE_DEV_SERVER=True`: Enables hot module reloading for frontend development
-
-These variables are set in the `x-dev-env` anchor in `docker-compose.dev.yml` and are automatically applied to relevant services.
+[Development setup](docs/development/setup.md) takes you from a clone to a running
+sbomify. [Testing](docs/development/testing.md) explains the tests.
 
 ## Stack Overview
 
@@ -131,25 +105,14 @@ Never edit a lock file by hand. Use `uv` or `bun`.
 
 We use **Sentry** to catch and track bugs in both the backend and frontend. Ensure that your code references Sentry correctly to capture errors.
 
-## Getting Started
+## Tests & Code Quality
 
-1. Run `./bin/developer_mode.sh start` to start all necessary services.
-2. Configure your environment file as needed.
-3. Install dependencies for:
-   - Python: Use `uv sync`.
-   - JavaScript: Install Bun and run `bun install`.
-4. Run the backend or frontend as needed, ensuring proper linting and tests are in place.
-
-Follow these principles and standards to ensure smooth development and maintain high code quality.
-
-### Tests & Code Quality
-
-#### Python
+### Python
 
 - Linting: `uv run ruff check && uv run ruff format`
 - Tests: `uv run pytest`
 
-#### TypeScript
+### TypeScript
 
 - Linting: `bun run lint`
 - Tests: `bun test`

@@ -117,6 +117,8 @@ To prepare your dedicated GitHub repository:
    with `write` access to the main repository from accidentally pushing changes
    directly.
 
+4. Follow [Development setup](docs/development/setup.md) to run sbomify on your machine.
+
 ### Development Process
 
 1. Fetch latest changes from main repository:
