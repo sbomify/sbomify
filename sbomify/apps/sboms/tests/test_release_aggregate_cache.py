@@ -1,5 +1,6 @@
 """Tests for aggregated release/product SBOM caching + builder query cleanup (#998)."""
 
+import hashlib
 import json
 
 import pytest
@@ -268,3 +269,28 @@ class TestAggregateCache:
         member_components = [c["name"] for c in built["components"]]
         assert sorted(member_components) == sorted(f"{release.name}/{n}" for n in names)
         assert len(member_components) == len(names), "no member dropped or duplicated by the parallel fetch"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("version", ["1.6", "1.7"])
+def test_a_member_reference_carries_the_sha256_of_the_member_file(
+    version, tmp_path, team_with_business_plan, s3_sboms_mock  # noqa: F811
+):
+    team = team_with_business_plan
+    release = _public_release(team, s3_sboms_mock, member_names=("alpha", "beta", "unrecorded"))
+    digests = {}
+    for name in ("alpha", "beta"):
+        digests[name] = hashlib.sha256(s3_sboms_mock.uploaded_files[f"{name}.json"]).hexdigest()
+        SBOM.objects.filter(name=name).update(sha256_hash=digests[name])
+
+    path = get_release_sbom_package(release, tmp_path, output_format="cyclonedx", version=version)
+    references = {
+        component["name"].removeprefix("v1.0.0/"): component["externalReferences"]
+        for component in json.loads(path.read_bytes())["components"]
+    }
+
+    assert {name: [ref.get("hashes") for ref in refs] for name, refs in references.items()} == {
+        "alpha": [[{"alg": "SHA-256", "content": digests["alpha"]}]],
+        "beta": [[{"alg": "SHA-256", "content": digests["beta"]}]],
+        "unrecorded": [None],
+    }

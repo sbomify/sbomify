@@ -50,16 +50,16 @@ def _yocto_scaled_to(target_mb: float) -> bytes:
 
 
 def test_the_endpoint_cap_is_reachable():
-    """The regression that caused this: a cap Django refuses before we check it.
+    """The regression that caused this: a cap something upstream refuses before we check it.
 
-    A SBOM_MAX_UPLOAD_SIZE above DATA_UPLOAD_MAX_MEMORY_SIZE is not a cap, it is
-    a number in a message nobody ever sees.
+    The upload routes read their body with this cap, not the ceiling
+    request.body is held to, so what has to admit it is the ASGI door.
     """
-    assert SBOM_MAX_UPLOAD_SIZE <= settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+    assert SBOM_MAX_UPLOAD_SIZE <= settings.ARTIFACT_MAX_UPLOAD_SIZE < settings.REQUEST_BODY_MAX_SIZE
 
 
 def test_the_default_is_a_hundred_megabytes():
-    assert settings.DATA_UPLOAD_MAX_MEMORY_SIZE == 100 * 1024 * 1024
+    assert settings.ARTIFACT_MAX_UPLOAD_SIZE == 100 * 1024 * 1024
 
 
 def test_the_bom_cap_follows_the_shared_ceiling_by_default():
@@ -69,7 +69,6 @@ def test_the_bom_cap_follows_the_shared_ceiling_by_default():
     moving DATA_UPLOAD_MAX_MEMORY_SIZE_MB moves this too.
     """
     assert SBOM_MAX_UPLOAD_SIZE == settings.ARTIFACT_MAX_UPLOAD_SIZE
-    assert settings.ARTIFACT_MAX_UPLOAD_SIZE == settings.DATA_UPLOAD_MAX_MEMORY_SIZE
 
 
 @pytest.mark.parametrize(

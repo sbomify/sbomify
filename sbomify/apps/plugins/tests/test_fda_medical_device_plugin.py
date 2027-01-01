@@ -32,7 +32,7 @@ class TestFDAPluginMetadata:
         metadata = plugin.get_metadata()
 
         assert metadata.name == "fda-medical-device-2025"
-        assert metadata.version == "1.0.0"
+        assert metadata.version == "1.2.0"
         assert metadata.category == AssessmentCategory.COMPLIANCE
 
     def test_plugin_standard_info(self) -> None:
@@ -1161,7 +1161,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }
@@ -1222,7 +1222,7 @@ class TestSPDXValidation:
                     }
                 ],
                 "creationInfo": {
-                    "creators": ["Tool: example-tool"],
+                    "creators": ["Organization: Example Corp", "Tool: example-tool"],
                     "created": "2023-01-01T00:00:00Z",
                 },
             }
@@ -1274,7 +1274,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }
@@ -1314,7 +1314,7 @@ class TestSPDXValidation:
                 }
             ],
             "creationInfo": {
-                "creators": ["Tool: example-tool"],
+                "creators": ["Organization: Example Corp", "Tool: example-tool"],
                 "created": "2023-01-01T00:00:00Z",
             },
         }
@@ -1469,6 +1469,35 @@ class TestSPDXValidation:
         assert result.summary.error_count == 0
         dep_finding = next(f for f in result.findings if "dependency" in f.id)
         assert dep_finding.status == "fail"
+
+    @pytest.mark.parametrize(
+        ("comment", "named"),
+        [
+            ("cle:supportStatus=active cle:endOfSupport=2030-12-31", "app"),
+            ("cle:endOfSupport= cle:supportStatus=active", "app, lib"),
+            ("cle:supportStatus=active", "app, lib"),
+            (None, "app, lib"),
+        ],
+    )
+    @pytest.mark.parametrize("scope", ["package", "document"])
+    def test_an_annotation_of_a_package_can_state_its_end_of_support(
+        self, comment: str | None, named: str, scope: str
+    ) -> None:
+        annotation = {"annotationType": "OTHER", "comment": comment}
+        lib: dict[str, Any] = {"SPDXID": "SPDXRef-lib", "name": "lib"}
+        sbom_data: dict[str, Any] = {
+            "spdxVersion": "SPDX-2.3",
+            "packages": [{"SPDXID": "SPDXRef-app", "name": "app"}, lib],
+        }
+        if scope == "package":
+            lib["annotations"] = [annotation]
+        else:
+            sbom_data["annotations"] = [{**annotation, "spdxElementId": "SPDXRef-lib"}]
+
+        finding = next(f for f in self._assess_sbom(sbom_data).findings if "end-of-support" in f.id)
+
+        assert finding.status == "fail"
+        assert finding.description.endswith(f"Missing for: {named}")
 
     def _assess_sbom(self, sbom_data: dict) -> AssessmentResult:
         """Helper to write SBOM to temp file and assess it."""
@@ -2000,6 +2029,30 @@ class TestSPDX3Validation:
         assert all(f.status == "fail" for f in cle_findings), (
             f"Package-scoped annotation must not grant root fallback: {[(f.id, f.status) for f in cle_findings]}"
         )
+
+    @pytest.mark.parametrize(
+        ("comment", "named"),
+        [
+            ("cle:supportStatus=active cle:endOfSupport=2030-12-31", "app"),
+            ("cle:endOfSupport= cle:supportStatus=active", "app, lib"),
+            ("cle:supportStatus=active", "app, lib"),
+            (None, "app, lib"),
+        ],
+    )
+    def test_spdx3_an_annotation_of_a_package_can_state_its_end_of_support(
+        self, comment: str | None, named: str
+    ) -> None:
+        graph = [
+            {"type": "software_Package", "spdxId": "urn:app", "name": "app"},
+            {"type": "software_Package", "spdxId": "urn:lib", "name": "lib"},
+            {"type": "Annotation", "spdxId": "urn:note", "subject": "urn:lib", "statement": comment},
+        ]
+        sbom_data = {"@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld", "@graph": graph}
+
+        finding = next(f for f in self._assess_sbom(sbom_data).findings if "end-of-support" in f.id)
+
+        assert finding.status == "fail"
+        assert finding.description.endswith(f"Missing for: {named}")
 
     def _assess_sbom(self, sbom_data: dict) -> AssessmentResult:
         """Helper to write SBOM to temp file and assess it."""

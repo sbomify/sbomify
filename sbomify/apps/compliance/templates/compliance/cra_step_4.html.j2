@@ -112,7 +112,7 @@
             <p class="text-xs text-text-muted mb-2">
                 Step-by-step instructions for users to delete their data when decommissioning the product
             </p>
-            <c-forms.textarea id="data-deletion" x-model="dataDeletionInstructions" rows="4" placeholder="Describe how users can delete their data..." />
+            <c-forms.textarea id="data-deletion" x-model="dataDeletionInstructions" rows="4" maxlength="4000" placeholder="Describe how users can delete their data..." />
         </section>
         {% include "compliance/components/cra_required_fields.html.j2" %}
         {# Footer navigation #}

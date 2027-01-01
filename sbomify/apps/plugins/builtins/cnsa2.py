@@ -48,7 +48,13 @@ _REMEDIATION_TRANSITIONAL = (
 
 _TRANSITIONAL = "CNSA 1.0 transitional"
 
-_SHA_DIGITS_RE = re.compile(r"sha3?[-_ ]?(\d{3})")
+# The digits are the output size, which is the second number of SHA-512/256.
+_SHA_DIGITS_RE = re.compile(r"sha3?[-_ ]?(?:512[/_-](?=(?:224|256)(?!\d)))?(\d{3})")
+# In HMAC-SHA-512-256 the last number is the tag length, and the hash is SHA-512 (RFC 4868).
+# HMAC-SHA-512/256 and hmacWithSHA512-256 (RFC 8018) do use the truncated hash.
+_HMAC_TAG_RE = re.compile(r"(hmac[-_ ]?sha3?[-_ ]?512)[-_](?:224|256)(?!\d)")
+# A hash, and not the start of a word such as "shared".
+_SHA_RE = re.compile(r"sha(?![a-z])|shake|shawith")
 _LEGACY = ("md5", "md4", "md2", "rc4", "rc2", "arcfour", "skipjack")
 
 
@@ -58,7 +64,7 @@ def _classify_cnsa_facets(asset: CryptoAsset) -> list[Verdict]:
     # Digits attached to non-hash parts of the name; a SHA-256 suffix must not
     # satisfy an AES-256 or ML-KEM-1024 parameter check.
     digits = {int(n) for n in re.findall(r"\d{2,5}", strip_hash_names(hay))}
-    sha_digits = {int(n) for n in _SHA_DIGITS_RE.findall(hay)}
+    sha_digits = {int(n) for n in _SHA_DIGITS_RE.findall(_HMAC_TAG_RE.sub(r"\1", hay))}
 
     if any(s in hay for s in STATEFUL_HASH_SIGS):
         return [Verdict("pass", "CNSA 2.0", "SP 800-208 stateful hash-based signatures are CNSA 2.0 approved")]
@@ -97,7 +103,7 @@ def _classify_cnsa_facets(asset: CryptoAsset) -> list[Verdict]:
         else:
             facets.append(Verdict("warning", "Key size unclear", "Declare the key size; CNSA 2.0 requires AES-256"))
 
-    if "sha" in hay:
+    if _SHA_RE.search(hay):
         if sha_digits and sha_digits <= {384, 512}:
             facets.append(Verdict("pass", "CNSA 2.0", "SHA-384/SHA-512 are the CNSA 2.0 hash functions"))
         else:
@@ -159,7 +165,7 @@ class Cnsa2Plugin(CryptoInventoryPlugin):
     """Grade crypto assets against the NSA CNSA 2.0 algorithm suite."""
 
     PLUGIN_NAME = _PLUGIN_NAME
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "NSA CNSA 2.0"
     STANDARD_VERSION = "September 2022 advisory"
     STANDARD_URL = "https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF"

@@ -7,6 +7,7 @@ scope) and SPDX 3.0.1 rootElement semantics stay consistent.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -80,6 +81,19 @@ def spdx2_reference_type(ref: Any) -> str:
     if not isinstance(value, str):
         return ""
     return value.rsplit("/", 1)[-1]
+
+
+def spdx2_authors(creators: Any) -> list[str]:
+    """The entries of ``creationInfo.creators`` that name who made the SBOM.
+
+    That is a Person or an Organization. A Tool entry names the software they
+    used, which is no entity and which CISA asks for as an element of its own.
+    """
+    return [
+        entry
+        for entry in (creators if isinstance(creators, list) else [])
+        if isinstance(entry, str) and re.match(r"\s*(?:Person|Organization):\s*\S", entry)
+    ]
 
 
 def spdx2_yocto_source_downloads(data: dict[str, Any]) -> frozenset[str]:

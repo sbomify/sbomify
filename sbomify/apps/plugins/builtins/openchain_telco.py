@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import dict_entries
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory
 from sbomify.apps.plugins.sdk.results import (
@@ -49,7 +50,7 @@ from sbomify.logging import getLogger
 logger = getLogger(__name__)
 
 # §3.5: the six CISA SBOM types, expected in CreatorComment as "SBOM Type: xxx".
-_CISA_SBOM_TYPES = ("design", "source", "build", "analyzed", "deployed", "runtime")
+_CISA_SBOM_TYPES = frozenset({"design", "source", "build", "analyzed", "deployed", "runtime"})
 
 _SUPPORTED_SPDX_VERSIONS = ("SPDX-2.2", "SPDX-2.3")
 
@@ -69,7 +70,7 @@ def _where_to_fix(slug: str, field: str) -> str:
 class OpenChainTelcoPlugin(AssessmentPlugin):
     """OpenChain Telco SBOM Guide v1.1 conformance checks."""
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
     STANDARD_NAME = "OpenChain Telco SBOM Guide"
     STANDARD_VERSION = "1.1"
     STANDARD_URL = "https://github.com/OpenChain-Project/Telco-WG/blob/main/OpenChain-Telco-SBOM-Guide_EN.md"
@@ -207,7 +208,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         return findings
 
     def _packages(self, sbom: dict[str, Any]) -> list[Finding]:
-        packages = [p for p in (sbom.get("packages") or []) if isinstance(p, dict)]
+        packages = dict_entries(sbom.get("packages"))
         if not packages:
             return [
                 self._finding(
@@ -268,8 +269,8 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
 
     @staticmethod
     def _has_purl(package: dict[str, Any]) -> bool:
-        for ref in package.get("externalRefs") or []:
-            if isinstance(ref, dict) and str(ref.get("referenceType", "")).lower() == "purl":
+        for ref in dict_entries(package.get("externalRefs")):
+            if str(ref.get("referenceType", "")).lower() == "purl":
                 return True
         return False
 
@@ -289,7 +290,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
             return self._finding(clause, slug, field, "pass", f"All {total} packages carry {field}.")
         # Name a handful rather than every package: the list is for orienting the
         # reader, and a thousand-package SBOM would otherwise produce a wall.
-        sample = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        sample = ", ".join(map(str, missing[:5])) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         word = "RECOMMENDED" if recommended else "REQUIRED"
         return self._finding(
             clause,
@@ -301,9 +302,7 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         )
 
     def _relationships(self, sbom: dict[str, Any]) -> Finding:
-        kinds = {
-            str(r.get("relationshipType", "")).upper() for r in (sbom.get("relationships") or []) if isinstance(r, dict)
-        }
+        kinds = {str(r.get("relationshipType", "")).upper() for r in dict_entries(sbom.get("relationships"))}
         missing = [k for k in ("DESCRIBES", "CONTAINS") if k not in kinds]
         if not missing:
             return self._finding("3.2", "relationships", "Relationships", "pass", "DESCRIBES and CONTAINS present.")
@@ -322,8 +321,10 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
         # of the check is to report the document as non-conformant.
         raw_creation_info = sbom.get("creationInfo")
         creation_info = raw_creation_info if isinstance(raw_creation_info, dict) else {}
-        creators = [str(c) for c in (creation_info.get("creators") or [])]
-        comment = str(creation_info.get("creatorComment") or "")
+        raw_creators = creation_info.get("creators")
+        creators = [c for c in raw_creators if isinstance(c, str)] if isinstance(raw_creators, list) else []
+        # The tag-value format's CreatorComment is the "comment" of creationInfo in SPDX JSON.
+        comment = str(creation_info.get("comment") or "").strip()
         findings = []
 
         has_org = any(c.strip().lower().startswith("organization:") for c in creators)
@@ -367,16 +368,17 @@ class OpenChainTelcoPlugin(AssessmentPlugin):
                 "CreatorComment is present."
                 if comment
                 else "§3.2 and §3.5 require CreatorComment, which carries the SBOM build information.",
-                "" if comment else "Populate CreatorComment.",
+                "" if comment else "Populate CreatorComment (creationInfo.comment in SPDX JSON).",
             )
         )
 
-        # A bare substring match, deliberately. "SBOM Type: Build" is only the
-        # recommended syntax; the Guide then says it requires no particular
+        # Any of the words will do, wherever it stands. "SBOM Type: Build" is only
+        # the recommended syntax; the Guide then says it requires no particular
         # format, "only ... that at least one of the words 'Design', 'Source',
         # 'Build', 'Analyzed', 'Deployed', 'Runtime' is present, regardless of
-        # the case". Demanding the label would fail documents the Guide accepts.
-        has_type = any(t in comment.lower() for t in _CISA_SBOM_TYPES)
+        # the case". Demanding the label would fail documents the Guide accepts,
+        # and a substring would find "source" in "resource".
+        has_type = not _CISA_SBOM_TYPES.isdisjoint(re.findall(r"[a-z]+", comment.lower()))
         findings.append(
             self._finding(
                 "3.5",

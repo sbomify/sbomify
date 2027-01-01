@@ -43,7 +43,9 @@ direction the 2021 "Supplier Name" element was renamed for.
 The SBOM Author Signature element has no in-document home in SPDX, and
 CycloneDX carries one only in its own JSF ``signature`` block. The standard
 says implementations should use existing signing infrastructure, so a
-signature stored alongside the artifact satisfies the element for any format.
+signature stored alongside the artifact satisfies the element for any format
+once the SBOM Verification plugin has verified that signature. Until then all
+that is known is that a file is attached, which reports as a warning.
 """
 
 import json
@@ -54,16 +56,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from sbomify.apps.plugins.builtins._components import cyclonedx_components, files_beside_components
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     is_spdx3,
     iter_spdx3_external_identifiers,
+    spdx3_licensed_elements,
     spdx3_refs,
+    spdx3_unlicensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     spdx2_annotation_targets_document,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_root_spdxid,
     spdx2_yocto_source_downloads,
@@ -288,7 +294,7 @@ class _Tally:
 class CISAMinimumElementsPlugin(AssessmentPlugin):
     """Scores an SBOM against the seventeen CISA 2026 minimum data fields."""
 
-    VERSION = "2.0.0"
+    VERSION = "2.2.0"
     STANDARD_NAME = "2026 Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2026-07"
     STANDARD_URL = "https://www.cisa.gov/resources-tools/resources/2026-minimum-elements-software-bill-materials-sbom"
@@ -426,13 +432,14 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         if not isinstance(data, dict):
             return self._error_result("The document is valid JSON but not an object")
 
+        signature = self._stored_signature(context)
         sbom_format = self._detect_format(data)
         if sbom_format == "spdx3":
-            findings = self._validate_spdx3(data, context)
+            findings = self._validate_spdx3(data, signature)
         elif sbom_format == "spdx":
-            findings = self._validate_spdx2(data, context)
+            findings = self._validate_spdx2(data, signature)
         elif sbom_format == "cyclonedx":
-            findings = self._validate_cyclonedx(data, context)
+            findings = self._validate_cyclonedx(data, signature)
         else:
             logger.warning("[CISA-2026] Unknown SBOM format for %s", sbom_id)
             return self._error_result("Unable to detect SBOM format (expected SPDX or CycloneDX)")
@@ -569,11 +576,24 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         remaining = len(names) - limit
         return f"{shown} and {remaining} more" if remaining > 0 else shown
 
-    def _signature_finding(self, *, in_document: bool, context: SBOMContext | None, note: str) -> Finding:
-        """SBOM Author Signature, which a stored detached signature can satisfy for any format."""
-        stored = bool(context and context.signature_blob_key)
-        if in_document or stored:
+    @staticmethod
+    def _stored_signature(context: SBOMContext | None) -> str:
+        """What stands for the signature stored beside the artifact: "pass", "warning", or "" for none."""
+        if not (context and context.signature_blob_key):
+            return ""
+        return "pass" if context.signature_verified else "warning"
+
+    def _signature_finding(self, *, in_document: bool, stored: str, note: str) -> Finding:
+        """SBOM Author Signature, which a verified detached signature can satisfy for any format."""
+        if in_document or stored == "pass":
             return self._finding("sbom_author_signature", "pass")
+        if stored:
+            return self._finding(
+                "sbom_author_signature",
+                "warning",
+                "A signature is attached to the artifact, but SBOM Verification has not confirmed it.",
+                "Enable SBOM Verification and see what it reports for this artifact.",
+            )
         return self._finding(
             "sbom_author_signature",
             "fail",
@@ -604,11 +624,11 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # CycloneDX
     # ------------------------------------------------------------------
 
-    def _validate_cyclonedx(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_cyclonedx(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score a CycloneDX document."""
         metadata = data.get("metadata")
         metadata = metadata if isinstance(metadata, dict) else {}
-        components = self._cyclonedx_components(data, metadata)
+        components = cyclonedx_components(data)
 
         findings = [
             self._document_finding(
@@ -620,7 +640,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=self._cyclonedx_has_signature(data),
-                context=context,
+                stored=signature,
                 note="The document carries no signature block.",
             ),
             self._document_finding(
@@ -678,12 +698,13 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
+        files = files_beside_components(data, components)
         for index, component in enumerate(components):
             name = _text(component.get("name")) or f"component at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(component.get("name"))))
-            if _text(component.get("type")).lower() == "file":
-                # A file entry is input metadata rather than a shipped
-                # component, and the per-component fields do not describe it.
+            if index in files:
+                # A file beside the components is input metadata rather than
+                # a shipped one, and the per-component fields do not describe it.
                 # Its name is still checked above, where a missing one is a
                 # data-quality problem whatever the entry is.
                 continue
@@ -709,7 +730,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
                 unknown=self._cyclonedx_license_unknown(component),
             )
 
-        assessed = sum(1 for c in components if _text(c.get("type")).lower() != "file")
+        assessed = len(components) - len(files)
         remediations = {
             "component_producer": "Add manufacturer.name for the organization that created the component, "
             "or authors[].name. supplier.name is accepted where the supplier is the producer.",
@@ -741,36 +762,6 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
         return self._ordered(findings)
-
-    @staticmethod
-    def _cyclonedx_components(data: dict[str, Any], metadata: dict[str, Any]) -> list[dict[str, Any]]:
-        """Every component the document describes, target and subcomponents alike.
-
-        The standard's Component Data elements cover "the target component
-        ... and all subcomponents", so the metadata component counts, and
-        CycloneDX's nested components are walked rather than only the top
-        level.
-        """
-        found: list[dict[str, Any]] = []
-        seen: set[int] = set()
-
-        def walk(entries: Any) -> None:
-            if not isinstance(entries, list):
-                return
-            for entry in entries:
-                if not isinstance(entry, dict) or id(entry) in seen:
-                    continue
-                seen.add(id(entry))
-                found.append(entry)
-                walk(entry.get("components"))
-
-        target = metadata.get("component")
-        if isinstance(target, dict):
-            seen.add(id(target))
-            found.append(target)
-            walk(target.get("components"))
-        walk(data.get("components"))
-        return found
 
     @staticmethod
     def _cyclonedx_has_author(metadata: dict[str, Any]) -> bool:
@@ -955,7 +946,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # SPDX 2.x
     # ------------------------------------------------------------------
 
-    def _validate_spdx2(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_spdx2(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score an SPDX 2.x document."""
         creation_info = data.get("creationInfo")
         creation_info = creation_info if isinstance(creation_info, dict) else {}
@@ -967,9 +958,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         raw_packages = data.get("packages")
         packages = [p for p in raw_packages if isinstance(p, dict)] if isinstance(raw_packages, list) else []
 
-        # The author is a Person or an Organization. A Tool: entry names the
-        # tool, which the standard says is not the author.
-        authors = [c for c in creators if c.startswith(("Person:", "Organization:")) and c.split(":", 1)[1].strip()]
+        authors = spdx2_authors(creators)
         tools = [c for c in creators if c.startswith("Tool:") and c.split(":", 1)[1].strip()]
 
         findings = [
@@ -982,7 +971,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=False,
-                context=context,
+                stored=signature,
                 note="SPDX carries no in-document signature, and no signature is stored for this artifact.",
             ),
             self._document_finding(
@@ -1043,14 +1032,14 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
-        assessed = 0
+        files = files_beside_components(data, packages)
+        assessed = len(packages) - len(files)
         source_downloads = spdx2_yocto_source_downloads(data)
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
             tallies["component_name"].note(name, stated=bool(_text(package.get("name"))))
-            if "-File-" in _text(package.get("SPDXID")):
+            if index in files:
                 continue
-            assessed += 1
 
             # PackageOriginator is who created it, PackageSupplier who
             # distributed it. The producer is the originator, and a document
@@ -1185,7 +1174,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
     # SPDX 3.x
     # ------------------------------------------------------------------
 
-    def _validate_spdx3(self, data: dict[str, Any], context: SBOMContext | None = None) -> list[Finding]:
+    def _validate_spdx3(self, data: dict[str, Any], signature: str = "") -> list[Finding]:
         """Score an SPDX 3.x document."""
         creation_info, packages, relationships, agents, tools = extract_spdx3_elements(data)
         creation_info = creation_info if isinstance(creation_info, dict) else {}
@@ -1200,7 +1189,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             ),
             self._signature_finding(
                 in_document=False,
-                context=context,
+                stored=signature,
                 note="SPDX carries no in-document signature, and no signature is stored for this artifact.",
             ),
             self._document_finding(
@@ -1259,7 +1248,10 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        licence_subjects = self._spdx3_licensed_packages(packages, relationships, extract_spdx3_licenses(data))
+        licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, licenses)
+        unknown_licence, no_licence = spdx3_unlicensed_elements(relationships, licenses)
+        licence_subjects = self._spdx3_licensed_packages(packages, licensed)
         tallies = {element: _Tally() for element in self.COMPONENT_ELEMENTS}
         for index, package in enumerate(packages):
             name = _text(package.get("name")) or f"package at index {index}"
@@ -1281,7 +1273,11 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
                 name,
                 stated=any(_normalise_algorithm(h.get("algorithm")) in HASH_ALGORITHMS for h in hashes),
             )
-            tallies["component_license"].note(name, stated=package_id in licence_subjects)
+            tallies["component_license"].note(
+                name,
+                stated=package_id in licence_subjects or package_id in no_licence,
+                unknown=package_id in unknown_licence,
+            )
 
         remediations = {
             "component_producer": "Point originatedBy at a Person or Organization element for every package.",
@@ -1292,7 +1288,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             "component_hash_value": "Add verifiedUsing with a Hash carrying hashValue.",
             "component_hash_algorithm": "Name the algorithm in the Hash element, such as sha256.",
             "component_license": "Add a hasDeclaredLicense relationship, which is what the producer declares, "
-            "or hasConcludedLicense.",
+            "or hasConcludedLicense. Point it at NoAssertionLicense when the license is unknown.",
             "component_dependency_relationship": "Add a Relationship of type dependsOn or contains.",
         }
         for element in self.COMPONENT_ELEMENTS:
@@ -1465,11 +1461,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
         return [entry for entry in verified if isinstance(entry, dict)]
 
     @staticmethod
-    def _spdx3_licensed_packages(
-        packages: list[dict[str, Any]],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> set[str]:
+    def _spdx3_licensed_packages(packages: list[dict[str, Any]], licensed: set[tuple[str, str]]) -> set[str]:
         """Packages whose licence relationship resolves to a licensing element.
 
         Both relationship types count. ``hasDeclaredLicense`` is what the
@@ -1486,7 +1478,7 @@ class CISAMinimumElementsPlugin(AssessmentPlugin):
             if not package_id:
                 continue
             for kind in ("hasDeclaredLicense", "hasConcludedLicense"):
-                if get_spdx3_package_license(package, relationships, licenses, kind) is not None:
+                if has_spdx3_package_license(package, licensed, kind):
                     subjects.add(package_id)
                     break
         return subjects

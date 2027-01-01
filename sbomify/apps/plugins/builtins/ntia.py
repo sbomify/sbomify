@@ -32,6 +32,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import (
+    cyclonedx_components,
+    fail_when_nothing_is_listed,
+    files_beside_components,
+    missing_for,
+)
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     get_spdx3_creation_info_fields,
@@ -41,6 +47,7 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_yocto_source_downloads,
 )
@@ -82,7 +89,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.2.0"
     STANDARD_NAME = "NTIA Minimum Elements for a Software Bill of Materials (SBOM)"
     STANDARD_VERSION = "2021-07"  # July 2021 report
     STANDARD_URL = "https://www.ntia.gov/report/2021/minimum-elements-software-bill-materials-sbom"
@@ -97,6 +104,14 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         "sbom_author": "ntia-2021:sbom-author",
         "timestamp": "ntia-2021:timestamp",
     }
+
+    #: The fields asked of each component, as against those of the document.
+    COMPONENT_ELEMENTS = (
+        "supplier_name",
+        "component_name",
+        "version",
+        "unique_identifiers",
+    )
 
     # Human-readable titles for findings
     FINDING_TITLES = {
@@ -251,18 +266,19 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         version_failures: list[str] = []
         unique_id_failures: list[str] = []
         source_downloads = spdx2_yocto_source_downloads(data)
+        files = files_beside_components(data, packages)
 
         # Check each package for required elements
         for i, package in enumerate(packages):
-            package_name = package.get("name", f"Package {i + 1}")
+            package_name = package.get("name") or f"Package {i + 1}"
 
             # Skip file-type packages (e.g., lockfiles) — they're input metadata,
             # not software packages. Detected by SPDXID containing "-File-".
             spdx_id = str(package.get("SPDXID") or "")
-            is_file_entry = "-File-" in spdx_id
+            is_file = i in files
 
             # 1. Supplier name
-            if not is_file_entry and not package.get("supplier"):
+            if not is_file and not package.get("supplier"):
                 supplier_failures.append(package_name)
 
             # 2. Component name (applies to all entries)
@@ -270,13 +286,13 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
                 component_name_failures.append(f"Package at index {i}")
 
             # 3. Version
-            if not is_file_entry and not package.get("versionInfo"):
+            if not is_file and not package.get("versionInfo"):
                 version_failures.append(package_name)
 
             # 4. Unique identifiers (PURL, CPE, SWID via externalRefs)
             # Only accept externalRefs with valid identifier types
             # Note: hashes are for "Component Hash" (RECOMMENDED), not "Unique Identifiers" (MINIMUM)
-            if not is_file_entry and spdx_id not in source_downloads:
+            if not is_file and spdx_id not in source_downloads:
                 purl = package.get("purl")
                 has_unique_id = (isinstance(purl, str) and bool(purl)) or any(
                     spdx2_reference_type(ref) in SPDX2_IDENTIFIER_TYPES
@@ -290,7 +306,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add supplier field to packages. Use 'NOASSERTION' if supplier is unknown.",
             )
         )
@@ -299,7 +315,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all packages.",
             )
         )
@@ -308,7 +324,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add versionInfo field to packages. Use 'NOASSERTION' if version is unknown.",
             )
         )
@@ -317,7 +333,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add externalRefs with PURL, CPE, or other identifiers.",
             )
         )
@@ -339,13 +355,14 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         )
 
         # 6. SBOM author (document-level)
-        creators = creation_info.get("creators", [])
+        authors = spdx2_authors(creation_info.get("creators"))
         findings.append(
             self._create_finding(
                 "sbom_author",
-                status="pass" if creators else "fail",
-                details=None if creators else "No creators found in creationInfo",
-                remediation="Add creators field in creationInfo section with tool or person information.",
+                status="pass" if authors else "fail",
+                details=None if authors else "creationInfo.creators names no Person or Organization",
+                remediation='Add "Organization: Acme Inc" or "Person: Jane Doe" to creationInfo.creators. '
+                "A Tool entry names the tool, not the author.",
             )
         )
 
@@ -363,7 +380,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_spdx3(self, data: dict[str, Any]) -> list[Finding]:
         """Validate SPDX 3.0 format SBOM against NTIA minimum elements.
@@ -412,7 +429,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add originatedBy reference to Person/Organization element.",
             )
         )
@@ -421,7 +438,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all software_Package elements.",
             )
         )
@@ -430,7 +447,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add software_packageVersion field to packages.",
             )
         )
@@ -439,7 +456,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation=(
                     "Add software_packageUrl to each package, or an externalIdentifier "
                     "of type packageUrl, cpe23 or swid."
@@ -486,7 +503,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _validate_cyclonedx(self, data: dict[str, Any]) -> list[Finding]:
         """Validate CycloneDX format SBOM against NTIA minimum elements.
@@ -498,8 +515,8 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             List of findings for each NTIA element.
         """
         findings: list[Finding] = []
-        components = _as_list(data.get("components"))
-        components = [c for c in components if isinstance(c, dict)]
+        components = cyclonedx_components(data)
+        files = files_beside_components(data, components)
         dependencies = _as_list(data.get("dependencies"))
         metadata = data.get("metadata") or {}
         if not isinstance(metadata, dict):
@@ -513,13 +530,13 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
 
         # Check each component for required elements
         for i, component in enumerate(components):
-            component_name = component.get("name", f"Component {i + 1}")
+            component_name = component.get("name") or f"Component {i + 1}"
 
             # Skip type=file components (e.g., lockfiles) — they're input metadata,
             # not software packages, so NTIA minimum-element fields (supplier, version,
             # unique identifiers) don't apply. Component Name is still checked because
             # even file-type entries should be named.
-            is_file_type = str(component.get("type", "")).lower() == "file"
+            is_file_type = i in files
 
             # 1. Supplier name (publisher or supplier.name)
             if not is_file_type:
@@ -550,7 +567,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "supplier_name",
                 status="fail" if supplier_failures else "pass",
-                details=f"Missing for: {', '.join(supplier_failures)}" if supplier_failures else None,
+                details=missing_for(supplier_failures),
                 remediation="Add publisher field or supplier.name to components.",
             )
         )
@@ -559,7 +576,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all components.",
             )
         )
@@ -568,7 +585,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add version field to components.",
             )
         )
@@ -577,7 +594,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "unique_identifiers",
                 status="fail" if unique_id_failures else "pass",
-                details=f"Missing for: {', '.join(unique_id_failures)}" if unique_id_failures else None,
+                details=missing_for(unique_id_failures),
                 remediation="Add purl, cpe, or swid to components.",
             )
         )
@@ -620,7 +637,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, components, self.COMPONENT_ELEMENTS)
 
     def _validate_timestamp(self, timestamp: str | None) -> bool:
         """Validate that a timestamp is in valid ISO-8601 format.
@@ -636,7 +653,7 @@ class NTIAMinimumElementsPlugin(AssessmentPlugin):
         try:
             datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             return True
-        except (ValueError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             return False
 
     def _create_finding(

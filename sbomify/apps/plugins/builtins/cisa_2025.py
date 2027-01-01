@@ -62,19 +62,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sbomify.apps.plugins.builtins._components import (
+    cyclonedx_components,
+    fail_when_nothing_is_listed,
+    files_beside_components,
+    missing_for,
+)
 from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
     get_spdx3_creation_info_fields,
     get_spdx3_package_fields,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     has_spdx3_supplier,
     is_spdx3,
+    spdx3_licensed_elements,
+    spdx3_unlicensed_elements,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
     SPDX2_IDENTIFIER_TYPES,
     iter_spdx3_elements,
     spdx2_annotation_targets_document,
+    spdx2_authors,
     spdx2_reference_type,
     spdx2_root_spdxid,
     spdx2_yocto_source_downloads,
@@ -162,7 +171,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         >>> print(f"Compliant: {result.summary.fail_count == 0}")
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.2.0"
     STANDARD_NAME = "CISA 2025 Minimum Elements for a Software Bill of Materials (SBOM) - Public Comment Draft"
     STANDARD_VERSION = "2025-08-draft"  # August 2025 public comment draft
     STANDARD_URL = "https://www.cisa.gov/sites/default/files/2025-08/2025_CISA_SBOM_Minimum_Elements.pdf"
@@ -181,6 +190,16 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         "timestamp": "cisa-2025:timestamp",
         "generation_context": "cisa-2025:generation-context",
     }
+
+    #: The fields asked of each component, as against those of the document.
+    COMPONENT_ELEMENTS = (
+        "software_producer",
+        "component_name",
+        "component_version",
+        "software_identifiers",
+        "component_hash",
+        "license",
+    )
 
     # Human-readable titles for findings
     FINDING_TITLES = {
@@ -348,22 +367,20 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
 
         # Packages whose SPDXID signals they are file entries (not software
         # packages) are skipped from per-component checks other than Name.
-        # Parity with BSI's _is_file_pkg helper and with the CDX file-type
-        # skip above.
-        def _is_file_pkg(p: dict[str, Any]) -> bool:
-            return "-File-" in str(p.get("SPDXID") or "")
+        # Parity with BSI and with the CDX file-type skip.
+        files = files_beside_components(data, packages)
 
         source_downloads = spdx2_yocto_source_downloads(data)
 
         # Check each package for required elements
         for i, package in enumerate(packages):
-            package_name = package.get("name", f"Package {i + 1}")
+            package_name = package.get("name") or f"Package {i + 1}"
 
             # 3. Component name — applies to every entry including file pkgs.
             if not package.get("name"):
                 component_name_failures.append(f"Package at index {i}")
 
-            if _is_file_pkg(package):
+            if i in files:
                 continue
 
             # 2. Software Producer (was Supplier Name)
@@ -409,7 +426,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add supplier field to packages. Use 'Organization: <name>' format.",
             )
         )
@@ -419,7 +436,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all packages.",
             )
         )
@@ -429,7 +446,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add versionInfo field. Use file creation date if version is unknown.",
             )
         )
@@ -439,7 +456,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation="Add externalRefs with at least one identifier (PURL or CPE preferred).",
             )
         )
@@ -449,7 +466,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add checksums field with cryptographic hash (SHA-256 recommended).",
             )
         )
@@ -459,7 +476,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add licenseConcluded or licenseDeclared field with SPDX license expression.",
             )
         )
@@ -486,12 +503,14 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         # ``startswith`` for the tool check below to call.
         raw_creators = creation_info.get("creators", [])
         creators = [entry for entry in raw_creators if isinstance(entry, str)] if isinstance(raw_creators, list) else []
+        authors = spdx2_authors(creators)
         findings.append(
             self._create_finding(
                 "sbom_author",
-                status="pass" if creators else "fail",
-                details=None if creators else "No creators found in creationInfo",
-                remediation="Add creators field in creationInfo with tool or person information.",
+                status="pass" if authors else "fail",
+                details=None if authors else "creationInfo.creators names no Person or Organization",
+                remediation='Add "Organization: Acme Inc" or "Person: Jane Doe" to creationInfo.creators. '
+                "A Tool entry names the tool, not the author.",
             )
         )
 
@@ -536,7 +555,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX document has generation context information.
@@ -613,6 +632,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         findings: list[Finding] = []
         creation_info, packages, relationships, persons_orgs, tools = extract_spdx3_elements(data)
         licenses = extract_spdx3_licenses(data)
+        licensed = spdx3_licensed_elements(relationships, licenses)
+        unknown_licence, no_licence = spdx3_unlicensed_elements(relationships, licenses)
         ci_fields = get_spdx3_creation_info_fields(creation_info, persons_orgs, tools)
 
         # Track element-level failures across all packages
@@ -651,10 +672,16 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # is the producer's own declaration, which is what the element
             # asks for, and hasConcludedLicense is the author's determination.
             # The relationship must also resolve to a licensing element, since
-            # an edge pointing at nothing carries no licence.
-            if all(
-                get_spdx3_package_license(package, relationships, licenses, kind) is None
-                for kind in ("hasDeclaredLicense", "hasConcludedLicense")
+            # an edge pointing at nothing carries no licence. An unknown licence
+            # is an answer, as NOASSERTION is in the SPDX 2 branch.
+            package_id = str(package.get("spdxId") or package.get("@id"))
+            if (
+                not any(
+                    has_spdx3_package_license(package, licensed, kind)
+                    for kind in ("hasDeclaredLicense", "hasConcludedLicense")
+                )
+                and package_id not in unknown_licence
+                and package_id not in no_licence
             ):
                 license_failures.append(pkg_name)
 
@@ -663,7 +690,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add originatedBy reference to Person/Organization element.",
             )
         )
@@ -673,7 +700,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all software_Package elements.",
             )
         )
@@ -683,7 +710,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add software_packageVersion field to packages.",
             )
         )
@@ -693,7 +720,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation=(
                     "Add software_packageUrl to each package, or an externalIdentifier "
                     "of type packageUrl, cpe23 or swid."
@@ -706,7 +733,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add verifiedUsing with Hash element to packages.",
             )
         )
@@ -716,7 +743,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add a hasDeclaredLicense or hasConcludedLicense Relationship "
                 "pointing at a LicenseExpression element.",
             )
@@ -785,7 +812,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, packages, self.COMPONENT_ELEMENTS, "package")
 
     def _spdx3_has_generation_context(self, data: dict[str, Any]) -> bool:
         """Check if SPDX 3.0 document has generation context information.
@@ -872,10 +899,8 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             List of findings for each CISA element.
         """
         findings: list[Finding] = []
-        components = data.get("components") or []
-        if not isinstance(components, list):
-            components = []
-        components = [c for c in components if isinstance(c, dict)]
+        components = cyclonedx_components(data)
+        files = files_beside_components(data, components)
         dependencies = data.get("dependencies") or []
         if not isinstance(dependencies, list):
             dependencies = []
@@ -894,7 +919,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
 
         # Check each component for required elements
         for i, component in enumerate(components):
-            component_name = component.get("name", f"Component {i + 1}")
+            component_name = component.get("name") or f"Component {i + 1}"
 
             # Skip type=file components (lockfiles, config files, etc.) —
             # they're input metadata, not software packages. The per-component
@@ -902,7 +927,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             # to software components only. Parity with the BSI, NTIA, and
             # FDA plugins. Component Name is still checked because a missing
             # name on a file entry is still a data-quality issue.
-            is_file_type = str(component.get("type", "")).lower() == "file"
+            is_file_type = i in files
 
             # 3. Component name (applies to all component types)
             if not component.get("name"):
@@ -946,7 +971,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_producer",
                 status="fail" if producer_failures else "pass",
-                details=f"Missing for: {', '.join(producer_failures)}" if producer_failures else None,
+                details=missing_for(producer_failures),
                 remediation="Add publisher field or supplier.name to components.",
             )
         )
@@ -956,7 +981,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_name",
                 status="fail" if component_name_failures else "pass",
-                details=f"Missing for: {', '.join(component_name_failures)}" if component_name_failures else None,
+                details=missing_for(component_name_failures),
                 remediation="Add name field to all components.",
             )
         )
@@ -966,7 +991,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_version",
                 status="fail" if version_failures else "pass",
-                details=f"Missing for: {', '.join(version_failures)}" if version_failures else None,
+                details=missing_for(version_failures),
                 remediation="Add version field. Use file creation date if version is unknown.",
             )
         )
@@ -976,7 +1001,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "software_identifiers",
                 status="fail" if identifier_failures else "pass",
-                details=f"Missing for: {', '.join(identifier_failures)}" if identifier_failures else None,
+                details=missing_for(identifier_failures),
                 remediation="Add at least one identifier: purl (preferred), cpe, or swid.",
             )
         )
@@ -986,7 +1011,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "component_hash",
                 status="fail" if hash_failures else "pass",
-                details=f"Missing for: {', '.join(hash_failures)}" if hash_failures else None,
+                details=missing_for(hash_failures),
                 remediation="Add hashes field with cryptographic hash (SHA-256 recommended).",
             )
         )
@@ -996,7 +1021,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             self._create_finding(
                 "license",
                 status="fail" if license_failures else "pass",
-                details=f"Missing for: {', '.join(license_failures)}" if license_failures else None,
+                details=missing_for(license_failures),
                 remediation="Add licenses field with license information.",
             )
         )
@@ -1071,7 +1096,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
             )
         )
 
-        return findings
+        return fail_when_nothing_is_listed(findings, components, self.COMPONENT_ELEMENTS)
 
     def _cyclonedx_has_tool(self, metadata: dict[str, Any]) -> bool:
         """Check if CycloneDX metadata has tool information.
@@ -1170,7 +1195,7 @@ class CISA2025MinimumElementsPlugin(AssessmentPlugin):
         try:
             datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             return True
-        except (ValueError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             return False
 
     def _create_finding(

@@ -186,33 +186,58 @@ def _megabytes_from_env(name: str, default_mb: int) -> int:
     return (megabytes if megabytes > 0 else default_mb) * 1024 * 1024
 
 
-# The ceiling on a request body Django will read into memory (its own default is
-# 2.5 MB). SBOM uploads are the large bodies here: a Yocto SPDX 3 image SBOM runs
-# to tens of megabytes, because SPDX 3 makes every relationship a standalone
-# element rather than an entry in an array.
-#
-# Keep this at or above sbomify.apps.sboms.apis.SBOM_MAX_UPLOAD_SIZE. Below it,
-# the endpoint's own limit never runs and never reports: Django raises
-# RequestDataTooBig while reading the body, so a document inside the advertised
-# cap is refused with no message naming a size. That is what this setting sitting
-# at 20 MB under a 100 MB endpoint cap did.
-DATA_UPLOAD_MAX_MEMORY_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
-
 # What any artifact upload may weigh: SBOM, CBOM, HBOM, AI BOM, SaaSBOM, VEX and
 # documents. One number so the formats cannot drift apart, and so a document is
-# not held to a different limit from the SBOM beside it.
+# not held to a different limit from the SBOM beside it. SBOM uploads are the
+# large bodies here: a Yocto SPDX 3 image SBOM runs to tens of megabytes, because
+# SPDX 3 makes every relationship a standalone element rather than an entry in
+# an array.
 #
-# Documents arrive as multipart file uploads, which Django does not measure
-# against DATA_UPLOAD_MAX_MEMORY_SIZE, so that path enforces this itself.
-ARTIFACT_MAX_UPLOAD_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# The env var keeps the name it had when this number was also the ceiling below.
+# Deployments set it to size their uploads, and that is all it does now.
+ARTIFACT_MAX_UPLOAD_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
 
 # Optional: hold BOMs to something smaller than the shared ceiling. Clamped to
-# it, because a cap above the body ceiling is unreachable, Django refuses the
-# body first and the caller never sees this limit's message.
+# it, so the two limits cannot disagree about which one a caller is told.
 SBOM_MAX_UPLOAD_SIZE = min(
     _megabytes_from_env("SBOM_MAX_UPLOAD_SIZE_MB", ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)),
     ARTIFACT_MAX_UPLOAD_SIZE,
 )
+
+# The ceiling on a body Django reads into memory on every other route: a form,
+# or the JSON django-ninja parses before the view and its rate limit run, for a
+# caller nobody has authenticated yet. Django's own default. Parsed JSON takes
+# many times its size, so at the artifact ceiling one request to any route could
+# ask a worker for more memory than its pod has.
+#
+# A route whose body is an artifact reads it with its own limit instead, once it
+# knows who is asking: sbomify.apps.core.request_body.read_body. Multipart file
+# uploads are not measured against this, their views hold them to the artifact
+# ceiling themselves.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2_621_440
+
+# What the server accepts of any request body before it stops reading, and how
+# long the body may take to arrive (MCPRouter in sbomify/asgi.py). Django spools
+# a body to disk before it routes or authenticates the request, so this is the
+# only limit a stranger's upload meets. A megabyte over the artifact ceiling,
+# for the multipart framing around a document of exactly that size.
+REQUEST_BODY_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE + 1024 * 1024
+# A body has this long, plus the time what has arrived so far takes at the
+# minimum rate below. A flat deadline had to be either too long for a stalled
+# client or too short for a large upload on a slow link: 300 seconds for 100 MB
+# is 2.8 Mbit/s sustained. At 1 Mbit/s the largest body has the time it needs,
+# and a client that sends nothing still gets these 300 seconds only. Once a
+# body is large enough to hold a slot (below), the slack is 30 seconds.
+REQUEST_BODY_SECONDS = _env_positive_float(os.environ.get("REQUEST_BODY_SECONDS"), 300.0)
+REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
+# How many request bodies large enough to be written to disk one worker process
+# takes in at once. Each is at most REQUEST_BODY_MAX_SIZE on disk, twice that
+# for a multipart upload (the body, then the file parsed out of it), so a
+# process takes in no more than slots x 2 x 101 MiB of temporary files at a
+# time. A body that finds no free slot waits, then gets a 503. Bodies under
+# 2.5 MB stay in memory and never need one. The slot is kept until the request
+# is finished, which is when its files go.
+REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
 
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.
@@ -365,8 +390,9 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.IdentityProviderUnavailableMiddleware",
 ]
 
-# A compressed body inflates no further than an uncompressed one may weigh.
-GZIP_REQUEST_MAX_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# A compressed body inflates no further than an uncompressed artifact may weigh.
+# What reads it next holds it to that route's own ceiling.
+GZIP_REQUEST_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE
 
 if REQUEST_TIMING_LOGGING_ENABLED:
     MIDDLEWARE.insert(
@@ -1200,7 +1226,8 @@ MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "")
 # Resource caps for the MCP endpoint. The caller there is an LLM whose inputs are
 # frequently attacker-influenced, so these bound what a coerced agent can consume.
 # See sbomify/apps/mcp/limits.py.
-MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES", DATA_UPLOAD_MAX_MEMORY_SIZE))
+# `or`, not a default argument: compose passes the variable through, empty when it is not set.
+MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES") or ARTIFACT_MAX_UPLOAD_SIZE)
 # Parsing an SBOM takes two to four times its size in memory, so this bounds one
 # call at roughly a hundred megabytes. See enforce_parse_size in mcp/limits.py.
 MCP_MAX_ARTIFACT_PARSE_BYTES = int(os.environ.get("MCP_MAX_ARTIFACT_PARSE_BYTES", 25 * 1024 * 1024))

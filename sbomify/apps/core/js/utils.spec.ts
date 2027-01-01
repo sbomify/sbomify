@@ -6,6 +6,7 @@ import {
     formatCompactRelativeDate,
     formatLastChecked,
     isHttpUrl,
+    apiErrorText,
 } from './utils'
 
 describe('Utils', () => {
@@ -519,6 +520,24 @@ describe('Utils', () => {
             expect(isHttpUrl('git@github.com:example/repo.git')).toBe(false)
             expect(isHttpUrl('github.com/example/repo')).toBe(false)
             expect(isHttpUrl('https://user:token@github.com/example/repo')).toBe(false)
+        })
+    })
+
+    describe('apiErrorText', () => {
+        test('names the field and the problem of each error in a 422', () => {
+            const detail = [
+                { type: 'too_long', loc: ['body', 'metadata', 'authors'], msg: 'List should have at most 500 items' },
+                { type: 'too_many_errors', loc: [], msg: '1200 validation errors' },
+            ]
+
+            expect(apiErrorText(detail)).toBe(
+                'authors: List should have at most 500 items; 1200 validation errors'
+            )
+        })
+
+        test('passes a plain detail through and has nothing to say about anything else', () => {
+            expect(apiErrorText('Component not found')).toBe('Component not found')
+            expect(apiErrorText(undefined)).toBe('')
         })
     })
 })

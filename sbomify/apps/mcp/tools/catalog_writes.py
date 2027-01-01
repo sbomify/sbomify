@@ -18,6 +18,8 @@ from django.db import transaction
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ValidationError
 
+from sbomify.apps.sboms.schemas import validation_summary
+
 from .. import serializers
 from ..auth import Principal, require
 from ._base import mcp_tool, not_found, resolve_workspace, run_db, unwrap_view
@@ -54,7 +56,7 @@ def _schema(schema: type[BaseModel], label: str, **fields: Any) -> Any:
     try:
         return schema(**fields)
     except ValidationError as exc:
-        raise ToolError(f"Invalid {label}: {exc}") from exc
+        raise ToolError(f"Invalid {label}: {validation_summary(exc)}") from exc
 
 
 def _given(clear: list[str] | None = None, *, clearable: tuple[str, ...] = (), **fields: Any) -> dict[str, Any]:

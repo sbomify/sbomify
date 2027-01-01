@@ -122,6 +122,11 @@ class PluginsConfig(AppConfig):
                 "is_beta": True,
                 "is_builtin": True,
                 "default_config": {},
+                "dependencies": {
+                    "requires_one_of": [
+                        {"type": "plugin", "value": "sbom-verification"},
+                    ],
+                },
             },
         )
 
@@ -391,7 +396,7 @@ class PluginsConfig(AppConfig):
                 "description": (
                     "Per-certificate findings for the certificates declared in a CycloneDX "
                     "document: expired certificates fail, certificates inside the 90-day renewal "
-                    "window or beyond the 398-day CA/Browser Forum validity ceiling warn."
+                    "window or beyond the CA/Browser Forum validity ceiling warn."
                 ),
                 "category": "compliance",
                 "version": CertificateLifecyclePlugin.VERSION,

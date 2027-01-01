@@ -25,8 +25,10 @@ from sbomify.apps.compliance.models import (
 )
 from sbomify.apps.compliance.services.export_service import export_file_name
 from sbomify.apps.compliance.services.oscal_service import (
+    MAX_FREE_TEXT_CHARS,
     create_assessment_result,
     ensure_cra_catalog,
+    text_too_long,
     update_finding,
 )
 from sbomify.apps.compliance.services.sbom_compliance_service import (
@@ -82,15 +84,6 @@ WIZARD_STEPS = (1, 2, 3, 4, 5)
 # would bloat the row and could DoS JSON serialisation. 2 KB is
 # generous for a one-paragraph audit explanation.
 _MAX_WAIVER_JUSTIFICATION_CHARS = 2_000
-
-# Generic caps for Step 1 free-text fields (intended_use,
-# support_period_short_justification). ``intended_use`` flows into the
-# DoC; ``support_period_short_justification`` is stored-only today but
-# is regulated audit evidence per CRA Art 13(8). Same rationale as the
-# waiver cap above — the JSONField / TextField surfaces have no server
-# cap and would otherwise accept arbitrarily large blobs that bloat
-# the row and stall JSON serialisation.
-_MAX_STEP_1_TEXT_CHARS = 4_000
 
 # EU member states (ISO 3166-1 alpha-2). Mirrors
 # ``sbomify/apps/compliance/js/eu-countries.ts`` — a market code that
@@ -783,6 +776,17 @@ def save_step_data(
     return result
 
 
+def _answer_too_long(assessment: CRAAssessment, field: str, text: str) -> str | None:
+    """Why a wizard answer cannot be saved, or None.
+
+    Held to the column's own limit where it has one, and to the cap for free
+    text where it has none. Past its limit a column would refuse the save, and
+    the caller would get a 500 for what is plainly bad input.
+    """
+    cap = getattr(assessment._meta.get_field(field), "max_length", None) or MAX_FREE_TEXT_CHARS
+    return text_too_long(field, text, getattr(assessment, field), cap)
+
+
 def _save_step_1(
     assessment: CRAAssessment,
     data: dict[str, Any],
@@ -817,18 +821,8 @@ def _save_step_1(
                 continue
             if not isinstance(raw, str):
                 return ServiceResult.failure(f"{field} must be a string", status_code=400)
-            # The column's own limit where it has one, the generic cap for the
-            # unbounded text fields. Checking only the generic cap let a value
-            # longer than a CharField's max_length through to save(), where the
-            # database rejected it and the caller got a 500 for what is plainly
-            # bad input. Reading max_length off the field keeps this honest if
-            # a column is later widened.
-            cap = getattr(assessment._meta.get_field(field), "max_length", None) or _MAX_STEP_1_TEXT_CHARS
-            if len(raw) > cap:
-                return ServiceResult.failure(
-                    f"{field} exceeds the {cap}-character cap",
-                    status_code=400,
-                )
+            if problem := _answer_too_long(assessment, field, raw):
+                return ServiceResult.failure(problem, status_code=400)
             # EmailField only validates under full_clean(), which this save path
             # does not call, so a malformed address reached the database and the
             # signed declaration — where the AR's contact is the point of the
@@ -920,11 +914,8 @@ def _save_step_1(
                 "support_period_short_justification must be a string",
                 status_code=400,
             )
-        elif len(raw) > _MAX_STEP_1_TEXT_CHARS:
-            return ServiceResult.failure(
-                f"support_period_short_justification exceeds the {_MAX_STEP_1_TEXT_CHARS}-character cap",
-                status_code=400,
-            )
+        elif problem := _answer_too_long(assessment, "support_period_short_justification", raw):
+            return ServiceResult.failure(problem, status_code=400)
         else:
             assessment.support_period_short_justification = raw
 
@@ -1240,6 +1231,8 @@ def _save_step_3(
                     val = ""
                 elif not isinstance(val, str):
                     return ServiceResult.failure(f"{field} must be a string", status_code=400)
+                elif problem := _answer_too_long(assessment, field, val):
+                    return ServiceResult.failure(problem, status_code=400)
                 setattr(assessment, field, val)
 
         # Update Article 14 fields
@@ -1255,6 +1248,8 @@ def _save_step_3(
                     setattr(assessment, field, "")
                 elif not isinstance(val, str):
                     return ServiceResult.failure(f"{field} must be a string", status_code=400)
+                elif problem := _answer_too_long(assessment, field, val):
+                    return ServiceResult.failure(problem, status_code=400)
                 else:
                     setattr(assessment, field, val)
 
@@ -1328,6 +1323,8 @@ def _save_step_4(
             val = data[field]
             if not isinstance(val, str):
                 continue
+            if problem := _answer_too_long(assessment, field, val):
+                return ServiceResult.failure(problem, status_code=400)
             setattr(assessment, field, val)
 
     _mark_step_complete(assessment, 4)

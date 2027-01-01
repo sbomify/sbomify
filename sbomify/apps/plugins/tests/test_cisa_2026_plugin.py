@@ -8,13 +8,20 @@ draft implementation are called out where they are the point of the test.
 from __future__ import annotations
 
 import json
+from importlib import import_module
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from sbomify.apps.plugins.apps import PluginsConfig
 from sbomify.apps.plugins.builtins.cisa_2026 import CISAMinimumElementsPlugin
+from sbomify.apps.plugins.builtins.verification import SBOMVerificationPlugin
+from sbomify.apps.plugins.models import AssessmentRun
 from sbomify.apps.plugins.sdk.base import SBOMContext
+from sbomify.apps.plugins.tasks import run_assessment_task
+from sbomify.apps.sboms.models import SBOM, Component
 
 ALL_ELEMENTS = CISAMinimumElementsPlugin.METADATA_ELEMENTS + CISAMinimumElementsPlugin.COMPONENT_ELEMENTS
 
@@ -201,7 +208,9 @@ def spdx3(**overrides: Any) -> dict:
     return document
 
 
-SIGNED = SBOMContext(signature_blob_key="signatures/sbom-1.sig", signature_type="cosign-bundle")
+SIGNED = SBOMContext(
+    signature_blob_key="signatures/sbom-1.sig", signature_type="cosign-bundle", signature_verified=True
+)
 
 
 class TestTheElementSet:
@@ -680,6 +689,82 @@ class TestTheSignature:
     ) -> None:
         """SPDX has no in-document signature, and CISA points at existing signing infrastructure."""
         assert assess(plugin, tmp_path, spdx2(), context=SIGNED)["sbom_author_signature"] == "pass"
+
+    @pytest.mark.parametrize("builder", [spdx2, spdx3], ids=["spdx2", "spdx3"])
+    def test_a_stored_signature_nothing_verified_is_a_warning(
+        self, plugin: CISAMinimumElementsPlugin, tmp_path: Path, builder: Any
+    ) -> None:
+        context = SBOMContext(signature_blob_key="signatures/sbom-1.sig", signature_type="cosign-bundle")
+
+        assert assess(plugin, tmp_path, builder(), context=context)["sbom_author_signature"] == "warning"
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        ("signature_blob_key", "signature_type", "expected"),
+        [
+            ("signed.sig", "cosign-bundle", "pass"),
+            ("signed.sig", "pkcs7", "warning"),
+            ("", "", "fail"),
+        ],
+    )
+    def test_only_the_signature_itself_satisfies_the_element(
+        self, sample_component: Component, signature_blob_key: str, signature_type: str, expected: str
+    ) -> None:
+        """A GitHub attestation verifies the SBOM in every case here, and is not the author's signature."""
+        PluginsConfig("sbomify.apps.plugins", import_module("sbomify.apps.plugins"))._register_builtin_plugins()
+        sbom = SBOM.objects.create(
+            name="signed",
+            component=sample_component,
+            format="spdx",
+            signature_blob_key=signature_blob_key,
+            signature_type=signature_type,
+        )
+        document = spdx2(documentDescribes=["SPDXRef-openssl"])
+        document["packages"][0]["downloadLocation"] = "git+https://github.com/acme/widget"
+        content = json.dumps(document).encode()
+        valid = SBOMVerificationPlugin()._signature_verified({}, "sigstore")
+
+        with (
+            patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(sbom, content)),
+            patch.object(SBOMVerificationPlugin, "_fetch_blob", return_value=b"x"),
+            patch.object(SBOMVerificationPlugin, "_verify_cosign_bundle", return_value=valid),
+            patch.object(
+                SBOMVerificationPlugin, "_download_github_bundle", return_value={"success": True, "bundles": [{}]}
+            ),
+            patch.object(SBOMVerificationPlugin, "_verify_with_cosign", return_value={"verified": True}),
+        ):
+            for name in ("sbom-verification", "cisa-minimum-elements-2026"):
+                run_assessment_task(sbom_id=str(sbom.id), plugin_name=name, run_reason="on_upload")
+
+        verification, cisa = AssessmentRun.objects.filter(sbom=sbom).order_by("created_at")
+        assert verification.result["summary"]["fail_count"] == 0
+        statuses = {finding["metadata"]["element"]: finding["status"] for finding in cisa.result["findings"]}
+        assert statuses["sbom_author_signature"] == expected
+
+    @pytest.mark.django_db
+    def test_a_check_that_runs_again_leaves_the_last_answer_in_place(self, sample_component: Component) -> None:
+        """If the new check fails, nothing runs this plugin again to take a warning back."""
+        PluginsConfig("sbomify.apps.plugins", import_module("sbomify.apps.plugins"))._register_builtin_plugins()
+        sbom = SBOM.objects.create(
+            name="signed",
+            component=sample_component,
+            format="spdx",
+            signature_blob_key="signed.sig",
+            signature_type="cosign-bundle",
+        )
+        verified = {"findings": [{"id": "verification:signature-valid", "status": "pass"}]}
+        for status, result in (("completed", verified), ("pending", None)):
+            AssessmentRun.objects.create(
+                sbom=sbom, plugin_name="sbom-verification", run_reason="manual", status=status, result=result
+            )
+
+        content = json.dumps(spdx2()).encode()
+        with patch("sbomify.apps.plugins.orchestrator.get_sbom_data_bytes", return_value=(sbom, content)):
+            run_assessment_task(sbom_id=str(sbom.id), plugin_name="cisa-minimum-elements-2026", run_reason="manual")
+
+        cisa = AssessmentRun.objects.get(sbom=sbom, plugin_name="cisa-minimum-elements-2026")
+        statuses = {finding["metadata"]["element"]: finding["status"] for finding in cisa.result["findings"]}
+        assert statuses["sbom_author_signature"] == "pass"
 
     def test_unsigned_spdx_fails_and_says_why(self, plugin: CISAMinimumElementsPlugin, tmp_path: Path) -> None:
         statuses = assess(plugin, tmp_path, spdx2())

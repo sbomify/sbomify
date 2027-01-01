@@ -292,6 +292,30 @@ class TestTheRetryMessageIsQualifiedToo:
         assert "from a package reference" not in message
 
 
+class TestTheRepositoryNameIsOneGitHubAllows:
+    @pytest.mark.parametrize(
+        ("url", "repo"),
+        [
+            ("https://github.com/acme/widget", "widget"),
+            ("https://github.com/acme/widget.git", "widget"),
+            ("https://github.com/acme/widget/tree/main", "widget"),
+            ("https://github.com/acme/widget@v1.2.3", "widget"),
+            ("https://github.com/acme/widget?tab=readme", "widget"),
+            ("git@github.com:acme/widget.git", "widget"),
+            ("https://github.com/acme/.github", ".github"),
+            ("https://github.com/acme/foo_bar.js", "foo_bar.js"),
+        ],
+    )
+    def test_a_repository_is_read(self, url: str, repo: str) -> None:
+        assert SBOMVerificationPlugin._parse_github_url(url) == {"org": "acme", "repo": repo}
+
+    @pytest.mark.parametrize(
+        "path", ["../user", "acme/..", "./widget", "acme/user?x=", "acme/a%2fb", "acme/a#b", "acme/a b", "/widget"]
+    )
+    def test_anything_else_names_no_repository(self, path: str) -> None:
+        assert SBOMVerificationPlugin._parse_github_url(f"git@github.com:{path}") is None
+
+
 class TestEveryFormatReportsItsSource:
     """A handler that forgets to tag its result must not be read as the
     document's own subject, which is the permissive answer."""
@@ -423,3 +447,36 @@ class TestAnSpdxSubjectIsTheDescribedPackage:
         info = SBOMVerificationPlugin()._extract_vcs_info(doc)
 
         assert info == {"org": "psf", "repo": "requests", "source": "package"}
+
+
+class TestAnSpdx3SubjectIsTheRootPackage:
+    @staticmethod
+    def _document(*root: str, subject_repo: str | None = f"https://github.com/{ORG}/{REPO}") -> dict:
+        def package(spdx_id: str, url: str | None) -> dict:
+            refs = [{"type": "ExternalRef", "externalRefType": "vcs", "locator": [url]}] if url else []
+            return {"type": "software_Package", "spdxId": spdx_id, "name": spdx_id, "externalRef": refs}
+
+        return {
+            "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+            "@graph": [
+                {"type": "SpdxDocument", "spdxId": "urn:doc", "rootElement": list(root)},
+                {"type": "software_Sbom", "spdxId": "urn:sbom", "rootElement": ["urn:subject"]},
+                package("urn:dependency", "https://github.com/upstream/library"),
+                package("urn:subject", subject_repo),
+            ],
+        }
+
+    @pytest.mark.parametrize("root", ["urn:subject", "urn:sbom"])
+    def test_the_root_package_names_the_repository(self, root: str) -> None:
+        """The document names the package itself, or an Sbom that names it."""
+        info = SBOMVerificationPlugin()._extract_vcs_info(self._document(root))
+
+        assert info == {"org": ORG, "repo": REPO, "source": "document"}
+
+    @pytest.mark.parametrize("roots", [(), ("urn:subject",)])
+    def test_a_dependency_repository_stays_tagged_as_one(self, roots: tuple[str, ...]) -> None:
+        document = self._document(*roots, subject_repo=None)
+
+        info = SBOMVerificationPlugin()._extract_vcs_info(document)
+
+        assert info == {"org": "upstream", "repo": "library", "source": "package"}

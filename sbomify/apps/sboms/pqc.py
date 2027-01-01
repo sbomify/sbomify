@@ -72,7 +72,6 @@ class PqcSummary:
 # out first (e.g. "dsa" here only reaches ECDSA/DSA/EdDSA, since ML-DSA/SLH-DSA/
 # FN-DSA are matched earlier).
 _VULNERABLE_SUBSTRINGS = (
-    "rsa",
     "ecdsa",
     "eddsa",
     "ed25519",
@@ -88,13 +87,15 @@ _VULNERABLE_SUBSTRINGS = (
     "ffdh",
     "dsa",
     "secp",
-    "sect",
     "brainpool",
     "prime256v1",
     "curve25519",
     "curve448",
     "nistp",
 )
+# "rsa" and "sect" also occur in words ("universal", "sector"), and a whole-token
+# match would miss RSASSA-PSS and SHA256withRSA, so only the words are left out.
+_RSA_OR_SECT_RE = re.compile(r"(?<!ve)rsa|rsa(?!l|r[iy]|ti)|sect[-_ ]?[0-9]")
 # Short tokens matched whole to avoid false positives.
 _VULNERABLE_TOKENS = frozenset({"dh", "dhe", "ec", "ecc", "mqv", "p-256", "p-384", "p-521", "p256", "p384", "p521"})
 
@@ -142,6 +143,26 @@ _OID_WORDS: dict[str, str] = {
     "2.16.840.1.101.3.4.4.2": "ml-kem",
     "2.16.840.1.101.3.4.4.3": "ml-kem",
 }
+# An AES key size stated beside the cipher (AES-256-GCM, 256-bit AES, JOSE A256GCM) or
+# after its mode (AES-GCM-256). Any other number in a name belongs to a digest, a tag or a KDF.
+_AES_MODE = (
+    r"(?:gcm(?:[^a-z0-9]?siv)?|ccm|cbc|ctr|cfb(?:128|8|1)?|ofb|ecb|ocb|eax|cmac|gmac"
+    r"|kwp?|(?:key[^a-z0-9]?)?wrap|nopadding|pkcs[57](?:padding)?)"
+)
+_AES_KEY_SIZE_RE = re.compile(
+    rf"aes(?:[^a-z0-9]*{_AES_MODE})*[^a-z0-9]*(128|192|256)(?![0-9])"
+    r"|(?<!sha)(?<!sha[^a-z0-9])(128|192|256)[^a-z0-9]?bits?[^a-z0-9]?aes"
+    r"|(?<![a-z0-9])a(128|192|256)(?:gcm|cbc|kw)"
+)
+_BARE_SIZE_RE = re.compile(r"\s*(128|192|256)(?:[^a-z0-9]?bits?)?\s*")
+_NAMED_KEY_SIZE_RE = re.compile(
+    r"(?<![0-9])(128|192|256)[^a-z0-9]?bits?[^a-z0-9]?key"
+    r"|key[^a-z0-9]?(?:size|length)?[^a-z0-9]*(128|192|256)(?![0-9])"
+)
+# Where a bare 256, or the size of "the key", may not be the AES key: it can be the digest's
+# size, and XTS, SIV and CBC with HMAC split one key into two of half the length
+# (IEEE 1619, RFC 5297, RFC 7518).
+_BARE_SIZE_UNCLEAR_RE = re.compile(r"sha(?![a-z])|shake|hmac|hs[0-9]|xts|(?<!gcm)(?<!gcm[^a-z0-9])siv")
 _SIG_ALGS_ARC = "2.16.840.1.101.3.4.3."
 _AES_ARC = "2.16.840.1.101.3.4.1."
 
@@ -173,6 +194,10 @@ def _oid_words(oid: str | None) -> str:
     return ""
 
 
+# OpenSSL 3 names the family as well: SHA2-384 is SHA-384.
+_SHA2_RE = re.compile(r"sha[-_ ]?2[-_ ]?(?=(?:224|256|384|512)(?![0-9]))")
+
+
 def _haystack(asset: CryptoAsset) -> str:
     parts = [
         asset.name,
@@ -184,7 +209,7 @@ def _haystack(asset: CryptoAsset) -> str:
         asset.normalized_curve,
         _oid_words(asset.oid),
     ]
-    return " ".join(p for p in parts if isinstance(p, str) and p).lower()
+    return _SHA2_RE.sub("sha-", " ".join(p for p in parts if isinstance(p, str) and p).lower())
 
 
 def _tokens(haystack: str) -> set[str]:
@@ -205,16 +230,27 @@ def identity_tokens(haystack: str) -> set[str]:
     return _tokens(haystack)
 
 
-def _classify_symmetric_or_hash(hay: str) -> tuple[PqcStatus, str, str] | None:
+def _aes_key_bits(asset: CryptoAsset) -> int | None:
+    """The smallest AES key size the asset states, or None when it states none."""
+    fields = [f.lower() for f in (asset.name, asset.algorithm_family, asset.parameter_set, _oid_words(asset.oid)) if f]
+    sizes = [int(size) for f in fields for match in _AES_KEY_SIZE_RE.findall(f) for size in match if size]
+    if not any(_BARE_SIZE_UNCLEAR_RE.search(f) for f in fields):
+        sizes += [int(size) for f in fields for match in _NAMED_KEY_SIZE_RE.findall(f) for size in match if size]
+        if bare := _BARE_SIZE_RE.fullmatch((asset.parameter_set or "").lower()):
+            sizes.append(int(bare[1]))
+    return min(sizes, default=None)
+
+
+def _classify_symmetric_or_hash(hay: str, aes_bits: int | None) -> tuple[PqcStatus, str, str] | None:
     """Symmetric ciphers and hashes (Grover-weakened, not Shor-broken), or None."""
     if "md5" in hay or re.search(r"sha-?1(?![0-9])", hay):
         return PqcStatus.REVIEW, "broken-hash", "Classically broken (collisions); remediate regardless of quantum"
     if any(t in hay for t in ("3des", "triple-des", "tripledes", "tdea", "des-ede", "des3")):
         return PqcStatus.REVIEW, "3DES", "Withdrawn (SP 800-67); legacy decrypt only, review usage"
     if "aes" in hay:
-        if "256" in hay or "192" in hay:
+        if aes_bits in (192, 256):
             return PqcStatus.SAFE, "AES", "Grover-resistant at >=192-bit keys"
-        if "128" in hay:
+        if aes_bits == 128:
             return PqcStatus.REVIEW, "AES-128", "~64-bit post-Grover; below the CNSA 2.0 256-bit bar, review"
         return PqcStatus.REVIEW, "AES", "Key size unspecified; AES-128 and AES-256 differ, review"
     if "chacha" in hay:
@@ -230,7 +266,7 @@ def _classify_symmetric_or_hash(hay: str) -> tuple[PqcStatus, str, str] | None:
 
 
 def _classify_identity(
-    hay: str, tokens: set[str], has_registry_curve: bool = False
+    hay: str, tokens: set[str], has_registry_curve: bool = False, aes_bits: int | None = None
 ) -> tuple[PqcStatus, str | None, str, bool]:
     """Return ``(status, family, reason, is_pqc_safe_family)`` from algorithm identity."""
     if any(s in hay for s in _PQC_SAFE_SUBSTRINGS):
@@ -239,14 +275,19 @@ def _classify_identity(
         return PqcStatus.REVIEW, "PQC-candidate", "Selected/stateful PQC, not a finalized FIPS standard; review", False
     # Any registry-identified elliptic curve implies EC crypto, whatever the
     # asset is called — every curve in the registry is Shor-breakable.
-    if any(s in hay for s in _VULNERABLE_SUBSTRINGS) or (tokens & _VULNERABLE_TOKENS) or has_registry_curve:
+    if (
+        any(s in hay for s in _VULNERABLE_SUBSTRINGS)
+        or _RSA_OR_SECT_RE.search(hay)
+        or (tokens & _VULNERABLE_TOKENS)
+        or has_registry_curve
+    ):
         return (
             PqcStatus.VULNERABLE,
             "classical-asymmetric",
             "Broken by Shor's algorithm (factoring / discrete log)",
             False,
         )
-    sym = _classify_symmetric_or_hash(hay)
+    sym = _classify_symmetric_or_hash(hay, aes_bits)
     if sym is not None:
         status, family, reason = sym
         return status, family, reason, False
@@ -263,7 +304,9 @@ def classify_crypto_asset(asset: CryptoAsset) -> PqcAssessment:
     """
     hay = _haystack(asset)
     tokens = _tokens(hay)
-    status, family, reason, is_pqc_safe = _classify_identity(hay, tokens, asset.normalized_curve is not None)
+    status, family, reason, is_pqc_safe = _classify_identity(
+        hay, tokens, asset.normalized_curve is not None, _aes_key_bits(asset)
+    )
 
     level = asset.nist_quantum_security_level
 

@@ -39,7 +39,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -53,8 +52,13 @@ from urllib.parse import urlparse
 import requests
 from django.conf import settings
 
-from sbomify.apps.plugins.builtins._spdx3_helpers import is_spdx3
-from sbomify.apps.plugins.builtins._spdx_shared import spdx2_root_spdxid
+from sbomify.apps.plugins.builtins._components import dict_entries
+from sbomify.apps.plugins.builtins._spdx3_helpers import extract_spdx3_elements, is_spdx3, spdx3_refs
+from sbomify.apps.plugins.builtins._spdx_shared import (
+    iter_spdx3_elements,
+    spdx2_root_spdxid,
+    spdx3_document_subjects,
+)
 from sbomify.apps.plugins.sdk.base import AssessmentPlugin, RetryLaterError, SBOMContext
 from sbomify.apps.plugins.sdk.enums import AssessmentCategory, ScanMode
 from sbomify.apps.plugins.sdk.results import (
@@ -102,7 +106,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
     that drives ``_is_passing`` for upstream consumers (BSI, FDA, etc.).
     """
 
-    VERSION = "2.2.0"
+    VERSION = "2.3.0"
 
     # Stored sources that can verify an SBOM without GitHub.
     _CRYPTO_FINDING_IDS = frozenset({"verification:signature-valid", "verification:provenance-digest"})
@@ -114,6 +118,9 @@ class SBOMVerificationPlugin(AssessmentPlugin):
     # --new-bundle-format is active (default in v3). actions/attest-build-provenance
     # emits https://slsa.dev/provenance/v1, which cosign aliases to "slsaprovenance1".
     GITHUB_ATTESTATION_PREDICATE_TYPE = "slsaprovenance1"
+    # ponytail: each one is a cosign run of up to DEFAULT_TIMEOUT, and all have to
+    # fit in the task's time limit. Filter on the predicate type if five is too few.
+    MAX_GITHUB_BUNDLES = 5
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
@@ -794,23 +801,21 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 },
             )
 
-        bundle_path = bundle.get("bundle_path")
-        if not isinstance(bundle_path, str):
-            return self._gha_finding(
-                "warning",
-                "GitHub Attestation Bundle Missing",
-                "Bundle download reported success but returned no path.",
-                metadata={"github_org": github_org, "github_repo": github_repo},
-            )
-
-        try:
-            verified = self._verify_with_cosign(sbom_path, Path(bundle_path), identity_regexp)
-        finally:
-            if os.path.exists(bundle_path):
-                try:
-                    os.unlink(bundle_path)
-                except OSError as exc:
-                    logger.debug("Failed to clean up cosign bundle %s: %s", bundle_path, exc)
+        # One digest can carry several attestations, such as one for the SBOM and
+        # one for the build. Any of them that verifies answers the question.
+        verified: dict[str, Any] = {}
+        messages: list[str] = []
+        for candidate in bundle["bundles"]:
+            try:
+                with tempfile.NamedTemporaryFile("w", suffix=".json") as handle:
+                    json.dump(candidate, handle)
+                    handle.flush()
+                    verified = self._verify_with_cosign(sbom_path, Path(handle.name), identity_regexp)
+            except OSError as exc:
+                verified = {"verified": False, "message": f"Failed to write bundle file: {exc}"}
+            if verified.get("verified"):
+                break
+            messages.append(verified["message"])
 
         if verified.get("verified"):
             return self._gha_finding(
@@ -825,15 +830,12 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                     "oidc_issuer": self.certificate_oidc_issuer,
                 },
             )
+        message = "; ".join(dict.fromkeys(messages))
         return self._gha_finding(
             "warning",
             "GitHub Attestation Verification Failed",
-            verified.get("message", "cosign verify-blob-attestation reported a failure."),
-            metadata={
-                "github_org": github_org,
-                "github_repo": github_repo,
-                "error": verified.get("message", "unknown"),
-            },
+            message,
+            metadata={"github_org": github_org, "github_repo": github_repo, "error": message},
         )
 
     @staticmethod
@@ -888,7 +890,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return max(delays, default=3600)
 
     def _download_github_bundle(self, org: str, repo: str, digest: str) -> dict[str, Any]:
-        """Fetch the attestation bundle from GitHub's public Attestations API.
+        """Fetch the attestation bundles from GitHub's public Attestations API.
 
         Raises ``AttestationNotYetAvailableError`` on ``404`` and
         ``GitHubRateLimitedError`` on a rate limit so the task layer can
@@ -956,23 +958,14 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 "success": False,
                 "error": f"GitHub API returned an invalid JSON response: {exc}",
             }
-        attestations = data.get("attestations", [])
-        if not attestations:
+        attestations = data.get("attestations") if isinstance(data, dict) else None
+        if not isinstance(attestations, list) or not attestations:
             return {"success": False, "error": "No attestations returned from GitHub API"}
 
-        bundle = attestations[0].get("bundle")
-        if not bundle:
+        bundles = [a["bundle"] for a in attestations if isinstance(a, dict) and a.get("bundle")]
+        if not bundles:
             return {"success": False, "error": "Attestation response missing bundle data"}
-
-        # mkstemp creates files with 0o600 by default, avoiding the
-        # post-creation chmod race that ``NamedTemporaryFile`` permits.
-        try:
-            fd, temp_path = tempfile.mkstemp(suffix=".json")
-            with os.fdopen(fd, "w") as handle:
-                json.dump(bundle, handle)
-            return {"success": True, "bundle_path": temp_path}
-        except OSError as exc:
-            return {"success": False, "error": f"Failed to write bundle file: {exc}"}
+        return {"success": True, "bundles": bundles[: self.MAX_GITHUB_BUNDLES]}
 
     def _verify_with_cosign(
         self,
@@ -1043,11 +1036,10 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return resolved
 
     def _extract_vcs_info_cyclonedx(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        for path in (
-            sbom_data.get("metadata", {}).get("component", {}).get("externalReferences", []),
-            sbom_data.get("externalReferences", []),
-        ):
-            url = self._find_vcs_url_cyclonedx(path)
+        metadata = sbom_data.get("metadata")
+        subject = metadata.get("component") if isinstance(metadata, dict) else None
+        for owner in dict_entries([subject, sbom_data]):
+            url = self._find_vcs_url_cyclonedx(owner.get("externalReferences"))
             if url:
                 parsed = self._parse_github_url(url)
                 if parsed:
@@ -1057,8 +1049,8 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         # difference matters to anything that puts the name in front of a
         # reader: this is somebody else's project, and advice to go and change
         # that workflow is advice about a repository they do not own.
-        for comp in sbom_data.get("components", []):
-            url = self._find_vcs_url_cyclonedx(comp.get("externalReferences", []))
+        for comp in dict_entries(sbom_data.get("components")):
+            url = self._find_vcs_url_cyclonedx(comp.get("externalReferences"))
             if url:
                 parsed = self._parse_github_url(url)
                 if parsed:
@@ -1066,33 +1058,43 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return None
 
     def _extract_vcs_info_spdx3(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        elements = sbom_data.get("@graph", sbom_data.get("elements", []))
-        for element in elements:
-            elem_type = element.get("type", element.get("@type", ""))
-            if "software_Package" not in elem_type and elem_type != "Package":
-                continue
+        def spdx_id(element: dict[str, Any]) -> str:
+            return str(element.get("spdxId") or element.get("@id") or "")
 
-            download_location = element.get("software_downloadLocation", "")
-            if download_location and download_location not in ("NOASSERTION", "NONE"):
-                vcs_url = self._parse_spdx_download_location(download_location) or download_location
-                parsed = self._parse_github_url(vcs_url)
+        # The document can name an Sbom as its root, which names the package in turn.
+        _, subjects = spdx3_document_subjects(sbom_data)
+        for element in iter_spdx3_elements(sbom_data):
+            if spdx_id(element) in subjects:
+                subjects.update(ref for ref in spdx3_refs(element.get("rootElement")) if isinstance(ref, str))
+
+        # The subject is read first. Any other package is a dependency, whose
+        # repository never attests this SBOM, and its answer is tagged so.
+        _, packages, *_ = extract_spdx3_elements(sbom_data)
+        for package in sorted(packages, key=lambda package: spdx_id(package) not in subjects):
+            if parsed := self._vcs_info_of_spdx3_package(package):
+                return {**parsed, "source": "document" if spdx_id(package) in subjects else "package"}
+        return None
+
+    def _vcs_info_of_spdx3_package(self, element: dict[str, Any]) -> dict[str, str] | None:
+        download_location = element.get("software_downloadLocation", "")
+        if download_location and download_location not in ("NOASSERTION", "NONE"):
+            vcs_url = self._parse_spdx_download_location(download_location) or download_location
+            parsed = self._parse_github_url(vcs_url)
+            if parsed:
+                return parsed
+
+        for ref in dict_entries(element.get("externalRef")):
+            if str(ref.get("externalRefType", "")).lower() != "vcs":
+                continue
+            locators = ref.get("locator") or []
+            for locator in locators if isinstance(locators, list) else [locators]:
+                parsed = self._parse_github_url(locator) if locator else None
                 if parsed:
                     return parsed
-
-            for ref in element.get("externalRef", []):
-                if str(ref.get("externalRefType", "")).lower() != "vcs":
-                    continue
-                locators = ref.get("locator") or []
-                if isinstance(locators, str):
-                    locators = [locators]
-                for locator in locators:
-                    parsed = self._parse_github_url(locator) if locator else None
-                    if parsed:
-                        return parsed
         return None
 
     def _extract_vcs_info_spdx(self, sbom_data: dict[str, Any]) -> dict[str, str] | None:
-        packages = sbom_data.get("packages", [])
+        packages = dict_entries(sbom_data.get("packages"))
         if not packages:
             return None
 
@@ -1103,7 +1105,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         # with no GitHub reference names no repository: packages[0] would be a
         # dependency, whose repository never attests this SBOM.
         if (root := spdx2_root_spdxid(sbom_data)) is not None:
-            subject = next((pkg for pkg in packages if isinstance(pkg, dict) and pkg.get("SPDXID") == root), None)
+            subject = next((pkg for pkg in packages if pkg.get("SPDXID") == root), None)
             parsed = self._vcs_info_of_spdx_package(subject) if subject is not None else None
             return {**parsed, "source": "document"} if parsed else None
         return self._vcs_info_of_spdx_package(packages[0])
@@ -1117,7 +1119,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
                 if parsed:
                     return parsed
 
-        for ref in main_pkg.get("externalRefs", []):
+        for ref in dict_entries(main_pkg.get("externalRefs")):
             if str(ref.get("referenceType", "")).lower() == "vcs":
                 locator = ref.get("referenceLocator", "")
                 parsed = self._parse_github_url(locator) if locator else None
@@ -1126,16 +1128,16 @@ class SBOMVerificationPlugin(AssessmentPlugin):
         return None
 
     @staticmethod
-    def _parse_spdx_download_location(download_location: str) -> str | None:
-        if not download_location.startswith("git+"):
+    def _parse_spdx_download_location(download_location: Any) -> str | None:
+        if not isinstance(download_location, str) or not download_location.startswith("git+"):
             return None
         url_part = download_location[4:]
         if "@" in url_part:
             url_part = url_part.rsplit("@", 1)[0]
         return url_part
 
-    def _find_vcs_url_cyclonedx(self, external_refs: list[dict[str, Any]]) -> str | None:
-        for ref in external_refs:
+    def _find_vcs_url_cyclonedx(self, external_refs: Any) -> str | None:
+        for ref in dict_entries(external_refs):
             ref_type = str(ref.get("type", "")).lower()
             url = str(ref.get("url", ""))
             if ref_type in ("vcs", "git") and self._is_github_url(url):
@@ -1154,7 +1156,19 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             return False
 
     @staticmethod
-    def _parse_github_url(url: str) -> dict[str, str] | None:
+    def _github_repository(org: str, repo: str) -> dict[str, str] | None:
+        """The repository, or None when the names are not ones GitHub allows.
+
+        The document chose both, and both go into a GitHub API address.
+        """
+        if all(re.fullmatch(r"(?!\.{1,2}$)[A-Za-z0-9._-]+", name) for name in (org, repo)):
+            return {"org": org, "repo": repo}
+        return None
+
+    @staticmethod
+    def _parse_github_url(url: Any) -> dict[str, str] | None:
+        if not isinstance(url, str):
+            return None
         # ``removesuffix`` (PEP 616) strips the literal ``.git`` extension.
         # The previously-used ``rstrip('.git')`` was a longstanding bug:
         # ``rstrip`` treats its argument as a *charset*, so "widget" → "widge".
@@ -1162,7 +1176,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             path = url.removeprefix("git@github.com:").removesuffix(".git")
             parts = path.split("/")
             if len(parts) >= 2:
-                return {"org": parts[0], "repo": parts[1].split("@")[0]}
+                return SBOMVerificationPlugin._github_repository(parts[0], parts[1].split("@")[0])
             return None
         try:
             parsed = urlparse(url)
@@ -1171,7 +1185,7 @@ class SBOMVerificationPlugin(AssessmentPlugin):
             path = parsed.path.strip("/").removesuffix(".git")
             parts = path.split("/")
             if len(parts) >= 2:
-                return {"org": parts[0], "repo": parts[1].split("@")[0]}
+                return SBOMVerificationPlugin._github_repository(parts[0], parts[1].split("@")[0])
         except Exception as exc:
             logger.debug("Failed to parse GitHub URL %r: %s", url, exc)
         return None

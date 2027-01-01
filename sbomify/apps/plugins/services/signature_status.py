@@ -36,12 +36,13 @@ class SignatureStatus:
         return f"{signed_by} ({self.issuer})" if self.issuer else signed_by
 
 
-def get_signature_status(sbom_id: str) -> ServiceResult[SignatureStatus]:
+def get_signature_status(sbom_id: str, *, settled_only: bool = False) -> ServiceResult[SignatureStatus]:
+    """``settled_only`` answers from the last completed check, even while a newer one is queued or at work."""
     runs = AssessmentRun.objects.filter(sbom_id=sbom_id, plugin_name=PLUGIN_NAME).order_by("-created_at")
     latest = runs.only("id", "status").first()
     if latest is None:
         return ServiceResult.success(SignatureStatus("unverified"))
-    if latest.status in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+    if not settled_only and latest.status in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
         return ServiceResult.success(SignatureStatus("checking"))
 
     completed = runs.filter(status=RunStatus.COMPLETED.value).first()

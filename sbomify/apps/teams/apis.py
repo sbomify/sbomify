@@ -278,7 +278,9 @@ def update_team_branding_field(
 # Branding files are served straight from the public media bucket, so whether
 # one is stored, and its extension and ContentType, follow from its bytes and
 # never from the filename or type the client sent.
-_INVALID_BRANDING_IMAGE = "Upload a PNG, JPEG or WebP image, or a plain SVG under 1 MB."
+_INVALID_BRANDING_IMAGE = "Upload a PNG, JPEG or WebP image of 10 MB or less, or a plain SVG under 1 MB."
+# An image is read whole into memory to be stored, so it is held to what a logo needs.
+_MAX_BRANDING_IMAGE_BYTES = 10 * 1024 * 1024
 # Checking an SVG runs Python for every element and attribute, so SVGs get a size cap of their own.
 _MAX_SVG_BYTES = 1024 * 1024
 
@@ -392,6 +394,15 @@ def _branding_image_type(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _branding_file_type(file: DjangoUploadedFile) -> tuple[str, str] | None:
+    """``_branding_image_type`` of an upload, told by its size and first bytes alone."""
+    if (file.size or 0) > _MAX_BRANDING_IMAGE_BYTES:
+        return None
+    file.seek(0)
+    # A raster is typed by its signature and a longer SVG fails the cap, so one byte past it is enough.
+    return _branding_image_type(file.read(_MAX_SVG_BYTES + 1))
+
+
 def generate_branding_filename(team: Workspace, field: str, extension: str) -> str:
     unique_id = str(uuid.uuid4())
     return f"team_{team.key}_{field}_{unique_id}{extension}"
@@ -479,9 +490,7 @@ def update_team_branding(
     images: dict[str, tuple[DjangoUploadedFile, str, str]] = {}
     for field in ["icon", "logo"]:
         if (file := request.FILES.get(field)) and not getattr(payload, f"{field}_pending_deletion", False):
-            file.seek(0)
-            # A raster is typed by its signature and a longer SVG fails the cap, so one byte past it is enough.
-            if not (image_type := _branding_image_type(file.read(_MAX_SVG_BYTES + 1))):
+            if not (image_type := _branding_file_type(file)):
                 return 400, {"detail": _INVALID_BRANDING_IMAGE, "error_code": ErrorCode.VALIDATION_ERROR}
             images[field] = (file, *image_type)
 
@@ -565,9 +574,7 @@ def upload_branding_file(
     if not can(request, "workspace:administer", team):
         return 403, {"detail": "Forbidden", "error_code": ErrorCode.FORBIDDEN}
 
-    file.seek(0)
-    # As in update_team_branding, one byte past the SVG cap is enough to type the file.
-    if not (image_type := _branding_image_type(file.read(_MAX_SVG_BYTES + 1))):
+    if not (image_type := _branding_file_type(file)):
         return 400, {"detail": _INVALID_BRANDING_IMAGE, "error_code": ErrorCode.VALIDATION_ERROR}
 
     branding_data = _normalize_branding_payload(team.branding_info)

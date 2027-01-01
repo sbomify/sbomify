@@ -94,6 +94,8 @@ class SBOMContext:
             manual).
         signature_blob_key: S3 key for the stored cryptographic signature (if attached).
         signature_type: Signature format (e.g., 'cosign-bundle', 'pgp-detached').
+        signature_verified: True when SBOM Verification found the stored signature itself valid. Only
+            looked up for a plugin that declares a dependency, and False for every other plugin.
         provenance_blob_key: S3 key for the stored in-toto DSSE provenance envelope (if attached).
         rerun_requested: True on the first attempt of a run a person asked for. A plugin that
             keeps its work in an outside service can start over there, where it would
@@ -111,6 +113,7 @@ class SBOMContext:
     release_id: str | None = None
     signature_blob_key: str | None = None
     signature_type: str | None = None
+    signature_verified: bool = False
     provenance_blob_key: str | None = None
     rerun_requested: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
