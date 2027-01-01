@@ -97,12 +97,27 @@ def _apply_session_timeouts(connection: BaseDatabaseWrapper) -> None:
         _log(f"[release] {env_var}={value}")
 
 
+def _explain_tls_failure(error: Exception) -> None:
+    """Say which setting to change when the database connection fails over TLS.
+
+    libpq names the problem but not the sbomify setting, and this script is the
+    first thing in a deployment that talks to the database.
+    """
+    if any(word in str(error).lower() for word in ("ssl", "certificate", "encryption")):
+        _log(
+            "[release] ERROR: no TLS connection to the database. sbomify checks the server certificate unless the "
+            "database runs on the same host. For a private CA set DATABASE_SSLROOTCERT to its certificate file. For "
+            "another mode set DATABASE_SSLMODE, or sslmode in DATABASE_URL. With the Helm chart set "
+            "database.sslRootCert or database.sslMode. See 'PostgreSQL TLS' in docs/deployment.md."
+        )
+
+
 def main() -> None:
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "sbomify.settings")
     django.setup()
 
     from django.core.management import call_command
-    from django.db import connection, connections
+    from django.db import OperationalError, connection, connections
 
     lock_timeout = float(os.environ.get("MIGRATION_LOCK_WAIT_SECONDS", "600"))
     # Advisory locks are PostgreSQL-specific; skip the guard on other backends
@@ -118,7 +133,11 @@ def main() -> None:
         # that is still running, which is precisely the window this is meant to
         # close.
         lock_connection = connections.create_connection("default")
-        lock_connection.connect()
+        try:
+            lock_connection.ensure_connection()
+        except OperationalError as e:
+            _explain_tls_failure(e)
+            raise
 
         if not _acquire_migration_lock(lock_connection, lock_timeout):
             _log(
