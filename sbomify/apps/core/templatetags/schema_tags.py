@@ -114,4 +114,4 @@ def schema_org_metadata() -> Any:
     json_ld = json.dumps(schema)
     # mark_safe is safe here because the schema is built only from trusted backend data (billing plans, Stripe prices),
     # and json.dumps ensures proper escaping. No user-supplied data is included in the output.
-    return mark_safe(f'<script type="application/ld+json">{json_ld}</script>')  # nosec
+    return mark_safe(f'<script type="application/ld+json">{json_ld}</script>')  # nosec B308 B703 - no user input
