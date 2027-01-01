@@ -163,7 +163,8 @@ norecursedirs = ["screencasts"]
 
 
 filterwarnings = [
-    # A deprecated call in our own code fails the test. Later entries win.
+    # A deprecation warning attributed to our own modules fails the test. Later
+    # entries win.
     "error::DeprecationWarning:sbomify",
     "error::PendingDeprecationWarning:sbomify",
     # Known uses of our own. csrf=True on the API is kept on purpose: it checks
@@ -173,6 +174,7 @@ filterwarnings = [
     "ignore:.*health_check:DeprecationWarning",
     # Third party. Drop an entry once the package has fixed it.
     "ignore::DeprecationWarning:allauth",
+    # Also hides class Config in our own ninja schemas, which Pydantic reports there.
     "ignore::DeprecationWarning:ninja",
     "ignore:.*iscoroutinefunction:DeprecationWarning:sentry_sdk",
     "ignore::DeprecationWarning:weasyprint",

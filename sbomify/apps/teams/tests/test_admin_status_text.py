@@ -1,4 +1,4 @@
-"""The admin status columns: fixed markup stays HTML, values are escaped."""
+"""The custom domain status column keeps its markup as HTML."""
 
 from django.contrib.admin.sites import AdminSite
 
