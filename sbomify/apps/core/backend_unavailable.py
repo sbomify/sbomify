@@ -18,22 +18,37 @@ the request by a ``got_request_exception`` receiver instead, which fires for
 exceptions raised in views and middleware alike, and read back here. Being
 outside the stale cache lets a Trust Center page be replayed first; only what it
 could not answer becomes a 503.
+
+``NoDatabaseMiddleware`` sits inside both, and answers a request the web server
+had no turn for, so that an outage in which connecting hangs still leaves the
+stored pages up.
 """
 
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
+from django.conf import settings
 from django.core.signals import got_request_exception
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, JsonResponse
 
+from sbomify.apps.core.stale_cache import _DB_UNAVAILABLE_ATTR
 from sbomify.backend_outage import report_backend_outage
 
 #: Matches the backoff ceiling the Redis clients use and the rate limiter's
 #: outage hint: a blip is usually over by then.
 RETRY_AFTER_SECONDS = 5
+
+#: Set in the ASGI scope of a request that must not use the database. See ``MCPRouter._to_django``.
+NO_DATABASE = "sbomify.no_database"
+
+#: How long after a failed connection Postgres counts as down. Longer than an
+#: attempt to connect takes to fail, so one that hangs leaves no gap.
+_DOWN_FOR_SECONDS = 30.0
+_postgres_failed_at = float("-inf")
 
 _UNAVAILABLE_ATTR = "_sbomify_backend_unavailable"
 _MESSAGE = "The service is temporarily unavailable. Please try again in a moment."
@@ -45,10 +60,14 @@ def _record_backend_unavailable(sender: Any, request: HttpRequest | None = None,
     Sent from inside Django's exception handling, so ``sys.exc_info()`` is the
     exception being turned into a 500.
     """
+    global _postgres_failed_at
+
     exc = sys.exc_info()[1]
     if exc is None:
         return
     backend = report_backend_outage(exc, "web request")
+    if backend == "postgres":
+        _postgres_failed_at = time.monotonic()
     if backend is not None and request is not None:
         setattr(request, _UNAVAILABLE_ATTR, backend)
 
@@ -91,3 +110,28 @@ class BackendUnavailableMiddleware:
         if response.status_code == 500 and getattr(request, _UNAVAILABLE_ATTR, None):
             return backend_unavailable_response(request)
         return response
+
+
+class NoDatabaseMiddleware:
+    """Answer a request marked ``NO_DATABASE`` here, before anything further in opens a connection.
+
+    That is a request for a static file, which WhiteNoise has answered already if
+    there is one, and a request the web server had no turn for. The second gets the
+    503 of an outage. While Postgres is down it is marked as failed by that outage
+    too, and the stale cache replays the page if it has a copy.
+
+    Only then: a copy can be a day old, and whoever keeps the server busy could
+    otherwise read a page its workspace has taken down since.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if not getattr(request, "scope", {}).get(NO_DATABASE):
+            return self.get_response(request)
+        if request.path.startswith(settings.STATIC_URL):
+            return HttpResponseNotFound()
+        if time.monotonic() - _postgres_failed_at < _DOWN_FOR_SECONDS:
+            setattr(request, _DB_UNAVAILABLE_ATTR, True)
+        return backend_unavailable_response(request)

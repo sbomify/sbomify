@@ -1,21 +1,25 @@
+import json
 import math
-from copy import deepcopy
 from datetime import datetime, timedelta
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.core.serializers.json import DjangoJSONEncoder
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.utils.module_loading import import_string
 from ninja import NinjaAPI
-from ninja.errors import Throttled
+from ninja.errors import Throttled, ValidationErrorContext
+from ninja.errors import ValidationError as NinjaValidationError
+from ninja.parser import Parser
 from ninja.renderers import JSONRenderer
 
 from sbomify.api_schema_variants import SchemaVariants
 from sbomify.api_versioning import clone_router
 from sbomify.apps.access_tokens.throttling import AccessTokenRateThrottle, AnonymousIPRateThrottle
+from sbomify.apps.core.parse_budget import parsed_size_estimate
 from sbomify.apps.core.schemas import DEFAULT_ERROR_CODE_BY_STATUS
 
 try:
@@ -54,6 +58,46 @@ class UTCZRenderer(JSONRenderer):
         return super().render(request, data, response_status=response_status)
 
 
+# How a 422 for a payload that fails its schema is kept short: the first few
+# errors, each clipped, and past a thousand only the count, because building
+# the list is itself a dict for every error.
+_VALIDATION_ERRORS_SHOWN = 10
+_VALIDATION_ERRORS_LISTED_UP_TO = 1000
+_VALIDATION_TEXT_MAX = 300
+# A list of no more than the errors shown, and no longer than this in all, goes out as ninja wrote it.
+_VALIDATION_UNCHANGED_UP_TO = 4096
+
+
+def _clipped(value: Any) -> Any:
+    return value[:_VALIDATION_TEXT_MAX] if isinstance(value, str) else value
+
+
+class _TooManyValues(ValueError):
+    """What ``BudgetedParser`` refuses a body with. Ninja wraps it, and ``on_exception`` reads it back."""
+
+
+_TOO_MANY_VALUES = "This request holds too many small values to process at once. Send it in smaller parts."
+
+
+class BudgetedParser(Parser):
+    """Ninja's JSON parser, refusing a body that would parse into many times its size.
+
+    Django holds the body to ``DATA_UPLOAD_MAX_MEMORY_SIZE``, but a body of tiny
+    values still becomes a great many objects, and where they fail a schema
+    pydantic keeps an error for each one: several hundred bytes apiece, and
+    one for every member of a union that tried the value. Sized from the
+    bytes, at five times the ceiling. The densest real call measured, four
+    thousand full triage decisions, comes to two thirds of that, and a body
+    of plain text at the ceiling to two fifths.
+    """
+
+    def parse_body(self, request: HttpRequest) -> Any:
+        body = request.body
+        if parsed_size_estimate(body) > 5 * settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+            raise _TooManyValues
+        return json.loads(body)
+
+
 class CachedSchemaNinjaAPI(NinjaAPI):
     """NinjaAPI that builds its OpenAPI document once per process.
 
@@ -64,14 +108,52 @@ class CachedSchemaNinjaAPI(NinjaAPI):
     document that cannot change once the routers are mounted.
 
     Keyed on ``path_prefix`` because the same API object renders a different
-    document for each prefix it is mounted under. Callers get a deep copy, so
-    one that edits the dict it was handed cannot corrupt what the next request
-    serves; copying costs milliseconds, generating costs the second.
+    document for each prefix it is mounted under. Every caller gets the cached
+    dict itself and must not edit it: a copy took nine times as long as
+    writing the JSON.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("parser", BudgetedParser())
         super().__init__(*args, **kwargs)
         self._openapi_schema_cache: dict[str, Any] = {}
+
+    def validation_error_from_error_contexts(
+        self, error_contexts: list[ValidationErrorContext[Any]]
+    ) -> NinjaValidationError:
+        """The 422 for a payload that fails its schema, in bounded space.
+
+        Ninja's own lists every error. One invalid list item can be several
+        errors, and an enum error spells out every allowed value twice, so
+        2 KB of invalid licences was answered with 24 MB. A short list is
+        ninja's own, unchanged. A longer one is cut to the first few errors,
+        without their context and with long text clipped, and says how many
+        more there are.
+        """
+        total = sum(context.pydantic_validation_error.error_count() for context in error_contexts)
+        if total > _VALIDATION_ERRORS_LISTED_UP_TO:
+            return NinjaValidationError([{"type": "too_many_errors", "loc": [], "msg": f"{total} validation errors"}])
+        own = super().validation_error_from_error_contexts(error_contexts)
+        if total <= _VALIDATION_ERRORS_SHOWN and len(str(own.errors)) <= _VALIDATION_UNCHANGED_UP_TO:
+            return own
+        errors = own.errors
+        shown: list[dict[str, Any]] = [
+            {"type": error["type"], "loc": [_clipped(part) for part in error["loc"]], "msg": _clipped(error["msg"])}
+            for error in errors[:_VALIDATION_ERRORS_SHOWN]
+        ]
+        if total > len(shown):
+            shown.append({"type": "more_errors", "loc": [], "msg": f"and {total - len(shown)} more"})
+        return NinjaValidationError(shown)
+
+    def on_exception(self, request: HttpRequest, exc: Any) -> HttpResponse:
+        """Tell the caller why ``BudgetedParser`` refused a body.
+
+        Ninja answers whatever a parser raises with "Cannot parse request
+        body", which sends the owner of valid JSON looking for a syntax error.
+        """
+        if isinstance(getattr(exc, "__cause__", None), _TooManyValues):
+            return self.create_response(request, {"detail": _TOO_MANY_VALUES}, status=400)
+        return super().on_exception(request, exc)
 
     def get_openapi_schema(self, *, path_prefix: str | None = None, path_params: dict[str, Any] | None = None) -> Any:
         if path_prefix is None:
@@ -82,7 +164,7 @@ class CachedSchemaNinjaAPI(NinjaAPI):
             # the last write winning is harmless and no lock is needed.
             schema = super().get_openapi_schema(path_prefix=path_prefix)
             self._openapi_schema_cache[path_prefix] = schema
-        return deepcopy(schema)
+        return schema
 
 
 api = CachedSchemaNinjaAPI(
@@ -236,7 +318,22 @@ def _register_throttle_handler(api_object: NinjaAPI) -> None:
         return response
 
 
+def _register_too_big_handler(api_object: NinjaAPI) -> None:
+    """413 in the API's own JSON for a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
+
+    Django raises it when ninja reaches for the body, before anything is
+    parsed. Ninja has no handler of its own, so the caller got Django's bare
+    400 page. Registered per API object, for the reason given above.
+    """
+
+    @api_object.exception_handler(RequestDataTooBig)
+    def _on_too_big(request: Any, exc: RequestDataTooBig) -> Any:
+        detail = f"Request body over {settings.DATA_UPLOAD_MAX_MEMORY_SIZE} bytes."
+        return api_object.create_response(request, {"detail": detail}, status=413)
+
+
 _register_throttle_handler(api)
+_register_too_big_handler(api)
 
 
 # Every router is mounted once per API version. v1 is the surface we shipped;
@@ -347,6 +444,7 @@ def _v2_path_rewriter(dotted: str) -> Any:
 # keys components by model name, so a schema converted twice would render as
 # two components that only differ by identity.
 _register_throttle_handler(api_v2)
+_register_too_big_handler(api_v2)
 
 _v2_schemas = SchemaVariants()
 

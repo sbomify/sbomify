@@ -24,6 +24,7 @@ from django.http import HttpRequest
 
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.services.results import ServiceResult
+from sbomify.apps.core.statement_timeout import lift_statement_timeout
 
 from .models import RETENTION_DEFAULT_DAYS, RETENTION_MAX_DAYS, RETENTION_MIN_DAYS, AuditEvent, Outcome
 from .recorder import Target, plan_has_audit_log, record
@@ -180,6 +181,8 @@ def _row(event: AuditEvent) -> list[Any]:
 
 
 def _export_queryset(workspace_id: int, filters: AuditFilters) -> Iterator[AuditEvent]:
+    # The database gathers the whole file in the statement that opens the cursor.
+    lift_statement_timeout()
     return _filtered(workspace_id, filters)[:MAX_EXPORT_ROWS].iterator(chunk_size=2000)
 
 

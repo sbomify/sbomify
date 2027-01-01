@@ -388,6 +388,23 @@ async def test_a_tool_refuses_an_argument_it_does_not_take(make_token):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_invalid_arguments_get_a_short_answer(make_token):
+    """FastMCP renders every pydantic error with its input, before the tool wrapper and its
+    response cap: 8 KB of invalid list items came back as 1.6 MB."""
+    token = await sync_to_async(make_token)(SCOPE_PRESETS["read_only"])
+    arguments = {"component_id": "x"}
+
+    async with mcp_http() as client:
+        invalid = await call_tool(client, token, "update_component_metadata", arguments | {"licenses": [1] * 4000})
+        crowded = await call_tool(client, token, "update_component_metadata", arguments | {"clear": ["x"] * 50_000})
+
+    assert len(invalid.content) < 2000
+    assert "Invalid arguments: 8000 validation errors" in invalid.text
+    assert "more than 50000 values" in crowded.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 async def test_a_guest_is_refused_the_license_tools(mcp_owner, make_token):
     """The license list is reference data, but a guest is refused every tool, these included."""
     from sbomify.apps.teams.models import Member

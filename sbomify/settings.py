@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 import asyncio
 import logging
 import os
+import socket
 import sys
 import warnings
 from collections.abc import Mapping
@@ -186,33 +187,67 @@ def _megabytes_from_env(name: str, default_mb: int) -> int:
     return (megabytes if megabytes > 0 else default_mb) * 1024 * 1024
 
 
-# The ceiling on a request body Django will read into memory (its own default is
-# 2.5 MB). SBOM uploads are the large bodies here: a Yocto SPDX 3 image SBOM runs
-# to tens of megabytes, because SPDX 3 makes every relationship a standalone
-# element rather than an entry in an array.
-#
-# Keep this at or above sbomify.apps.sboms.apis.SBOM_MAX_UPLOAD_SIZE. Below it,
-# the endpoint's own limit never runs and never reports: Django raises
-# RequestDataTooBig while reading the body, so a document inside the advertised
-# cap is refused with no message naming a size. That is what this setting sitting
-# at 20 MB under a 100 MB endpoint cap did.
-DATA_UPLOAD_MAX_MEMORY_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
-
 # What any artifact upload may weigh: SBOM, CBOM, HBOM, AI BOM, SaaSBOM, VEX and
 # documents. One number so the formats cannot drift apart, and so a document is
-# not held to a different limit from the SBOM beside it.
+# not held to a different limit from the SBOM beside it. SBOM uploads are the
+# large bodies here: a Yocto SPDX 3 image SBOM runs to tens of megabytes, because
+# SPDX 3 makes every relationship a standalone element rather than an entry in
+# an array.
 #
-# Documents arrive as multipart file uploads, which Django does not measure
-# against DATA_UPLOAD_MAX_MEMORY_SIZE, so that path enforces this itself.
-ARTIFACT_MAX_UPLOAD_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# The env var keeps the name it had when this number was also the ceiling below.
+# Deployments set it to size their uploads, and that is all it does now.
+ARTIFACT_MAX_UPLOAD_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
 
 # Optional: hold BOMs to something smaller than the shared ceiling. Clamped to
-# it, because a cap above the body ceiling is unreachable, Django refuses the
-# body first and the caller never sees this limit's message.
+# it, so the two limits cannot disagree about which one a caller is told.
 SBOM_MAX_UPLOAD_SIZE = min(
     _megabytes_from_env("SBOM_MAX_UPLOAD_SIZE_MB", ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)),
     ARTIFACT_MAX_UPLOAD_SIZE,
 )
+
+# The ceiling on a body Django reads into memory on every other route: a form,
+# or the JSON django-ninja parses before the view and its rate limit run, for a
+# caller nobody has authenticated yet. Django's own default. Parsed JSON takes
+# many times its size, so at the artifact ceiling one request to any route could
+# ask a worker for more memory than its pod has.
+#
+# A route whose body is an artifact reads it with its own limit instead, once it
+# knows who is asking: sbomify.apps.core.request_body.read_body. Multipart file
+# uploads are not measured against this, their views hold them to the artifact
+# ceiling themselves.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2_621_440
+
+# What the server accepts of any request body before it stops reading, and how
+# long the body may take to arrive (MCPRouter in sbomify/asgi.py). Django spools
+# a body to disk before it routes or authenticates the request, so this is the
+# only limit a stranger's upload meets. A megabyte over the artifact ceiling,
+# for the multipart framing around a document of exactly that size.
+REQUEST_BODY_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE + 1024 * 1024
+# A body has this long, plus the time what has arrived so far takes at the
+# minimum rate below. A flat deadline had to be either too long for a stalled
+# client or too short for a large upload on a slow link: 300 seconds for 100 MB
+# is 2.8 Mbit/s sustained. At 1 Mbit/s the largest body has the time it needs,
+# and a client that sends nothing still gets these 300 seconds only. Once a
+# body is large enough to hold a slot (below), the slack is 30 seconds.
+REQUEST_BODY_SECONDS = _env_positive_float(os.environ.get("REQUEST_BODY_SECONDS"), 300.0)
+REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
+# How many request bodies large enough to be written to disk one worker process
+# takes in at once. Each is at most REQUEST_BODY_MAX_SIZE on disk, twice that
+# for a multipart upload (the body, then the file parsed out of it), so a
+# process takes in no more than slots x 2 x 101 MiB of temporary files at a
+# time. A body that finds no free slot waits, then gets a 503. Bodies under
+# 2.5 MB stay in memory and never need one. The slot is kept until the request
+# is finished, which is when its files go.
+REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
+
+# How many requests one worker process works on at once, /mcp aside (below).
+# Each has its own thread and its own database connection, so without a limit
+# a slow database gathers requests until PostgreSQL has no connection left for
+# anyone, the workers included. The default compose stack runs four processes,
+# each with one more for its websockets, and nine worker threads:
+# 4 x (12 + 8 + 1) + 9 is inside PostgreSQL's default of 100. See MCPRouter in
+# sbomify/asgi.py for what counts and what does not.
+WEB_MAX_CONCURRENT_REQUESTS = max(1, int(_env_positive_float(os.environ.get("WEB_MAX_CONCURRENT_REQUESTS"), 12.0)))
 
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.
@@ -231,17 +266,22 @@ SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 # just log violations to their console. Set it to make the rollout actionable.
 CSP_ENFORCE = _env_bool(os.environ.get("CSP_ENFORCE"), default=False)
 CSP_REPORT_URI = os.environ.get("CSP_REPORT_URI", "")
+POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
+POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# Where a page loads posthog-js from. The slash covers every path below the host.
+_posthog_assets = POSTHOG_HOST.strip().rstrip("/").replace(".i.posthog.com", "-assets.i.posthog.com") + "/"
 CONTENT_SECURITY_POLICY = os.environ.get(
     "CONTENT_SECURITY_POLICY",
     "; ".join(
         [
             "default-src 'self'",
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com",
-            "style-src 'self' 'unsafe-inline'",
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://challenges.cloudflare.com"
+            + (f" {_posthog_assets}" if POSTHOG_API_KEY else ""),
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "img-src 'self' data: blob: https:",
-            "font-src 'self' data:",
+            "font-src 'self' data: https://fonts.gstatic.com",
             "connect-src 'self' https: wss: ws:",
-            "frame-src 'self' https://js.stripe.com https://hooks.stripe.com",
+            "frame-src 'self' https://js.stripe.com https://hooks.stripe.com https://challenges.cloudflare.com",
             "frame-ancestors 'self'",
             "base-uri 'self'",
             "object-src 'none'",
@@ -329,6 +369,8 @@ API_V1_SUNSET = _sunset_date("API_V1_SUNSET", "none")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Before anything that reads the database: static files load while it is down.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     # Turns a 500 caused by an unreachable Postgres or Redis into a 503 with
     # Retry-After. Outside the stale cache so a Trust Center page is replayed
     # first, and only what that cannot answer becomes a 503.
@@ -336,6 +378,8 @@ MIDDLEWARE = [
     # Outermost of the rest: the database errors it answers for are raised in the
     # middleware below as well as in views.
     "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
+    # Everything below may use the database, and a request without a turn may not.
+    "sbomify.apps.core.backend_unavailable.NoDatabaseMiddleware",
     # Outer enough to see the final API response; copies the per-token throttle budget
     # stashed on the request onto X-RateLimit-* headers.
     "sbomify.apps.access_tokens.throttling.RateLimitHeadersMiddleware",
@@ -343,7 +387,6 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "sbomify.apps.core.middleware.RenamedSessionKeysMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
@@ -365,8 +408,9 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.IdentityProviderUnavailableMiddleware",
 ]
 
-# A compressed body inflates no further than an uncompressed one may weigh.
-GZIP_REQUEST_MAX_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# A compressed body inflates no further than an uncompressed artifact may weigh.
+# What reads it next holds it to that route's own ceiling.
+GZIP_REQUEST_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE
 
 if REQUEST_TIMING_LOGGING_ENABLED:
     MIDDLEWARE.insert(
@@ -554,6 +598,13 @@ else:
         db_config_dict["OPTIONS"] = db_options
 
 
+# How long one SQL statement of a web request may run before PostgreSQL cancels
+# it, so a request nobody waits for any more gives its connection back. Four
+# times what the edge waits for an answer. Set by the web server alone: see
+# sbomify/apps/core/statement_timeout.py for who does not get it. 0 turns it off.
+WEB_STATEMENT_TIMEOUT_SECONDS = int(os.environ.get("WEB_STATEMENT_TIMEOUT_SECONDS") or 120)
+
+
 def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """Add connection resilience to a database config, in place.
 
@@ -567,7 +618,9 @@ def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """
     # Defaults to 0 — a connection per request, which is what this has always
     # done. Raising it is an operational decision about the Postgres connection
-    # budget, so it is left to the environment rather than changed here.
+    # budget, so it is left to the environment rather than changed here. It
+    # helps the workers only: a web request runs on a thread of its own, and a
+    # connection belongs to its thread, so the next request cannot reuse it.
     config["CONN_MAX_AGE"] = int(os.environ.get("DATABASE_CONN_MAX_AGE", "0"))
     # Only does anything once CONN_MAX_AGE is non-zero, and then it is what
     # makes a reused connection safe: Django pings it at the start of a request
@@ -775,6 +828,21 @@ DJANGO_REDIS_LOGGER = "sbomify.cache"
 # mid-command "Connection reset by peer" on every consumer thread at once.
 _redis_resilience: dict[str, Any] = {
     "socket_keepalive": True,
+    # A Redis host that vanishes sends no reset, and a command sent to it waited
+    # for TCP to give up, about 15 minutes. With these the connection is given
+    # up after half a minute, and the retries below take over. A socket_timeout
+    # would also cut off a Redis that is only slow, and the messages of a fetch
+    # cut off that way are filed under a worker that never saw them.
+    "socket_keepalive_options": {
+        getattr(socket, name): value
+        for name, value in {
+            "TCP_KEEPIDLE": 30,
+            "TCP_KEEPINTVL": 10,
+            "TCP_KEEPCNT": 3,
+            "TCP_USER_TIMEOUT": 30_000,  # milliseconds
+        }.items()
+        if hasattr(socket, name)  # Linux has all four, macOS does not
+    },
     "health_check_interval": 30,
     "socket_connect_timeout": 5,
 }
@@ -890,9 +958,11 @@ DRAMATIQ_RESULT_BACKEND = {
 # `redis.Redis.from_url(url)` with no API for `ssl_ca_certs` — that fails
 # SSL handshake against private-CA Redis (rediss:// + REDIS_CA_CERTS), which
 # is how prod is deployed. Without REDIS_URL the package falls back to
-# FakeLock; brief overlap during rolling deploys is safe because every
-# scheduled actor is either idempotent (scans, purges, health checks) or
-# has actor-level dedup (OnboardingEmail unique_together for drip emails).
+# FakeLock, so nothing stops a second scheduler. A brief overlap during a
+# deploy loses nothing: scans, purges and health checks can run twice, and
+# drip emails are deduplicated (OnboardingEmail unique_together). The daily
+# digest and a token expiry warning can go out twice. The warning is marked as
+# sent only once it has been: the other order could let a token expire unsaid.
 
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators
@@ -1102,7 +1172,6 @@ AUTHENTICATION_BACKENDS = [
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
 SOCIALACCOUNT_EMAIL_REQUIRED = True
-SOCIALACCOUNT_STORE_TOKENS = True
 SOCIALACCOUNT_LOGIN_ON_GET = True  # Auto-redirect to Keycloak on GET request to login
 SOCIALACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomSocialAccountAdapter"
 
@@ -1200,7 +1269,8 @@ MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "")
 # Resource caps for the MCP endpoint. The caller there is an LLM whose inputs are
 # frequently attacker-influenced, so these bound what a coerced agent can consume.
 # See sbomify/apps/mcp/limits.py.
-MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES", DATA_UPLOAD_MAX_MEMORY_SIZE))
+# `or`, not a default argument: compose passes the variable through, empty when it is not set.
+MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES") or ARTIFACT_MAX_UPLOAD_SIZE)
 # Parsing an SBOM takes two to four times its size in memory, so this bounds one
 # call at roughly a hundred megabytes. See enforce_parse_size in mcp/limits.py.
 MCP_MAX_ARTIFACT_PARSE_BYTES = int(os.environ.get("MCP_MAX_ARTIFACT_PARSE_BYTES", 25 * 1024 * 1024))
@@ -1293,6 +1363,15 @@ def _sentry_traces_sampler(sampling_context: dict[str, Any]) -> float:
     except (ValueError, TypeError):
         job_rate = base_rate
 
+    # The image serves ASGI, only ``manage.py runserver`` goes through WSGI.
+    asgi_scope = sampling_context.get("asgi_scope")
+    if asgi_scope:
+        if any(name == b"hx-request" for name, _ in asgi_scope.get("headers", ())):
+            return htmx_rate
+        if asgi_scope.get("path", "").startswith("/api/"):
+            return api_rate
+        return base_rate
+
     wsgi_environ = sampling_context.get("wsgi_environ")
     if wsgi_environ:
         path = wsgi_environ.get("PATH_INFO", "")
@@ -1304,7 +1383,7 @@ def _sentry_traces_sampler(sampling_context: dict[str, Any]) -> float:
 
     transaction_context = sampling_context.get("transaction_context") or {}
     op = transaction_context.get("op", "")
-    if op.startswith("dramatiq") or op in ("queue.process", "task"):
+    if op.startswith("queue."):  # a Dramatiq task is "queue.task.dramatiq"
         return job_rate
 
     return base_rate
@@ -1494,9 +1573,9 @@ else:
     SECURE_REDIRECT_EXEMPT = [f"^{HEALTH_CHECK_PATH.lstrip('/')}", r"^api/v1/internal/"]
 
     # HSTS (Caddy sets it at the edge too; harmless to assert at the app for direct hits).
+    # Without includeSubDomains and preload: a trust center can be on a customer's own
+    # domain, and either would bind the rest of that domain.
     SECURE_HSTS_SECONDS = 31536000  # 1 year
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
 
 STRIPE_API_KEY = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_SECRET_KEY = STRIPE_API_KEY
@@ -1554,9 +1633,7 @@ CLOUDFLARE_DCV_HOSTNAME = os.environ.get("CLOUDFLARE_DCV_HOSTNAME", "")
 # Enterprise sales contact email
 ENTERPRISE_SALES_EMAIL = os.environ.get("ENTERPRISE_SALES_EMAIL", "hello@sbomify.com")
 
-# PostHog analytics
-POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
-POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://t.sbomify.com")
+# PostHog analytics (its key and host are above, with the content policy)
 # Where PostHog's own links and toolbar open. Empty derives it from POSTHOG_HOST: the US app
 # for t.sbomify.com, the matching app for a PostHog Cloud host, and nothing for any other
 # host, where posthog-js falls back to api_host.

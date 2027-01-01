@@ -15,7 +15,8 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/sbomify/sbomify
   # Empty resolves to v<appVersion> from Chart.yaml: a real release rather than
-  # a floating tag. Set `digest` instead to pin immutably.
+  # a floating tag. Set `digest` instead to pin immutably. The probes need
+  # v26.11.1 or newer.
   tag: ""
   pullPolicy: IfNotPresent
   # digest: sha256:...
@@ -49,6 +50,15 @@ app:
   extraEnv: []
   #  - name: SENTRY_ENVIRONMENT
   #    value: production
+  #  Upload and request body limits the app reads from its environment:
+  #  - name: DATA_UPLOAD_MAX_MEMORY_SIZE_MB  # largest artifact upload; raise caddy.requestBodyMaxSize with it
+  #    value: "100"
+  #  - name: REQUEST_BODY_SECONDS  # how long a body may take before it must keep up with 1 Mbit/s
+  #    value: "300"
+  #  - name: REQUEST_BODY_LARGE_SLOTS  # bodies over 2.5 MB one worker takes in at once; see web.tmpSizeLimit
+  #    value: "4"
+  #  - name: WEB_MAX_CONCURRENT_REQUESTS  # requests one worker works on at once, a database connection each
+  #    value: "12"
   # Extra envFrom sources (ConfigMap/Secret refs) applied to every sbomify workload.
   extraEnvFrom: []
   #  - secretRef:
@@ -236,6 +246,19 @@ web:
   preStopSleep: 5
   terminationGracePeriodSeconds: 45
 
+  # Size limit of the web pods' /tmp emptyDir. A backstop: what bounds the
+  # request bodies spooled there is the app. Each worker process takes in at
+  # most REQUEST_BODY_LARGE_SLOTS (4) bodies over 2.5 MB at once, each up to
+  # about 101 MiB on disk and twice that for a multipart upload, so the two
+  # default workers hold 1.6 GiB at most. Keep this above
+  # workers x slots x 2 x the body cap, and raise it with the artifact ceiling
+  # (DATA_UPLOAD_MAX_MEMORY_SIZE_MB).
+  #
+  # The kubelet enforces it by evicting the pod, and it counts files that have
+  # a name. A spooled body has none, so it is only seen where the cluster
+  # tracks ephemeral storage by project quota. Empty means no limit.
+  tmpSizeLimit: "2Gi"
+
   resources:
     requests:
       cpu: 200m
@@ -261,9 +284,10 @@ web:
     # (the Kubernetes default) can leave a broken tier undrainable.
     unhealthyPodEvictionPolicy: AlwaysAllow
 
-  # Probe tuning. The startup probe is what tolerates a slow cold start; the
-  # liveness probe stays fast and cheap so a slow dependency cannot cause a
-  # restart storm.
+  # Probe tuning. The startup probe is what tolerates a slow cold start. All
+  # three ask only whether the process answers HTTP (caddy.healthPath + live/),
+  # so a pod stays Ready and is not restarted while the database is down.
+  # Point your monitoring at caddy.healthPath itself, which checks the database.
   probes:
     startup:
       failureThreshold: 30
@@ -343,9 +367,9 @@ worker:
 # ---------------------------------------------------------------------------
 # Cron scheduler (dramatiq-crontab)
 # ---------------------------------------------------------------------------
-# Singleton by design: dramatiq-crontab takes a Redis lock, and any extra
-# instance exits with "Another scheduler is already running." The chart pins
-# replicas to 1 and uses the Recreate strategy so a rollout never overlaps.
+# One instance only. Nothing in the app stops a second one, and it would queue
+# every scheduled job again. So the chart pins replicas to 1 and uses the
+# Recreate strategy, and a rollout never overlaps.
 scheduler:
   enabled: true
   terminationGracePeriodSeconds: 60
@@ -515,7 +539,8 @@ caddy:
 
   # Path of the Django health endpoint, exempt from the HTTPS redirect.
   # Passed to the app as HEALTH_CHECK_PATH and used by the Caddyfile, the
-  # probes and the edge test, so changing it here moves all of them together.
+  # probes (which add live/ to it) and the edge test, so changing it here moves
+  # all of them together.
   # Must be one segment between slashes, e.g. /my-health/.
   healthPath: "/UuPha8mu/"
 
@@ -556,6 +581,24 @@ caddy:
   timeouts:
     dial: "10s"
     responseHeader: "30s"
+    # How long a client may take, in all, to send a request body. It is what
+    # frees a connection whose client stopped sending: the app answers that
+    # with a 408, which the edge can only deliver once it stops waiting for
+    # the body. Keep it above the longest upload the app allows, about 20
+    # minutes for the largest body at the default artifact ceiling.
+    readBody: "30m"
+
+  # Largest request body the edge forwards, in Caddy's size syntax (binary
+  # units: "100MB" is short of 100 MiB). Empty derives them from the app's own
+  # caps, which is what you want unless the edge fronts something else too:
+  # the artifact ceiling plus 10 MiB, and for /mcp three times the MCP upload
+  # limit plus 20 MiB. The ceiling is read from DATA_UPLOAD_MAX_MEMORY_SIZE_MB
+  # (and MCP_MAX_UPLOAD_BYTES) in app.extraEnv or web.extraEnv, so raising it
+  # there raises these with it. If you set it some other way, such as
+  # extraEnvFrom, set these by hand. The app enforces its caps itself and
+  # answers first; these are the backstop behind it.
+  requestBodyMaxSize: ""
+  mcpRequestBodyMaxSize: ""
 
   logFormat: "console"
   logLevel: "INFO"

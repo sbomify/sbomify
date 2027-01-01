@@ -7,12 +7,11 @@ metadata:
   labels:
     {{- include "sbomify.componentLabels" (dict "ctx" . "component" "scheduler") | nindent 4 }}
 spec:
-  # Singleton. dramatiq-crontab guards itself with a Redis lock, so a second
-  # instance exits immediately with "Another scheduler is already running."
+  # One instance only. The app has no lock against a second one, which would
+  # queue every scheduled job again.
   replicas: 1
   revisionHistoryLimit: 3
-  # Recreate, not RollingUpdate: a surge pod would race the outgoing pod for the
-  # scheduler lock and CrashLoop until the old one finally exited.
+  # Recreate, not RollingUpdate: a surge pod would run beside the outgoing one.
   strategy:
     type: Recreate
   selector:

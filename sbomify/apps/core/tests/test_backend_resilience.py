@@ -56,7 +56,12 @@ _REDIS = "redis://localhost:6379/1"
 
 # Every kwarg the resilience block exists to deliver. Named here so a setting
 # added there without being delivered anywhere fails this test.
-RESILIENCE_KWARGS = ("socket_keepalive", "health_check_interval", "socket_connect_timeout")
+RESILIENCE_KWARGS = (
+    "socket_keepalive",
+    "socket_keepalive_options",
+    "health_check_interval",
+    "socket_connect_timeout",
+)
 
 
 def test_broker_client_actually_receives_the_resilience_settings() -> None:

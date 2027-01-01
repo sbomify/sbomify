@@ -92,21 +92,15 @@ class TestBothVersionsMount:
         assert line_of("api_v2 = CachedSchemaNinjaAPI(") < first_mount
 
     @pytest.mark.parametrize("target", [api, api_v2], ids=["v1", "v2"])
-    def test_the_openapi_document_is_built_once_and_handed_out_as_a_copy(self, target, mocker):
-        """Generating it costs about a second; serving it should not.
-
-        A caller editing the dict it got must not change what the next request
-        is served, so each call returns a copy of the cached document.
-        """
+    def test_the_openapi_document_is_built_once_and_never_copied(self, target, mocker):
+        """Generating it costs about a second and copying it 45 ms; serving it should cost neither."""
         target._openapi_schema_cache.clear()
         build = mocker.spy(NinjaAPI, "get_openapi_schema")
 
         first = target.get_openapi_schema()
-        first["paths"].clear()
-        second = target.get_openapi_schema()
-
+        assert first["paths"]
+        assert target.get_openapi_schema() is first
         assert build.call_count == 1
-        assert second["paths"]
 
     def test_no_operation_was_lost_except_the_internal_router(self, v1_schema, v2_schema):
         """Every v1 operation exists in v2, minus /internal, which is excluded.

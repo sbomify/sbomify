@@ -220,11 +220,11 @@ class TestWorkspaceConsumer:
             consumer.send_json.assert_called_once_with(data)
 
     @pytest.mark.asyncio
-    async def test_receive_json_logs_unexpected_message(self, consumer):
-        """Test that receive_json logs unexpected client messages."""
-        with patch("sbomify.apps.core.consumers.logger") as mock_logger:
-            await consumer.receive_json({"action": "ping"})
-            mock_logger.debug.assert_called()
+    @pytest.mark.parametrize("frame", [{"text": '{"action": "ping"}'}, {"text": "{not json"}, {"bytes": b"\x00"}])
+    async def test_a_client_frame_is_dropped_undecoded(self, consumer, frame):
+        """The socket only sends. A frame that is not JSON used to raise into the ASGI server and close it."""
+        with patch.object(WorkspaceConsumer, "decode_json", side_effect=AssertionError("decoded")):
+            await consumer.websocket_receive({"type": "websocket.receive", **frame})
 
 
 class TestWorkspaceConsumerGroupBroadcast:

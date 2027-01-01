@@ -107,6 +107,28 @@ pods that crash at startup.
 {{- fail "sbomify: caddy.replicaCount > 1 needs shared certificate storage. With the default `file` storage each replica keeps its own certificates and runs its own ACME issuance for the same domains, which duplicates certificates and burns rate limits. Set caddy.storage.module (e.g. redis) and point caddy.image at a Caddy build that includes that storage plugin, or keep replicaCount at 1." }}
 {{- end }}
 
+{{/*
+An explicit body limit or read timeout goes into the Caddyfile as written, and
+one Caddy cannot read means an edge that does not start. The /tmp limit goes
+into the pod spec, and one that is not a quantity means a Deployment that is
+refused. Empty is fine for each: the limits are derived, the timeout is 30m,
+the volume is unbounded.
+*/}}
+{{- range $name := list "requestBodyMaxSize" "mcpRequestBodyMaxSize" }}
+{{- $size := index $.Values.caddy $name | default "" | toString }}
+{{- if and $size (not (regexMatch "^[0-9]+(\\.[0-9]+)?[kKmMgGtT]i?[bB]$" $size)) }}
+{{- fail (printf "sbomify: caddy.%s must be a size with its unit and no space, such as 110MiB, got %q. Leave it empty to derive it from the app's upload ceiling." $name $size) }}
+{{- end }}
+{{- end }}
+{{- $readBody := .Values.caddy.timeouts.readBody | default "" | toString }}
+{{- if and $readBody (not (regexMatch "^([0-9]+(\\.[0-9]+)?(ms|s|m|h|d))+$" $readBody)) }}
+{{- fail (printf "sbomify: caddy.timeouts.readBody must be a duration with its unit, such as 30m, got %q. Leave it empty for 30m." $readBody) }}
+{{- end }}
+{{- $tmp := .Values.web.tmpSizeLimit | default "" | toString }}
+{{- if and $tmp (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $tmp)) }}
+{{- fail (printf "sbomify: web.tmpSizeLimit must be a Kubernetes quantity, such as 2Gi, got %q. Leave it empty for no limit." $tmp) }}
+{{- end }}
+
 {{- if and .Values.caddy.onDemandTLS.enabled (not .Values.caddy.onDemandTLS.ask) }}
 {{- fail "sbomify: caddy.onDemandTLS.enabled requires caddy.onDemandTLS.ask. Without the ask endpoint Caddy will attempt issuance for ANY hostname pointed at it, which is an open door to ACME rate-limit exhaustion." }}
 {{- end }}

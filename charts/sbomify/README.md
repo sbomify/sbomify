@@ -525,9 +525,23 @@ rejects requests whose `Host` it does not recognise, and kubelet probes default
 to the pod IP, which would return `400`, not `200`. Every probe therefore sets
 `Host: localhost`, one of the app's statically allowed hosts.
 
-**The scheduler is a singleton with a `Recreate` strategy.** `dramatiq-crontab`
-takes a Redis lock and a second instance exits immediately. A rolling update
-would surge a second pod that CrashLoops until the old one finally exited.
+**Ready means the pod answers HTTP, not that the database is up.** All three
+probes ask `caddy.healthPath` + `live/`, which touches nothing else. Every pod
+shares the one database, so a probe that checked it could only take all of them
+out at once: a failover would leave the edge with no upstream and then restart
+the pods, while the app still has cached Trust Center pages and a `503` with
+`Retry-After` to answer with. What stops a release that cannot reach the
+database is the migration Job, which runs before any pod is replaced. To be told
+that the database is down, point your monitoring at `caddy.healthPath` itself,
+which writes to it.
+
+The app answers that path since v26.11.1, so this chart needs that image or a
+newer one: with an older `image.tag` no web pod becomes Ready. To go back
+further, use `helm rollback`, which brings back the chart that fits the image.
+
+**The scheduler is a singleton with a `Recreate` strategy.** Nothing in the app
+stops a second instance, and it would queue every scheduled job again. A rolling
+update would run two of them side by side, so do not scale or surge it.
 
 **Workers get a long grace period.** 300s by default, because a Dramatiq worker
 stops consuming on `SIGTERM` and then drains in-flight messages, and a
@@ -575,7 +589,7 @@ See [`values.yaml`](values.yaml). Every key is commented. The most important:
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `app.baseUrl` | `https://sbomify.example.com` | Public URL; validated against the `Host` header |
-| `image.tag` / `image.digest` | `v<appVersion>` | Defaults to a real release, not `latest`; pin a digest in production |
+| `image.tag` / `image.digest` | `v<appVersion>` | Defaults to a real release, not `latest`; v26.11.1 or newer; pin a digest in production |
 | `web.replicaCount` / `web.autoscaling` | `2` / off | Web tier sizing |
 | `worker.replicaCount` / `worker.autoscaling` | `2` / off | Worker pool sizing |
 | `caddy.acme.email` | `admin@example.com` | Must be a real address; the chart refuses the placeholder |

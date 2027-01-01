@@ -109,12 +109,16 @@ MCP OAuth does not work there. Use a personal access token on that stack.
 | --- | --- |
 | `APP_BASE_URL` | Its hostname is added to the MCP `Host` allow-list |
 | `MCP_ALLOWED_HOSTS` | Comma-separated extra hostnames (staging aliases, extra CNAMEs) |
-| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: `DATA_UPLOAD_MAX_MEMORY_SIZE`, 100 MB) |
+| `MCP_MAX_UPLOAD_BYTES` | Largest artifact an MCP tool accepts (default: the artifact upload ceiling set by `DATA_UPLOAD_MAX_MEMORY_SIZE_MB`, 100 MB) |
 | `MCP_MAX_ARTIFACT_PARSE_BYTES` | Largest stored artifact `get_artifact_packages` will parse (default 25 MB). Parsing takes two to four times an SBOM's size in memory; a document built of so many small parts that it would take more than eight times this is refused too |
 | `MCP_MAX_RESPONSE_BYTES` | Ceiling on one tool's response (default 1 MB) |
 | `MCP_MAX_REQUEST_BYTES` | Largest request body from a caller that cannot upload artifacts; a larger one is refused before it is read (default 1 MiB) |
 | `MCP_MAX_CONCURRENT_REQUESTS` | MCP requests one worker process runs at once; more wait up to 5 s, then get a 503 with `Retry-After` (default 8) |
 | `MCP_MAX_CONCURRENT_UPLOADS` | Of those, requests whose body is over `MCP_MAX_REQUEST_BYTES` or of unstated size, such as `upload_artifact`; more wait the same way (default 2) |
+
+One credential gets at most half of each of the last two in a worker process, so that it cannot keep
+every other caller out. Its further calls wait up to 15 s for its own to finish, then get a 429 with
+`Retry-After`. An agent can still send many calls at once: they run a few at a time.
 
 Per-token rate limiting is shared with the REST API (`API_TOKEN_RATE_LIMIT`), with the stricter
 `API_TOKEN_HEAVY_RATE_LIMIT` applied to the tools that write. An agent and a CI job sharing a token
@@ -135,7 +139,7 @@ Two structured audit streams cover MCP traffic:
   address and no token fields. So does an authenticated call the server rejects before any tool
   runs (unparseable JSON, an unknown tool, arguments that fail the tool's schema, a body over its
   size cap or too slow to arrive): outcome `invalid_request`, tool `request`, and the error code
-  (or `body_too_large`, `body_timeout`) as the detail, never the input.
+  (or `body_too_large`, `body_timeout`, `too_many_at_once`) as the detail, never the input.
 - `sbomify.audit.token_auth`: the existing token-authentication events. MCP requests appear with an
   `attempted_action` of `mcp request`; the `mcp_tool_call` event names the tool.
 
@@ -164,14 +168,14 @@ artifacts: the token has no upload scope, or the person's role cannot publish. O
 body that large.
 
 **429 with `Retry-After`**: the token, or for a request without a usable token its address, is over
-its rate limit. The body was not read.
+its rate limit, or the token has too many calls running at once. The body was not read.
 
 **401 on every call**: the caller presented no token, or one that is unknown, expired or revoked. The
 body was not read. A client that speaks MCP OAuth starts its sign-in from this 401.
 
-**408 on a tool call**: the request body took longer than 30 seconds to arrive, or 300 seconds from a
-caller that may upload. A request holds one of the worker's slots while its body arrives, so the
-server stops waiting.
+**408 on a tool call**: the request body took longer than 30 seconds to arrive, or 300 seconds for one
+over `MCP_MAX_REQUEST_BYTES` from a caller that may upload. A request holds one of the worker's slots
+while its body arrives, so the server stops waiting.
 
 **"Extra inputs are not permitted" from a tool**: the call passed an argument the tool does not take,
 such as `query` where `search_licenses` takes `search`. Each tool's input schema sets

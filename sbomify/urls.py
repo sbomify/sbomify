@@ -27,7 +27,7 @@ from django.views.generic import RedirectView
 from sbomify.apis import api, api_v2
 from sbomify.apps.billing.views import PublicEnterpriseContactView
 from sbomify.apps.core.admin import admin_site
-from sbomify.apps.core.views.liveness import liveness
+from sbomify.apps.core.views.liveness import database_health, liveness
 from sbomify.apps.mcp.views import ProtectedResourceMetadataView
 from sbomify.apps.ops.views import StaffOnlyOverviewRedirectView
 from sbomify.apps.security_advisories.wellknown import (
@@ -105,7 +105,7 @@ urlpatterns = [
     # Liveness for the reverse proxy: answers without touching the database, so a
     # database outage does not take every backend out of rotation with it.
     path(f"{settings.HEALTH_CHECK_PATH.lstrip('/')}live/", liveness, name="liveness"),
-    path(settings.HEALTH_CHECK_PATH.lstrip("/"), include("health_check.urls")),
+    path(settings.HEALTH_CHECK_PATH.lstrip("/"), database_health, name="database_health"),
 ]
 
 if settings.DEBUG:

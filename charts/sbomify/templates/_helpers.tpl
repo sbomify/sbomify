@@ -362,6 +362,76 @@ multiprocess directory to be writable.
   emptyDir: {}
 {{- end }}
 
+{{/*
+The web tier's scratch space: the same volumes, with /tmp bounded. It is where
+the app spools a request body before it routes or authenticates the request.
+The app bounds how many it spools at once (REQUEST_BODY_LARGE_SLOTS); this is
+the backstop behind that. Past sizeLimit the kubelet evicts the pod. It counts
+named files only, which a spooled body is not, unless the cluster tracks
+ephemeral storage by project quota.
+*/}}
+{{- define "sbomify.webScratchVolumes" -}}
+- name: tmp
+  {{- with .Values.web.tmpSizeLimit }}
+  emptyDir:
+    sizeLimit: {{ . | quote }}
+  {{- else }}
+  emptyDir: {}
+  {{- end }}
+- name: prometheus-multiproc
+  emptyDir: {}
+{{- end }}
+
+{{/*
+The artifact ceiling the app runs with, in megabytes: its default of 100, or
+DATA_UPLOAD_MAX_MEMORY_SIZE_MB where app.extraEnv or web.extraEnv sets it as a
+plain value. Read back here so the edge's limits follow the app's without a
+second value to keep in step. The app replaces a value that is not a positive
+whole number with its default, so this does too.
+*/}}
+{{- define "sbomify.artifactMaxUploadMb" -}}
+{{- $mb := 100 -}}
+{{- range concat (.Values.app.extraEnv | default list) (.Values.web.extraEnv | default list) -}}
+{{- $value := .value | default "" | toString | trim -}}
+{{- if and (eq .name "DATA_UPLOAD_MAX_MEMORY_SIZE_MB") (regexMatch "^[0-9]+$" $value) (gt (int $value) 0) -}}
+{{- $mb = int $value -}}
+{{- end -}}
+{{- end -}}
+{{- $mb -}}
+{{- end -}}
+
+{{/*
+The largest artifact an MCP upload may carry, in megabytes rounded up:
+MCP_MAX_UPLOAD_BYTES where it is set the same way, else the artifact ceiling,
+which is the app's own default for it.
+*/}}
+{{- define "sbomify.mcpMaxUploadMb" -}}
+{{- $mb := include "sbomify.artifactMaxUploadMb" . | int -}}
+{{- range concat (.Values.app.extraEnv | default list) (.Values.web.extraEnv | default list) -}}
+{{- $value := .value | default "" | toString | trim -}}
+{{- if and (eq .name "MCP_MAX_UPLOAD_BYTES") (regexMatch "^[0-9]+$" $value) (gt (int64 $value) 0) -}}
+{{- $mb = div (add (int64 $value) 1048575) 1048576 -}}
+{{- end -}}
+{{- end -}}
+{{- $mb -}}
+{{- end -}}
+
+{{/*
+The edge's request body limits. The app stops a body at the artifact ceiling
+plus a megabyte, and an MCP body at three times the MCP upload limit (the
+artifact travels base64-encoded inside JSON). The edge sits a little above
+each, so the app's own answer is the one a client gets and the edge is the
+backstop behind it. An explicit caddy.requestBodyMaxSize or
+caddy.mcpRequestBodyMaxSize wins.
+*/}}
+{{- define "sbomify.caddyRequestBodyMaxSize" -}}
+{{- .Values.caddy.requestBodyMaxSize | default (printf "%dMiB" (add (include "sbomify.artifactMaxUploadMb" . | int) 10)) -}}
+{{- end -}}
+
+{{- define "sbomify.caddyMcpRequestBodyMaxSize" -}}
+{{- .Values.caddy.mcpRequestBodyMaxSize | default (printf "%dMiB" (add (mul 3 (include "sbomify.mcpMaxUploadMb" . | int)) 20)) -}}
+{{- end -}}
+
 {{- define "sbomify.scratchVolumeMounts" -}}
 - name: tmp
   mountPath: /tmp
@@ -382,12 +452,15 @@ checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha25
 {{- end }}
 
 {{/*
-HTTP probe against the Django health endpoint. The explicit Host header is
-required: DynamicHostValidationMiddleware rejects requests whose Host is not a
-known hostname, and kubelet probes default to sending the pod IP.
+HTTP probe of whether a web pod answers at all. Not the health endpoint itself,
+which writes to the database: a database outage would take every pod out of the
+Service and then restart it, when the app could still have answered with cached
+pages and a 503. The explicit Host header is required:
+DynamicHostValidationMiddleware rejects requests whose Host is not a known
+hostname, and kubelet probes default to sending the pod IP.
 */}}
-{{- define "sbomify.healthProbeHttpGet" -}}
-path: {{ .Values.caddy.healthPath }}
+{{- define "sbomify.livenessProbeHttpGet" -}}
+path: {{ .Values.caddy.healthPath }}live/
 port: http
 httpHeaders:
   - name: Host

@@ -3,10 +3,40 @@
 	admin off
 	# Local certificates for development
 	local_certs
+
+	# Same as production: what frees a connection whose client stopped sending
+	# a request body, and lets the app's 408 for it reach the client.
+	servers {
+		timeouts {
+			read_body {$CADDY_READ_BODY_TIMEOUT:30m}
+		}
+	}
+}
+
+# Snippet: Request body limits
+#
+# The app counts every body itself and answers 413 in its own words
+# (sbomify/asgi.py). These sit a little above the app's caps, so they are a
+# backstop behind it. Sizes are binary (MiB): Caddy reads "100MB" as
+# 100,000,000 bytes.
+#
+# Same limits and the same variables as the production Caddyfile, so the two
+# configs cannot drift.
+(body_limits) {
+	@mcp_body path /mcp /mcp/*
+	request_body @mcp_body {
+		max_size {$CADDY_MCP_REQUEST_BODY_MAX_SIZE:320MiB}
+	}
+	@other_body not path /mcp /mcp/*
+	request_body @other_body {
+		max_size {$CADDY_REQUEST_BODY_MAX_SIZE:110MiB}
+	}
 }
 
 # Snippet: Common proxy configuration
 (proxy_common) {
+	import body_limits
+
 	# Caddy readiness check for Docker
 	@health {
 		path /health

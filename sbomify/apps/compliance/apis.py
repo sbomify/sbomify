@@ -359,6 +359,11 @@ def create_observation(
     if payload.method not in valid_methods:
         return 400, ErrorResponse(error=f"Invalid method. Must be one of: {sorted(valid_methods)}")
 
+    from .services.oscal_service import text_too_long
+
+    if problem := text_too_long("description", payload.description):
+        return 400, ErrorResponse(error=problem)
+
     evidence_doc = None
     if payload.evidence_document_id:
         from sbomify.apps.documents.models import Document

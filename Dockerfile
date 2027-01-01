@@ -421,7 +421,7 @@ RUN mkdir -p /staged/usr/lib /staged/usr/share/fonts/font-liberation \
 ### Stage 7: Python Application for Production (python-app-prod)
 # Uses Chainguard distroless Python — no shell, no apt, no pip, no uv at runtime.
 # This reduces CVEs significantly and shrinks the image by ~50%.
-# IMPORTANT: No RUN commands are possible here (no /bin/sh in distroless).
+# IMPORTANT: There is no /bin/sh here, so a RUN has to be in exec form.
 ARG CHAINGUARD_PYTHON_IMAGE
 FROM ${CHAINGUARD_PYTHON_IMAGE} AS python-app-prod
 
@@ -483,6 +483,10 @@ ENV PATH="/code/.venv/bin:${PATH}" \
 
 # Switch to non-root user (Chainguard's built-in nonroot user, UID 65532)
 USER nonroot
+
+# The packages above were installed for the Python minor of PYTHON_VERSION. On
+# another one they are not found, and this fails the build, not every container.
+RUN ["python", "-c", "import django, gunicorn, psycopg2"]
 
 EXPOSE 8000
 # CMD for Production - Run gunicorn directly from .venv (no uv, no shell needed)

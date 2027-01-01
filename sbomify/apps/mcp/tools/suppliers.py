@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
+from sbomify.apps.sboms.schemas import validation_summary
+
 from .. import serializers
 from ..auth import Principal
 from ..limits import untrusted
@@ -96,7 +98,7 @@ def register_tools(mcp: FastMCP) -> None:
                     name=name, contact_name=contact_name, contact_email=contact_email, website=website, notes=notes
                 )
             except ValidationError as exc:
-                raise ToolError(f"Invalid supplier: {exc}") from exc
+                raise ToolError(f"Invalid supplier: {validation_summary(exc)}") from exc
             created = unwrap_view(
                 apis.create_workspace_supplier(principal.request, workspace_key(team), payload),
                 action="Supplier creation",
@@ -141,7 +143,7 @@ def register_tools(mcp: FastMCP) -> None:
             try:
                 payload = SupplierUpdateSchema(**fields)
             except ValidationError as exc:
-                raise ToolError(f"Invalid supplier: {exc}") from exc
+                raise ToolError(f"Invalid supplier: {validation_summary(exc)}") from exc
             updated = unwrap_view(
                 apis.update_workspace_supplier(principal.request, workspace_key(team), supplier_id, payload),
                 action="Supplier update",

@@ -62,10 +62,11 @@ from sbomify.apps.plugins.builtins._spdx3_helpers import (
     extract_spdx3_elements,
     extract_spdx3_licenses,
     get_spdx3_package_fields,
-    get_spdx3_package_license,
+    has_spdx3_package_license,
     is_spdx3,
     iter_spdx3_external_identifiers,
     resolve_spdx3_agent,
+    spdx3_licensed_elements,
     spdx3_refs,
 )
 from sbomify.apps.plugins.builtins._spdx_shared import (
@@ -959,16 +960,8 @@ class BSICompliancePlugin(AssessmentPlugin):
         # in BSI than everywhere else. Files are BSI-specific, so that pass
         # stays local.
         creation_info, packages, relationships, persons_orgs, _ = extract_spdx3_elements({"@graph": elements})
-        licenses = extract_spdx3_licenses({"@graph": elements})
-        # Same normalization as the shared extractor: the bare tail of a
-        # compact or IRI type, matched exactly, so a type merely containing
-        # the word File cannot classify as one.
-        files: list[dict[str, Any]] = [
-            e
-            for e in elements
-            if isinstance(e, dict)
-            and str(e.get("type", e.get("@type", ""))).rsplit("/", 1)[-1] in ("software_File", "File")
-        ]
+        licensed = spdx3_licensed_elements(relationships, extract_spdx3_licenses({"@graph": elements}))
+        file_gaps = self._get_spdx3_file_gaps(elements, relationships)
 
         # === SBOM-level required fields ===
 
@@ -1036,40 +1029,22 @@ class BSICompliancePlugin(AssessmentPlugin):
             # 4-9. Filename, hash, executable, archive, structured
             # These require checking related File elements via relationships
             pkg_id = package.get("spdxId", package.get("@id", ""))
-            related_files = self._get_spdx3_related_files(pkg_id, relationships, files)
-
-            if not related_files:
-                filename_failures.append(pkg_name)
-                hash_failures.append(pkg_name)
-                executable_failures.append(pkg_name)
-                archive_failures.append(pkg_name)
-                structured_failures.append(pkg_name)
-            else:
-                for file_elem in related_files:
-                    if not file_elem.get("name"):
-                        filename_failures.append(pkg_name)
-
-                    # Check hash (SHA-512 preferred, other hashes acceptable with warning)
-                    hash_status = self._check_spdx3_file_hash(file_elem)
-                    if hash_status == "none":
-                        hash_failures.append(pkg_name)
-                    elif hash_status == "other":
-                        hash_warnings.append(pkg_name)
-
-                    # Check additionalPurpose for BSI properties
-                    purposes = file_elem.get("software_additionalPurpose", [])
-                    non_exec_types = ["source", "documentation", "data"]
-                    is_exec = "executable" in purposes
-                    is_non_exec = any(p in purposes for p in non_exec_types)
-                    if not is_exec and not is_non_exec:
-                        executable_failures.append(pkg_name)
-                    if "archive" not in purposes and "container" not in purposes:
-                        archive_failures.append(pkg_name)
-                    if "container" not in purposes and "firmware" not in purposes:
-                        structured_failures.append(pkg_name)
+            gaps = file_gaps.get(pkg_id) if isinstance(pkg_id, str) else None
+            if gaps is None:
+                gaps = {"filename", "no_hash", "executable", "archive", "structured"}
+            for gap, failures in (
+                ("filename", filename_failures),
+                ("no_hash", hash_failures),
+                ("other_hash", hash_warnings),
+                ("executable", executable_failures),
+                ("archive", archive_failures),
+                ("structured", structured_failures),
+            ):
+                if gap in gaps:
+                    failures.append(pkg_name)
 
             # Licence
-            has_licence = self._has_spdx3_licence(package, relationships, licenses)
+            has_licence = self._has_spdx3_licence(package, licensed)
             if not has_licence:
                 licence_failures.append(pkg_name)
 
@@ -1083,7 +1058,7 @@ class BSICompliancePlugin(AssessmentPlugin):
                 source_code_uri_warnings.append(pkg_name)
             if not self._spdx3_has_deployable_uri(package):
                 uri_deployable_form_warnings.append(pkg_name)
-            if not self._spdx3_has_original_licence(package, relationships, licenses):
+            if not self._spdx3_has_original_licence(package, licensed):
                 original_licences_warnings.append(pkg_name)
 
         # Create findings (same pattern as CycloneDX)
@@ -1781,20 +1756,55 @@ class BSICompliancePlugin(AssessmentPlugin):
                     return identifier
         return None
 
-    def _get_spdx3_related_files(
-        self,
-        pkg_id: str,
-        relationships: list[dict[str, Any]],
-        files: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Get files related to a package via hasDistributionArtifact relationship."""
-        related_file_ids: set[str] = set()
-        for rel in relationships:
-            if rel.get("from") == pkg_id and rel.get("relationshipType") == "hasDistributionArtifact":
-                for to_ref in rel.get("to", []):
-                    related_file_ids.add(to_ref)
+    def _get_spdx3_file_gaps(self, elements: list[Any], relationships: list[dict[str, Any]]) -> dict[str, set[str]]:
+        """What the files of each package lack, by package id, a file being one it names via hasDistributionArtifact.
 
-        return [f for f in files if f.get("spdxId", f.get("@id")) in related_file_ids]
+        A package without files is absent. Each file and each reference to one
+        is read once: packages can share files, and nothing stops a document
+        from repeating an id, so looking the files up per package multiplies
+        the two.
+        """
+        by_file: dict[str, set[str]] = {}
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            # Same normalization as the shared extractor: the bare tail of a
+            # compact or IRI type, matched exactly, so a type merely containing
+            # the word File cannot classify as one.
+            elem_type = str(element.get("type", element.get("@type", ""))).rsplit("/", 1)[-1]
+            file_id = element.get("spdxId", element.get("@id"))
+            if elem_type in ("software_File", "File") and isinstance(file_id, str):
+                by_file.setdefault(file_id, set()).update(self._spdx3_file_gaps(element))
+
+        by_package: dict[str, set[str]] = {}
+        for rel in relationships:
+            source = rel.get("from")
+            if rel.get("relationshipType") != "hasDistributionArtifact" or not isinstance(source, str):
+                continue
+            for ref in spdx3_refs(rel.get("to")):
+                if isinstance(ref, str) and ref in by_file:
+                    by_package.setdefault(source, set()).update(by_file[ref])
+        return by_package
+
+    def _spdx3_file_gaps(self, file_elem: dict[str, Any]) -> set[str]:
+        gaps: set[str] = set()
+        if not file_elem.get("name"):
+            gaps.add("filename")
+
+        # Check hash (SHA-512 preferred, other hashes acceptable with warning)
+        hash_status = self._check_spdx3_file_hash(file_elem)
+        if hash_status != "sha512":
+            gaps.add("no_hash" if hash_status == "none" else "other_hash")
+
+        # Check additionalPurpose for BSI properties
+        purposes = spdx3_refs(file_elem.get("software_additionalPurpose"))
+        if not any(p in purposes for p in ("executable", "source", "documentation", "data")):
+            gaps.add("executable")
+        if "archive" not in purposes and "container" not in purposes:
+            gaps.add("archive")
+        if "container" not in purposes and "firmware" not in purposes:
+            gaps.add("structured")
+        return gaps
 
     def _check_spdx3_file_hash(self, file_elem: dict[str, Any]) -> str:
         """Check SPDX 3.x file element hash status.
@@ -1806,8 +1816,8 @@ class BSICompliancePlugin(AssessmentPlugin):
         """
         has_other_hash = False
 
-        for verified in file_elem.get("verifiedUsing", []):
-            alg = verified.get("algorithm", "")
+        for verified in spdx3_refs(file_elem.get("verifiedUsing")):
+            alg = verified.get("algorithm", "") if isinstance(verified, dict) else ""
             if alg == "sha512":
                 return "sha512"
             if alg:
@@ -1815,12 +1825,7 @@ class BSICompliancePlugin(AssessmentPlugin):
 
         return "other" if has_other_hash else "none"
 
-    def _has_spdx3_licence(
-        self,
-        package: dict[str, Any],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> bool:
+    def _has_spdx3_licence(self, package: dict[str, Any], licensed: set[tuple[str, str]]) -> bool:
         """A concluded licence the document can actually resolve.
 
         Existence of the relationship alone is not enough: a
@@ -1828,7 +1833,7 @@ class BSICompliancePlugin(AssessmentPlugin):
         information, and scoring it as one would grade a dangling reference
         the same as a real expression.
         """
-        return get_spdx3_package_license(package, relationships, licenses, "hasConcludedLicense") is not None
+        return has_spdx3_package_license(package, licensed, "hasConcludedLicense")
 
     def _has_spdx3_identifier(self, package: dict[str, Any]) -> bool:
         """Check if SPDX 3.x package has unique identifier."""
@@ -1886,17 +1891,12 @@ class BSICompliancePlugin(AssessmentPlugin):
         value = package.get("software_downloadLocation")
         return isinstance(value, str) and bool(value.strip())
 
-    def _spdx3_has_original_licence(
-        self,
-        package: dict[str, Any],
-        relationships: list[dict[str, Any]],
-        licenses: dict[str, dict[str, Any]],
-    ) -> bool:
+    def _spdx3_has_original_licence(self, package: dict[str, Any], licensed: set[tuple[str, str]]) -> bool:
         """Per BSI §5.2.4, recognise an original/declared licence via the
         hasDeclaredLicense relationship — resolved to an actual licensing
         element, for the same reason as the concluded check.
         """
-        return get_spdx3_package_license(package, relationships, licenses, "hasDeclaredLicense") is not None
+        return has_spdx3_package_license(package, licensed, "hasDeclaredLicense")
 
     def _check_spdx3_dependencies(self, relationships: list[dict[str, Any]]) -> tuple[bool, bool]:
         """Check SPDX 3.x dependencies and completeness indicator.
