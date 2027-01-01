@@ -66,10 +66,10 @@ For bugs and questions, open an [issue](https://github.com/sbomify/sbomify/issue
 This section is about the secrets that the project itself uses. For tokens that you create in sbomify, see [API Access Tokens](#api-access-tokens).
 
 - **Storing:** Secrets never go into the repository. CI scans every pull request for them. Secrets for CI are stored as GitHub Actions secrets. **TO CONFIRM:** All other secrets are stored in a password manager or in the secret store of the hosting platform.
-- **Short-lived tokens first:** Where a service supports it, CI uses a token that is valid for one job. This is how we sign build attestations and push to the GitHub container registry.
-- **Access:** Only the people listed in [GOVERNANCE.md](GOVERNANCE.md#who-has-access) have access. A secret gets only the permissions that it needs.
+- **Short-lived tokens first:** CI signs build attestations and pushes to the GitHub container registry with tokens that are valid for one job only. We prefer such a token to a stored secret.
+- **Access:** **TO CONFIRM:** Only the people listed in [GOVERNANCE.md](GOVERNANCE.md#who-has-access) have access. A secret gets only the permissions that it needs.
 - **Rotating:** **TO CONFIRM:** We replace every stored secret at least once a year. We also replace it when someone with access to it leaves.
-- **After a suspected leak:** We revoke the secret at once, replace it, and check what it was used for. We handle this as a security incident.
+- **After a suspected leak:** **TO CONFIRM:** We revoke the secret at once, replace it, and check what it was used for. We handle this as a security incident.
 
 ## Dependency Findings
 
