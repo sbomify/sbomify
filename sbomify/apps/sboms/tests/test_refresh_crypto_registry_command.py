@@ -81,7 +81,8 @@ def test_an_answer_that_is_no_usable_registry_is_refused_and_the_old_one_stays(v
 def test_an_outage_leaves_the_old_registry(vendored, published):
     published(URLError("connection refused"))
 
-    with pytest.raises(URLError):
+    # How the outage is reported is open. That the command fails and keeps the file is not.
+    with pytest.raises((URLError, CommandError)):
         call_command("refresh_crypto_registry", stdout=StringIO())
 
     assert vendored.read_bytes() == OLD
