@@ -199,7 +199,7 @@ def test_a_decision_against_a_reader_ends_their_guest_access(
 ) -> None:
     """A reader who was invited while their request was open can be a guest before it is decided."""
     team = closed_request.team
-    AccessRequest.objects.update(status=before, revoked_at=None, revoked_by=None)
+    AccessRequest.objects.update(status=before, decided_at=None, decided_by=None, revoked_at=None, revoked_by=None)
     Member.objects.create(team=team, user=reader, role="guest")
     _invite(team, "Reader@example.com")
     other = _invite(team, "somebody-else@example.com")
@@ -225,7 +225,9 @@ def test_a_rejection_leaves_a_colleague_and_their_invitation_alone(
     closed_request: AccessRequest, sample_user: Any, reader: Any, through: str
 ) -> None:
     team = closed_request.team
-    AccessRequest.objects.update(status=Status.PENDING, revoked_at=None, revoked_by=None)
+    AccessRequest.objects.update(
+        status=Status.PENDING, decided_at=None, decided_by=None, revoked_at=None, revoked_by=None
+    )
     Member.objects.create(team=team, user=reader, role="member")
     invitation = _invite(team, reader.email, "admin")
     client = Client()
