@@ -148,7 +148,10 @@ def _normalize_crypto_component(comp: dict[str, Any], spec_version: str) -> dict
 
 
 def _identity(component: dict[str, Any]) -> tuple[Any, ...]:
-    """What two components under one bom-ref must agree on to be one. Where each was found may differ."""
+    """What two components under one bom-ref must agree on to be one.
+
+    Where each was found may differ, and what is nested in each, which the merge brings together.
+    """
     return tuple(component.get(key) for key in ("type", "group", "name", "version", "purl", "cryptoProperties"))
 
 
@@ -212,7 +215,7 @@ def build_release_cbom(
 
     components: list[dict[str, Any]] = []
     dependencies: list[dict[str, Any]] = []
-    seen_refs: set[str] = set()
+    kept: dict[str, dict[str, Any]] = {}  # the component each bom-ref names in the merged document
     named: dict[str, tuple[Any, ...]] = {}  # what each bom-ref stands for in the CBOMs merged so far
     dep_by_ref: dict[str, dict[str, Any]] = {}  # merge dependsOn for a shared source ref
     seen_components: set[Any] = set()
@@ -229,16 +232,22 @@ def build_release_cbom(
             continue
         found = True
         # Mirror derive_crypto_inventory: a pure CBOM may carry its sole
-        # crypto asset in metadata.component, and the merged deliverable must
-        # not drop it.
+        # crypto asset in metadata.component, or nested in it, and the merged
+        # deliverable must not drop it.
         source_components = list(document.get("components") or [])
         document_metadata = document.get("metadata")
         meta_component = document_metadata.get("component") if isinstance(document_metadata, dict) else None
-        if is_crypto_asset(meta_component):
+        if any(is_crypto_asset(component) for component in every_component([meta_component])):
             source_components.append(meta_component)
-        source_components = [
-            _normalize_crypto_component(c, spec_version) for c in source_components if isinstance(c, dict)
-        ]
+        source = {"components": source_components}
+        # The walk goes into the list a component has once the loop is done with it.
+        for holder in every_component([source]):
+            if "components" in holder:
+                nested = holder["components"] if isinstance(holder["components"], list) else []
+                holder["components"] = [
+                    _normalize_crypto_component(c, spec_version) for c in nested if isinstance(c, dict)
+                ]
+        source_components = source["components"]
         source_dependencies = document.get("dependencies") or []
         # A bom-ref is unique within its own document only, so one that stood for
         # something else in an earlier CBOM gets a name of its own here.
@@ -252,15 +261,24 @@ def build_release_cbom(
                 holder[key] = renamed.get(ref, ref)
         for ref, identity in own.items():
             named.setdefault(renamed.get(ref, ref), identity)
-        for comp in source_components:
+        pending = [(comp, components) for comp in reversed(source_components)]
+        while pending:
+            comp, siblings = pending.pop()
             ref = comp.get("bom-ref")
             # Only dedupe on a real string bom-ref; a malformed non-string ref is
             # unhashable and can't be a dedup key, so keep the component as-is.
-            if isinstance(ref, str) and ref:
-                if ref in seen_refs:
-                    continue
-                seen_refs.add(ref)
-            components.append(comp)
+            earlier = kept.get(ref) if isinstance(ref, str) else None
+            if earlier is None:
+                siblings.append(comp)
+                if isinstance(ref, str) and ref:
+                    kept[ref] = comp
+                continue
+            # A repeat is not listed again, but what this CBOM nests in it may be new.
+            nested = comp.get("components", [])
+            pending.extend((child, earlier.setdefault("components", [])) for child in reversed(nested))
+        for comp in every_component(source_components):
+            if isinstance(ref := comp.get("bom-ref"), str) and ref:
+                kept.setdefault(ref, comp)
         for dep in source_dependencies:
             if not isinstance(dep, dict):
                 continue

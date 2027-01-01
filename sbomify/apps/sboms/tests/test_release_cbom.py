@@ -13,6 +13,7 @@ from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.sboms.cbom import build_release_cbom
+from sbomify.apps.sboms.crypto_inventory import derive_crypto_inventory
 from sbomify.apps.sboms.models import SBOM
 
 
@@ -490,3 +491,80 @@ def test_a_bom_ref_two_cboms_use_for_different_assets_keeps_both(sample_team_wit
         assert (certificate["signatureAlgorithmRef"], sha) == (algorithm, "sha")
         algorithms[application["ref"]] = by_ref[algorithm]["name"]
     assert sorted(algorithms.values()) == ["AES-256", "RSA-2048"]
+
+
+def _merge(team, mocker, documents: list[dict], spec_version: str = "1.6") -> tuple[dict, list[str]]:
+    """The CBOM of a release that pins ``documents``, checked against its schema, and the assets in it."""
+    from sbomify.apps.sboms.apis import validate_cyclonedx_sbom
+
+    release = Release.objects.create(product=Product.objects.create(name="P", team=team, is_public=True), name="v1")
+    for number, document in enumerate(documents):
+        component = Component.objects.create(name=f"c{number}", team=team, visibility=Component.Visibility.PUBLIC)
+        ReleaseArtifact.objects.create(release=release, sbom=_cbom_sbom(component, f"{number}.json"))
+    stored = {
+        f"{number}.json": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", **document}).encode()
+        for number, document in enumerate(documents)
+    }
+    _mock_s3(mocker, stored)
+
+    merged = build_release_cbom(release, spec_version)
+
+    assert validate_cyclonedx_sbom(merged)[1] == spec_version
+    return merged, sorted(asset.name for asset in derive_crypto_inventory(merged).assets)
+
+
+@pytest.mark.django_db
+def test_what_two_cboms_nest_in_one_library_is_all_kept(sample_team_with_owner_member, mocker):
+    openssl = "pkg:generic/openssl@3.0"
+
+    def asset(ref: str, name: str, line: int, **more: object) -> dict:
+        return {
+            "type": "cryptographic-asset",
+            "bom-ref": ref,
+            "name": name,
+            "cryptoProperties": {"assetType": "algorithm"},
+            "evidence": {"occurrences": [{"location": "main.c", "line": line}]},
+            **more,
+        }
+
+    def cbom(*assets: dict) -> dict:
+        library = {"type": "library", "bom-ref": openssl, "name": "openssl", "purl": openssl, "components": [*assets]}
+        return {
+            "components": [library],
+            "dependencies": [{"ref": openssl, "dependsOn": [asset["bom-ref"] for asset in assets]}],
+        }
+
+    # Both know "aes", found in different places, and the second adds to it. Both number another asset "1".
+    first = cbom(asset("aes", "AES-256", 1), asset("1", "SHA-256", 1))
+    second = cbom(asset("aes", "AES-256", 2, components=[asset("gcm", "GCM", 2)]), asset("1", "RSA-1024", 2))
+
+    merged, assets = _merge(sample_team_with_owner_member.team, mocker, [first, second])
+
+    assert assets == ["AES-256", "GCM", "RSA-1024", "SHA-256"]
+    assert [component["bom-ref"] for component in merged["components"]] == [openssl]
+    refs = {asset.bom_ref for asset in derive_crypto_inventory(merged).assets}
+    assert len(refs) == 4
+    assert set(merged["dependencies"][0]["dependsOn"]) == refs - {"gcm"}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spec_version", ["1.6", "1.7"])
+def test_an_asset_nested_in_what_a_cbom_describes_is_kept(sample_team_with_owner_member, mocker, spec_version):
+    nested = {
+        "type": "crypto-asset",
+        "bom-ref": "aes",
+        "name": "AES-256",
+        "cryptoProperties": {"assetType": "algorithm"},
+    }
+    described = {"type": "application", "bom-ref": "app", "name": "app", "components": [nested]}
+    listed = {**nested, "bom-ref": "rsa", "name": "RSA-1024"}
+
+    merged, assets = _merge(
+        sample_team_with_owner_member.team,
+        mocker,
+        [{"metadata": {"component": described}}, {"components": [listed]}],
+        spec_version,
+    )
+
+    assert assets == ["AES-256", "RSA-1024"]
+    assert sorted(component["bom-ref"] for component in merged["components"]) == ["app", "rsa"]
