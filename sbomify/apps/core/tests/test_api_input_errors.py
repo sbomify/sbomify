@@ -256,6 +256,8 @@ class TestCatalogImport:
         [
             [],
             {"metadata": {"title": "a\0b"}, "groups": [{"controls": [{"id": "1"}]}]},
+            {"metadata": {"title": "t"}, "groups": [{"controls": [{"id": "1", "title": "a\0b"}]}]},
+            {"metadata": {"title": "t"}, "groups": [{"title": "\ud800", "controls": [{"id": "1"}]}]},
             {"metadata": {"title": 5}, "groups": [{"controls": [{"id": "1"}]}]},
             {"metadata": {"title": "t" * 256}, "groups": [{"controls": [{"id": "1"}]}]},
             {"metadata": {"title": "t"}, "groups": ["text"]},
@@ -264,7 +266,16 @@ class TestCatalogImport:
                 "groups": [{"controls": [{"id": "1", "parts": [{"name": "statement", "prose": None}]}]}],
             },
         ],
-        ids=["catalog", "null character", "title type", "title length", "group type", "description type"],
+        ids=[
+            "catalog",
+            "null character",
+            "null character in a control",
+            "half a character",
+            "title type",
+            "title length",
+            "group type",
+            "description type",
+        ],
     )
     def test_a_file_that_is_not_a_catalog_is_a_400(self, call, catalog):
         response = call("POST", "controls/catalogs/import-oscal/", {"catalog": catalog})

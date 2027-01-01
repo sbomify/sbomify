@@ -100,6 +100,10 @@ def activate_builtin_catalog(team: Workspace, catalog_name: str) -> ServiceResul
     return ServiceResult.success(catalog)
 
 
+class _NoControlsError(Exception):
+    """An OSCAL catalog has no control in it, so it is not kept."""
+
+
 def import_oscal_catalog(team: Workspace, oscal_json: dict[str, Any]) -> ServiceResult[ControlCatalog]:
     """Import an OSCAL catalog JSON into the controls system.
 
@@ -132,23 +136,19 @@ def import_oscal_catalog(team: Workspace, oscal_json: dict[str, Any]) -> Service
     if not isinstance(groups, list) or not groups:
         return ServiceResult.failure("Invalid OSCAL format: 'catalog.groups' is empty or missing", status_code=400)
 
-    # Check for duplicate
-    if ControlCatalog.objects.filter(team=team, name=title, version=version).exists():
-        return ServiceResult.failure(
-            f"Catalog '{title}' version '{version}' already exists for this workspace", status_code=409
-        )
-
     # Create catalog and controls atomically
     try:
         with transaction.atomic():
-            catalog = ControlCatalog.objects.create(
+            catalog, created = ControlCatalog.objects.get_or_create(
                 team=team,
                 name=title,
                 version=version,
-                source=ControlCatalog.Source.CUSTOM,
-                is_active=True,
-                is_published=True,
+                defaults={"source": ControlCatalog.Source.CUSTOM, "is_active": True, "is_published": True},
             )
+            if not created:
+                return ServiceResult.failure(
+                    f"Catalog '{title}' version '{version}' already exists for this workspace", status_code=409
+                )
 
             # Parse controls from OSCAL groups
             controls_to_create: list[Control] = []
@@ -215,12 +215,12 @@ def import_oscal_catalog(team: Workspace, oscal_json: dict[str, Any]) -> Service
 
             if not controls_to_create:
                 # Raise to trigger transaction rollback, undoing catalog creation
-                raise ValueError("No controls found in the OSCAL catalog")
+                raise _NoControlsError
 
             Control.objects.bulk_create(controls_to_create)
             broadcast_catalogs_changed(catalog)
-    except ValueError as exc:
-        return ServiceResult.failure(str(exc), status_code=400)
+    except _NoControlsError:
+        return ServiceResult.failure("No controls found in the OSCAL catalog", status_code=400)
 
     logger.info(
         "Imported OSCAL catalog '%s' v%s for team %s (%d controls)",
