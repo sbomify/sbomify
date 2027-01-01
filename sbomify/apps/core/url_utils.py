@@ -36,11 +36,19 @@ def normalize_base_url(url: str) -> str:
     return url
 
 
+# What a website, download, repository or chat link starts with. Nothing that runs in the page.
+_LINKABLE_HOST_SCHEMES = frozenset(
+    ("http", "https", "ftp", "ftps", "sftp", "ssh", "git", "git+https", "git+ssh", "irc", "ircs")
+)
+
+
 def is_linkable_url(url: str) -> bool:
-    """Whether a page may link to ``url``: an absolute web or FTP address, or a mail address.
+    """Whether a page may link to ``url``: a full address of a known kind, or a mail or phone address.
 
     Anything else is refused, a scheme that runs in the page (``javascript:``) and an
-    address the browser would read as a path of ours (``example.com``) among them.
+    address the browser would read as a path of ours (``example.com``) among them. So is
+    a user or host that starts with a sign: the program that opens the link could take a
+    hyphen there for an option.
     """
     try:
         parsed = urlparse(url)
@@ -48,7 +56,12 @@ def is_linkable_url(url: str) -> bool:
         return False
     if parsed.scheme == "mailto":
         return "@" in parsed.path
-    return parsed.scheme in ("http", "https", "ftp") and bool(parsed.hostname)
+    if parsed.scheme == "tel":
+        return any(char.isdigit() for char in parsed.path)
+    user_and_host = parsed.netloc.split("@")
+    return parsed.scheme in _LINKABLE_HOST_SCHEMES and all(
+        part[:1].isalnum() or part[:1] in ("_", "[") for part in user_and_host
+    )
 
 
 def get_base_url() -> str:

@@ -1613,7 +1613,10 @@ def bulk_update_product_identifiers(
 
 
 _LINK_URL_REFUSED = {
-    "detail": "A link needs a full address, such as https://example.com",
+    "detail": (
+        "A link needs a full address, such as https://example.com. "
+        "Web, FTP, SSH, Git, IRC, mail and phone addresses are accepted"
+    ),
     "error_code": ErrorCode.BAD_REQUEST,
 }
 

@@ -18,7 +18,16 @@ LINKABLE = [
     "http://intranet/wiki",
     "https://[2001:db8::1]/",
     "ftp://downloads.example.com/firmware.bin",
+    "ftps://downloads.example.com/firmware.bin",
+    "sftp://downloads.example.com/firmware.bin",
+    "ssh://git@github.com/acme/firmware.git",
+    "git://git.example.com/firmware",
+    "git+https://github.com/acme/firmware.git",
+    "git+ssh://git@github.com:22/acme/firmware.git",
+    "irc://irc.example.com/acme",
+    "ircs://irc.example.com:6697/acme",
     "mailto:security@example.com?subject=Report",
+    "tel:+49-30-1234567",
 ]
 NOT_LINKABLE = [
     "javascript:alert(document.domain)",
@@ -31,7 +40,15 @@ NOT_LINKABLE = [
     "https://",
     "https:example.com",
     "https://[example.com",
+    "git@github.com:acme/firmware.git",
+    "ssh:///acme/firmware.git",
+    "ssh://-oOption=value/acme",
+    "ssh://git@-oOption=value/acme",
+    "ssh://-oOption=value@example.com/acme",
+    "ssh://%2DoOption=value/acme",
+    "https://user@:443/",
     "mailto:",
+    "tel:",
     "docs",
 ]
 
@@ -71,6 +88,8 @@ def test_the_api_stores_linkable_addresses_only(authenticated_api_client, produc
 
     assert [_send("post", links_url, _link(url)) for url in NOT_LINKABLE] == [400] * len(NOT_LINKABLE)
     assert _stored(product) == []
+    assert [_send("post", links_url, _link(url, title=url)) for url in LINKABLE] == [201] * len(LINKABLE)
+    ProductLink.objects.filter(product=product).delete()
     assert _send("post", links_url, _link("https://example.com")) == 201
 
     link = ProductLink.objects.get(product=product)
