@@ -8,6 +8,7 @@ This document describes how to report a security vulnerability in sbomify and wh
 - [What Happens Next](#what-happens-next)
 - [Disclosure Policy](#disclosure-policy)
 - [API Access Tokens](#api-access-tokens)
+- [Security Design](#security-design)
 
 ## Reporting a Vulnerability
 
@@ -48,3 +49,7 @@ sbomify does not currently run a paid bug bounty programme.
 ## API Access Tokens
 
 For using and rotating API access tokens safely (scoping, expiry, rotation, and the legacy unscoped-token migration), see [docs/access-tokens.md](docs/access-tokens.md).
+
+## Security Design
+
+See [docs/architecture.md](docs/architecture.md) for the parts of the system, [docs/security-requirements.md](docs/security-requirements.md) for what you can and cannot expect, and [docs/security-assurance-case.md](docs/security-assurance-case.md) for the threat model and why the design holds.

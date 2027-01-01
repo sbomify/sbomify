@@ -70,6 +70,8 @@ We use Architecture Decision Records (ADRs) to document significant architectura
 
 For all ADRs, see the [docs/ADR](docs/ADR) folder.
 
+The parts of the system, what you can expect from its security, and why the design holds are in [docs/architecture.md](docs/architecture.md), [docs/security-requirements.md](docs/security-requirements.md) and [docs/security-assurance-case.md](docs/security-assurance-case.md).
+
 ## Deployment
 
 For detailed information about the deployment process, including:
