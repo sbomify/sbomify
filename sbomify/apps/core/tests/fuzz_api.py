@@ -37,9 +37,12 @@ class MemoryStore(ObjectStoreClient):
     def get_object(self, bucket_name: str, key: str) -> bytes | None:
         return self.objects.get((bucket_name, key))
 
-    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None:
+    def get_object_range(self, bucket_name: str, key: str, start: int, length: int) -> bytes | None:
         data = self.get_object(bucket_name, key)
-        return None if data is None else data[:length]
+        return None if data is None else data[start : start + length]
+
+    def get_object_prefix(self, bucket_name: str, key: str, length: int) -> bytes | None:
+        return self.get_object_range(bucket_name, key, 0, length)
 
     def delete_object(self, bucket_name: str, key: str) -> None:
         self.objects.pop((bucket_name, key), None)
@@ -71,6 +74,9 @@ class MemoryStore(ObjectStoreClient):
         self, bucket_name: str, key: str, expires_in: int = 3600, response_headers: dict[str, str] | None = None
     ) -> str:
         return f"http://test-s3.localhost/{bucket_name}/{key}"
+
+    def close(self) -> None:
+        pass
 
 
 def test_no_request_causes_a_server_error(
