@@ -46,10 +46,14 @@ echo "Deploying..."
 
 # 0. Start the new image once with this configuration, so that one it refuses
 #    (a published default secret, say) stops here and not after the running
-#    backends are replaced. `run` reads stdin, which is this script when it is
-#    piped into bash, so it gets /dev/null (and -T, as that is not a terminal)
+#    backends are replaced. Every service is asked, because a Compose override
+#    file can set a value on one of them only. `run` reads stdin, which is this
+#    script when it is piped into bash, so it gets /dev/null (and -T, as that is
+#    not a terminal)
 echo "  Checking configuration..."
-docker compose --env-file ./override.env run --rm --no-deps -T sbomify-backend python manage.py check </dev/null
+for SERVICE in sbomify-migrations sbomify-backend sbomify-worker sbomify-scheduler; do
+    docker compose --env-file ./override.env run --rm --no-deps -T "$SERVICE" python manage.py check </dev/null
+done
 
 # 1. Ensure infrastructure is running (don't recreate Redis/DB - they're stateful)
 #    --no-recreate: Never kill Redis/DB even if their config changed

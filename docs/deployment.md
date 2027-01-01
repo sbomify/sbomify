@@ -92,6 +92,9 @@ or move everything to `override.env`. **Do not split them over the two files:**
 database name or the storage endpoint, goes back to its default without a
 warning.
 
+In a Compose override file, do not set them on `sbomify-backend` alone. The
+migrations, the worker and the scheduler check them too.
+
 On a new install whose database has never started, setting `DATABASE_PASSWORD`
 is enough. An existing database keeps the password its volume was created with,
 which is `sbomify` if you never set one. **Setting only the variable then locks

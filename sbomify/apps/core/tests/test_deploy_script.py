@@ -10,13 +10,14 @@ import pytest
 DEPLOY_SCRIPT = Path(__file__).resolve().parents[4] / "bin" / "deploy.sh"
 
 
-def _deploy(tmp_path: Path, check_exits: int) -> tuple[int, list[str]]:
+def _deploy(tmp_path: Path, refused_by: str) -> tuple[int, list[str]]:
     """Pipe deploy.sh into bash and return its exit code and the docker calls it made."""
     docker = tmp_path / "docker"
     # `docker compose run` reads stdin to the end, as the real one does.
     docker.write_text(
         f'#!/bin/sh\necho "$*" >> {tmp_path}/calls\n'
-        f'case "$*" in *" run "*) cat > /dev/null; exit {check_exits};; esac\n'
+        f'case "$*" in *" run "*) cat > /dev/null;; esac\n'
+        f'case "$*" in *" run "*" {refused_by} "*) exit 1;; esac\n'
     )
     docker.chmod(0o755)
     result = subprocess.run(
@@ -30,12 +31,18 @@ def _deploy(tmp_path: Path, check_exits: int) -> tuple[int, list[str]]:
     return result.returncode, (tmp_path / "calls").read_text().splitlines()
 
 
-@pytest.mark.parametrize("check_exits,deploys", [(0, True), (1, False)], ids=["accepted", "refused"])
-def test_a_piped_deploy_continues_only_past_an_accepted_configuration(
-    tmp_path: Path, check_exits: int, deploys: bool
-) -> None:
-    returncode, calls = _deploy(tmp_path, check_exits)
+def test_a_piped_deploy_continues_past_an_accepted_configuration(tmp_path: Path) -> None:
+    returncode, calls = _deploy(tmp_path, refused_by="nobody")
 
+    assert returncode == 0
     assert any(" run " in call for call in calls)
-    assert (returncode == 0) is deploys
-    assert any(" up " in call for call in calls) is deploys
+    assert any(" up " in call for call in calls)
+
+
+@pytest.mark.parametrize("service", ["sbomify-migrations", "sbomify-backend", "sbomify-worker", "sbomify-scheduler"])
+def test_a_configuration_one_service_refuses_stops_the_deploy(tmp_path: Path, service: str) -> None:
+    """A Compose override file can set a secret on a single service."""
+    returncode, calls = _deploy(tmp_path, refused_by=service)
+
+    assert returncode != 0
+    assert not any(" up " in call for call in calls)
