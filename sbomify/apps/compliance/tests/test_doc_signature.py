@@ -25,7 +25,7 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from freezegun import freeze_time
-from PIL import Image
+from PIL import Image, ImageFile
 
 from sbomify.apps.compliance.models import (
     CRAAssessment,
@@ -315,10 +315,14 @@ class TestSignaturePut:
         )
         assert (status, body.get("error_code")) == (400 if expected else 200, expected)
 
-    def test_rejects_a_png_that_is_cut_off(self, assessment, web_client):
+    @pytest.mark.parametrize("weasyprint_loaded", [False, True])
+    @pytest.mark.parametrize("missing", [2000, 12])  # in the middle of the picture, and the end marker only
+    def test_rejects_a_png_that_is_cut_off(self, assessment, web_client, monkeypatch, missing, weasyprint_loaded):
+        # Importing WeasyPrint sets this for the whole process, and Pillow then loads what there is of a file.
+        monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", weasyprint_loaded)
         png = io.BytesIO()
         Image.effect_noise((300, 100), 50).save(png, "PNG")
-        image = "data:image/png;base64," + base64.b64encode(png.getvalue()[:-2000]).decode("ascii")
+        image = "data:image/png;base64," + base64.b64encode(png.getvalue()[:-missing]).decode("ascii")
         status, body = _put(
             web_client, assessment.id, {"place": "Berlin", "name": "Rana", "function": "Maintainer", "image": image}
         )

@@ -628,8 +628,9 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
     try:
         with Image.open(io.BytesIO(decoded), formats=["PNG"]) as png:
             pixels = png.width * png.height
-            if pixels <= MAX_IMAGE_PIXELS:
-                png.load()  # open() reads the header only, so a cut off file passes it
+            # open() reads the header only, so a cut off file passes it. load() is no
+            # check either: WeasyPrint makes Pillow accept such files process-wide.
+            png.verify()
     except Exception:  # Pillow has no common base for what a damaged file raises
         return 400, ErrorResponse(
             error="Signature image must be a valid PNG.",
