@@ -187,6 +187,30 @@ async def test_upload_artifact_stores_the_artifact(make_token, component_in_boun
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_an_upload_that_storage_fails_is_told_so_without_the_address(
+    make_token, component_in_bound_workspace, monkeypatch
+):
+    from botocore.exceptions import EndpointConnectionError
+
+    from sbomify.apps.core import object_store
+
+    def unreachable(self, data):
+        raise EndpointConnectionError(endpoint_url="http://storage.internal")
+
+    monkeypatch.setattr(object_store.StorageClient, "upload_sbom", unreachable)
+    token = await sync_to_async(make_token)(["artifact:publish"])
+    arguments = {"component_id": component_in_bound_workspace.id, "content": json.dumps(MINIMAL_CYCLONEDX)}
+
+    async with mcp_http() as client:
+        refused = parse(await call_tool(client, token, "upload_artifact", arguments))["result"]
+
+    assert refused["isError"] is True
+    assert "could not reach its storage" in refused["content"][0]["text"]
+    assert "storage.internal" not in refused["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("tool", ["upload_artifact", "upload_vex"])
 async def test_a_large_upload_takes_its_turn_with_those_over_rest(
     make_token, component_in_bound_workspace, monkeypatch, settings, tool

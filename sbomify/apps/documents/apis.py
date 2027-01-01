@@ -20,6 +20,7 @@ from sbomify.apps.core.utils import broadcast_to_workspace, get_by_uuid_or_pk
 from sbomify.apps.oidc.permissions import is_authorised_for_component
 from sbomify.apps.sboms.models import Component
 from sbomify.apps.sboms.utils import verify_download_token
+from sbomify.backend_outage import is_server_fault
 
 from .models import Document
 from .schemas import DocumentResponseSchema, DocumentUpdateRequest, DocumentUploadRequest
@@ -228,6 +229,8 @@ def create_document(
         return 201, {"id": document.id}
 
     except Exception as e:
+        if is_server_fault(e):
+            raise
         log.error(f"Error creating document: {e}")
         return 400, {"detail": "Invalid request"}
 

@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from ninja import File, Query, Router, UploadedFile
@@ -44,6 +44,7 @@ from sbomify.apps.sboms.utils import (
     verify_download_token,
 )
 from sbomify.apps.teams.models import ContactProfile
+from sbomify.backend_outage import is_server_fault
 
 from .models import SBOM, Component, Product
 from .provenance import ProvenanceFormatError, matching_subject, parse_statements, subject_digests
@@ -233,7 +234,7 @@ def _store_external_vex(
             filename = upload_sbom_file(s3, file_content)
             sbom.sbom_filename = filename
             sbom.save()
-    except IntegrityError:
+    except DatabaseError:
         _cleanup_orphaned_s3_object(filename)
         raise
 
@@ -252,7 +253,8 @@ def _cleanup_orphaned_s3_object(filename: str) -> None:
     Shares one policy and one log format with the document upload path; the
     reasoning for logging rather than deleting lives with the helper.
     """
-    log_orphaned_object(filename)
+    if filename:
+        log_orphaned_object(filename)
 
 
 # A TEA subscription references artifacts on another server; uploads go there.
@@ -750,9 +752,9 @@ def sbom_upload_cyclonedx(
                 sbom_dict["sbom_filename"] = filename
                 sbom = SBOM(**sbom_dict)
                 sbom.save()
-        except IntegrityError as e:
+        except DatabaseError as e:
             _cleanup_orphaned_s3_object(filename)
-            if _is_duplicate_integrity_error(e):
+            if isinstance(e, IntegrityError) and _is_duplicate_integrity_error(e):
                 return 409, {
                     "detail": f"{bom_type.upper()} artifact with version '{sbom_version}' and format '{sbom_format}' "
                     "already exists for this component",
@@ -775,7 +777,9 @@ def sbom_upload_cyclonedx(
 
         return 201, {"id": sbom.id}
 
-    except Exception:
+    except Exception as e:
+        if is_server_fault(e):
+            raise
         log.exception("Error processing CycloneDX BOM upload")
         return 400, {"detail": "Invalid request"}
 
@@ -856,7 +860,9 @@ def vex_artifact_upload(request: HttpRequest, component_id: str) -> tuple[int, d
         sha256_hash = hashlib.sha256(request.body).hexdigest()
         return _store_external_vex(component, document, request.body, sha256_hash, vex_format, source="api")
 
-    except Exception:
+    except Exception as e:
+        if is_server_fault(e):
+            raise
         log.exception("Error processing VEX upload")
         return 400, {"detail": "Invalid request"}
 
@@ -996,9 +1002,9 @@ def sbom_upload_spdx(request: HttpRequest, component_id: str, bom_type: str = "s
                 sbom_dict["sbom_filename"] = filename
                 sbom = SBOM(**sbom_dict)
                 sbom.save()
-        except IntegrityError as e:
+        except DatabaseError as e:
             _cleanup_orphaned_s3_object(filename)
-            if _is_duplicate_integrity_error(e):
+            if isinstance(e, IntegrityError) and _is_duplicate_integrity_error(e):
                 return 409, {
                     "detail": f"{bom_type.upper()} artifact with version '{sbom_version}' and format '{sbom_format}' "
                     "already exists for this component",
@@ -1014,7 +1020,9 @@ def sbom_upload_spdx(request: HttpRequest, component_id: str, bom_type: str = "s
 
         return 201, {"id": sbom.id}
 
-    except Exception:
+    except Exception as e:
+        if is_server_fault(e):
+            raise
         # Logged for the same reason the CycloneDX and VEX handlers beside this
         # one log: everything reaching here becomes one opaque "Invalid
         # request", and without a record there is nothing to tell a malformed
@@ -1588,9 +1596,9 @@ def sbom_upload_file(
                     sbom_dict["sbom_filename"] = filename
                     sbom = SBOM(**sbom_dict)
                     sbom.save()
-            except IntegrityError as e:
+            except DatabaseError as e:
                 _cleanup_orphaned_s3_object(filename)
-                if _is_duplicate_integrity_error(e):
+                if isinstance(e, IntegrityError) and _is_duplicate_integrity_error(e):
                     return 409, {
                         "detail": (
                             f"{bom_type.upper()} artifact with version '{sbom_version}'"
@@ -1707,9 +1715,9 @@ def sbom_upload_file(
                     sbom_dict["sbom_filename"] = filename
                     sbom = SBOM(**sbom_dict)
                     sbom.save()
-            except IntegrityError as e:
+            except DatabaseError as e:
                 _cleanup_orphaned_s3_object(filename)
-                if _is_duplicate_integrity_error(e):
+                if isinstance(e, IntegrityError) and _is_duplicate_integrity_error(e):
                     return 409, {
                         "detail": (
                             f"{bom_type.upper()} artifact with version '{sbom_version}'"
@@ -1733,6 +1741,8 @@ def sbom_upload_file(
             return 400, {"detail": "Unrecognized SBOM format. Must be SPDX or CycloneDX."}
 
     except Exception as e:
+        if is_server_fault(e):
+            raise
         log.error(f"Error processing file upload: {str(e)}")
         return 400, {"detail": "Invalid request"}
 

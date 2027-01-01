@@ -27,6 +27,12 @@ from sbomify.apps.teams.models import Workspace
 EXCHANGE_URL = "/api/v1/auth/oidc/github/exchange"
 
 
+@pytest.fixture(autouse=True)
+def storage(mocker) -> None:
+    """An upload that passes the scope check goes on to store its file."""
+    mocker.patch("boto3.resource")
+
+
 @pytest.fixture
 def bound_component(db, team_with_business_plan: Workspace) -> Component:
     """Component the binding will be pinned to."""

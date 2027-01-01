@@ -433,6 +433,7 @@ def _minimal_cdx_payload() -> dict:
 def test_token_scoped_to_one_workspace_blocks_other_workspaces(
     sample_user,  # noqa: F811
     _minimal_cdx_payload,
+    mocker,
 ):
     """End-to-end: a user owns two workspaces, but a PAT scoped to
     workspace A cannot reach workspace B's component.
@@ -443,6 +444,8 @@ def test_token_scoped_to_one_workspace_blocks_other_workspaces(
     deciding factor — not the user's membership.
     """
     from sbomify.apps.sboms.models import Component
+
+    mocker.patch("boto3.resource")
 
     # Two distinct workspaces — same user is owner of both.
     workspace_a = Workspace.objects.create(name="Workspace A")

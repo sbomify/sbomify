@@ -30,6 +30,7 @@ from sbomify.apps.audit.context import leave as leave_audit_context
 from sbomify.apps.core.authz import scope_permits
 from sbomify.apps.core.parse_budget import holds_more_values_than
 from sbomify.apps.sboms.schemas import validation_summary
+from sbomify.backend_outage import is_server_fault
 
 from .. import registry
 from ..auth import (
@@ -281,12 +282,15 @@ def mcp_tool(
                 audit(name, principal, outcome="denied", detail=untrusted(str(exc), limit=AUDIT_DETAIL_LIMIT))
                 await run_db(audit_mcp.record_tool_call, principal, name, outcome="denied", writes=writes)
                 raise
-            except Exception:
+            except Exception as exc:
                 # Deliberately no detail: an unexpected exception's message can
                 # carry query fragments or storage paths, which belong in the
                 # traceback, not the audit stream.
                 audit(name, principal, outcome="error")
                 await run_db(audit_mcp.record_tool_call, principal, name, outcome="failure", writes=writes)
+                if is_server_fault(exc):
+                    # Nor in the answer, which would quote the message.
+                    raise ToolError("sbomify could not reach its storage or database. Try again in a moment.") from exc
                 raise
             else:
                 audit(name, principal, outcome="success")
