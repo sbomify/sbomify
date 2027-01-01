@@ -519,11 +519,10 @@ uv run coverage run -m pytest teams/tests/
 uv run coverage run -m pytest --pdb -x -s
 
 # Generate coverage report
-uv run coverage combine
 uv run coverage report
 ```
 
-The goal is at least 80% test coverage. The [Coverage workflow](.github/workflows/coverage.yml) measures it every week and does not block a pull request.
+Test coverage must be at least 80% to pass CI checks.
 
 ### E2E Snapshot (Screenshot) Tests
 
