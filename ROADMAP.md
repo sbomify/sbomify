@@ -13,7 +13,7 @@ This page says what the project plans until March 2028, and what it does not pla
 5. **More facts about packages** ([#1151](https://github.com/sbomify/sbomify/issues/1151)). Show the licence, the publish date and the end of support next to a package. The uploaded file stays as it is.
 6. **SPDX 3.0.1** ([#1324](https://github.com/sbomify/sbomify/issues/1324)). Most of this epic is done. The main open part is to validate every SPDX 3 file that [sbomify-action](https://github.com/sbomify/sbomify-action) writes.
 
-Smaller work is in the [open issues](https://github.com/sbomify/sbomify/issues). Security fixes and dependency updates come first at any time. See the [security policy](SECURITY.md).
+Smaller work is in the [open issues](https://github.com/sbomify/sbomify/issues). New ideas are welcome there. Security fixes and dependency updates come first at any time. See the [security policy](SECURITY.md).
 
 ## Not Planned
 
@@ -25,7 +25,3 @@ Smaller work is in the [open issues](https://github.com/sbomify/sbomify/issues).
 - **SPDX 3 profiles for AI, datasets, builds and hardware, and VEX in SPDX 3** ([#1324](https://github.com/sbomify/sbomify/issues/1324)).
 - **Vulnerability matching for hardware parts, and import from hardware design tools** ([#1304](https://github.com/sbomify/sbomify/issues/1304)).
 - **Fixes for older releases.** Only the latest release is supported. See [supported versions](SECURITY.md#supported-versions).
-
-## Changes to This Page
-
-We review this page at least once a year. Ideas are welcome as an [issue](https://github.com/sbomify/sbomify/issues).

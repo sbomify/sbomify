@@ -6,7 +6,7 @@ This page says how the sbomify project makes decisions, who has which role, and 
 
 - We discuss changes in public, in issues and pull requests.
 - Every change to `master` goes through a pull request. GitHub enforces this. It also requires signed commits and resolved review threads.
-- Large design decisions are written down as [Architecture Decision Records](docs/ADR). A decision is accepted when its pull request is merged.
+- Large design decisions are written down as [Architecture Decision Records](docs/ADR). Each record shows its status, for example Proposed or Accepted.
 - When people disagree, they discuss it in the issue or pull request. **TO CONFIRM:** If they find no agreement, the project lead has the final say and writes the reason there.
 
 ## Roles
@@ -33,16 +33,20 @@ Everyone else who opens an issue or a pull request is a contributor. Contributor
 
 ## How Someone Gets Access
 
-Nobody gets write or admin access by default. The project lead decides, and reviews the person first. **TO CONFIRM:** These are the checks for every new person:
+**TO CONFIRM:** Only the project lead gives write or admin access, and reviews the person first.
+
+**TO CONFIRM:** These are the checks for every new person:
 
 1. The person has merged work in this project, or works for the company behind it.
 2. The project lead knows who the person is, either directly or through their employer.
 3. The person uses two-factor sign-in and signs their commits.
 4. The person gets only the access that the task needs.
 
-A pull request adds the person to the table above. It is the record of the review. Access is given after it is merged.
+**TO CONFIRM:** When access is given or removed, the table above is updated.
 
-Access is removed when the person leaves or when the role ends. **TO CONFIRM:** It is also removed after 12 months without activity. The table is updated at the same time.
+**TO CONFIRM:** Access is removed when the person leaves or when the role ends.
+
+**TO CONFIRM:** Access is also removed after 12 months without activity.
 
 ## Continuity
 
@@ -50,10 +54,6 @@ The project must go on when one person is not available.
 
 - More than one person can manage issues, merge pull requests and publish a release.
 - CI builds and publishes the container images from the release tag. Nobody needs a personal registry login for it.
-- Every resource in the table above needs a second person with access.
+- **TO CONFIRM:** A second person has access to every resource in the table above.
 - **TO CONFIRM:** If the project lead is not available, Rana Aurangzaib takes over the role within one week.
 - **TO CONFIRM:** A second person may act for sbomify, ltd, the licensor of the software.
-
-## Changes to This Page
-
-Changes go through a pull request that the project lead approves.
