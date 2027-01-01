@@ -27,6 +27,7 @@ from sbomify.apps.core.object_store import StorageClient
 from sbomify.apps.core.posthog_service import capture_for_request, capture_for_workspace
 from sbomify.apps.core.url_utils import get_base_url
 from sbomify.apps.core.utils import broadcast_to_user, broadcast_to_workspace, get_client_ip
+from sbomify.apps.documents.access_apis import SIGNED_NAME_MAX_LENGTH
 from sbomify.apps.documents.access_models import AccessRequest, NDASignature
 from sbomify.apps.documents.models import Document
 from sbomify.apps.documents.services.access_emails import (
@@ -511,8 +512,8 @@ class NDASigningView(View):
         signed_name = request.POST.get("signed_name", "").strip()
         consent = request.POST.get("consent") == "on"
 
-        if not signed_name:
-            messages.error(request, "Name is required")
+        if not 0 < len(signed_name) <= SIGNED_NAME_MAX_LENGTH:
+            messages.error(request, f"Enter your name, in at most {SIGNED_NAME_MAX_LENGTH} characters")
             return redirect("documents:sign_nda", workspace_key=workspace_key, request_id=request_id)
 
         if not consent:

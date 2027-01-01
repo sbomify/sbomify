@@ -423,6 +423,24 @@ class TestSignNDAAPI:
         assert response.json()["error_code"] == "INVALID_DATA"
         assert not NDASignature.objects.exists()
 
+    @pytest.mark.parametrize("name", ["", "  ", "x" * 256])
+    def test_the_signing_page_takes_the_same_name(
+        self, name, team_with_business_plan, pending_access_request, company_nda_document, guest_user
+    ):
+        page = reverse(
+            "documents:sign_nda",
+            kwargs={"workspace_key": team_with_business_plan.key, "request_id": pending_access_request.id},
+        )
+        client = _session_client(guest_user)
+
+        response = client.post(page, {"signed_name": name, "consent": "on"}, follow=True)
+
+        assert [str(message) for message in response.context["messages"]] == [
+            "Enter your name, in at most 255 characters"
+        ]
+        assert 'maxlength="255"' in response.content.decode()
+        assert not NDASignature.objects.exists()
+
     @patch("sbomify.apps.documents.access_apis.notify_admins_of_access_request")
     @patch("sbomify.apps.documents.access_apis.StorageClient")
     def test_signing_twice_answers_with_the_first_signature(
