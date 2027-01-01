@@ -288,6 +288,19 @@ def test_an_open_invitation_is_not_sent_twice(workspace: Workspace, post) -> Non
     assert mail.outbox == []
 
 
+def test_a_membership_or_an_invitation_elsewhere_does_not_stop_one_here(
+    workspace: Workspace, sample_team: Workspace, guest_user, post
+) -> None:
+    Member.objects.create(team=sample_team, user=guest_user, role="guest")
+    elsewhere = Invitation.objects.create(team=sample_team, email=guest_user.email, role="guest")
+
+    assert post(action="invite", email=guest_user.email) == f"Invitation sent to {guest_user.email}"
+
+    assert Invitation.objects.get(team=workspace).email == guest_user.email
+    assert Invitation.objects.filter(pk=elsewhere.pk).exists()
+    assert [message.to for message in mail.outbox] == [[guest_user.email]]
+
+
 def test_an_expired_invitation_is_replaced(workspace: Workspace, post) -> None:
     expired = Invitation.objects.create(
         team=workspace,
@@ -384,7 +397,7 @@ def test_canceling_over_htmx_answers_with_the_updated_queue(
     assert _invited_by(response) == {"second@example.com": sample_user.email}
 
 
-# --- Who sent an invitation -------------------------------------------------
+# --- What the queue section shows -------------------------------------------
 
 
 def _refresh(owner: Client, workspace: Workspace, how: str):
@@ -402,6 +415,40 @@ def _refresh(owner: Client, workspace: Workspace, how: str):
 
 
 WAYS = ["opening the queue", "deciding", "inviting", "canceling"]
+
+
+@pytest.mark.parametrize("requires_nda", [False, True])
+@pytest.mark.parametrize("how", WAYS)
+def test_the_queue_shows_nothing_of_another_workspace(
+    owner: Client, workspace: Workspace, sample_team: Workspace, how: str, requires_nda: bool, request
+) -> None:
+    if requires_nda:
+        request.getfixturevalue("nda")
+    their_nda = Document.objects.create(
+        name="Their NDA",
+        component=sample_team.get_or_create_company_wide_component(),
+        document_type=Document.DocumentType.NDA,
+    )
+    for status in (Status.PENDING, Status.APPROVED, Status.REJECTED):
+        NDASignature.objects.create(
+            access_request=_ask(sample_team, _person(f"{status}-elsewhere"), status),
+            nda_document=their_nda,
+            nda_content_hash="",
+            signed_name="Signed",
+        )
+    Invitation.objects.create(team=sample_team, email="invited-elsewhere@example.com", role="guest")
+    # Invited here, and let in there by somebody of that workspace.
+    Invitation.objects.create(team=workspace, email="reader@example.com", role="guest")
+    AccessRequest.objects.create(
+        team=sample_team, user=_person("reader"), status=Status.APPROVED, decided_by=_person("admin-elsewhere")
+    )
+
+    response = _refresh(owner, workspace, how)
+
+    assert response.status_code == 200
+    assert _invited_by(response)["reader@example.com"] is None
+    assert "elsewhere" not in str(_listed(response))
+    assert "elsewhere" not in response.content.decode()
 
 
 @pytest.mark.parametrize("how", WAYS)
