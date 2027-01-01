@@ -1363,6 +1363,15 @@ def _sentry_traces_sampler(sampling_context: dict[str, Any]) -> float:
     except (ValueError, TypeError):
         job_rate = base_rate
 
+    # The image serves ASGI, only ``manage.py runserver`` goes through WSGI.
+    asgi_scope = sampling_context.get("asgi_scope")
+    if asgi_scope:
+        if any(name == b"hx-request" for name, _ in asgi_scope.get("headers", ())):
+            return htmx_rate
+        if asgi_scope.get("path", "").startswith("/api/"):
+            return api_rate
+        return base_rate
+
     wsgi_environ = sampling_context.get("wsgi_environ")
     if wsgi_environ:
         path = wsgi_environ.get("PATH_INFO", "")
@@ -1374,7 +1383,7 @@ def _sentry_traces_sampler(sampling_context: dict[str, Any]) -> float:
 
     transaction_context = sampling_context.get("transaction_context") or {}
     op = transaction_context.get("op", "")
-    if op.startswith("dramatiq") or op in ("queue.process", "task"):
+    if op.startswith("queue."):  # a Dramatiq task is "queue.task.dramatiq"
         return job_rate
 
     return base_rate

@@ -16,8 +16,10 @@ from unittest.mock import patch
 
 import pytest
 import sentry_sdk
+from sentry_sdk.consts import OP
 
 from sbomify.sentry_config import resolve_environment, should_warn_missing_dsn
+from sbomify.settings import _sentry_traces_sampler
 
 
 @pytest.fixture
@@ -143,3 +145,24 @@ class TestSettingsIntegration:
 
         assert settings_module.resolve_environment is resolve_environment
         assert settings_module.should_warn_missing_dsn is should_warn_missing_dsn
+
+
+@pytest.mark.parametrize(
+    ("sampling_context", "rate"),
+    [
+        ({"asgi_scope": {"path": "/api/v1/sboms", "headers": []}}, 0.01),
+        ({"asgi_scope": {"path": "/components/", "headers": [(b"hx-request", b"true")]}}, 0.02),
+        ({"asgi_scope": {"path": "/components/", "headers": [(b"host", b"x")]}}, 0.5),
+        ({"wsgi_environ": {"PATH_INFO": "/api/v1/sboms"}}, 0.01),
+        ({"wsgi_environ": {"PATH_INFO": "/components/", "HTTP_HX_REQUEST": "true"}}, 0.02),
+        ({"transaction_context": {"op": OP.QUEUE_TASK_DRAMATIQ}}, 0.03),
+    ],
+)
+def test_each_kind_of_work_is_traced_at_its_own_rate(monkeypatch, sampling_context, rate):
+    """The contexts are the ones sentry-sdk passes: ASGI in the image, WSGI from ``runserver``, and the workers."""
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "0.5")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE_API", "0.01")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE_HTMX", "0.02")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE_JOBS", "0.03")
+
+    assert _sentry_traces_sampler(sampling_context) == rate
