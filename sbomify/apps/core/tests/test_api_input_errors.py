@@ -205,3 +205,15 @@ class TestCycloneDXMetadata:
 
         assert response.status_code == 200, response.content
         assert response.json()["supplier"]["contact"] == [{"name": "Jane", "email": "jane@example.com"}]
+
+
+class TestServerAddress:
+    @pytest.mark.parametrize("server", ["x]", "[x", "https://[x/tea/v1.0.0", "https://x]/tea/v1.0.0"])
+    def test_one_that_cannot_be_parsed_is_a_400(self, call, server):
+        uuid = "00000000-0000-4000-8000-000000000000"
+
+        for path in ("products", f"product-releases/{uuid}/components"):
+            response = call("GET", f"tea-subscriptions/browse/{path}?server={server}")
+
+            assert response.status_code == 400, response.content
+            assert response.json()["detail"] == "That is not a server address."

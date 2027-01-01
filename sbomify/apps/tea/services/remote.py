@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from django.conf import settings
 from libtea import TeaClient
@@ -66,10 +66,18 @@ class TeiMatch:
     product_release_uuids: list[str] = field(default_factory=list)
 
 
+def _split(address: str) -> SplitResult:
+    """The parts of an address, refusing text that has none, such as one with half a pair of brackets."""
+    try:
+        return urlsplit(address)
+    except ValueError as exc:
+        raise ValidationError("That is not a server address.") from exc
+
+
 def check_address(url: str) -> None:
     """Refuse an address sbomify should not connect to on a user's behalf."""
     allow_private = settings.TEA_SUBSCRIPTION_ALLOW_PRIVATE_HOSTS
-    parts = urlsplit(url)
+    parts = _split(url)
     if parts.scheme != "https" and not (allow_private and parts.scheme == "http"):
         raise ValidationError("Use an https address.")
     host = (parts.hostname or "").rstrip(".").lower()
@@ -99,7 +107,7 @@ def connect(server: str) -> RemoteServer:
         raise ValidationError("Enter a server.")
     if "://" not in text:
         return _from_domain(text)
-    match = _VERSIONED_BASE.search(urlsplit(text).path)
+    match = _VERSIONED_BASE.search(_split(text).path)
     if match is None:
         raise ValidationError("Give the API base with its version, like https://example.com/tea/v1.0.0, or the domain.")
     if not match["version"].startswith("1."):
