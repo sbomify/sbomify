@@ -229,7 +229,7 @@ class TestOSVPluginAssess:
         assert lodash_finding.aliases == ["CVE-2021-23337"]
         assert lodash_finding.published_at == "2021-02-19T16:23:00Z"
         assert lodash_finding.modified_at == "2021-08-16T00:00:00Z"
-        assert any("nvd.nist.gov" in ref for ref in lodash_finding.references)
+        assert "https://nvd.nist.gov/vuln/detail/CVE-2021-23337" in lodash_finding.references
 
     def test_severity_mapping_cvss_vector(self) -> None:
         """Test CVSS vector severity mapping."""
