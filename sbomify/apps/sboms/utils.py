@@ -2029,11 +2029,10 @@ def get_release_sbom_package(
         body = json.dumps(sbom, indent=2).encode()
     sbom_path.write_bytes(body)
 
-    # Only cache a COMPLETE build. The builders skip a member on an S3 fetch
-    # error (non-fatal, returns a partial aggregate); caching that would freeze
-    # an incomplete document under this artifact-set hash indefinitely, so a
-    # transient blip would persist. Cache writes are best-effort — a failure to
-    # store must not fail the download.
+    # Only cache a COMPLETE build. The builders skip a member whose file is lost
+    # or unreadable; caching that would freeze an incomplete document under this
+    # artifact-set hash, also once the file is restored. Cache writes are
+    # best-effort: a failure to store must not fail the download.
     if cache_key is not None and s3 is not None:
         if getattr(builder, "had_member_fetch_error", False):
             log.warning("Skipping aggregate cache for %s: build had member fetch errors", cache_key)

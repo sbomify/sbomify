@@ -300,7 +300,7 @@ class BaseSBOMBuilder(ABC):
         self.readable_product_ids = readable_product_ids
         self.temp_files: list[Path] = []
         self.target_folder: Optional[Path] = None
-        # Set when a member SBOM fetch fails (non-fatal — the member is skipped).
+        # Set when a member has no file that can be read (non-fatal, the member is skipped).
         # Callers use this to avoid caching an incomplete aggregate (#998).
         self.had_member_fetch_error: bool = False
         # Outlines of members read before, by cache key. See _member_documents.
@@ -362,29 +362,30 @@ class BaseSBOMBuilder(ABC):
             sbom: The SBOM instance to download
 
         Returns:
-            Tuple of (Path to downloaded file, SBOM ID) or None
+            Tuple of (Path to downloaded file, SBOM ID), or None if there is no file
         """
         from sbomify.apps.core.object_store import StorageClient
 
         if not sbom.sbom_filename:
             return None
 
-        try:
-            s3_client = StorageClient("SBOMS")
-            sbom_data = s3_client.get_sbom_data(sbom.sbom_filename)
-            download_path = self.target_folder / sbom.sbom_filename
-            download_path.write_bytes(sbom_data)
-
-            # Track file for cleanup
-            self.temp_files.append(download_path)
-
-            return download_path, str(sbom.id)
-        except Exception as e:
-            log.warning(f"Failed to download SBOM {sbom.sbom_filename}: {e}")
-            # A transient fetch error skips this member; flag the build as
-            # incomplete so the partial aggregate is not cached (#998).
+        # A storage fault is not caught: a release SBOM that leaves a member out
+        # because of an outage reads as a complete one.
+        sbom_data = StorageClient("SBOMS").get_sbom_data(sbom.sbom_filename)
+        if sbom_data is None:
+            # Asking again does not bring a lost file back, so the rest of the
+            # release is still served. It is flagged, so it is not cached (#998).
+            log.error("The stored file %s of SBOM %s is missing", sbom.sbom_filename, sbom.id)
             self.had_member_fetch_error = True
             return None
+
+        download_path = self.target_folder / sbom.sbom_filename
+        download_path.write_bytes(sbom_data)
+
+        # Track file for cleanup
+        self.temp_files.append(download_path)
+
+        return download_path, str(sbom.id)
 
     def _prefetch_member_files(self, sbom_instances: list[Any]) -> dict[str, tuple[Path, str] | None]:
         """Download member SBOM files concurrently, returning {str(sbom.id): result}.
@@ -450,6 +451,7 @@ class BaseSBOMBuilder(ABC):
                 document = json.loads(sbom_path.read_text())
             except (json.JSONDecodeError, Exception) as e:
                 log.error(f"Failed to read SBOM file {sbom_path.name}: {e}")
+                self.had_member_fetch_error = True
                 continue
 
             outline = member_outline(document)

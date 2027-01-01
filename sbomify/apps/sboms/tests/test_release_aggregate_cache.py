@@ -4,6 +4,8 @@ import hashlib
 import json
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
+from django.urls import reverse
 
 from sbomify.apps.core.models import Component, Product, Release, ReleaseArtifact
 from sbomify.apps.core.tests.s3_fixtures import s3_sboms_mock  # noqa: F401
@@ -176,13 +178,12 @@ class TestAggregateCache:
     def test_incomplete_build_is_not_cached(
         self, tmp_path, team_with_business_plan, s3_sboms_mock  # noqa: F811
     ):
-        """If a member fetch fails (transient S3 error -> member skipped), the
-        partial aggregate must NOT be cached — otherwise the incomplete document
-        would be frozen under this artifact-set hash indefinitely.
+        """A member whose stored file is lost is skipped, and the partial aggregate
+        must NOT be cached, otherwise the incomplete document would be frozen
+        under this artifact-set hash indefinitely.
         """
         team = team_with_business_plan
         release = _public_release(team, s3_sboms_mock)
-        # Simulate a transient fetch failure: drop one member's bytes from S3.
         missing = release.artifacts.order_by("sbom__id").first().sbom
         s3_sboms_mock.uploaded_files.pop(missing.sbom_filename, None)
 
@@ -191,6 +192,34 @@ class TestAggregateCache:
         assert not [
             k for k in s3_sboms_mock.uploaded_files if k.startswith("aggregates/")
         ], "an incomplete build (skipped member) must not be cached"
+
+    @pytest.mark.parametrize("output_format", ["cyclonedx", "spdx"])
+    def test_a_storage_fault_fails_the_download_instead_of_leaving_a_member_out(
+        self, client, team_with_business_plan, s3_sboms_mock, monkeypatch, output_format  # noqa: F811
+    ):
+        release = _public_release(team_with_business_plan, s3_sboms_mock)
+        latest = Release.get_or_create_latest_release(release.product)
+        for artifact in release.artifacts.all():
+            ReleaseArtifact.objects.create(release=latest, sbom=artifact.sbom)
+        urls = [
+            f"/api/v1/releases/{release.id}/download?format={output_format}",
+            reverse("core:sbom_download_product", args=[release.product.id]) + f"?format={output_format}",
+        ]
+        read = s3_sboms_mock.get_sbom_data
+
+        def _beta_cannot_be_reached(name):
+            if name == "beta.json":
+                raise EndpointConnectionError(endpoint_url="http://storage")
+            return read(name)
+
+        with monkeypatch.context() as outage:
+            outage.setattr(s3_sboms_mock, "get_sbom_data", _beta_cannot_be_reached)
+            assert [client.get(url).status_code for url in urls] == [500, 500]
+        assert not [key for key in s3_sboms_mock.uploaded_files if key.startswith("aggregates/")]
+
+        for response in map(client.get, urls):
+            assert response.status_code == 200
+            assert b"alpha" in response.content and b"beta" in response.content
 
     def test_malicious_names_cannot_escape_target_folder(
         self, tmp_path, team_with_business_plan, s3_sboms_mock  # noqa: F811
