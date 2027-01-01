@@ -64,12 +64,6 @@ For more information, see [sbomify.com](https://sbomify.com).
 - Authenticated with scoped personal access tokens: the tools an agent is offered follow its token's scopes
 - See [docs/mcp.md](docs/mcp.md) for connecting a client, the settings, and troubleshooting
 
-## Architecture Decision Records (ADRs)
-
-We use Architecture Decision Records (ADRs) to document significant architectural decisions made in this project. ADRs provide context and rationale for decisions, helping current and future contributors understand why certain approaches were chosen.
-
-For all ADRs, see the [docs/ADR](docs/ADR) folder.
-
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
@@ -89,6 +83,12 @@ These repositories are part of sbomify. All of them are in active development.
 | [sbomify-action](https://github.com/sbomify/sbomify-action) | GitHub Action that generates SBOMs and uploads them to sbomify | No, it has its own releases |
 
 The other repositories are on the [organisation page](https://github.com/sbomify).
+
+## Architecture Decision Records (ADRs)
+
+We use Architecture Decision Records (ADRs) to document significant architectural decisions made in this project. ADRs provide context and rationale for decisions, helping current and future contributors understand why certain approaches were chosen.
+
+For all ADRs, see the [docs/ADR](docs/ADR) folder.
 
 ## Deployment
 
