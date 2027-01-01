@@ -276,7 +276,10 @@ def test_a_gated_advisory_on_a_typed_in_product_needs_only_the_grant(team, guest
     assert listed_ids(make_request(guest_user), team) == [advisory.id]
 
 
-def test_a_typed_in_name_does_not_open_an_advisory_on_an_unlisted_product(team, unlisted_product, guest_user):
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "deleted-before-it-was-recorded"])
+def test_a_typed_in_name_does_not_open_an_advisory_on_an_unlisted_product(
+    team, unlisted_product, guest_user, sample_user, recorded
+):
     advisory = SecurityAdvisory.objects.create(team=team, title="Embargoed")
     AdvisoryProduct.objects.create(advisory=advisory, product=unlisted_product)
     AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
@@ -284,6 +287,24 @@ def test_a_typed_in_name_does_not_open_an_advisory_on_an_unlisted_product(team, 
     grant_gated_access(team, guest_user)
 
     assert listed_ids(make_request(guest_user), team) == []
+
+    unlisted_product.delete()
+    if not recorded:
+        AdvisoryProduct.objects.filter(advisory=advisory).update(gated_access_snapshot=None)
+
+    assert listed_ids(make_request(guest_user), team) == []
+    assert get_public_advisory(make_request(guest_user), team, advisory.id).status_code == 404
+    assert listed_ids(make_request(sample_user), team) == [advisory.id]
+
+
+def test_a_typed_in_name_does_not_close_an_advisory_on_a_deleted_gated_product(team, gated_product, guest_user):
+    advisory = advisory_for(team, gated_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    grant_gated_access(team, guest_user)
+
+    gated_product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
 
 
 # --- the detail page ---------------------------------------------------------

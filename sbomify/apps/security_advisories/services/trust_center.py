@@ -175,9 +175,11 @@ class ViewerScope:
         links = advisory.products.all()
         if product_ids := {str(link.product_id) for link in links if link.product_id is not None}:
             return bool(product_ids & self.product_ids) or any(link.gated_access_snapshot for link in links)
-        # Its products were deleted or only ever typed in. Each row kept whether
-        # a reader with the grant could see its product.
-        return self.is_insider or any(link.public_name_snapshot or link.gated_access_snapshot for link in links)
+        # What the deleted products recorded decides, and nothing recorded is a
+        # no. A name that was typed in says nothing about who may read, so it
+        # counts only when the advisory has no other row.
+        deleted = [link for link in links if link.gated_access_snapshot is not None or not link.public_name_snapshot]
+        return self.is_insider or (any(link.gated_access_snapshot for link in deleted) if deleted else bool(links))
 
 
 def resolve_viewer_scope(request: Any, team: Any) -> ViewerScope:
