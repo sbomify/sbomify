@@ -20,6 +20,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from sbomify.apps.core.credentials import EncryptedTextField
 from sbomify.apps.core.utils import generate_id
 
 # An access token is refreshed this long before it actually expires, so a sync
@@ -30,7 +31,8 @@ TOKEN_REFRESH_LEEWAY = timedelta(minutes=5)
 class Integration(models.Model):
     """A workspace's live connection to one provider.
 
-    Credentials are stored as issued, which is the same treatment
+    Credentials are encrypted in the database when ``CREDENTIAL_ENCRYPTION_KEY``
+    is set (``core/credentials.py``), which is the same treatment
     ``vulnerability_scanning.DependencyTrackServer.api_key`` gets: they are
     secrets held for a server-to-server call, and no form of them reaches a
     template, an API schema or a log line. Not even a redacted tail: the access
@@ -74,10 +76,10 @@ class Integration(models.Model):
     # for every other provider. The secret gets the same treatment as the
     # tokens: it never reaches a template, an API schema or a log line.
     client_id = models.CharField(max_length=255, blank=True, default="")
-    client_secret = models.TextField(blank=True, default="")
+    client_secret = EncryptedTextField(blank=True, default="")
 
-    access_token = models.TextField(blank=True, default="")
-    refresh_token = models.TextField(blank=True, default="")
+    access_token = EncryptedTextField(blank=True, default="")
+    refresh_token = EncryptedTextField(blank=True, default="")
     token_expires_at = models.DateTimeField(null=True, blank=True)
     scopes = models.JSONField(default=list, blank=True)
     # Who the credential belongs to, as the provider names it (a Slack

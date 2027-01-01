@@ -113,6 +113,8 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 SIGNED_URL_SALT = "test-signed-url-salt-unique-per-installation"
 
 SECRET_KEY = "django-insecure-test-key-do-not-use-in-production"  # nosec B105 - This is a test-only key
+# Set, so that every test that stores a credential goes through the encryption.
+CREDENTIAL_ENCRYPTION_KEY = "test-only-test-only-test-only-test-only-abc="  # nosec B105
 
 # Object storage settings
 STORAGE_BACKEND = "s3"

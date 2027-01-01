@@ -90,6 +90,12 @@ SECRET_KEY = os.environ.get("SECRET_KEY", "")
 # Signing salt for signed URLs (should be unique per installation)
 SIGNED_URL_SALT = os.environ.get("SIGNED_URL_SALT", "django-insecure-signed-url-salt-CHANGE-ME!")
 
+# Encrypts the credentials of connected services in the database. The fallback
+# only decrypts, and holds the previous key while it is being replaced. See
+# sbomify/apps/core/credentials.py.
+CREDENTIAL_ENCRYPTION_KEY = os.environ.get("CREDENTIAL_ENCRYPTION_KEY", "").strip()
+CREDENTIAL_ENCRYPTION_KEY_FALLBACK = os.environ.get("CREDENTIAL_ENCRYPTION_KEY_FALLBACK", "").strip()
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DEBUG", "False") == "True"
 
@@ -1102,7 +1108,6 @@ AUTHENTICATION_BACKENDS = [
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
 SOCIALACCOUNT_EMAIL_REQUIRED = True
-SOCIALACCOUNT_STORE_TOKENS = True
 SOCIALACCOUNT_LOGIN_ON_GET = True  # Auto-redirect to Keycloak on GET request to login
 SOCIALACCOUNT_ADAPTER = "sbomify.apps.core.adapters.CustomSocialAccountAdapter"
 

@@ -92,6 +92,10 @@ AWS_MEDIA_STORAGE_BUCKET_NAME=sbomify-media
 AWS_MEDIA_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-media
 AWS_SBOMS_STORAGE_BUCKET_NAME=sbomify-sboms
 AWS_SBOMS_STORAGE_BUCKET_URL=https://s3.example.com/sbomify-sboms
+
+# Encrypts the credentials of connected services (see "Encrypting stored credentials").
+# Generate one more secret: openssl rand -base64 32
+CREDENTIAL_ENCRYPTION_KEY=PASTE_GENERATED_KEY_HERE
 EOF
 
 # 3. Deploy
@@ -206,6 +210,11 @@ REDIS_URL=redis://redis.example.com:6379
 # REDIS_URL=rediss://:password@redis.example.com:6379  # With password + TLS
 # REDIS_CA_CERTS=/path/to/ca.crt    # Custom CA for Redis TLS
 
+# Encrypts the credentials of connected services in the database, see
+# "Encrypting stored credentials". Generate with: openssl rand -base64 32
+# CREDENTIAL_ENCRYPTION_KEY=your-generated-key
+# CREDENTIAL_ENCRYPTION_KEY_FALLBACK=the-previous-key   # only while replacing the key
+
 # Features
 BILLING=False
 
@@ -269,6 +278,78 @@ docker compose exec sbomify-backend python manage.py createsuperuser
 ```bash
 docker compose exec sbomify-db pg_dump -U sbomify sbomify > backup.sql
 ```
+
+## Encrypting stored credentials
+
+sbomify keeps some credentials of other services in its database, because it
+needs them to call those services: the API keys of Dependency Track servers, and
+the client secrets and tokens of integrations such as Slack and Vanta. Set
+`CREDENTIAL_ENCRYPTION_KEY` to encrypt them. The key is not in the database, so
+a copy of the database alone does not give access to those services.
+
+Without the key they are stored unencrypted, and the log of the worker says so
+when it starts. The other service credentials in this guide are read from the
+environment and are not kept in the database.
+
+Keep a copy of the key, and not next to the database backups. If it is lost, the
+credentials cannot be recovered: enter the Dependency Track keys again and
+connect the integrations again.
+
+### Apply a changed key
+
+The containers read the key when they are created. Wherever the steps below say
+to apply the change, run:
+
+```bash
+docker compose --env-file ./override.env up -d
+```
+
+`docker compose restart` is not enough. It keeps the old values.
+
+With the Helm chart, run `helm upgrade`. If you set `secrets.existingSecret`,
+the chart cannot see that your Secret changed, so restart the pods yourself:
+
+```bash
+kubectl -n sbomify rollout restart deploy/sbomify-web deploy/sbomify-worker deploy/sbomify-scheduler
+```
+
+### Turn it on
+
+A new installation sets the key before the first start and is done. For an
+existing one:
+
+1. Upgrade first, without the key. Earlier releases cannot read encrypted
+   values, so none should be running when the key is set.
+2. Generate a key with `openssl rand -base64 32`, set it as
+   `CREDENTIAL_ENCRYPTION_KEY` for the backend, the worker and the scheduler, and
+   apply the change. From here on new values are encrypted. Older ones stay
+   readable.
+3. Encrypt the older ones:
+
+   ```bash
+   docker compose exec sbomify-backend python manage.py encrypt_credentials
+   ```
+
+### Replace the key
+
+1. Move the current key to `CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, set a new one as
+   `CREDENTIAL_ENCRYPTION_KEY`, and apply the change. The fallback key only
+   decrypts.
+2. Run `encrypt_credentials` as above. It writes every value again with the new key.
+3. Remove `CREDENTIAL_ENCRYPTION_KEY_FALLBACK` and apply the change.
+4. Run `encrypt_credentials` once more. Discard the old key only when it
+   succeeds. If it fails, some values still need the old key: put it back as the
+   fallback and repeat from step 2.
+
+`encrypt_credentials` can be repeated at any time. It fails and names the number
+of rows when there are credentials that no configured key can read.
+
+### Go back to a release without it
+
+An earlier release would send the encrypted text to the other service as if it
+were the credential. Before going back to one, move the key to
+`CREDENTIAL_ENCRYPTION_KEY_FALLBACK`, leave `CREDENTIAL_ENCRYPTION_KEY` empty,
+apply the change, and run `python manage.py encrypt_credentials --decrypt`.
 
 ## TLS and Authentication
 
