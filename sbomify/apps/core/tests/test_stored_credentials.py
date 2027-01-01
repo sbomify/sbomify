@@ -201,6 +201,10 @@ class TestWrongKey:
             assert response.status_code == 200
             assert b"fernet:" not in response.content
 
+        before = _columns(server)
+        _rename_in_the_admin_site(client, server)
+        assert _columns(server) == before, "the right key can still read it later"
+
     def test_the_command_leaves_it_and_says_so(self, server, keys, key) -> None:
         keys.CREDENTIAL_ENCRYPTION_KEY = key
         before = _columns(server)
@@ -209,6 +213,25 @@ class TestWrongKey:
             call_command("encrypt_credentials", decrypt=not key, stdout=StringIO())
 
         assert _columns(server) == before
+
+
+def _rename_in_the_admin_site(client: Client, server: DependencyTrackServer) -> None:
+    """Save the server's form with the API key field left blank, as it is shown."""
+    response = client.post(
+        reverse("admin:vulnerability_scanning_dependencytrackserver_change", args=[server.pk]),
+        {"name": "renamed", "url": server.url, "api_key": "", "priority": 1, "max_concurrent_scans": 1},
+    )
+    assert response.status_code == 302
+    assert DependencyTrackServer.objects.get(pk=server.pk).name == "renamed"
+
+
+def test_a_blank_api_key_in_the_admin_site_keeps_the_stored_one(server, admin_user) -> None:
+    client = Client()
+    client.force_login(admin_user)
+
+    _rename_in_the_admin_site(client, server)
+
+    assert DependencyTrackServer.objects.get().api_key == "odt_secret"
 
 
 def test_a_filter_on_an_encrypted_column_is_an_error(integration) -> None:
