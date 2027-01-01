@@ -10,7 +10,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from django.db import connection, connections
+from django.db import OperationalError, connection, connections
 
 RELEASE_SCRIPT = Path(__file__).resolve().parents[4] / "bin" / "release.py"
 
@@ -131,3 +131,30 @@ def test_session_timeouts_are_applied_only_when_configured(release, monkeypatch)
     # Reset so we do not leak the setting into other tests on this connection.
     with connection.cursor() as cursor:
         cursor.execute("SET lock_timeout = DEFAULT")
+
+
+@pytest.mark.parametrize(
+    ("message", "explained"),
+    [
+        ("SSL error: certificate verify failed", True),
+        ("server does not support SSL, but SSL was required", True),
+        ('no pg_hba.conf entry for host "10.0.0.5", user "sbomify", database "sbomify", no encryption', True),
+        # TLS worked here and the server refused the login.
+        ('no pg_hba.conf entry for host "10.0.0.5", user "sbomify", database "sbomify", SSL encryption', False),
+        ('connection to server at "10.0.0.5", port 5432 failed: Connection refused', False),
+    ],
+)
+def test_a_tls_failure_names_the_setting_to_change(release, capsys, message, explained):
+    release._explain_tls_failure(Exception(message))
+    assert ("DATABASE_SSLROOTCERT" in capsys.readouterr().err) is explained
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_refused_tls_connection_stops_the_release_before_it_migrates(release, monkeypatch, capsys):
+    """The test database serves no TLS, so asking for a checked certificate is refused."""
+    monkeypatch.setitem(connections.settings["default"], "OPTIONS", {"sslmode": "verify-full"})
+    with pytest.raises(OperationalError):
+        release.main()
+    logged = capsys.readouterr().err
+    assert "DATABASE_SSLMODE" in logged
+    assert "Applying migrations" not in logged

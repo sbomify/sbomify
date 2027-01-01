@@ -50,8 +50,11 @@ echo "  Ensuring infrastructure services..."
 docker compose --env-file ./override.env up -d --no-recreate sbomify-db sbomify-redis
 
 # 2. Run migrations (blocks until complete)
+#    `run`, not `up`: `up` returns 0 when the migration fails, and the new
+#    containers would then replace the running ones.
+#    </dev/null: `run` would read the rest of a script that is piped to bash.
 echo "  Running migrations..."
-docker compose --env-file ./override.env up sbomify-migrations
+docker compose --env-file ./override.env run --rm -T sbomify-migrations < /dev/null
 
 # 3. Update app services (plain `up -d` auto-detects config changes including env vars)
 #    With stop_grace_period set, Docker sends SIGTERM and waits before killing

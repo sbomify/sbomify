@@ -194,12 +194,12 @@ AWS_SBOMS_STORAGE_BUCKET_URL=https://s3.example.com/bucket
 SBOMIFY_TAG=latest  # or v1.2.3
 
 # External database (default: uses included PostgreSQL)
-DATABASE_HOST=postgres.example.com
+DOCKER_DATABASE_HOST=postgres.example.com
 DATABASE_NAME=sbomify
 DATABASE_USER=sbomify
 DATABASE_PASSWORD=password
-# DATABASE_SSLMODE=require          # or verify-ca, verify-full
-# DATABASE_SSLROOTCERT=/path/to/ca.crt
+# DATABASE_SSLMODE=verify-full      # the default for an external database
+# DATABASE_SSLROOTCERT=/path/to/ca.crt  # for a private CA
 
 # External Valkey or Redis (default: uses included Valkey)
 REDIS_URL=redis://redis.example.com:6379
@@ -274,20 +274,59 @@ docker compose exec sbomify-db pg_dump -U sbomify sbomify > backup.sql
 
 ### PostgreSQL TLS
 
-When using individual `DATABASE_*` environment variables:
+sbomify connects to an external database with `sslmode=verify-full`. The server
+must present a certificate for the host name you configured, from a CA that
+sbomify trusts. These are the public CAs in the image, or the file you name:
 
 ```env
-DATABASE_SSLMODE=verify-full
-DATABASE_SSLROOTCERT=/etc/ssl/certs/ca-bundle.crt
+DATABASE_SSLROOTCERT=/certs/root_ca.crt
 ```
 
-When using `DATABASE_URL`, append the SSL mode as a query parameter:
+Only the bundled database (`sbomify-db`), a database on `localhost` and a Unix
+socket are reached without TLS by default. The bundled container serves no TLS,
+and none of these connections leaves the host.
+
+An entry in your own `pg_service.conf` is used as you wrote it, so put
+`sslmode=verify-full` and `sslrootcert` in the entry.
+
+To choose another mode, set `DATABASE_SSLMODE`, or add it to `DATABASE_URL`. The
+value in the URL wins:
 
 ```env
-DATABASE_URL=postgres://user:pass@host:5432/dbname?sslmode=verify-full
+DATABASE_SSLMODE=verify-ca
+DATABASE_URL=postgres://user:pass@host:5432/dbname?sslmode=verify-ca
 ```
 
-For `verify-full` with `DATABASE_URL`, set `PGSSLROOTCERT` as well (libpq reads it natively).
+| Mode | What is checked |
+| --- | --- |
+| `verify-full` | The CA and the host name |
+| `verify-ca` | The CA only. Needs `DATABASE_SSLROOTCERT` |
+| `require` | The CA if `DATABASE_SSLROOTCERT` is set, otherwise nothing. The connection is encrypted |
+| `disable` | Nothing. The connection is not encrypted |
+
+#### Upgrading with an external database
+
+Earlier releases did not check the certificate unless you asked for it. Before
+you upgrade, look at your database settings:
+
+- **You already set a mode** (`DATABASE_SSLMODE`, or `sslmode` in
+  `DATABASE_URL`): nothing changes.
+- **The certificate comes from a private CA**: set `DATABASE_SSLROOTCERT`, and
+  mount the file into every service. See
+  [Example compose override](#example-compose-override).
+- **The certificate is not issued for the host name you configured**, for example
+  because you use an IP address or an alias: use the name in the certificate, or
+  set `DATABASE_SSLMODE=verify-ca` together with `DATABASE_SSLROOTCERT`.
+- **The server has no TLS**: turn TLS on there, or set `DATABASE_SSLMODE=disable`.
+- **You reach the database through `localhost` and it accepts only TLS**: set
+  `DATABASE_SSLMODE`.
+- **You use `DATABASE_URL`**: `DATABASE_SSLMODE` and `DATABASE_SSLROOTCERT` now
+  apply to it too. They were ignored before.
+
+If the connection is refused, the migration fails and prints the setting to
+change. `deploy.sh` then stops and leaves the running containers as they are.
+Older copies of the script carry on and replace them, so download `deploy.sh`
+again before you upgrade.
 
 ### Redis TLS and Password
 
@@ -312,11 +351,11 @@ The `rediss://` scheme (note double `s`) enables TLS.
 
 If you run your own PKI — for example using [Smallstep](https://smallstep.com/docs/step-ca/) — to issue TLS certificates for internal services like PostgreSQL, Redis, or Keycloak, you need to configure each service to trust your private CA root certificate.
 
-Each service has its own CA configuration that adds to (not replaces) its default trust store, so you only need to provide your private CA root certificate — no bundle required.
+Each service has its own CA configuration. For Redis and Keycloak it adds to the default trust store, for PostgreSQL it replaces it. In all cases you only need to provide your private CA root certificate, no bundle required.
 
 ### Configure PostgreSQL
 
-Set `DATABASE_SSLROOTCERT` (or `PGSSLROOTCERT` for the `DATABASE_URL` path) to your CA root certificate:
+Set `DATABASE_SSLROOTCERT` to your CA root certificate. It replaces the public CAs for this connection. Set the mode too if the database is `sbomify-db` or on `localhost`, because these are reached without TLS by default:
 
 ```env
 DATABASE_SSLMODE=verify-full
@@ -373,12 +412,14 @@ services:
     volumes:
       - *ca-volume
     environment:
+      DATABASE_SSLROOTCERT: /certs/root_ca.crt
       REDIS_CA_CERTS: /certs/root_ca.crt
 
   sbomify-scheduler:
     volumes:
       - *ca-volume
     environment:
+      DATABASE_SSLROOTCERT: /certs/root_ca.crt
       REDIS_CA_CERTS: /certs/root_ca.crt
 
   sbomify-migrations:

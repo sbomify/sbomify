@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 import asyncio
 import logging
 import os
+import ssl
 import sys
 import warnings
 from collections.abc import Mapping
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse, urlunparse
 
+import certifi
 import dj_database_url
 import redis
 import sentry_sdk
@@ -545,13 +547,58 @@ else:
         "PORT": DATABASE_PORT,
     }
 
-    _db_sslmode = os.environ.get("DATABASE_SSLMODE", "")
-    if _db_sslmode:
-        db_options: dict[str, str] = {"sslmode": _db_sslmode}
-        _db_sslrootcert = os.environ.get("DATABASE_SSLROOTCERT", "")
-        if _db_sslrootcert:
-            db_options["sslrootcert"] = _db_sslrootcert
-        db_config_dict["OPTIONS"] = db_options
+
+_POSTGRES_ENGINES = ("postgresql", "postgresql_psycopg2", "postgis")
+
+# The loopback address and the database container of docker-compose.yml. Neither
+# connection leaves the host and that container serves no TLS, so these are the
+# only hosts that get a plain connection without the operator asking for it.
+_SAME_HOST_DATABASES = ("localhost", "127.0.0.1", "::1", "sbomify-db")
+
+
+def apply_db_tls(config: dict[str, Any]) -> dict[str, Any]:
+    """Check the certificate of a PostgreSQL server by default, in place.
+
+    libpq's own default encrypts when the server offers it and never checks who
+    answered. What the operator set wins: ``sslmode`` in ``DATABASE_URL``, then
+    ``DATABASE_SSLMODE``, then libpq's own ``PGSSLMODE``.
+    """
+    if not str(config.get("ENGINE", "")).endswith(_POSTGRES_ENGINES):
+        return config
+
+    options: dict[str, Any] = dict(config.get("OPTIONS") or {})
+    mode = options.get("sslmode") or os.environ.get("DATABASE_SSLMODE") or os.environ.get("PGSSLMODE")
+    if not mode:
+        named = options.get("hostaddr") or config.get("HOST") or options.get("host")
+        # An entry in the operator's pg_service.conf is used as written. libpq
+        # lets a value from here win over that file, so a default would replace
+        # the sslmode in it.
+        if not named and (options.get("service") or os.environ.get("PGSERVICE")):
+            return config
+        # Where libpq connects to: an address wins over a name. No host at all
+        # is a Unix socket, where libpq ignores the mode.
+        host = options.get("hostaddr") or os.environ.get("PGHOSTADDR") or named or os.environ.get("PGHOST")
+        mode = "disable" if host in _SAME_HOST_DATABASES else "verify-full"
+    options["sslmode"] = mode
+
+    if mode != "disable" and "sslrootcert" not in options:
+        ca_file = os.environ.get("DATABASE_SSLROOTCERT")
+        # With no CA named, libpq looks for the two below and then gives up, so
+        # name the public CAs here. Not with ``sslrootcert=system``: the OpenSSL
+        # inside the psycopg2 wheel does not know where this system keeps them.
+        # Only for verify-full: under verify-ca a certificate from any public CA
+        # would pass, whatever its host name.
+        if (
+            not ca_file
+            and mode == "verify-full"
+            and not os.environ.get("PGSSLROOTCERT")
+            and not os.path.exists(os.path.expanduser("~/.postgresql/root.crt"))
+        ):
+            ca_file = ssl.get_default_verify_paths().cafile or certifi.where()
+        if ca_file:
+            options["sslrootcert"] = ca_file
+    config["OPTIONS"] = options
+    return config
 
 
 def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
@@ -584,7 +631,7 @@ def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     #
     # The two settings above are Django's own and apply to any backend, so they
     # stay outside this gate.
-    if not str(config.get("ENGINE", "")).endswith(("postgresql", "postgresql_psycopg2", "postgis")):
+    if not str(config.get("ENGINE", "")).endswith(_POSTGRES_ENGINES):
         return config
 
     # TCP keepalives, so a connection killed on the far side (a restart, a
@@ -608,7 +655,7 @@ def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
 
 # ``dj_database_url.parse`` is typed as returning a TypedDict, which mypy will
 # not pass where a mutable dict is wanted even though that is what it is.
-DATABASES = {"default": apply_db_resilience(cast("dict[str, Any]", db_config_dict))}
+DATABASES = {"default": apply_db_resilience(apply_db_tls(cast("dict[str, Any]", db_config_dict)))}
 
 # Redis Configuration
 # REDIS_URL is the base connection URL (no database number, no query params):

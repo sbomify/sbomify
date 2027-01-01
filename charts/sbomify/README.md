@@ -389,6 +389,48 @@ both clouds.
 
   For fixed addresses, add `service.beta.kubernetes.io/aws-load-balancer-eip-allocations`.
 
+### PostgreSQL TLS
+
+The connection uses `sslmode=verify-full` by default: the server must present a
+certificate for `database.host` from a CA the pods trust. With
+`database.sslRootCert` empty these are the public CAs in the image. Many managed
+services and operators sign with a CA of their own. Mount that CA into every
+workload and name the file:
+
+```yaml
+database:
+  host: pg.internal
+  sslRootCert: /etc/postgres-ca/ca.crt
+web: &postgresCa
+  extraVolumes:
+    - {name: postgres-ca, configMap: {name: postgres-ca}}
+  extraVolumeMounts:
+    - {name: postgres-ca, mountPath: /etc/postgres-ca, readOnly: true}
+worker: *postgresCa
+scheduler: *postgresCa
+migrations: *postgresCa
+```
+
+The ConfigMap must exist before `helm install`, because the migration Job mounts
+it. `sslRootCert` also applies when `DATABASE_URL` comes from
+`secrets.existingSecret`. `sslMode` does not: put `?sslmode=...` in that URL if
+you need another mode.
+
+If the certificate is not issued for `database.host`, set `sslMode: verify-ca`
+together with `sslRootCert`. For a server without TLS set `sslMode: disable`.
+
+**Upgrading.** The default was `require`, which encrypts but does not check the
+certificate. If your database uses a private CA, set `database.sslRootCert`
+before you upgrade. To keep the old behaviour set `database.sslMode: require`.
+A `sslMode` you already set is kept, except an empty one: it used to connect in
+plain text when the server had no TLS, and now means `verify-full`.
+`helm upgrade --reuse-values` also keeps the old default, so set
+`database.sslMode: verify-full` yourself if you upgrade that way. Images up to
+v26.12.1 know neither `database.sslRootCert` nor the public CAs, so with one of
+them set `database.sslMode: require`. If the connection is refused, the
+migration Job fails and names the setting to change, and the running pods stay
+as they are.
+
 ### Redis or Valkey with a private CA
 
 Managed Redis with in-transit encryption (Memorystore, ElastiCache) presents a
@@ -584,6 +626,7 @@ See [`values.yaml`](values.yaml). Every key is commented. The most important:
 | `migrations.lockTimeout` | `""` | PostgreSQL `lock_timeout` for migrations, set this in production |
 | `networkPolicy.enabled` | `false` | Needs a CNI that enforces policies |
 | `database.*` / `redis.*` | required | Backing services you provide |
+| `database.sslMode` / `database.sslRootCert` | `verify-full` / `""` | How the database certificate is checked. See *PostgreSQL TLS* |
 | `objectStorage.*` | required | Backing services you provide |
 | `auth.keycloak.serverUrl` or `auth.oidc.discoveryUrl` | required | The identity provider you provide |
 | `auth.oidc.logoutUrl` | `""` | Logout endpoint, when the discovery document has none |
