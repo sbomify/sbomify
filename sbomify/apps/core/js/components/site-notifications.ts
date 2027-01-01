@@ -93,7 +93,7 @@ export function registerSiteNotifications() {
 
                 // Handle notification pushed via WebSocket
                 const notification: Notification = {
-                    id: data.id || `ws-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                    id: data.id || `ws-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
                     type: data.notification_type || 'info',
                     message: data.message,
                     action_url: data.action_url,

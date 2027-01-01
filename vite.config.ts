@@ -6,10 +6,10 @@ import { config } from 'dotenv'
 import { VitePWA } from 'vite-plugin-pwa'
 import tailwindcss from '@tailwindcss/vite'
 
-const envFilePath = path.join(__dirname, '.env')
+const envFilePath = path.join(import.meta.dirname, '.env')
 
 if(fs.existsSync(envFilePath)) {
-  config({ path: path.join(__dirname, '.env') })
+  config({ path: path.join(import.meta.dirname, '.env') })
 }
 
 // https://vitejs.dev/config/
@@ -21,19 +21,16 @@ export default defineConfig({
     // loads the same file relative to its importer. Relative URLs work wherever Django serves it.
     renderBuiltUrl: (_filename, { hostType }) => (hostType === 'js' ? { relative: true } : undefined),
   },
-  css: {
-    devSourcemap: true,
+  dev: {
+    sourcemap: { css: true },
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, '.'),
+      '@': path.resolve(import.meta.dirname, '.'),
     }
   },
   optimizeDeps: {
     include: ['license-expressions'],
-    esbuildOptions: {
-      target: 'esnext'
-    }
   },
   ssr: {
     noExternal: ['license-expressions']
@@ -93,7 +90,7 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: 'assets',
     manifest: 'manifest.json',
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         core: resolve('./sbomify/apps/core/js/main.ts'),
         sboms: resolve('./sbomify/apps/sboms/js/main.ts'),
