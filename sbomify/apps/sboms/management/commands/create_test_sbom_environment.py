@@ -30,6 +30,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--team-key",
             type=str,
+            required=True,
             help="Workspace key to create the test environment for (flag name retained for compatibility).",
         )
         parser.add_argument(
@@ -39,19 +40,8 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        workspace_key = options.get("team_key")
         clean = options.get("clean")
-
-        # Get or create team
-        team: Workspace
-        if workspace_key:
-            team = Workspace.objects.get(key=workspace_key)
-        else:
-            first_team = Workspace.objects.first()
-            if not first_team:
-                self.stdout.write(self.style.ERROR("No workspace found. Please create a workspace first."))
-                return
-            team = first_team
+        team = Workspace.objects.get(key=options["team_key"])
 
         # Clean up existing test data if requested
         if clean:
