@@ -19,7 +19,7 @@ from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_s
 from sbomify.apps.security_advisories.models import DeletedTrackingId, SecurityAdvisory
 from sbomify.apps.security_advisories.services import advisories as advisory_service
 from sbomify.apps.security_advisories.services import proposals as proposal_service
-from sbomify.apps.teams.models import Member
+from sbomify.apps.teams.models import Member, Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -125,3 +125,15 @@ def test_a_delete_waits_for_a_decision_on_a_proposed_change(
 
     assert [result.error for result in results] == [None, None]
     assert not SecurityAdvisory.objects.exists()
+
+
+def test_a_kept_id_does_not_stop_an_older_release_from_deleting_the_workspace():
+    """That release does not know the table, so its delete takes the workspace and leaves the row."""
+    workspace = Workspace.objects.create(name="Closing down")
+    DeletedTrackingId.objects.create(team=workspace, tracking_id="CLOSING-SA-2026-0001")
+
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute("DELETE FROM workspaces_workspaces WHERE id = %s", [workspace.pk])
+
+    assert not Workspace.objects.filter(pk=workspace.pk).exists()

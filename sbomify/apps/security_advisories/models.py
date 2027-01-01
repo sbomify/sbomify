@@ -421,7 +421,8 @@ class DeletedTrackingId(models.Model):
             ),
         ]
 
-    team = models.ForeignKey("teams.Workspace", on_delete=models.CASCADE, related_name="+")
+    # No database constraint: a release without this model still has to be able to delete a workspace.
+    team = models.ForeignKey("teams.Workspace", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     tracking_id = models.CharField(max_length=50)
     deleted_at = models.DateTimeField(auto_now_add=True)
 
