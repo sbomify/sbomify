@@ -69,6 +69,17 @@ x-common-env: &common-env
   # Path of the app health check, routed by Caddy and probed by the backend
   # healthcheck. Must look like /some-segment/.
   HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
+  # Upload and request body limits (.env.example). Empty leaves the app's own
+  # defaults. Raise both CADDY_*_MAX_SIZE limits on the caddy service with the
+  # first: the MCP limit follows it unless it is set.
+  DATA_UPLOAD_MAX_MEMORY_SIZE_MB: ${DATA_UPLOAD_MAX_MEMORY_SIZE_MB:-}
+  SBOM_MAX_UPLOAD_SIZE_MB: ${SBOM_MAX_UPLOAD_SIZE_MB:-}
+  MCP_MAX_UPLOAD_BYTES: ${MCP_MAX_UPLOAD_BYTES:-}
+  REQUEST_BODY_SECONDS: ${REQUEST_BODY_SECONDS:-}
+  REQUEST_BODY_LARGE_SLOTS: ${REQUEST_BODY_LARGE_SLOTS:-}
+  # What a slow database may cost the web server (docs/deployment.md).
+  WEB_MAX_CONCURRENT_REQUESTS: ${WEB_MAX_CONCURRENT_REQUESTS:-}
+  WEB_STATEMENT_TIMEOUT_SECONDS: ${WEB_STATEMENT_TIMEOUT_SECONDS:-}
 
 services:
   sbomify-db:
@@ -176,6 +187,9 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
       ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       HEALTH_CHECK_PATH: ${HEALTH_CHECK_PATH:-/UuPha8mu/}
+      CADDY_REQUEST_BODY_MAX_SIZE: ${CADDY_REQUEST_BODY_MAX_SIZE:-110MiB}
+      CADDY_MCP_REQUEST_BODY_MAX_SIZE: ${CADDY_MCP_REQUEST_BODY_MAX_SIZE:-320MiB}
+      CADDY_READ_BODY_TIMEOUT: ${CADDY_READ_BODY_TIMEOUT:-30m}
     depends_on:
       - sbomify-backend
     healthcheck:

@@ -186,33 +186,67 @@ def _megabytes_from_env(name: str, default_mb: int) -> int:
     return (megabytes if megabytes > 0 else default_mb) * 1024 * 1024
 
 
-# The ceiling on a request body Django will read into memory (its own default is
-# 2.5 MB). SBOM uploads are the large bodies here: a Yocto SPDX 3 image SBOM runs
-# to tens of megabytes, because SPDX 3 makes every relationship a standalone
-# element rather than an entry in an array.
-#
-# Keep this at or above sbomify.apps.sboms.apis.SBOM_MAX_UPLOAD_SIZE. Below it,
-# the endpoint's own limit never runs and never reports: Django raises
-# RequestDataTooBig while reading the body, so a document inside the advertised
-# cap is refused with no message naming a size. That is what this setting sitting
-# at 20 MB under a 100 MB endpoint cap did.
-DATA_UPLOAD_MAX_MEMORY_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
-
 # What any artifact upload may weigh: SBOM, CBOM, HBOM, AI BOM, SaaSBOM, VEX and
 # documents. One number so the formats cannot drift apart, and so a document is
-# not held to a different limit from the SBOM beside it.
+# not held to a different limit from the SBOM beside it. SBOM uploads are the
+# large bodies here: a Yocto SPDX 3 image SBOM runs to tens of megabytes, because
+# SPDX 3 makes every relationship a standalone element rather than an entry in
+# an array.
 #
-# Documents arrive as multipart file uploads, which Django does not measure
-# against DATA_UPLOAD_MAX_MEMORY_SIZE, so that path enforces this itself.
-ARTIFACT_MAX_UPLOAD_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# The env var keeps the name it had when this number was also the ceiling below.
+# Deployments set it to size their uploads, and that is all it does now.
+ARTIFACT_MAX_UPLOAD_SIZE = _megabytes_from_env("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", 100)
 
 # Optional: hold BOMs to something smaller than the shared ceiling. Clamped to
-# it, because a cap above the body ceiling is unreachable, Django refuses the
-# body first and the caller never sees this limit's message.
+# it, so the two limits cannot disagree about which one a caller is told.
 SBOM_MAX_UPLOAD_SIZE = min(
     _megabytes_from_env("SBOM_MAX_UPLOAD_SIZE_MB", ARTIFACT_MAX_UPLOAD_SIZE // (1024 * 1024)),
     ARTIFACT_MAX_UPLOAD_SIZE,
 )
+
+# The ceiling on a body Django reads into memory on every other route: a form,
+# or the JSON django-ninja parses before the view and its rate limit run, for a
+# caller nobody has authenticated yet. Django's own default. Parsed JSON takes
+# many times its size, so at the artifact ceiling one request to any route could
+# ask a worker for more memory than its pod has.
+#
+# A route whose body is an artifact reads it with its own limit instead, once it
+# knows who is asking: sbomify.apps.core.request_body.read_body. Multipart file
+# uploads are not measured against this, their views hold them to the artifact
+# ceiling themselves.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2_621_440
+
+# What the server accepts of any request body before it stops reading, and how
+# long the body may take to arrive (MCPRouter in sbomify/asgi.py). Django spools
+# a body to disk before it routes or authenticates the request, so this is the
+# only limit a stranger's upload meets. A megabyte over the artifact ceiling,
+# for the multipart framing around a document of exactly that size.
+REQUEST_BODY_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE + 1024 * 1024
+# A body has this long, plus the time what has arrived so far takes at the
+# minimum rate below. A flat deadline had to be either too long for a stalled
+# client or too short for a large upload on a slow link: 300 seconds for 100 MB
+# is 2.8 Mbit/s sustained. At 1 Mbit/s the largest body has the time it needs,
+# and a client that sends nothing still gets these 300 seconds only. Once a
+# body is large enough to hold a slot (below), the slack is 30 seconds.
+REQUEST_BODY_SECONDS = _env_positive_float(os.environ.get("REQUEST_BODY_SECONDS"), 300.0)
+REQUEST_BODY_MIN_BYTES_PER_SECOND = 125_000
+# How many request bodies large enough to be written to disk one worker process
+# takes in at once. Each is at most REQUEST_BODY_MAX_SIZE on disk, twice that
+# for a multipart upload (the body, then the file parsed out of it), so a
+# process takes in no more than slots x 2 x 101 MiB of temporary files at a
+# time. A body that finds no free slot waits, then gets a 503. Bodies under
+# 2.5 MB stay in memory and never need one. The slot is kept until the request
+# is finished, which is when its files go.
+REQUEST_BODY_LARGE_SLOTS = max(1, int(_env_positive_float(os.environ.get("REQUEST_BODY_LARGE_SLOTS"), 4.0)))
+
+# How many requests one worker process works on at once, /mcp aside (below).
+# Each has its own thread and its own database connection, so without a limit
+# a slow database gathers requests until PostgreSQL has no connection left for
+# anyone, the workers included. The default compose stack runs four processes,
+# each with one more for its websockets, and nine worker threads:
+# 4 x (12 + 8 + 1) + 9 is inside PostgreSQL's default of 100. See MCPRouter in
+# sbomify/asgi.py for what counts and what does not.
+WEB_MAX_CONCURRENT_REQUESTS = max(1, int(_env_positive_float(os.environ.get("WEB_MAX_CONCURRENT_REQUESTS"), 12.0)))
 
 # Prevent browsers from MIME-sniffing responses away from their declared
 # Content-Type — defense-in-depth for user-uploaded artifact downloads.
@@ -329,6 +363,8 @@ API_V1_SUNSET = _sunset_date("API_V1_SUNSET", "none")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Before anything that reads the database: static files load while it is down.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     # Turns a 500 caused by an unreachable Postgres or Redis into a 503 with
     # Retry-After. Outside the stale cache so a Trust Center page is replayed
     # first, and only what that cannot answer becomes a 503.
@@ -336,6 +372,8 @@ MIDDLEWARE = [
     # Outermost of the rest: the database errors it answers for are raised in the
     # middleware below as well as in views.
     "sbomify.apps.core.stale_cache.TrustCenterStaleCacheMiddleware",
+    # Everything below may use the database, and a request without a turn may not.
+    "sbomify.apps.core.backend_unavailable.NoDatabaseMiddleware",
     # Outer enough to see the final API response; copies the per-token throttle budget
     # stashed on the request onto X-RateLimit-* headers.
     "sbomify.apps.access_tokens.throttling.RateLimitHeadersMiddleware",
@@ -343,7 +381,6 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.CustomDomainContextMiddleware",
     "sbomify.apps.core.middleware.RealIPMiddleware",
     "sbomify.apps.core.middleware.GzipRequestDecompressionMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "sbomify.apps.core.middleware.RenamedSessionKeysMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
@@ -365,8 +402,9 @@ MIDDLEWARE = [
     "sbomify.apps.core.middleware.IdentityProviderUnavailableMiddleware",
 ]
 
-# A compressed body inflates no further than an uncompressed one may weigh.
-GZIP_REQUEST_MAX_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
+# A compressed body inflates no further than an uncompressed artifact may weigh.
+# What reads it next holds it to that route's own ceiling.
+GZIP_REQUEST_MAX_SIZE = ARTIFACT_MAX_UPLOAD_SIZE
 
 if REQUEST_TIMING_LOGGING_ENABLED:
     MIDDLEWARE.insert(
@@ -554,6 +592,13 @@ else:
         db_config_dict["OPTIONS"] = db_options
 
 
+# How long one SQL statement of a web request may run before PostgreSQL cancels
+# it, so a request nobody waits for any more gives its connection back. Four
+# times what the edge waits for an answer. Set by the web server alone: see
+# sbomify/apps/core/statement_timeout.py for who does not get it. 0 turns it off.
+WEB_STATEMENT_TIMEOUT_SECONDS = int(os.environ.get("WEB_STATEMENT_TIMEOUT_SECONDS") or 120)
+
+
 def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """Add connection resilience to a database config, in place.
 
@@ -567,7 +612,9 @@ def apply_db_resilience(config: dict[str, Any]) -> dict[str, Any]:
     """
     # Defaults to 0 — a connection per request, which is what this has always
     # done. Raising it is an operational decision about the Postgres connection
-    # budget, so it is left to the environment rather than changed here.
+    # budget, so it is left to the environment rather than changed here. It
+    # helps the workers only: a web request runs on a thread of its own, and a
+    # connection belongs to its thread, so the next request cannot reuse it.
     config["CONN_MAX_AGE"] = int(os.environ.get("DATABASE_CONN_MAX_AGE", "0"))
     # Only does anything once CONN_MAX_AGE is non-zero, and then it is what
     # makes a reused connection safe: Django pings it at the start of a request
@@ -1200,7 +1247,8 @@ MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "")
 # Resource caps for the MCP endpoint. The caller there is an LLM whose inputs are
 # frequently attacker-influenced, so these bound what a coerced agent can consume.
 # See sbomify/apps/mcp/limits.py.
-MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES", DATA_UPLOAD_MAX_MEMORY_SIZE))
+# `or`, not a default argument: compose passes the variable through, empty when it is not set.
+MCP_MAX_UPLOAD_BYTES = int(os.environ.get("MCP_MAX_UPLOAD_BYTES") or ARTIFACT_MAX_UPLOAD_SIZE)
 # Parsing an SBOM takes two to four times its size in memory, so this bounds one
 # call at roughly a hundred megabytes. See enforce_parse_size in mcp/limits.py.
 MCP_MAX_ARTIFACT_PARSE_BYTES = int(os.environ.get("MCP_MAX_ARTIFACT_PARSE_BYTES", 25 * 1024 * 1024))

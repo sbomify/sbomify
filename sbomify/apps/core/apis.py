@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.text import get_text_list
@@ -50,7 +50,8 @@ from sbomify.apps.core.services.results import ServiceResult
 from sbomify.apps.core.services.validation_response import validation_error_response
 from sbomify.apps.core.url_utils import get_component_public_slug
 from sbomify.apps.core.utils import broadcast_to_workspace, build_entity_info_dict
-from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema
+from sbomify.apps.sboms.models import ComponentAuthor, ComponentLicense, ComponentSupplierContact
+from sbomify.apps.sboms.schemas import ComponentMetaData, ComponentMetaDataPatch, SupplierSchema, validation_summary
 from sbomify.apps.sboms.services.sboms import deleting_sbom_files
 from sbomify.apps.sboms.utils import get_product_sbom_package, get_release_sbom_package
 from sbomify.apps.teams.apis import serialize_contact_profile
@@ -526,7 +527,36 @@ def _build_item_response(
     raise ValueError(f"Unknown item_type: {item_type!r}")
 
 
-def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any:
+# A component's metadata comes back whole in every answer that names the
+# component, lists and public pages included. As JSON text, in characters.
+MAX_COMPONENT_METADATA_LENGTH = 100_000
+
+
+def _component_metadata_refused(new: dict[str, Any] | None, stored: dict[str, Any] | None = None) -> Any:
+    """The 400 for metadata over the limit, or ``None``. A longer value stored earlier may be sent back unchanged."""
+    if not new or new == stored or len(json.dumps(new, ensure_ascii=False)) <= MAX_COMPONENT_METADATA_LENGTH:
+        return None
+    return 400, {
+        "detail": f"Component metadata must be {MAX_COMPONENT_METADATA_LENGTH:,} characters of JSON or fewer",
+        "error_code": ErrorCode.VALIDATION_ERROR,
+    }
+
+
+# What an anonymous caller gets for page_size=-1: this many rows a page instead
+# of every row. Ten full pages, so the lists people publish still come whole.
+MAX_ANONYMOUS_PAGE_SIZE = 1000
+
+
+class _EveryRow(int):
+    """A page size that no request can send, see ``EVERY_ROW``."""
+
+
+# For our own pages that call a list view directly and render every row whoever
+# is reading. A page_size of -1 from a query string is a plain int.
+EVERY_ROW = _EveryRow(-1)
+
+
+def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15, *, request: HttpRequest | None = None) -> Any:
     """
     Paginate a Django queryset and return items with pagination metadata.
 
@@ -542,6 +572,10 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
             is empty (or when ``has_next`` is False).
         page_size: Number of items per page. Use -1 to get all items without
             pagination. Other values are clamped to the range [1, 100].
+        request: The request being answered. -1 means every row only to a
+            signed-in caller. An anonymous one, or no request, gets pages of
+            ``MAX_ANONYMOUS_PAGE_SIZE``, which is the same answer up to that
+            many rows and says ``has_next`` past it.
 
     Returns:
         tuple: (paginated_items, pagination_meta)
@@ -562,19 +596,23 @@ def _paginate_queryset(queryset: Any, page: int = 1, page_size: int = 15) -> Any
     # Special case: page_size = -1 means return all items
     if page_size == -1:
         total_count = queryset.count()
-        pagination_meta = PaginationMeta(
-            total=total_count,
-            page=1,
-            page_size=total_count,
-            total_pages=1,
-            has_previous=False,
-            has_next=False,
-        )
-        return list(queryset), pagination_meta
+        user = getattr(request, "user", None)
+        signed_in = user is not None and user.is_authenticated
+        if signed_in or page_size is EVERY_ROW or total_count <= MAX_ANONYMOUS_PAGE_SIZE:
+            pagination_meta = PaginationMeta(
+                total=total_count,
+                page=1,
+                page_size=total_count,
+                total_pages=1,
+                has_previous=False,
+                has_next=False,
+            )
+            return list(queryset), pagination_meta
+        page_size = MAX_ANONYMOUS_PAGE_SIZE
+    else:
+        page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
-    # Validate and set defaults
     page = max(1, page)  # Ensure page is at least 1
-    page_size = min(max(1, page_size), 100)  # Ensure page_size is between 1 and 100
 
     paginator = Paginator(queryset, page_size)
 
@@ -864,7 +902,7 @@ def list_products(request: HttpRequest, page: int = Query(1), page_size: int = Q
         has_crud_permissions = _get_team_crud_permission(request, team_id)
 
         # Apply pagination
-        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size)
+        paginated_products, pagination_meta = _paginate_queryset(products_queryset, page, page_size, request=request)
 
         # Ensure latest releases exist for all products when users view their dashboard
         for product in paginated_products:
@@ -1299,7 +1337,9 @@ def list_product_identifiers(
         identifiers_queryset = product.identifiers.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_identifiers, pagination_meta = _paginate_queryset(identifiers_queryset, page, page_size)
+        paginated_identifiers, pagination_meta = _paginate_queryset(
+            identifiers_queryset, page, page_size, request=request
+        )
 
         items = [
             {
@@ -1604,7 +1644,7 @@ def list_product_links(request: HttpRequest, product_id: str, page: int = Query(
         links_queryset = product.links.all().order_by("-created_at")
 
         # Apply pagination
-        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size)
+        paginated_links, pagination_meta = _paginate_queryset(links_queryset, page, page_size, request=request)
 
         items = [
             {
@@ -1841,6 +1881,9 @@ def create_component(request: HttpRequest, payload: ComponentCreateSchema) -> An
                     "error_code": ErrorCode.INVALID_DATA,
                 }
 
+            if refused := _component_metadata_refused(payload.metadata):
+                return refused
+
             allow_private = _private_items_allowed(team)
 
             # Set visibility based on is_public (for backward compatibility)
@@ -1955,7 +1998,9 @@ def list_components(
             components_queryset = components_queryset.filter(is_global=normalized == "true")
 
         # Apply pagination
-        paginated_components, pagination_meta = _paginate_queryset(components_queryset, page, page_size)
+        paginated_components, pagination_meta = _paginate_queryset(
+            components_queryset, page, page_size, request=request
+        )
 
         # Build response items
         items = [
@@ -2085,6 +2130,9 @@ def update_component(request: HttpRequest, component_id: str, payload: Component
                 # Clear NDA if switching away from approval_plus_nda
                 component.nda_document = None
 
+            if refused := _component_metadata_refused(payload.metadata, component.metadata):
+                return refused
+
             component.name = payload.name
             component.component_type = payload.component_type
             component.visibility = new_visibility  # type: ignore[assignment]
@@ -2165,6 +2213,9 @@ def patch_component(request: HttpRequest, component_id: str, payload: ComponentP
                     "detail": "Only document components can be marked as workspace-wide",
                     "error_code": ErrorCode.INVALID_DATA,
                 }
+            if refused := _component_metadata_refused(update_data.get("metadata"), component.metadata):
+                return refused
+
             # Handle visibility field (new) or is_public (legacy)
             new_visibility = update_data.get("visibility")
             new_is_public = update_data.get("is_public")
@@ -2458,6 +2509,45 @@ def get_component_metadata(request: Any, component_id: str) -> Any:
     return comp_meta
 
 
+def _contact_rows(
+    model: Any, component: Component, label: str, contacts: list[dict[str, Any]]
+) -> list[tuple[str, Any]]:
+    """The unsaved contact or author rows for a metadata request, each with its name in it."""
+    return [
+        (
+            f"{label}[{order}]",
+            model(
+                component=component,
+                name=contact["name"],
+                email=contact.get("email"),
+                phone=contact.get("phone"),
+                bom_ref=contact.get("bom_ref"),
+                order=order,
+            ),
+        )
+        for order, contact in enumerate(contacts)
+        if contact.get("name")  # Only create if name is provided
+    ]
+
+
+def _metadata_refusal(component: Component, replacements: dict[str, list[tuple[str, Any]]]) -> str | None:
+    """Why the database would refuse this metadata, naming the field, or ``None``."""
+    for label, row in [("", component), *(entry for rows in replacements.values() for entry in rows)]:
+        for field in row._meta.concrete_fields:
+            value = getattr(row, field.attname)
+            if isinstance(value, str) and field.max_length and len(value) > field.max_length:
+                # The columns carry a prefix the request does not: supplier_name, license_url.
+                name = field.name.replace("supplier_", "supplier.").removeprefix("license_")
+                return f"{f'{label}.{name}' if label else name} must be {field.max_length} characters or fewer"
+
+    for relation in ("supplier_contacts", "authors"):
+        seen: dict[tuple[str, str], str] = {}
+        for label, row in replacements.get(relation, []):
+            if row.email is not None and (first := seen.setdefault((row.name, row.email), label)) != label:
+                return f"{label} repeats the name and email of {first}"
+    return None
+
+
 @router.patch(
     "/components/{component_id}/metadata",
     response={
@@ -2488,6 +2578,9 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
     try:
         # Convert incoming metadata to dict, excluding unset fields
         meta_dict = metadata.model_dump(exclude_unset=True)
+        # The rows that replace the component's own, by relation, each with its name in the request
+        replacements: dict[str, list[tuple[str, Any]]] = {}
+        replaced_profile: ContactProfile | None = None
 
         if "contact_profile_id" in meta_dict:
             profile_id = meta_dict["contact_profile_id"]
@@ -2503,7 +2596,7 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                 # If switching from a component-private profile to a workspace profile,
                 # delete the old component-private profile
                 if old_profile and old_profile.is_component_private:
-                    old_profile.delete()
+                    replaced_profile = old_profile
 
                 component.contact_profile = profile
             else:
@@ -2516,42 +2609,20 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
         # Legacy supplier/authors handling for backward API compatibility
         # Note: New FormSet-based custom contact management doesn't use these fields
         if "supplier" in meta_dict:
-            supplier_data = meta_dict["supplier"]
+            supplier_data = meta_dict["supplier"] or {}
             component.supplier_name = supplier_data.get("name")
             component.supplier_address = supplier_data.get("address")
             component.supplier_url = supplier_data.get("url") or []
 
             # Update supplier contacts (legacy)
             if "contacts" in supplier_data:
-                # Clear existing contacts
-                component.supplier_contacts.all().delete()
-
-                # Create new contacts
-                for order, contact_data in enumerate(supplier_data["contacts"]):
-                    if contact_data.get("name"):  # Only create if name is provided
-                        component.supplier_contacts.create(
-                            name=contact_data["name"],
-                            email=contact_data.get("email"),
-                            phone=contact_data.get("phone"),
-                            bom_ref=contact_data.get("bom_ref"),
-                            order=order,
-                        )
+                replacements["supplier_contacts"] = _contact_rows(
+                    ComponentSupplierContact, component, "supplier.contacts", supplier_data["contacts"]
+                )
 
         # Update authors information (legacy)
         if "authors" in meta_dict:
-            # Clear existing authors
-            component.authors.all().delete()
-
-            # Create new authors
-            for order, author_data in enumerate(meta_dict["authors"]):
-                if author_data.get("name"):  # Only create if name is provided
-                    component.authors.create(
-                        name=author_data["name"],
-                        email=author_data.get("email"),
-                        phone=author_data.get("phone"),
-                        bom_ref=author_data.get("bom_ref"),
-                        order=order,
-                    )
+            replacements["authors"] = _contact_rows(ComponentAuthor, component, "authors", meta_dict["authors"] or [])
 
         # Update lifecycle phase
         if "lifecycle_phase" in meta_dict:
@@ -2574,10 +2645,12 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
 
         # Handle licenses using native fields
         if "licenses" in meta_dict:
-            # Clear existing licenses
-            component.licenses.all().delete()
+            replacements["licenses"] = []
 
-            # Create new licenses
+            def add_license(order: int, **fields: Any) -> None:
+                row = ComponentLicense(component=component, order=order, **fields)
+                replacements["licenses"].append((f"licenses[{order}]", row))
+
             licenses = meta_dict.get("licenses", [])
             if licenses is None:
                 licenses = []
@@ -2588,13 +2661,13 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                     from sbomify.apps.core.licensing_utils import is_license_expression
 
                     if is_license_expression(license_data):
-                        component.licenses.create(
+                        add_license(
                             license_type="expression",
                             license_id=license_data,
                             order=order,
                         )
                     else:
-                        component.licenses.create(
+                        add_license(
                             license_type="spdx",
                             license_id=license_data,
                             order=order,
@@ -2602,7 +2675,7 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                 elif isinstance(license_data, dict):
                     # Handle custom licenses
                     if "name" in license_data:
-                        component.licenses.create(
+                        add_license(
                             license_type="custom",
                             license_name=license_data["name"],
                             license_url=license_data.get("url"),
@@ -2612,21 +2685,33 @@ def patch_component_metadata(request: Any, component_id: str, metadata: Componen
                         )
                     elif "id" in license_data:
                         # Handle SPDX license objects
-                        component.licenses.create(
+                        add_license(
                             license_type="spdx",
                             license_id=license_data["id"],
                             bom_ref=license_data.get("bom_ref"),
                             order=order,
                         )
 
+        if refusal := _metadata_refusal(component, replacements):
+            return 400, {"detail": refusal, "error_code": ErrorCode.VALIDATION_ERROR}
+
         log.debug(f"Final component to be saved: {component.__dict__}")
-        component.save()
+        with transaction.atomic():
+            # Two updates at once would each delete the old rows and both keep their new ones.
+            Component.objects.select_for_update(no_key=True).get(pk=component.pk)
+            if replaced_profile:
+                replaced_profile.delete()
+            for relation, rows in replacements.items():
+                manager = getattr(component, relation)
+                manager.all().delete()
+                manager.bulk_create([row for _, row in rows])
+            component.save()
         _broadcast_component_updated(component)
         return 204, None
     except ValidationError as ve:
-        log.error(f"Pydantic validation error for component {component_id}: {ve.errors()}")
+        log.error(f"Pydantic validation error for component {component_id}: {validation_summary(ve)}")
         log.error(f"Failed validation data: {metadata.model_dump()}")
-        return 422, {"detail": str(ve.errors())}
+        return 422, {"detail": validation_summary(ve)}
     except Exception:
         log.exception(f"Error updating component metadata for {component_id}")
         return 500, {"detail": "Failed to update component metadata", "error_code": ErrorCode.INTERNAL_ERROR}
@@ -2710,17 +2795,12 @@ def list_component_releases(
             releases_queryset = releases_queryset.filter(product__is_public=True)
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
-            # Count artifacts for this release
-            artifact_count = _listed_artifacts(release).count()
-
-            # Check if release has SBOMs for download capability
-            has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
             response_data.append(
                 {
                     "id": str(release.id),
@@ -2733,8 +2813,7 @@ def list_component_releases(
                     "is_public": release.product.is_public,  # Inherit from product
                     "created_at": release.created_at,
                     "released_at": release.released_at,
-                    "artifacts_count": artifact_count,
-                    "has_sboms": has_sboms,
+                    "artifacts_count": artifact_counts.get(release.id, 0),
                     "product": {
                         "id": str(release.product.id),
                         "name": release.product.name,
@@ -3017,7 +3096,6 @@ def list_all_releases(
     page_size: int = Query(15),  # type: ignore[type-arg]
 ) -> Any:
     """List all releases across all products for the current user's team, optionally filtered by product and version."""
-    from sbomify.apps.sboms.models import SBOM
 
     try:
         # Special handling for public product access
@@ -3096,19 +3174,14 @@ def list_all_releases(
         releases_queryset = query.order_by("-released_at", "-created_at")
 
         # Apply pagination
-        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size)
+        paginated_releases, pagination_meta = _paginate_queryset(releases_queryset, page, page_size, request=request)
 
         # Build response items
         response_data = []
         reads_internal = _release_internal_readers(request)
+        artifact_counts = _listed_artifact_counts(paginated_releases)
         for release in paginated_releases:
             try:
-                # Count artifacts for this release
-                artifact_count = _listed_artifacts(release).count()
-
-                # Check if release has SBOMs for download capability
-                has_sboms = release.artifacts.filter(sbom__isnull=False, sbom__bom_type=SBOM.BomType.SBOM).exists()
-
                 # Ensure the product exists
                 if not release.product:
                     log.error(f"Release {release.id} has no product - skipping")
@@ -3127,8 +3200,7 @@ def list_all_releases(
                         "is_public": release.product.is_public,  # Inherit from product
                         "created_at": release.created_at,
                         "released_at": release.released_at,
-                        "artifacts_count": artifact_count,
-                        "has_sboms": has_sboms,
+                        "artifacts_count": artifact_counts.get(release.id, 0),
                         "product": {
                             "id": str(release.product.id),
                             "name": release.product.name,
@@ -3220,6 +3292,12 @@ def _release_edges(release: Release) -> dict[str, list[dict[str, Any]]]:
 def _listed_artifacts(release: Release) -> QuerySet[ReleaseArtifact]:
     """A release's SBOMs and documents. A remote pin has no shape here; the TEA subscriptions API serves it."""
     return release.artifacts.filter(remote_artifact__isnull=True)
+
+
+def _listed_artifact_counts(releases: list[Release]) -> dict[str, int]:
+    """How many ``_listed_artifacts`` each release has, in one query. A release with none is absent."""
+    rows = ReleaseArtifact.objects.filter(release__in=releases, remote_artifact__isnull=True)
+    return dict(rows.values_list("release_id").annotate(Count("id")))
 
 
 def _build_release_response(request: HttpRequest, release: Release, include_artifacts: bool = False) -> dict[str, Any]:
@@ -3817,6 +3895,17 @@ def patch_release(request: HttpRequest, release_id: str, payload: ReleasePatchSc
                     "error_code": ErrorCode.DUPLICATE_NAME,
                 }
 
+            # The limit create and PUT have. The release editor sends every
+            # field, trimmed, so a longer description stored earlier passes at
+            # the length it has or less.
+            description, stored = update_data.get("description") or "", release.description
+            unchanged = description.strip() == stored.strip() and len(description) <= len(stored)
+            if len(description) > 1000 and not unchanged:
+                return 400, {
+                    "detail": "Release description must be 1,000 characters or fewer",
+                    "error_code": ErrorCode.VALIDATION_ERROR,
+                }
+
             # Normalize nullable fields that can't be NULL in the DB
             if "description" in update_data and update_data["description"] is None:
                 update_data["description"] = ""
@@ -4399,7 +4488,9 @@ def list_release_artifacts(
         page_size_num = page_size if isinstance(page_size, int) else int(request.GET.get("page_size", 15))
 
         # Apply pagination
-        paginated_artifacts, pagination_meta = _paginate_queryset(existing_artifacts_queryset, page_num, page_size_num)
+        paginated_artifacts, pagination_meta = _paginate_queryset(
+            existing_artifacts_queryset, page_num, page_size_num, request=request
+        )
 
         artifacts: Any = []
         for artifact in paginated_artifacts:
@@ -4960,7 +5051,9 @@ def list_document_releases(
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5154,7 +5247,9 @@ def list_sbom_releases(request: HttpRequest, sbom_id: str, page: int = Query(1),
         release_artifacts_queryset = release_artifacts_queryset.filter(release__product__is_public=True)
 
     # Apply pagination
-    paginated_artifacts, pagination_meta = _paginate_queryset(release_artifacts_queryset, page, page_size)
+    paginated_artifacts, pagination_meta = _paginate_queryset(
+        release_artifacts_queryset, page, page_size, request=request
+    )
 
     items = []
     for artifact in paginated_artifacts:
@@ -5409,7 +5504,7 @@ def list_component_sboms(
                 sboms_queryset = sboms_queryset.filter(format=format)
             sboms_queryset = sboms_queryset.order_by("-created_at")
             # Apply pagination
-            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size)
+            paginated_sboms, pagination_meta = _paginate_queryset(sboms_queryset, page, page_size, request=request)
         except (DatabaseError, OperationalError) as db_err:
             # Handle database connection errors gracefully
             error_msg = str(db_err).lower()
@@ -5707,20 +5802,23 @@ def list_component_documents(
         documents_queryset = Document.objects.filter(component_id=component_id).order_by("-created_at")
 
         # Apply pagination
-        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size)
+        paginated_documents, pagination_meta = _paginate_queryset(documents_queryset, page, page_size, request=request)
 
         # Build response items with releases
         items = []
-        for document in paginated_documents:
-            # Get releases that contain this document
-            releases = []
-            release_artifacts = ReleaseArtifact.objects.filter(document=document).select_related(
-                "release", "release__product"
-            )
-            if not has_workspace_access:
-                release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        # Releases that contain these documents, in one query for the page
+        release_artifacts = ReleaseArtifact.objects.filter(document__in=paginated_documents).select_related(
+            "release", "release__product"
+        )
+        if not has_workspace_access:
+            release_artifacts = release_artifacts.filter(release__product__is_public=True)
+        artifacts_by_document: dict[Any, list[ReleaseArtifact]] = {}
+        for artifact in release_artifacts:
+            artifacts_by_document.setdefault(artifact.document_id, []).append(artifact)
 
-            for artifact in release_artifacts:
+        for document in paginated_documents:
+            releases = []
+            for artifact in artifacts_by_document.get(document.id, []):
                 releases.append(
                     {
                         "id": str(artifact.release.id),

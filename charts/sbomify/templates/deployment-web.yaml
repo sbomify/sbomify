@@ -80,18 +80,18 @@ spec:
           # manifest). Liveness only begins once this has passed.
           startupProbe:
             httpGet:
-              {{- include "sbomify.healthProbeHttpGet" . | nindent 14 }}
+              {{- include "sbomify.livenessProbeHttpGet" . | nindent 14 }}
             failureThreshold: {{ .Values.web.probes.startup.failureThreshold }}
             periodSeconds: {{ .Values.web.probes.startup.periodSeconds }}
           livenessProbe:
             httpGet:
-              {{- include "sbomify.healthProbeHttpGet" . | nindent 14 }}
+              {{- include "sbomify.livenessProbeHttpGet" . | nindent 14 }}
             periodSeconds: {{ .Values.web.probes.liveness.periodSeconds }}
             timeoutSeconds: {{ .Values.web.probes.liveness.timeoutSeconds }}
             failureThreshold: {{ .Values.web.probes.liveness.failureThreshold }}
           readinessProbe:
             httpGet:
-              {{- include "sbomify.healthProbeHttpGet" . | nindent 14 }}
+              {{- include "sbomify.livenessProbeHttpGet" . | nindent 14 }}
             periodSeconds: {{ .Values.web.probes.readiness.periodSeconds }}
             timeoutSeconds: {{ .Values.web.probes.readiness.timeoutSeconds }}
             failureThreshold: {{ .Values.web.probes.readiness.failureThreshold }}
@@ -111,7 +111,7 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- include "sbomify.scratchVolumes" . | nindent 8 }}
+        {{- include "sbomify.webScratchVolumes" . | nindent 8 }}
         {{- with .Values.web.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

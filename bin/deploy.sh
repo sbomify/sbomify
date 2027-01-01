@@ -1,45 +1,87 @@
 #!/bin/bash
 set -euo pipefail
 
-SBOMIFY_IMAGE="${SBOMIFY_IMAGE:-sbomifyhub/sbomify}"
-SBOMIFY_TAG="${SBOMIFY_TAG:-latest}"
-
 echo "=== Deploying sbomify ==="
 echo ""
 
-# Pull image
-echo "Pulling ${SBOMIFY_IMAGE}:${SBOMIFY_TAG}..."
-docker pull -q "${SBOMIFY_IMAGE}:${SBOMIFY_TAG}" > /dev/null
+# The images compose would run for sbomify's own services. Compose is asked,
+# because the shell, override.env and an override file can each name one.
+app_images() {
+    docker compose --env-file ./override.env config | awk '
+        /^[^ ]/ { section = $1 }
+        /^  [^ ]/ { service = $1 }
+        section == "services:" && /^    image: / &&
+            service ~ /^sbomify-(migrations|backend|worker|scheduler):$/ { print $2 }
+    ' | sort -u
+}
 
-# Get digest
-DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${SBOMIFY_IMAGE}:${SBOMIFY_TAG}" | cut -d'@' -f2)
+if [ "${DEPLOY_UNVERIFIED_IMAGE:-}" = "yes" ]; then
+    echo "! DEPLOY_UNVERIFIED_IMAGE=yes: deploying without checking the image signature"
+else
+    if ! command -v cosign > /dev/null 2>&1; then
+        echo "✗ cosign is not installed, so the image signature cannot be checked"
+        echo "  Install it: https://docs.sigstore.dev/cosign/installation/"
+        echo "  To deploy without the check: DEPLOY_UNVERIFIED_IMAGE=yes ./deploy.sh"
+        exit 1
+    fi
 
-# Verify with cosign if available
-if command -v cosign &> /dev/null; then
-    # Check cosign version (need v2.0.0+)
-    COSIGN_VERSION=$(cosign version 2>/dev/null | grep 'GitVersion' | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    # Older versions than this do not know the flags below
+    COSIGN_VERSION=$(cosign version 2>/dev/null | grep 'GitVersion' | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
     MAJOR_VERSION=$(echo "$COSIGN_VERSION" | cut -d'v' -f2 | cut -d'.' -f1)
 
     if [ -n "$MAJOR_VERSION" ] && [ "$MAJOR_VERSION" -lt 2 ]; then
-        echo "✗ cosign version $COSIGN_VERSION is too old (need v2.0.0+)"
+        echo "✗ cosign version $COSIGN_VERSION is too old (need v2.6.6+)"
         exit 1
     fi
+
+    IMAGE=$(app_images)
+    if [ "$(echo "$IMAGE" | wc -l)" -ne 1 ] || [ -z "$IMAGE" ]; then
+        echo "✗ Expected one image for all of sbomify's services, compose has:"
+        echo "$IMAGE"
+        exit 1
+    fi
+
+    # The digest the registry has for the tag now. Everything below is about
+    # that digest and not the tag, which may be moved at any time.
+    echo "Pulling ${IMAGE}..."
+    DIGEST=$(docker pull "$IMAGE" | sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p')
+    if [ -z "$DIGEST" ]; then
+        echo "✗ docker pull reported no digest for ${IMAGE}"
+        exit 1
+    fi
+
+    NAME="${IMAGE%%@*}"
+    TAG="latest"
+    case "${NAME##*/}" in
+        *:*) TAG="${NAME##*:}"; NAME="${NAME%:*}" ;;
+    esac
 
     echo "Verifying image signature..."
 
     # Try attestation verification with timeout
-    if timeout 30 cosign verify-attestation \
+    if ! COSIGN_ERROR=$(timeout 30 cosign verify-attestation \
         --type slsaprovenance1 \
         --certificate-identity-regexp "^https://github.com/sbomify/sbomify/.*" \
         --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-        "${SBOMIFY_IMAGE}@${DIGEST}" > /dev/null 2>&1; then
-        echo "✓ Signature verified"
-    else
-        echo "✗ Signature verification failed"
+        "${NAME}@${DIGEST}" 2>&1 > /dev/null); then
+        echo "✗ Signature verification failed for ${NAME}@${DIGEST}"
+        echo "$COSIGN_ERROR"
+        echo "  This needs cosign v2.6.6 or newer. You have ${COSIGN_VERSION:-an unknown version}."
         exit 1
     fi
-    echo ""
+
+    # From here on compose gets the verified digest. The shell wins over
+    # override.env. The image is already here, so nothing is pulled or built.
+    export SBOMIFY_IMAGE="$NAME" SBOMIFY_TAG="${TAG}@${DIGEST}" SBOMIFY_PULL_POLICY=missing
+    IMAGE=$(app_images)
+    if grep -qv "@${DIGEST}\$" <<< "$IMAGE"; then
+        echo "✗ Compose would not run the verified image. A compose file sets its own:"
+        echo "$IMAGE"
+        exit 1
+    fi
+    echo "✓ Signature verified: ${NAME}:${SBOMIFY_TAG}"
 fi
+echo ""
 
 # Deploy - Rolling update strategy for zero-downtime deployments
 echo "Deploying..."

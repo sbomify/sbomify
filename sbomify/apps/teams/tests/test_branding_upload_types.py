@@ -17,6 +17,7 @@ from django.db import DatabaseError
 from django.urls import reverse
 
 from sbomify.apps.core.tests.shared_fixtures import setup_authenticated_client_session
+from sbomify.apps.teams import apis as teams_apis
 from sbomify.apps.teams.models import Workspace
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
@@ -110,6 +111,17 @@ class TestBrandingUploadEndpoint:
         s3.Bucket.return_value.put_object.assert_called_once_with(
             Key=response.json()["logo"], Body=large_png, ContentType="image/png"
         )
+
+    def test_an_image_larger_than_a_logo_needs_is_refused_before_it_is_read(self, owner, s3, mocker):
+        client, team = owner
+        limit = 10 * 1024 * 1024
+        reads = mocker.spy(teams_apis, "_branding_image_type")
+
+        assert upload(client, team, "logo.png", PNG + bytes(limit - len(PNG) + 1), "image/png").status_code == 400
+        reads.assert_not_called()
+        assert_nothing_stored(s3, team)
+
+        assert upload(client, team, "logo.png", PNG + bytes(limit - len(PNG)), "image/png").status_code == 200
 
     @pytest.mark.parametrize(
         "name,data,content_type",
@@ -376,8 +388,17 @@ class TestBrandingSettingsForm:
 
         assert json.loads(response["HX-Trigger"])["messages"][0] == {
             "type": "error",
-            "message": "Upload a PNG, JPEG or WebP image, or a plain SVG under 1 MB.",
+            "message": "Upload a PNG, JPEG or WebP image of 10 MB or less, or a plain SVG under 1 MB.",
         }
+        assert_nothing_stored(s3, team)
+
+    def test_an_image_larger_than_a_logo_needs_is_refused(self, owner, s3):
+        client, team = owner
+        logo = SimpleUploadedFile("logo.png", PNG + bytes(10 * 1024 * 1024), content_type="image/png")
+
+        response = self.post(client, team, {"logo": logo})
+
+        assert json.loads(response["HX-Trigger"])["messages"][0]["type"] == "error"
         assert_nothing_stored(s3, team)
 
     def test_a_file_sent_with_its_removal_is_ignored(self, owner, s3, django_capture_on_commit_callbacks):

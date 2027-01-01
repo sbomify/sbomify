@@ -7,7 +7,7 @@ Deploy sbomify using Docker Compose with cryptographic image verification.
 **Tools:**
 
 - Docker & Docker Compose
-- cosign v2.0.0+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
+- cosign v2.6.6+ ([install guide](https://docs.sigstore.dev/cosign/installation/))
 
 **External Services:**
 
@@ -108,6 +108,15 @@ The deploy script:
 3. Cleans up unused resources
 
 > **Production:** Use a reverse proxy (nginx/Caddy) for SSL termination. App runs on port 8000.
+
+The script asks Compose which image it would run, checks the signature of the
+digest the registry has for it, and starts every sbomify service on that digest.
+It stops when cosign is missing or the check fails. An image you built or
+mirrored yourself carries no signature of ours. To deploy one anyway:
+
+```bash
+DEPLOY_UNVERIFIED_IMAGE=yes ./deploy.sh
+```
 
 ## Reverse Proxy (Caddy)
 
@@ -230,18 +239,48 @@ with **Public repositories (read-only)** access and no permissions. The
 attestations it reads belong to public repositories, so it needs nothing more.
 The worker is the service that uses it.
 
+### Database connections and slow queries
+
+Each web request that uses the database opens a connection of its own. Two
+limits keep a slow database from collecting requests until PostgreSQL has no
+connection left:
+
+| Variable | Default | What it limits |
+| --- | --- | --- |
+| `WEB_MAX_CONCURRENT_REQUESTS` | 12 | Requests one web process works on at once. The rest wait up to 12 seconds for a turn, then get a 503 with `Retry-After`, or the stored copy of a Trust Center page while the database is down. A request counts from when its body is in until its answer starts, so slow uploads and long downloads do not count, nor do static files, websockets and the liveness path. One access token, or one client address without a token, gets at most half. `/mcp` has its own limit, `MCP_MAX_CONCURRENT_REQUESTS` (8). |
+| `WEB_STATEMENT_TIMEOUT_SECONDS` | 120 | How long one SQL statement of a web request may run before PostgreSQL cancels it. `0` turns it off. Workers, the scheduler, migrations, management commands and the audit log export have no limit. |
+
+A `statement_timeout` you set yourself, on the database role or in
+`DATABASE_URL`, is kept and applies in place of the second.
+
+A web process therefore opens at most 12 + 8 connections, and one for its
+websockets. Each worker thread and the scheduler has one. The Compose defaults
+run 4 web processes and 8 worker threads, 93 connections, inside PostgreSQL's
+default `max_connections` of 100. An audit log export has one more for as long as
+it streams. Before you raise a limit, or run more replicas, check that your
+`max_connections` allows the sum.
+
+`DATABASE_CONN_MAX_AGE` (seconds, default 0) keeps connections open for reuse in
+the workers. It does nothing for web requests, where a connection ends with its
+request, so leave it unset for the web service.
+
+With PgBouncer, use session pooling. Under transaction pooling a setting made for
+a web request can stay on a connection that a worker gets next, so set
+`WEB_STATEMENT_TIMEOUT_SECONDS=0` there and put the timeout on the web service's
+database role.
+
 ## Common Tasks
 
 ### Update Version
 
 ```bash
-DOCKER_TAG=v1.3.0 ./deploy.sh
+SBOMIFY_TAG=v1.3.0 ./deploy.sh
 ```
 
 ### Rollback
 
 ```bash
-DOCKER_TAG=v1.2.0 ./deploy.sh
+SBOMIFY_TAG=v1.2.0 ./deploy.sh
 ```
 
 ### View Logs
@@ -410,7 +449,7 @@ docker compose -f docker-compose.yml -f docker-compose.pki.yml --env-file overri
 ### Signature Verification Fails
 
 ```bash
-# Check cosign version (need v2.0.0+)
+# Check cosign version (need v2.6.6+)
 cosign version
 
 # Test network access
@@ -418,6 +457,7 @@ curl -I https://rekor.sigstore.dev
 ```
 
 Common causes: outdated cosign, network issues, unsigned image (only master/tags are signed).
+`deploy.sh` prints what cosign said.
 
 ### Container Won't Start
 
