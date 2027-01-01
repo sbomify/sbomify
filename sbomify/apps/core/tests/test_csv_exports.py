@@ -121,6 +121,17 @@ class TestInventoryCsv:
             for cell in record:
                 assert not cell.startswith(("=", "+", "@", "\t"))
 
+    def test_cells_are_trimmed_before_the_formula_check(self, inventory, stub_sbom_bytes):
+        team, _, docs = inventory
+        sbom = SBOM.objects.get(component__team=team, format="cyclonedx")
+        names = ["\t=ONE", "\r=TWO", " =THREE", " plain "]
+        docs[sbom.id] = {"components": [{"name": name} for name in names]}
+
+        result = csv_exports.export_inventory_csv(team)
+
+        for cell in ("'=ONE", "'=TWO", "'=THREE", "plain"):
+            assert f"frontend,1.0,{cell},,,," in result.value
+
     def test_unreadable_sbom_gets_an_explicit_row(self, inventory, monkeypatch):
         team, _, docs = inventory
 
