@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from django.test import Client
 
+from sbomify.apis import api, api_v2
 from sbomify.apps.core.models import Component, Product, Release
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.tea.mappers import TEA_API_VERSION
@@ -131,3 +132,32 @@ class TestNullCharacter:
         response = Client().get(f"/api/v2/workspaces/{team_with_business_plan.key}/suppliers?search=%00")
 
         assert response.status_code == 401
+
+
+class TestNumberBounds:
+    @pytest.mark.parametrize("report", ["vulnerability-trends", "vulnerability-heatmap"])
+    def test_days(self, call, report):
+        path = f"vulnerability-scanning/workspaces/{{workspace}}/{report}?days="
+
+        assert [call("GET", f"{path}{days}").status_code for days in (-76370485, -1, 10**6, 10**30)] == [422] * 4
+        assert [call("GET", f"{path}{days}").status_code for days in (0, 30, 100_000)] == [200] * 3
+
+    @pytest.mark.parametrize("owner", ["products/{product}", "components/{component}", "releases/{release}"])
+    @pytest.mark.parametrize("listing", ["events", "support-definitions"])
+    def test_page_offset(self, call, owner, listing):
+        path = f"{owner}/cle/{listing}?pageOffset="
+
+        assert [call("GET", f"{path}{offset}").status_code for offset in (-1, 2**31, 2**63, 10**30)] == [422] * 4
+        assert call("GET", f"{path}{2**31 - 1}").json() == []
+
+    @pytest.mark.parametrize("target", [api, api_v2], ids=["v1", "v2"])
+    def test_every_day_and_offset_parameter_has_both_bounds(self, target):
+        unbounded = [
+            (path, parameter["name"])
+            for path, item in target.get_openapi_schema()["paths"].items()
+            for operation in item.values()
+            for parameter in operation.get("parameters", [])
+            if parameter["name"] in ("days", "pageOffset") and not {"minimum", "maximum"} <= parameter["schema"].keys()
+        ]
+
+        assert unbounded == []
