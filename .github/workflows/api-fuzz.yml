@@ -1,0 +1,63 @@
+---
+name: API Fuzzing
+
+# Dynamic analysis: Schemathesis sends generated requests, valid and invalid,
+# to every v2 API operation except DELETE and looks for server errors. The
+# server and its database exist only for this run.
+#
+# It runs every week and before each release: the release pull request changes
+# the version in the Helm chart, and that starts it.
+#
+# The job reports and does not fail for a server error. The logs are public, so
+# they have the numbers only. To see the requests, run the command from
+# fuzz_api.py locally.
+
+on:
+  schedule:
+    - cron: '0 2 * * 0'  # Sundays 02:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/api-fuzz.yml
+      - charts/sbomify/Chart.yaml
+      - sbomify/apps/core/tests/fuzz_api.py
+
+permissions:
+  contents: read
+
+jobs:
+  schemathesis:
+    name: Schemathesis
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Docker Compose for tests
+        run: docker compose -f docker-compose.tests.yml up -d --wait
+
+      # The exit code is not used here, the next step reads the report. Without
+      # a report the run did not work, and then that step fails.
+      - name: Send generated requests to the API
+        run: |
+          docker compose -f docker-compose.tests.yml exec -T tests \
+            uv run pytest sbomify/apps/core/tests/fuzz_api.py > fuzz.log 2>&1 || true
+
+      - name: Write the result
+        run: |
+          docker compose -f docker-compose.tests.yml cp tests:/tmp/api-fuzz.json api-fuzz.json || {
+            grep -E '^E  |^(FAILED|ERROR)' fuzz.log
+            exit 1
+          }
+          jq -r '
+            "## API fuzzing\n",
+            "| Measure | Number |\n| --- | --- |",
+            "| Operations tested | \(.operations.tested) of \(.operations.total) |",
+            "| Requests | \(.test_cases.generated) |",
+            "| Different server errors | \(.test_cases.unique_failures) |"
+          ' api-fuzz.json | tee -a "$GITHUB_STEP_SUMMARY"
+          errors=$(jq .test_cases.unique_failures api-fuzz.json)
+          [ "$errors" -eq 0 ] || echo "::warning::$errors different requests cause a server error"
+          jq -e '.complete and .operations.tested > 0' api-fuzz.json > /dev/null

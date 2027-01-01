@@ -46,7 +46,8 @@ docker compose -f docker-compose.tests.yml exec tests uv run pytest sbomify/apps
 docker compose -f docker-compose.tests.yml exec tests uv run pytest --pdb -x -s sbomify/apps/sboms/tests/test_upload.py::test_name
 
 # Coverage report (must be >= 80%)
-docker compose -f docker-compose.tests.yml exec tests uv run coverage run -m pytest
+docker compose -f docker-compose.tests.yml exec tests uv run coverage run -m pytest -n auto --ignore=sbomify/apps/core/tests/e2e
+docker compose -f docker-compose.tests.yml exec tests uv run coverage combine
 docker compose -f docker-compose.tests.yml exec tests uv run coverage report
 ```
 

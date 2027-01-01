@@ -84,7 +84,14 @@ export default defineConfig({
           }
         ]
       },
-      includeAssets: ['manifest.webmanifest']
+      includeAssets: ['manifest.webmanifest'],
+      workbox: {
+        // workbox lists files in directory order, which differs between machines.
+        // Sorted, the same source always gives the same sw.js.
+        manifestTransforms: [
+          (entries) => ({ manifest: entries.sort((a, b) => (a.url < b.url ? -1 : 1)) }),
+        ],
+      }
     })
   ],
   build: {
