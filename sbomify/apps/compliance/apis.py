@@ -14,6 +14,7 @@ from sbomify.apps.access_tokens.auth import PersonalAccessTokenAuth
 from sbomify.apps.core.authz import can
 from sbomify.apps.core.models import User
 
+from .audit import log_assessment_event
 from .models import CRAAssessment, CRAExportPackage, OSCALFinding, OSCALObservation
 from .permissions import check_cra_access
 from .schemas import (
@@ -374,6 +375,15 @@ def create_observation(
         method=payload.method,
         evidence_document=evidence_doc,
     )
+    log_assessment_event(
+        "cra.evidence.added",
+        user=request.user,  # type: ignore[arg-type]
+        assessment=result,
+        finding_id=str(finding.pk),
+        observation_id=str(obs.pk),
+        method=obs.method,
+        evidence_document_id=payload.evidence_document_id or None,
+    )
 
     return 201, ObservationSchema(
         id=obs.id,
@@ -403,7 +413,7 @@ def generate_document(request: HttpRequest, assessment_id: str, kind: str) -> _R
 
     from .services.document_generation_service import generate_document as _generate
 
-    gen = _generate(result, kind)
+    gen = _generate(result, kind, request.user)  # type: ignore[arg-type]
     if not gen.ok:
         return gen.status_code or 400, ErrorResponse(error=gen.error or "Unknown error")
 
@@ -657,6 +667,7 @@ def save_doc_signature(request: HttpRequest, assessment_id: str, payload: Signat
             assessment=result,
             document_kind=CRAGeneratedDocument.DocumentKind.DECLARATION_OF_CONFORMITY,
         ).update(is_stale=True)
+    log_assessment_event("cra.declaration.signed", user=user, assessment=result, signed_at=result.signed_at)
 
     return 200, SignatureResponseSchema(
         place=result.signature_place,
@@ -700,13 +711,13 @@ def create_export(request: HttpRequest, assessment_id: str) -> _Response:
     # Auto-regenerate missing/stale documents before building the export
     from .services.document_generation_service import regenerate_all
 
-    regen = regenerate_all(result)
+    user: User = request.user  # type: ignore[assignment]
+    regen = regenerate_all(result, user)
     if not regen.ok:
         return regen.status_code or 502, ErrorResponse(error=regen.error or "Document generation failed")
 
     from .services.export_service import build_export_package
 
-    user: User = request.user  # type: ignore[assignment]
     export = build_export_package(result, user)
     if not export.ok:
         return export.status_code or 400, ErrorResponse(error=export.error or "Unknown error")
@@ -905,7 +916,7 @@ def refresh_stale(request: HttpRequest, assessment_id: str) -> _Response:
 
     from .services.document_generation_service import regenerate_stale
 
-    refreshed = regenerate_stale(result)
+    refreshed = regenerate_stale(result, request.user)  # type: ignore[arg-type]
     if not refreshed.ok:
         return refreshed.status_code or 400, ErrorResponse(error=refreshed.error or "Unknown error")
 

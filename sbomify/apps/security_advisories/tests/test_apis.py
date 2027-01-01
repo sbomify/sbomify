@@ -22,7 +22,7 @@ from sbomify.apps.access_tokens.models import AccessToken
 from sbomify.apps.access_tokens.utils import create_personal_access_token
 from sbomify.apps.core import authz
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers, setup_authenticated_client_session
-from sbomify.apps.security_advisories.models import AdvisoryEvent, SecurityAdvisory
+from sbomify.apps.security_advisories.models import AdvisoryEvent, AdvisoryVulnerability, SecurityAdvisory
 
 from .conftest import publish
 
@@ -812,6 +812,25 @@ class TestThePublicSide:
         assert listed["hidden_count"] == 1
         assert detail.status_code == 404
         assert csaf.status_code == 404
+
+    @pytest.mark.parametrize("search", ["Embargoed", "CVE-2026-31337", "tracking id", "no such advisory"])
+    def test_the_hidden_count_does_not_follow_the_search(
+        self, client_and_headers, team, public_product, search
+    ) -> None:
+        client, _ = client_and_headers
+        withheld = _publish_for(
+            team, [public_product], visibility=SecurityAdvisory.Visibility.GATED, title="Embargoed flaw"
+        )
+        AdvisoryVulnerability.objects.create(advisory=withheld, cve_id="CVE-2026-31337")
+        shown = _publish_for(team, [public_product], visibility=SecurityAdvisory.Visibility.PUBLIC, title="Open flaw")
+
+        term = withheld.tracking_id if search == "tracking id" else search
+        body = client.get(_public(team.key), {"search": term}).json()
+        found = client.get(_public(team.key), {"search": "open fl"}).json()
+
+        assert (body["items"], body["hidden_count"]) == ([], 1)
+        assert [item["id"] for item in found["items"]] == [shown.id]
+        assert found["hidden_count"] == 1
 
     def test_a_gated_advisory_is_visible_to_a_workspace_token(self, client_and_headers, team, public_product) -> None:
         """A bearer token identifies the reader on the public side, which is what widens the scope."""

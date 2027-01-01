@@ -272,7 +272,7 @@ def update_report(
             user=user,
             team_id=report.team_id,
             report_id=report.pk,
-            detail={"fields": sorted(changed)},
+            detail={"changed": sorted(changed)},
         )
         _announce(report, "updated")
     _schedule(report)
@@ -412,7 +412,7 @@ def delete_with_reports(parents: list[Any], key: str, refused: str) -> ServiceRe
     A report started meanwhile is not locked, and RESTRICT fails the delete.
     Products are locked before anything else: a release edit locks its
     product and then the release, and a cascade that reached the releases
-    first could deadlock against it. Advisories are not: ``record_filing``
+    first could deadlock against it. Advisories come after the reports: ``record_filing``
     locks the report and then checks its timeline event's advisory key.
     """
     with transaction.atomic():
@@ -425,6 +425,10 @@ def delete_with_reports(parents: list[Any], key: str, refused: str) -> ServiceRe
         )
         if CRAReportFiling.objects.filter(report_id__in=report_ids).exists():
             return ServiceResult.failure(refused, status_code=409)
+        if key == "advisory":
+            # A decision locks the advisory and then the proposed change. The cascade alone would take the change first.
+            rows = type(parents[0]).objects.filter(pk__in=[parent.pk for parent in parents])
+            list(rows.select_for_update().order_by("pk").values_list("pk"))
         for report_id in report_ids:
             broadcast_on_commit(parents[0].team.key, "cra_report_deleted", {"report_id": report_id})
         CRAReport.objects.filter(pk__in=report_ids).delete()

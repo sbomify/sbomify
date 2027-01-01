@@ -8,6 +8,8 @@ question unanswerable.
 from __future__ import annotations
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.security_advisories.models import (
@@ -19,9 +21,12 @@ from sbomify.apps.security_advisories.models import (
 )
 from sbomify.apps.security_advisories.services.advisories import (
     advisory_counts,
+    delete_advisories,
     delete_advisory,
+    edit_message,
     get_advisory,
     list_advisories,
+    post_update,
     publish_advisory,
     update_advisory,
 )
@@ -244,6 +249,32 @@ class TestSearchAndCounts:
         assert counts == {"total": 3, "open": 1, "resolved": 2, "published": 1}
 
 
+    def test_the_list_counts_the_timeline_without_reading_it(self, sample_team, sample_user):
+        advisory = _advisory(sample_team)
+        for cve in ("CVE-2026-0001", "CVE-2026-0002"):
+            AdvisoryVulnerability.objects.create(advisory=advisory, cve_id=cve)
+        assert post_update(sample_team, sample_user, advisory.id, kind="update", note="Frist.").ok
+        update = advisory.events.get()
+        assert post_update(sample_team, sample_user, advisory.id, kind="resolved").ok
+        # An edit is not an entry of its own, and it is the newest change all the same.
+        assert edit_message(sample_team, sample_user, advisory.id, update.id, note="First.").ok
+
+        with CaptureQueriesContext(connection) as queries:
+            row = list_advisories(sample_team, "CVE-2026").value[0]
+
+        detail = get_advisory(sample_team, advisory.id).value
+        assert row["updates_count"] == 2
+        assert row == {key: detail[key] for key in row}
+        assert not [q for q in queries if '"security_advisories_events"."body"' in q["sql"]]
+
+    def test_an_advisory_with_no_timeline_was_updated_when_its_row_was(self, sample_team):
+        advisory = _advisory(sample_team)
+
+        row = list_advisories(sample_team).value[0]
+
+        assert (row["updates_count"], row["updated_at"]) == (0, advisory.updated_at)
+
+
 class TestLookup:
     def test_it_resolves_by_tracking_id_as_well_as_pk(self, sample_team):
         """The tracking id is what the list links and what a person pastes."""
@@ -355,6 +386,14 @@ class TestUpdateAdvisory:
         assert result.status_code == 400
         advisory.refresh_from_db()
         assert advisory.title == "Keeps its title"
+
+    def test_a_title_too_long_to_store_is_refused(self, sample_team, sample_user):
+        advisory = _advisory(sample_team)
+
+        result = update_advisory(sample_team, sample_user, advisory.id, title="x" * 256)
+
+        assert result.status_code == 400
+        assert "at most 255 characters" in result.error
 
     def test_an_unknown_severity_is_refused(self, sample_team, sample_user):
         advisory = _advisory(sample_team, severity="low")
@@ -604,6 +643,26 @@ class TestPublishAdvisory:
         assert first.tracking_id.endswith("-0001")
         assert second.tracking_id.endswith("-0002")
         assert first.tracking_id[:-4] == second.tracking_id[:-4]
+
+    @pytest.mark.parametrize("bulk", [False, True])
+    def test_the_id_of_a_deleted_advisory_is_never_given_out_again(self, sample_team, sample_user, bulk):
+        """Two documents under one id and one URL: a reader who has the first drops the second."""
+
+        def published() -> SecurityAdvisory:
+            advisory = self._publishable(sample_team)
+            assert publish_advisory(sample_team, sample_user, advisory.id, visibility="public").ok
+            advisory.refresh_from_db()
+            return advisory
+
+        first, second, third = published(), published(), published()
+        doomed = [third.id, second.id]
+        if bulk:
+            assert delete_advisories(sample_team, doomed).ok
+        else:
+            assert all(delete_advisory(sample_team, each).ok for each in doomed)
+
+        assert first.tracking_id.endswith("-0001")
+        assert published().tracking_id.endswith("-0004")
 
     def test_the_id_follows_numbering_saved_after_the_caller_loaded_the_workspace(self, sample_team, sample_user):
         """A prefix or floor saved while a publish is under way governs the id it

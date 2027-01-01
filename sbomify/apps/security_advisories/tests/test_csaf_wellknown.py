@@ -193,10 +193,10 @@ class TestWhiteDocument:
 
     def test_filename_follows_csaf_5_1(self, team, rich_advisory) -> None:  # noqa: F811
         """Lowercase the tracking id, and the filename matches /document/tracking/id."""
-        tracking_id = display_id(rich_advisory)
-        assert tracking_id == "TESTTEAM-SA-2026-0001"
+        year = rich_advisory.published_at.year
+        assert display_id(rich_advisory) == f"TESTTEAM-SA-{year}-0001"
 
-        assert csaf_provider.csaf_filename(rich_advisory) == "testteam-sa-2026-0001.json"
+        assert csaf_provider.csaf_filename(rich_advisory) == f"testteam-sa-{year}-0001.json"
 
     def test_a_gated_advisory_is_not_served(self, team, rich_advisory) -> None:  # noqa: F811
         """Even to a reader who could read it on the trust center: this URL is WHITE."""
@@ -400,6 +400,42 @@ class TestDistributionMarker:
         row = gateway if entity == "product" else gateway.components.first()
         row.delete()
         assert self._marker(team) > before
+
+    def test_deleting_an_advisory_costs_the_same_however_long_its_timeline(self, team) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def queries_to_delete(entries: int) -> int:
+            advisory = SecurityAdvisory.objects.create(team=team, title="Draft")
+            for _ in range(entries):
+                AdvisoryEvent.objects.create(advisory=advisory, event_type=AdvisoryEvent.EventType.UPDATE, body="x")
+            with CaptureQueriesContext(connection) as queries:
+                advisory.delete()
+            return len(queries)
+
+        assert queries_to_delete(8) == queries_to_delete(1)
+
+    def test_a_new_row_is_read_back_once(self, team, rich_advisory, gateway) -> None:  # noqa: F811 (shared pytest fixtures)
+        """Its document is found in that one read, not by a query per step up to the advisory."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        status = rich_advisory.products.get(product=gateway).statuses.get()
+        rows = {
+            "security_advisories_events": lambda: AdvisoryEvent.objects.create(
+                advisory=rich_advisory, event_type=AdvisoryEvent.EventType.UPDATE, body="Fix released."
+            ),
+            "security_advisories_version_ranges": lambda: status.version_ranges.create(
+                introduced="1.0", last_affected="1.0"
+            ),
+        }
+
+        for table, create in rows.items():
+            with CaptureQueriesContext(connection) as queries:
+                create()
+            reads = [q["sql"] for q in queries if q["sql"].startswith('SELECT "security_advisories_')]
+            assert len(reads) == 1, reads
+            assert f'FROM "{table}"' in reads[0]
 
     @pytest.mark.parametrize("entity", ["advisory", "product", "component"])
     def test_rolled_back_deletion_does_not_move_it(self, team, rich_advisory, gateway, entity) -> None:  # noqa: F811 (shared pytest fixtures)
@@ -874,6 +910,7 @@ class TestPublisherIdentityMovesTheMarker:
 
         assert self._marker(team) > before
 
+    @pytest.mark.usefixtures("every_claim_proven")
     @override_settings(TRUST_CENTER_DOMAIN="trustcenters.test")
     def test_probe_validation_moves_it(self, team, rich_advisory, mocker) -> None:  # noqa: F811
         """That path validates with ``queryset.update()``, which no model signal sees."""

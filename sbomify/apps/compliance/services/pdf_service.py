@@ -159,16 +159,20 @@ _PDF_IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"
 
 
 def _raster_only_url_fetcher() -> Any:
-    """Build a WeasyPrint URL fetcher that only hands back raster images.
+    """Build a WeasyPrint URL fetcher that reads embedded raster images and nothing else.
 
-    The markdown renderer allows ``http(s)`` image URLs, and WeasyPrint
-    parses any fetched body that Pillow cannot decode as SVG with the
+    The one image a generated document carries is the signature, which is
+    embedded as a ``data:`` URL. The rest of the text is written by a
+    workspace, so no other scheme is fetched: an ``http(s)`` image would
+    make this server send requests to an address the author chose.
+
+    WeasyPrint parses any body that Pillow cannot decode as SVG with the
     stdlib ``ElementTree``. That is plain expat with DTDs and entities
-    enabled, so a document author could point an image at an XML file
-    and spend the worker's CPU on entity expansion. Decoding the body
-    with Pillow here, and labelling it with the raster type Pillow
-    found, means WeasyPrint never reaches its XML path. Anything else
-    is refused, and WeasyPrint logs it and leaves the image out.
+    enabled, so an embedded XML document could spend the worker's CPU on
+    entity expansion. Decoding the body with Pillow here, and labelling it
+    with the raster type Pillow found, means WeasyPrint never reaches its
+    XML path. Anything else is refused, and WeasyPrint logs it and leaves
+    the image out.
     """
     from PIL import Image
     from weasyprint.urls import URLFetcher, URLFetcherResponse  # type: ignore[import-untyped]
@@ -184,7 +188,7 @@ def _raster_only_url_fetcher() -> Any:
                 mime_type = _PDF_IMAGE_TYPES[image.format or ""]
             return URLFetcherResponse(response.url, body, {"Content-Type": mime_type}, response.status)
 
-    return RasterOnlyURLFetcher(allowed_protocols={"http", "https", "data"})
+    return RasterOnlyURLFetcher(allowed_protocols={"data"})
 
 
 def markdown_to_pdf(md_text: str, *, title: str = "") -> bytes | None:

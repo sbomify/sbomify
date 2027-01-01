@@ -12,6 +12,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.uploadedfile import UploadedFile as DjangoUploadedFile
 from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from ninja import File, Router
 from ninja.files import UploadedFile
@@ -71,6 +72,8 @@ from sbomify.apps.teams.services.suppliers import (
     update_supplier,
 )
 from sbomify.apps.teams.utils import (
+    domain_names_workspace,
+    domain_proof_required,
     on_demand_tls_cache_key,
     refresh_current_team_session,
     update_user_teams_session,
@@ -1340,6 +1343,24 @@ def patch_team(request: HttpRequest, team_key: str, payload: TeamPatchSchema) ->
         return 400, {"detail": "Invalid request"}
 
 
+def _release_domain(claims: QuerySet[Workspace]) -> None:
+    """Take an unverified domain from the workspaces that claimed it, once its owner named another one."""
+    from sbomify.apps.audit.signals import record_update
+    from sbomify.apps.teams.broadcasts import broadcast_custom_domain_updated
+
+    for claimant in claims.select_for_update():
+        before = {"custom_domain": claimant.custom_domain}
+        claimant.custom_domain = None
+        claimant.custom_domain_verification_failures = 0
+        claimant.custom_domain_last_checked_at = None
+        Workspace.objects.filter(pk=claimant.pk).update(
+            custom_domain=None, custom_domain_verification_failures=0, custom_domain_last_checked_at=None
+        )
+        # Recorded as sbomify's own change: this workspace must not learn who owns the domain.
+        record_update(claimant, before, system={"reason": "The owner of the domain chose another workspace"})
+        broadcast_custom_domain_updated(claimant.key, "failed")
+
+
 class TeamDomainResponseSchema(BaseModel):
     domain: str
     validated: bool
@@ -1398,12 +1419,28 @@ def update_team_domain(request: HttpRequest, team_key: str, payload: TeamDomainS
         # Normalize domain (validator already does this, but be explicit)
         normalized_domain = payload.domain.strip().lower()
 
+        # A claim nobody verified holds the domain only until its owner names another workspace.
+        pending_elsewhere = Workspace.objects.filter(
+            custom_domain=normalized_domain, custom_domain_validated=False
+        ).exclude(pk=team.pk)
+        contested = domain_proof_required() and pending_elsewhere.exists()
+        if contested and not domain_names_workspace(team.pk, normalized_domain):
+            return 400, {
+                "detail": "Another workspace added this domain but has not verified it. "
+                "If you own the domain, add the TXT record first and save again."
+            }
+
         # Read the pre-save domain inside the same row lock that performs the
         # write, so two concurrent first-time saves can't both observe an
         # empty value and both treat themselves as the "first" domain set.
         with transaction.atomic():
             locked_team = Workspace.objects.select_for_update().get(pk=team.pk)
             old_domain = locked_team.custom_domain
+            if old_domain == normalized_domain and locked_team.custom_domain_validated:
+                # Nothing changed, so a verified domain stays verified.
+                return 200, {"domain": normalized_domain, "validated": True}
+            if contested:
+                _release_domain(pending_elsewhere)
             locked_team.custom_domain = normalized_domain
             locked_team.custom_domain_validated = False  # Reset validation on change
             # Start the backoff over: the check queued below claims the domain by this empty last check time.
@@ -1684,12 +1721,15 @@ def _resolve_on_demand_tls(domain_normalized: str) -> int:
         logger.warning(f"On-demand TLS denied: {domain_normalized} (unknown trust center slug)")
         return 404
 
-    # Check if domain exists and belongs to Business/Enterprise team
-    is_allowed = Workspace.objects.filter(
-        custom_domain=domain_normalized, billing_plan__in=["business", "enterprise"]
-    ).exists()
+    # Check if domain exists and belongs to Business/Enterprise team. The certificate comes before
+    # the verification, which reads the domain over HTTPS, so a pending one needs its owner's record.
+    claim = (
+        Workspace.objects.filter(custom_domain=domain_normalized, billing_plan__in=["business", "enterprise"])
+        .values_list("pk", "custom_domain_validated")
+        .first()
+    )
 
-    if is_allowed:
+    if claim is not None and (claim[1] or domain_names_workspace(claim[0], domain_normalized)):
         logger.info(f"On-demand TLS approved: {domain_normalized} (custom domain)")
         return 200
     else:

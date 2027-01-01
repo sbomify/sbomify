@@ -23,6 +23,8 @@ import pytest
 from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.teams.models import Workspace
 
+pytestmark = pytest.mark.usefixtures("every_claim_proven")
+
 ASK = "/api/v1/internal/domains?domain={}"
 
 

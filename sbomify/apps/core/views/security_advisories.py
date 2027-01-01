@@ -431,6 +431,7 @@ class SecurityAdvisoryDetailView(GuestAccessBlockedMixin, LoginRequiredMixin, Vi
                 cast(User, request.user),
                 advisory_id,
                 visibility=request.POST.get("visibility", ""),
+                seen=request.POST.get("seen", ""),
             )
             if result.ok:
                 messages.success(request, "Advisory published.")

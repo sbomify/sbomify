@@ -4,6 +4,11 @@ from django.utils import timezone
 from sbomify.apps.core.tests.shared_fixtures import get_api_headers
 from sbomify.apps.core.utils import number_to_random_token
 from sbomify.apps.teams.models import Member, Workspace
+from sbomify.apps.teams.utils import domain_proof_value
+
+pytestmark = pytest.mark.usefixtures("every_claim_proven")
+
+RECORD = "_sbomify-verification.app.example.com."
 
 
 @pytest.mark.django_db
@@ -140,6 +145,7 @@ def test_domain_uniqueness(authenticated_api_client, sample_user):
     team1 = Workspace.objects.create(name="Team 1", billing_plan="business")
     team1.key = number_to_random_token(team1.pk)
     team1.custom_domain = "team1.unique.com"
+    team1.custom_domain_validated = True
     team1.save()
     Member.objects.create(team=team1, user=sample_user, role="owner")
 
@@ -349,33 +355,103 @@ def test_caddy_ask_endpoint_case_insensitive(client):
 
 
 @pytest.mark.django_db
-def test_caddy_ask_endpoint_validation_status_irrelevant(client):
-    """
-    Test that domain validation status doesn't affect certificate issuance approval.
+@pytest.mark.parametrize(
+    ("validated", "record_of", "status"),
+    [(True, None, 200), (False, None, 404), (False, "claimant", 200), (False, "another", 404)],
+    ids=["verified-before-the-record-existed", "no-record", "own-record", "record-of-another-workspace"],
+)
+def test_a_pending_domain_gets_a_certificate_once_its_owner_named_the_workspace(
+    client, domain_records, validated, record_of, status
+):
+    """The verification reads the domain over HTTPS, so the certificate comes first and needs its own proof."""
+    claimant = Workspace.objects.create(
+        name="Claimant", billing_plan="business", custom_domain="app.example.com", custom_domain_validated=validated
+    )
+    another = Workspace.objects.create(name="Another", billing_plan="business")
+    if record_of:
+        named = {"claimant": claimant, "another": another}[record_of]
+        domain_records[RECORD] = [domain_proof_value(named.pk)]
 
-    Validation happens AFTER certificate is issued, so both validated and unvalidated
-    domains should return 200 OK.
-    """
-    # Unvalidated domain
-    team1 = Workspace.objects.create(name="Team 1", billing_plan="business")
-    team1.key = number_to_random_token(team1.pk)
-    team1.custom_domain = "unvalidated.example.com"
-    team1.custom_domain_validated = False
-    team1.save()
+    assert client.get("/api/v1/internal/domains?domain=app.example.com").status_code == status
 
-    # Validated domain
-    team2 = Workspace.objects.create(name="Team 2", billing_plan="business")
-    team2.key = number_to_random_token(team2.pk)
-    team2.custom_domain = "validated.example.com"
-    team2.custom_domain_validated = True
-    team2.save()
 
-    # Both should be allowed
-    response = client.get("/api/v1/internal/domains?domain=unvalidated.example.com")
-    assert response.status_code == 200
+@pytest.mark.django_db
+def test_a_deployment_without_billing_needs_no_record(client, domain_records, settings):
+    settings.BILLING = False
+    Workspace.objects.create(name="Self-hosted", billing_plan="enterprise", custom_domain="app.example.com")
 
-    response = client.get("/api/v1/internal/domains?domain=validated.example.com")
-    assert response.status_code == 200
+    assert client.get("/api/v1/internal/domains?domain=app.example.com").status_code == 200
+
+
+class TestADomainSomeoneElseClaimedFirst:
+    @pytest.fixture
+    def squatter(self, db) -> Workspace:
+        return Workspace.objects.create(name="Squatter", billing_plan="business", custom_domain="app.example.com")
+
+    @pytest.fixture
+    def save(self, authenticated_api_client, sample_user, squatter):
+        client, access_token = authenticated_api_client
+        owner = Workspace.objects.create(name="Owner", billing_plan="business")
+        Member.objects.create(team=owner, user=sample_user, role="owner")
+
+        def put():
+            response = client.put(
+                f"/api/v1/workspaces/{owner.key}/domain",
+                {"domain": "app.example.com"},
+                content_type="application/json",
+                **get_api_headers(access_token),
+            )
+            owner.refresh_from_db()
+            squatter.refresh_from_db()
+            return response
+
+        put.owner = owner
+        return put
+
+    def test_the_owner_of_the_domain_takes_it_over(self, save, squatter, domain_records):
+        domain_records[RECORD] = ["v=spf1 -all", domain_proof_value(save.owner.pk)]
+
+        assert save().status_code == 200
+        assert save.owner.custom_domain == "app.example.com"
+        assert squatter.custom_domain is None
+
+    def test_without_the_record_the_first_claim_stands(self, save, squatter, domain_records):
+        response = save()
+
+        assert response.status_code == 400
+        assert "add the TXT record first" in response.json()["detail"]
+        assert save.owner.custom_domain is None
+        assert squatter.custom_domain == "app.example.com"
+
+    def test_a_verified_domain_is_never_taken_over(self, save, squatter, domain_records):
+        Workspace.objects.filter(pk=squatter.pk).update(custom_domain_validated=True)
+        domain_records[RECORD] = [domain_proof_value(save.owner.pk)]
+
+        response = save()
+
+        assert response.status_code == 400
+        assert "already in use" in response.json()["detail"]
+        assert squatter.custom_domain == "app.example.com"
+
+
+@pytest.mark.django_db
+def test_saving_a_verified_domain_again_keeps_it_verified(authenticated_api_client, sample_user, domain_records):
+    client, access_token = authenticated_api_client
+    team = Workspace.objects.create(
+        name="Verified", billing_plan="business", custom_domain="app.example.com", custom_domain_validated=True
+    )
+    Member.objects.create(team=team, user=sample_user, role="owner")
+
+    response = client.put(
+        f"/api/v1/workspaces/{team.key}/domain",
+        {"domain": "app.example.com"},
+        content_type="application/json",
+        **get_api_headers(access_token),
+    )
+
+    assert response.json() == {"domain": "app.example.com", "validated": True}
+    team.refresh_from_db()
+    assert team.custom_domain_validated is True
 
 
 @pytest.mark.django_db

@@ -314,7 +314,8 @@ class SecurityAdvisory(models.Model):
         a team moving from another platform can skip the numbers it already
         issued there. Callers must already hold a lock that serialises concurrent
         publishes for the team (lock the ``Workspace`` row); there is no counter table
-        to lock instead, and the highest existing id for the year is the counter.
+        to lock instead, and the highest id for the year is the counter, those of
+        deleted advisories included: an id once given out names that document for good.
         """
         year = year or timezone.now().year
         prefix = prefix or team.advisory_id_prefix or default_advisory_id_prefix(team)
@@ -326,16 +327,17 @@ class SecurityAdvisory(models.Model):
         # than the whole year's ids. The loop continues only past ids whose tail
         # is not a number, which the allocator never writes.
         highest = 0
-        existing = (
-            cls.objects.filter(team=team, tracking_id__startswith=stem)
-            .order_by(Length("tracking_id").desc(), "-tracking_id")
-            .values_list("tracking_id", flat=True)
-        )
-        for value in existing.iterator():
-            tail = value[len(stem) :]
-            if tail.isdigit():
-                highest = int(tail)
-                break
+        for model in (cls, DeletedTrackingId):
+            given_out = (
+                model.objects.filter(team=team, tracking_id__startswith=stem)
+                .order_by(Length("tracking_id").desc(), "-tracking_id")
+                .values_list("tracking_id", flat=True)
+            )
+            for value in given_out.iterator():
+                tail = value[len(stem) :]
+                if tail.isdigit():
+                    highest = max(highest, int(tail))
+                    break
         return f"{stem}{max(highest + 1, team.advisory_id_start_at or 1):04d}"
 
     def clean(self) -> None:
@@ -406,6 +408,26 @@ class SecurityAdvisory(models.Model):
         self.tracking_id = self.tracking_id.strip()
         self.full_clean(validate_unique=False, validate_constraints=False)
         super().save(*args, **kwargs)
+
+
+class DeletedTrackingId(models.Model):
+    """The tracking id of a deleted advisory, kept so ``allocate_tracking_id`` never gives it out again."""
+
+    class Meta:
+        db_table = "security_advisories_deleted_tracking_ids"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "tracking_id"], name="security_advisory_unique_deleted_id_per_team"
+            ),
+        ]
+
+    # No database constraint: a release without this model still has to be able to delete a workspace.
+    team = models.ForeignKey("teams.Workspace", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    tracking_id = models.CharField(max_length=50)
+    deleted_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return self.tracking_id
 
 
 class AdvisoryVulnerability(models.Model):
@@ -587,6 +609,13 @@ class AdvisoryProduct(models.Model):
         default=False,
         editable=False,
         help_text="The retained name was typed in, or its product was public when it was deleted.",
+    )
+    # The same record for a gated advisory, whose readers are not everyone. NULL
+    # means nobody recorded it, and is treated as no.
+    gated_access_snapshot = models.BooleanField(
+        null=True,
+        editable=False,
+        help_text="Readers with gated access could see the product when it was deleted.",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

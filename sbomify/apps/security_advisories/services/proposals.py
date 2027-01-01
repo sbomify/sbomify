@@ -170,14 +170,15 @@ def _choice_label(choices: Any, value: Any) -> str:
         return str(value)
 
 
-def _release_label(release_id: Any) -> str:
+def _release_label(team_id: Any, release_id: Any) -> str:
     if not release_id:
         return ""
-    release = Release.objects.filter(pk=release_id).first()
+    # The id is whatever the sender wrote: only the workspace's own releases are named.
+    release = Release.objects.filter(pk=release_id, product__team_id=team_id).first()
     return release.name if release else str(release_id)
 
 
-def _status_value_label(field: str, value: Any) -> str:
+def _status_value_label(team_id: Any, field: str, value: Any) -> str:
     if field == "status":
         return _choice_label(AdvisoryProductStatus.Status, value)
     if field == "justification":
@@ -185,7 +186,7 @@ def _status_value_label(field: str, value: Any) -> str:
     if field == "response":
         return _choice_label(AdvisoryProductStatus.Response, value)
     if field in ("fixed_release_id", "recommended_release_id"):
-        return _release_label(value)
+        return _release_label(team_id, value)
     return str(value or "")
 
 
@@ -478,7 +479,8 @@ def _apply(team: Any, proposal: AdvisoryProposal, via: dict[str, str]) -> Servic
 
 
 def _locked_pending(team: Any, advisory_id: str, proposal_id: str) -> AdvisoryProposal | ServiceResult[Any]:
-    advisory = find_advisory(team, advisory_id)
+    # The advisory first, as sending, withdrawing and deleting do, so a decision cannot deadlock with them.
+    advisory = advisory_service._locked_advisory(team, advisory_id)
     proposal = (
         locked(
             AdvisoryProposal.objects.filter(team=team, advisory=advisory).select_related(
@@ -623,7 +625,7 @@ def _changes(proposal: AdvisoryProposal, baseline: dict[str, Any]) -> list[dict[
                 if len(status_rows) > 1
                 else STATUS_FIELD_LABELS.get(key, key),
                 row["values"].get(key, ""),
-                _status_value_label(key, value),
+                _status_value_label(proposal.team_id, key, value),
             )
             for row in status_rows
             for key, value in changes.items()
@@ -631,7 +633,11 @@ def _changes(proposal: AdvisoryProposal, baseline: dict[str, Any]) -> list[dict[
     if proposal.kind in (Kind.PRODUCT_STATUS, Kind.ADD_PRODUCT):
         changes = payload.get("changes") or {}
         return [
-            _change(STATUS_FIELD_LABELS.get(key, key), baseline.get(key, ""), _status_value_label(key, value))
+            _change(
+                STATUS_FIELD_LABELS.get(key, key),
+                baseline.get(key, ""),
+                _status_value_label(proposal.team_id, key, value),
+            )
             for key, value in changes.items()
         ]
     return []

@@ -145,6 +145,32 @@ class TestCreateAdvisory:
         vulnerability = SecurityAdvisory.objects.get(pk=result.value).vulnerabilities.get()
         assert vulnerability.cvss_scores == []
 
+    @pytest.mark.parametrize(
+        ("field", "value", "error"),
+        [
+            ("title", "  ", "An advisory needs a title."),
+            ("title", "x" * 256, "at most 255 characters"),
+            ("severity", "urgent", "Unknown severity."),
+            ("remediation_status", "done", "Unknown remediation status."),
+            ("cvss_score", 99.0, "from 0 to 10"),
+            ("cvss_score", -1.0, "from 0 to 10"),
+            ("cvss_score", float("nan"), "from 0 to 10"),
+            ("identifier", "X" * 101, "at most 100 characters"),
+            ("identifier", "CVE-2026-" + "1" * 60, "at most 64 characters"),
+            ("identifier", "https://", "valid URL"),
+        ],
+    )
+    def test_a_value_the_form_refuses_is_refused_here_too(self, team, user, field, value, error):
+        result = create_advisory(team, user, **{"title": "Direct call", field: value})
+
+        assert result.status_code == 400
+        assert error in result.error
+        assert SecurityAdvisory.objects.count() == 0
+
+    @pytest.mark.parametrize("score", [0.0, 10.0])
+    def test_the_ends_of_the_cvss_scale_are_scores(self, team, user, score):
+        assert create_advisory(team, user, title="Scored", cvss_score=score).ok
+
     def test_release_with_no_version_string_falls_back_to_its_name(self, team, user, product):
         legacy = Release.objects.create(product=product, name="spring-drop", version="")
         result = create_advisory(team, user, title="Legacy", products=[product], affected_releases=[legacy])

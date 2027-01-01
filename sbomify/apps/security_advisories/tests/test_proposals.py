@@ -12,7 +12,9 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -167,6 +169,25 @@ class TestAnAgentOnAPublishedAdvisory:
         assert response.json()["kind"] == "product_status"
         assert published.vulnerabilities.get().product_statuses.get().status == "exploitable"
 
+    def test_a_release_of_another_workspace_is_not_named(self, agent, published, product, other_team) -> None:
+        from sbomify.apps.core.models import Product, Release
+
+        ours = Release.objects.create(product=product, name="Spring release")
+        theirs = Release.objects.create(
+            product=Product.objects.create(name="Not ours", team=other_team), name="Their secret launch"
+        )
+        client, headers = agent
+
+        def fixed_in(release: Release) -> str:
+            sent = _patch(
+                client, headers, _url(published.id, f"/products/{product.id}/status"), {"fixed_release_id": release.id}
+            )
+            assert sent.status_code == 202, sent.content
+            return sent.json()["changes"][0]["after"]
+
+        assert fixed_in(ours) == "Spring release"
+        assert fixed_in(theirs) == theirs.id
+
     def test_adding_a_product_is_held(self, agent, published, team) -> None:
         from sbomify.apps.core.models import Product
 
@@ -278,6 +299,24 @@ class TestDeciding:
         assert decided.status_code == 200
         published.refresh_from_db()
         assert published.title == "Log4Shell in Acme Gateway"
+
+    @pytest.mark.parametrize("decision", ["approve", "reject"])
+    def test_a_decision_locks_the_advisory_before_the_change(self, agent, owner, team, published, decision) -> None:
+        """The order sending a change and withdrawing the advisory take, so the two cannot deadlock."""
+        client, headers = agent
+        sent = _post(client, headers, _url(published.id, "/updates"), {"kind": "update", "note": "Hi."}).json()
+
+        with CaptureQueriesContext(connection) as queries:
+            if decision == "approve":
+                result = proposal_service.approve_proposal(team, owner, published.id, sent["id"])
+            else:
+                result = proposal_service.reject_proposal(
+                    team, owner, published.id, sent["id"], reason="premature", decision_note="No."
+                )
+
+        assert result.ok, result.error
+        locked = [q["sql"].split(" FROM ", 1)[1].split()[0] for q in queries if " FOR UPDATE" in q["sql"]]
+        assert locked[:2] == [f'"{model._meta.db_table}"' for model in (SecurityAdvisory, AdvisoryProposal)]
 
     def test_an_agent_cannot_decide(self, agent, published) -> None:
         client, headers = agent

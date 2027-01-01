@@ -547,9 +547,9 @@ caddy:
   # can stay empty.
   trustedProxies: []
   # Only consulted for requests arriving from trustedProxies, so an empty list
-  # above makes these inert.
+  # above makes these inert. Put Cf-Connecting-Ip first only when every proxy
+  # listed is Cloudflare's: any other one passes on the header a client sent.
   clientIpHeaders:
-    - Cf-Connecting-Ip
     - X-Forwarded-For
     - X-Real-IP
 

@@ -15,7 +15,12 @@ from django.utils import timezone
 from sbomify.apps.core.net import is_public_address
 from sbomify.apps.teams.broadcasts import broadcast_custom_domain_updated
 from sbomify.apps.teams.models import Workspace
-from sbomify.apps.teams.utils import custom_domain_challenge, invalidate_custom_domain_cache
+from sbomify.apps.teams.utils import (
+    DOMAIN_CHECK_PATH,
+    custom_domain_challenge,
+    domain_names_workspace,
+    invalidate_custom_domain_cache,
+)
 from sbomify.task_utils import record_task_breadcrumb
 
 logger = logging.getLogger(__name__)
@@ -62,7 +67,7 @@ def _serves_challenge(team_id: int, domain: str) -> bool:
             ) as pool,
             pool.urlopen(
                 "GET",
-                "/.well-known/com.sbomify.domain-check",
+                DOMAIN_CHECK_PATH,
                 headers=headers,
                 redirect=False,
                 retries=False,
@@ -84,12 +89,16 @@ def _serves_challenge(team_id: int, domain: str) -> bool:
 
 @dramatiq.actor(queue_name="domain_verification", max_retries=0, time_limit=60000)
 def probe_custom_domain(team_id: int, domain: str) -> None:
-    """Validate one domain if it answers with its challenge.
+    """Validate one domain if its DNS names the workspace and it answers with its challenge.
 
     One message per domain, so a domain that answers slowly spends its own time
     limit instead of holding up the domains queued after it.
     """
-    if not _serves_challenge(team_id, domain):
+    proven = domain_names_workspace(team_id, domain)
+    if proven:
+        # A refused certificate may still be cached from before the record existed.
+        invalidate_custom_domain_cache(domain)
+    if not proven or not _serves_challenge(team_id, domain):
         # The attempt was counted before the probe, so an open settings page
         # shows a stale "last checked" until it hears this.
         _announce_domain_check(team_id, "failed")

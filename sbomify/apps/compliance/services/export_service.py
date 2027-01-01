@@ -481,8 +481,7 @@ def build_export_package(
     )
     audit.log_export_created(
         user=user,
-        assessment_id=assessment.id,
-        team_id=assessment.team_id,
+        assessment=assessment,
         package_id=package.id,
         content_hash=content_hash,
     )

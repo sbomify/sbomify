@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from django.db import connection
 from django.http import HttpRequest, QueryDict
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from sbomify.apps.core.models import Component, Product
@@ -29,6 +30,7 @@ from sbomify.apps.security_advisories.models import (
 )
 from sbomify.apps.security_advisories.services.advisories import REMEDIATION_META
 from sbomify.apps.security_advisories.services.trust_center import (
+    AdvisoryQuery,
     browse_public_advisories,
     get_public_advisory,
     list_public_advisories,
@@ -216,6 +218,95 @@ def test_a_workspace_notice_needs_only_the_grant(team, guest_user):
     assert listed_ids(make_request(guest_user), team) == [advisory.id]
 
 
+def test_deleting_its_product_does_not_open_a_gated_advisory(team, unlisted_product, guest_user, sample_user):
+    """With no product left to check it is still about one, not a notice for every NDA holder."""
+    advisory = advisory_for(team, unlisted_product, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    unlisted_product.delete()
+
+    payload = list_public_advisories(make_request(guest_user), team).value or {}
+    assert (payload["advisories"], payload["hidden_count"]) == ([], 1)
+    assert get_public_advisory(make_request(guest_user), team, advisory.id).status_code == 404
+    assert listed_ids(make_request(sample_user), team) == [advisory.id]
+
+
+@pytest.mark.parametrize("retired", ["public_product", "gated_product"])
+def test_a_gated_advisory_outlives_a_product_its_readers_could_see(team, guest_user, request, retired):
+    """Retiring a product takes nothing from the NDA holder who could already read about it."""
+    product = request.getfixturevalue(retired)
+    advisory = advisory_for(team, product, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
+    assert listed_ids(make_request(), team) == []
+
+
+def test_a_hidden_product_left_on_a_gated_advisory_does_not_close_it(
+    team, gated_product, unlisted_product, guest_user
+):
+    """Its readers could see one of the two, and deleting that one takes nothing from them."""
+    advisory = advisory_for(team, gated_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product=unlisted_product)
+    grant_gated_access(team, guest_user)
+
+    for product in (gated_product, unlisted_product):
+        product.delete()
+        assert listed_ids(make_request(guest_user), team) == [advisory.id]
+
+
+def test_deleting_one_of_two_hidden_products_does_not_open_a_gated_advisory(team, unlisted_product, guest_user):
+    advisory = advisory_for(team, unlisted_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product=Product.objects.create(name="Hidden too", team=team))
+    grant_gated_access(team, guest_user)
+
+    unlisted_product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == []
+
+
+def test_a_gated_advisory_on_a_typed_in_product_needs_only_the_grant(team, guest_user):
+    advisory = SecurityAdvisory.objects.create(team=team, title="OEM appliance")
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    publish(advisory, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "deleted-before-it-was-recorded"])
+def test_a_typed_in_name_does_not_open_an_advisory_on_an_unlisted_product(
+    team, unlisted_product, guest_user, sample_user, recorded
+):
+    advisory = SecurityAdvisory.objects.create(team=team, title="Embargoed")
+    AdvisoryProduct.objects.create(advisory=advisory, product=unlisted_product)
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    publish(advisory, visibility=SecurityAdvisory.Visibility.GATED)
+    grant_gated_access(team, guest_user)
+
+    assert listed_ids(make_request(guest_user), team) == []
+
+    unlisted_product.delete()
+    if not recorded:
+        AdvisoryProduct.objects.filter(advisory=advisory).update(gated_access_snapshot=None)
+
+    assert listed_ids(make_request(guest_user), team) == []
+    assert get_public_advisory(make_request(guest_user), team, advisory.id).status_code == 404
+    assert listed_ids(make_request(sample_user), team) == [advisory.id]
+
+
+def test_a_typed_in_name_does_not_close_an_advisory_on_a_deleted_gated_product(team, gated_product, guest_user):
+    advisory = advisory_for(team, gated_product, visibility=SecurityAdvisory.Visibility.GATED)
+    AdvisoryProduct.objects.create(advisory=advisory, product_name="Acme Appliance (OEM)")
+    grant_gated_access(team, guest_user)
+
+    gated_product.delete()
+
+    assert listed_ids(make_request(guest_user), team) == [advisory.id]
+
+
 # --- the detail page ---------------------------------------------------------
 
 
@@ -385,6 +476,30 @@ def test_summary_limit_does_not_change_the_total(team, public_product):
     summary = public_advisory_summary(make_request(), team, limit=3)
     assert len(summary["recent"]) == 3
     assert summary["total"] == 5
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        lambda team: public_advisory_summary(make_request(), team, limit=2)["recent"],
+        lambda team: browse_public_advisories(make_request(), team, AdvisoryQuery(per_page=2)).value["advisories"],
+    ],
+    ids=["landing-page", "index"],
+)
+def test_only_the_advisories_shown_are_loaded_in_full(team, public_product, shown):
+    every = {
+        advisory_for(
+            team, public_product, visibility=SecurityAdvisory.Visibility.PUBLIC, title=f"Advisory {index}"
+        ).id
+        for index in range(5)
+    }
+
+    with CaptureQueriesContext(connection) as queries:
+        ids = {row["pk"] for row in shown(team)}
+
+    assert len(ids) == 2
+    timelines = "".join(q["sql"] for q in queries if 'FROM "security_advisories_events"' in q["sql"])
+    assert {pk for pk in every if pk in timelines} == ids
 
 
 # --- the index: version columns, filters, facets, sorting, pagination --------
