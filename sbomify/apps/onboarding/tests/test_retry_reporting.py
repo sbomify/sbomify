@@ -225,20 +225,13 @@ class TestAgainstTheRealMiddlewareChain:
         import sentry_sdk
         from sentry_sdk.integrations.dramatiq import DramatiqIntegration
         from sentry_sdk.integrations.logging import LoggingIntegration
+        from sentry_sdk.transport import Transport
 
         from sbomify.sentry_config import throttle_self_healing_notices
 
-        def _transport(payload: Any) -> None:
-            # A function transport is handed the event dict itself, not an
-            # envelope; keep the envelope branch so this does not depend on
-            # which one a future sentry-sdk passes.
-            if isinstance(payload, dict):
-                events.append(payload)
-                return
-            for item in getattr(payload, "items", []):
-                event = item.get_event()
-                if event is not None:
-                    events.append(event)
+        class _Collector(Transport):
+            def capture_envelope(self, envelope: Any) -> None:
+                events.extend(event for item in envelope.items if (event := item.get_event()) is not None)
 
         integrations: list[Any] = [DramatiqIntegration()]
         if with_logging:
@@ -249,7 +242,7 @@ class TestAgainstTheRealMiddlewareChain:
             integrations=integrations,
             default_integrations=False,
             before_send=throttle_self_healing_notices,
-            transport=_transport,
+            transport=_Collector(),
         )
 
     def _run_until_exhausted(

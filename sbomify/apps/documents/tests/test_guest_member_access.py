@@ -258,12 +258,7 @@ class TestGuestMemberExclusion:
         team_data = _build_team_response(request, team_with_business_plan)
 
         # Convert to dict
-        if hasattr(team_data, "model_dump"):
-            team_dict = team_data.model_dump()
-        elif hasattr(team_data, "dict"):
-            team_dict = team_data.dict()
-        else:
-            team_dict = team_data
+        team_dict = team_data.model_dump()
 
         # Extract member emails
         member_emails = []

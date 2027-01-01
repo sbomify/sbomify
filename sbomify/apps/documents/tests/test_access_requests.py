@@ -1449,12 +1449,7 @@ class TestGuestMemberExclusion:
         
         # Verify guest members are not in the response
         # _build_team_response returns a TeamSchema (Pydantic model), convert to dict
-        if hasattr(team_data, "model_dump"):
-            team_dict = team_data.model_dump()
-        elif hasattr(team_data, "dict"):
-            team_dict = team_data.dict()
-        else:
-            team_dict = team_data
+        team_dict = team_data.model_dump()
         
         # Handle both dict and Pydantic model members
         member_emails = []

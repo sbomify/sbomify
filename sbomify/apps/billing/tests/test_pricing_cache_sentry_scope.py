@@ -19,6 +19,7 @@ import pytest
 import sentry_sdk
 from django.utils import timezone
 from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.transport import Transport
 from sentry_sdk.types import Event
 
 from sbomify.apps.billing.models import BillingPlan
@@ -39,9 +40,14 @@ def captured_events() -> Iterator[list[Event]]:
     """
     original = sentry_sdk.Scope.get_global_scope().client
     events: list[Event] = []
+
+    class _Collector(Transport):
+        def capture_envelope(self, envelope: Any) -> None:
+            events.extend(event for item in envelope.items if (event := item.get_event()) is not None)
+
     sentry_sdk.init(
         dsn="https://public@example.ingest.sentry.io/1",
-        transport=events.append,
+        transport=_Collector(),
         # Only the logging integration: the point here is the ERROR-level line
         # the Stripe client writes, which is what becomes an issue in production.
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
